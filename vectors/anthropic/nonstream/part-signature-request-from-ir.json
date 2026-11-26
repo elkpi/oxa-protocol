@@ -1,0 +1,185 @@
+{
+  "name": "anthropic.nonstream.part-signature-request-from-ir",
+  "description": "An IR request whose text and tool_use blocks carry a part-level signature encodes to the face with the signature omitted and one unmapped-field loss per block (spec/01 §3.4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "claude-sonnet-4-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What is the weather in Paris and London?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Checking both cities.",
+            "signature": "SIG"
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "get_weather",
+            "input": "{\"city\":\"Paris\"}"
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "get_weather",
+            "input": "{\"city\":\"London\"}"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": [
+              {
+                "type": "text",
+                "text": "18C sunny",
+                "signature": "SIG"
+              }
+            ]
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "content": [
+              {
+                "type": "text",
+                "text": "12C rain"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Paris is 18C and sunny; London is 12C with rain.",
+            "signature": "SIG"
+          }
+        ]
+      }
+    ],
+    "params": {
+      "max_tokens": 1024
+    }
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What is the weather in Paris and London?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Checking both cities."
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "get_weather",
+            "input": {
+              "city": "London"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": [
+              {
+                "type": "text",
+                "text": "18C sunny"
+              }
+            ]
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "content": [
+              {
+                "type": "text",
+                "text": "12C rain"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Paris is 18C and sunny; London is 12C with rain."
+          }
+        ]
+      }
+    ],
+    "max_tokens": 1024
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "messages[2].content[0].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "messages[3].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "request",
+    "loss",
+    "signature"
+  ]
+}

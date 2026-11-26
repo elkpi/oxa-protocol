@@ -991,6 +991,26 @@
       "sha256": "c96afcb3e3f90ca6f4baf2383b146166a0c2fbfa0aba6b3496fe7f8166bb76b2"
     },
     {
+      "name": "anthropic.nonstream.part-signature-request-from-ir",
+      "file": "anthropic/nonstream/part-signature-request-from-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "signature"
+      ],
+      "sha256": "69ed7cde30755dfb1a54473a23df15f50bb372690b1fc5066ffb4eeda612be40"
+    },
+    {
+      "name": "anthropic.nonstream.part-signature-response-from-ir",
+      "file": "anthropic/nonstream/part-signature-response-from-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "signature"
+      ],
+      "sha256": "7be2df3b4a264304364ac9a8c05408ca9a175466888ab58dd767af41e798d3d7"
+    },
+    {
       "name": "anthropic.nonstream.raw-json-request-tool-input-to-ir",
       "file": "anthropic/nonstream/raw-json-request-tool-input-to-ir.json",
       "tags": [
@@ -2139,6 +2159,26 @@
         "request"
       ],
       "sha256": "89f62d16f386a78150cd922b0a9b849121597d8b810a01cc2e439b17a04c2fbd"
+    },
+    {
+      "name": "chatcompletions.nonstream.part-signature-request-from-ir",
+      "file": "chatcompletions/nonstream/part-signature-request-from-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "signature"
+      ],
+      "sha256": "aa37f47a4b1e7473e685ef74340c17605ae06c424ef2555eb55e22b08892c71b"
+    },
+    {
+      "name": "chatcompletions.nonstream.part-signature-response-from-ir",
+      "file": "chatcompletions/nonstream/part-signature-response-from-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "signature"
+      ],
+      "sha256": "1a3ce2345b3ec16cc39f682271a7d3a8458f714a5c872284ac8a018eb317b787"
     },
     {
       "name": "chatcompletions.nonstream.prompt-cache-breakpoint-request-from-ir",
@@ -4546,6 +4586,16 @@
       "sha256": "ebc0959dab49cdbc4151b6edf7a7867e857a952f9bd3596582403cd77e4b4615"
     },
     {
+      "name": "jev.nonstream.text-signature-response-from-ir",
+      "file": "jev/nonstream/text-signature-response-from-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "signature"
+      ],
+      "sha256": "65c15060ae758fadbd557b1ec22da3c010703a83efd50c4c3c874f16dfac7696"
+    },
+    {
       "name": "jev.nonstream.typed-objects-concat-response-from-ir",
       "file": "jev/nonstream/typed-objects-concat-response-from-ir.json",
       "tags": [
@@ -6066,6 +6116,26 @@
         "N-R-7"
       ],
       "sha256": "1b9944c474f530f32dd251ec14926fb4f2cb330f12c69783541a904b35f0b17e"
+    },
+    {
+      "name": "responses.nonstream.part-signature-request-from-ir",
+      "file": "responses/nonstream/part-signature-request-from-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "signature"
+      ],
+      "sha256": "eb19c9b6b4d0e455b532a477d634db60e19fc986c83e992d3a1faaba4ea5f0d4"
+    },
+    {
+      "name": "responses.nonstream.part-signature-response-from-ir",
+      "file": "responses/nonstream/part-signature-response-from-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "signature"
+      ],
+      "sha256": "a1c758253bf2ada9afeaa05a113f263bb28e6231e6d788f27f3a663f0d39ceaa"
     },
     {
       "name": "responses.nonstream.prompt-cache-breakpoint-request-from-ir",

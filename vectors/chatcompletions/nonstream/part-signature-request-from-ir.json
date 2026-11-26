@@ -1,0 +1,149 @@
+{
+  "name": "chatcompletions.nonstream.part-signature-request-from-ir",
+  "description": "An IR request whose text and tool_use blocks carry a part-level signature encodes to the face with the signature omitted and one unmapped-field loss per block (spec/01 §3.4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gpt-4o-mini",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What is the weather in Paris and London?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "get_weather",
+            "input": "{\"city\":\"Paris\",\"unit\":\"c\"}",
+            "signature": "SIG"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_2",
+            "name": "get_weather",
+            "input": "{\"city\":\"London\",\"unit\":\"c\"}"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+              {
+                "type": "text",
+                "text": "18C sunny",
+                "signature": "SIG"
+              }
+            ]
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_2",
+            "content": [
+              {
+                "type": "text",
+                "text": "12C rain"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Paris is 18C and sunny; London is 12C with rain.",
+            "signature": "SIG"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gpt-4o-mini",
+    "messages": [
+      {
+        "role": "user",
+        "content": "What is the weather in Paris and London?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Paris\",\"unit\":\"c\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"London\",\"unit\":\"c\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "18C sunny",
+        "tool_call_id": "call_1"
+      },
+      {
+        "role": "tool",
+        "content": "12C rain",
+        "tool_call_id": "call_2"
+      },
+      {
+        "role": "assistant",
+        "content": "Paris is 18C and sunny; London is 12C with rain."
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "messages[2].content[0].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "messages[3].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "request",
+    "loss",
+    "signature"
+  ]
+}
