@@ -253,9 +253,15 @@ func validateEventStream(es *ir.EventStream, allowSynthesizedToolInput bool) err
 				if open.kind != "text" {
 					return fmt.Errorf("%s.delta: text_delta requires a text block, got %s", path, open.kind)
 				}
+				if open.hasSignature {
+					return fmt.Errorf("%s.delta: text_delta cannot follow signature_delta", path)
+				}
 			case ir.CitationDelta:
 				if open.kind != "text" {
 					return fmt.Errorf("%s.delta: citation_delta requires a text block, got %s", path, open.kind)
+				}
+				if open.hasSignature {
+					return fmt.Errorf("%s.delta: citation_delta cannot follow signature_delta", path)
 				}
 			case ir.ThinkingDelta:
 				if open.kind != "thinking" {
@@ -265,16 +271,21 @@ func validateEventStream(es *ir.EventStream, allowSynthesizedToolInput bool) err
 					return fmt.Errorf("%s.delta: thinking_delta cannot follow signature_delta", path)
 				}
 			case ir.SignatureDelta:
-				if open.kind != "thinking" {
-					return fmt.Errorf("%s.delta: signature_delta requires a thinking block, got %s", path, open.kind)
+				switch open.kind {
+				case "thinking", "text", "tool_use":
+				default:
+					return fmt.Errorf("%s.delta: signature_delta requires a thinking, text, or tool_use block, got %s", path, open.kind)
 				}
 				if open.hasSignature {
-					return fmt.Errorf("%s.delta: thinking block admits at most one signature_delta", path)
+					return fmt.Errorf("%s.delta: %s block admits at most one signature_delta", path, open.kind)
 				}
 				open.hasSignature = true
 			case ir.InputJSONDelta:
 				if open.kind != "tool_use" {
 					return fmt.Errorf("%s.delta: input_json_delta requires a tool_use block, got %s", path, open.kind)
+				}
+				if open.hasSignature {
+					return fmt.Errorf("%s.delta: input_json_delta cannot follow signature_delta", path)
 				}
 				part, err := decodeEventString(d.PartialJSON)
 				if err != nil {

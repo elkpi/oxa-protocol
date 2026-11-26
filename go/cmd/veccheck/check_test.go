@@ -257,6 +257,95 @@ func TestValidateEventStream(t *testing.T) {
 			]}`,
 			want: "thinking_delta cannot follow signature_delta",
 		},
+		{
+			name: "signature delta closes a text block",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"text","text":"","signature":"SIG_START"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+		},
+		{
+			name: "signature delta closes a tool use block",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"tool_use","id":"call","name":"tool","input":"{}"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+		},
+		{
+			name: "text delta after signature delta",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"late"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+			want: "text_delta cannot follow signature_delta",
+		},
+		{
+			name: "citation delta after signature delta",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"citation_delta","citation":{"source":"anthropic","value":"{\"cited_text\":\"sample citation\",\"document_index\":0,\"document_title\":null,\"end_char_index\":20,\"file_id\":null,\"start_char_index\":5,\"type\":\"char_location\"}"}}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+			want: "citation_delta cannot follow signature_delta",
+		},
+		{
+			name: "input JSON delta after signature delta",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"tool_use","id":"call","name":"tool","input":"{}"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+			want: "input_json_delta cannot follow signature_delta",
+		},
+		{
+			name: "duplicate signature delta on text block",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG1"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG2"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+			want: "text block admits at most one signature_delta",
+		},
+		{
+			name: "duplicate signature delta on tool use block",
+			doc: `{"specVersion":"0.3.0","events":[
+				{"type":"message_start","id":"m","model":"model"},
+				{"type":"content_block_start","index":0,"block":{"type":"tool_use","id":"call","name":"tool","input":""}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG1"}},
+				{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG2"}},
+				{"type":"content_block_stop","index":0},
+				{"type":"message_delta","stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}},
+				{"type":"message_done"}
+			]}`,
+			want: "tool_use block admits at most one signature_delta",
+		},
 	}
 
 	for _, tt := range tests {
