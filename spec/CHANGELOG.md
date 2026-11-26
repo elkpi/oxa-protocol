@@ -5,6 +5,10 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## Unreleased
+
+- Part-level signature (Gemini face preparation): `TextBlock` and `ToolUseBlock` gain an optional opaque `signature` and accept one trailing `signature_delta` in event streams (spec/01 §3.4, §5.2). Faces without a host field — Chat Completions, Responses, Anthropic Messages, and Jev text — omit it with one `unmapped-field` loss per block, field `signature`. The IR contract stays `0.3.0`; exhaustive-match consumers need no new variant. No existing face produces the field.
+
 ## 3.3.0 - 2026-11-12
 
 - Log-probability sampling is preserved on the OpenAI family: Chat Completions request `logprobs`/`top_logprobs` map to `Params`, Responses request `top_logprobs` maps 1:1 with the documented boolean-loss rule (N-R-24), and Responses output_text `logprobs` payloads travel as canonical opaque JSON text on text blocks. Anthropic omits them with one `unmapped-field` loss each.

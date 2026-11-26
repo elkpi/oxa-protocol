@@ -516,6 +516,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | unknown `stop_reason` value | unmapped-value | response → IR | maps to IR `other` |
 | unrecognized non-exempt property on a recognized Messages object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4; unknown block types remain one whole-block loss (N-AN-9) |
 | missing/non-positive `max_tokens`, missing `stop_reason`, malformed blocks | structural error | as noted | not losses; conversion fails |
+| IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Anthropic Messages has no host field |
 
 ## 9. References
 

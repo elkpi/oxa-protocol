@@ -355,6 +355,8 @@ Each rule has a stable ID usable as a streaming vector tag.
 | unknown native stop value | face → IR | mapping-document `unmapped-value` loss and IR `other`, where the face status policy permits it |
 | IR `stop_sequence` for CC or RE | IR → face | native completed/stop form plus `unmapped-value` loss for matched-sequence identity |
 | malformed lifecycle or IR grammar | both | structural error, never a loss |
+| IR `text` or `tool_use` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal |
+| `signature_delta` on an open `text` or `tool_use` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
 
 ## 10. M7 tool-argument profile — N-S-10
 

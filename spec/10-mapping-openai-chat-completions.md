@@ -349,6 +349,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | unrecognized non-exempt property on a recognized Chat Completions object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4 |
 | IR native request annotations with no CC representation | unmapped-field / degraded / unsupported-semantic | IR → request | reported on encode per spec/15 §4 |
 | IR stop reason outside the five known values | structural error | IR → response | not a loss; conversion fails |
+| IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no host field |
 
 ## 9. References
 

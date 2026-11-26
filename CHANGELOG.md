@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prepare the IR for part-level provider signatures: `TextBlock` and
+  `ToolUseBlock` carry an optional opaque `signature`, and a trailing
+  `signature_delta` may close `text` and `tool_use` blocks in event streams.
+  Chat Completions, Responses, Anthropic Messages, and Jev omit the signature
+  with one `unmapped-field` loss per block.
+
 ## [v3.3.0] - 2026-11-12
 
 ### Added
