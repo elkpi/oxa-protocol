@@ -25,6 +25,7 @@ type wireTextBlock struct {
 	Text      string             `json:"text"`
 	Citations []wireTextCitation `json:"citations,omitempty"`
 	Logprobs  string             `json:"logprobs,omitempty"`
+	Signature string             `json:"signature,omitempty"`
 }
 
 type wireRedactedThinkingBlock struct {
@@ -40,10 +41,11 @@ type wireImageBlock struct {
 }
 
 type wireToolUseBlock struct {
-	Type  string          `json:"type"`
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	Signature string          `json:"signature,omitempty"`
 }
 
 type wireToolResultBlock struct {
@@ -153,7 +155,7 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 		for _, c := range v.Citations {
 			cites = append(cites, wireTextCitation(c))
 		}
-		return json.Marshal(wireTextBlock{Type: BlockTypeText, Text: v.Text, Citations: cites, Logprobs: v.Logprobs})
+		return json.Marshal(wireTextBlock{Type: BlockTypeText, Text: v.Text, Citations: cites, Logprobs: v.Logprobs, Signature: v.Signature})
 	case ThinkingBlock:
 		return json.Marshal(wireThinkingBlock{
 			Type: BlockTypeThinking, Thinking: v.Thinking, Signature: v.Signature,
@@ -209,7 +211,7 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 			return nil, fmt.Errorf("ir: tool_use input is required (INV-1)")
 		}
 		return json.Marshal(wireToolUseBlock{
-			Type: BlockTypeToolUse, ID: v.ID, Name: v.Name, Input: v.Input,
+			Type: BlockTypeToolUse, ID: v.ID, Name: v.Name, Input: v.Input, Signature: v.Signature,
 		})
 	case ToolResultBlock:
 		content, err := marshalBlocks(v.Content)
@@ -312,7 +314,7 @@ func UnmarshalBlock(data []byte) (Block, error) {
 			}
 			cites = append(cites, TextCitation(c))
 		}
-		return TextBlock{Text: w.Text, Citations: cites, Logprobs: w.Logprobs}, nil
+		return TextBlock{Text: w.Text, Citations: cites, Logprobs: w.Logprobs, Signature: w.Signature}, nil
 	case BlockTypeThinking:
 		var w wireThinkingBlock
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -388,7 +390,7 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		if len(w.Input) == 0 {
 			return nil, fmt.Errorf("ir: tool_use input is required (INV-1)")
 		}
-		return ToolUseBlock{ID: w.ID, Name: w.Name, Input: w.Input}, nil
+		return ToolUseBlock{ID: w.ID, Name: w.Name, Input: w.Input, Signature: w.Signature}, nil
 	case BlockTypeToolResult:
 		var w wireToolResultBlock
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -534,8 +536,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Text      string             `json:"text"`
 			Citations []wireTextCitation `json:"citations,omitempty"`
 			Logprobs  string             `json:"logprobs,omitempty"`
+			Signature string             `json:"signature,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeText, v.Text, cites, v.Logprobs, v.Native})
+		}{BlockTypeText, v.Text, cites, v.Logprobs, v.Signature, v.Native})
 	case ThinkingBlock:
 		return json.Marshal(struct {
 			Type      string             `json:"type"`
@@ -613,12 +616,13 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			return nil, fmt.Errorf("ir: tool_use input is required (INV-1)")
 		}
 		return json.Marshal(struct {
-			Type   string             `json:"type"`
-			ID     string             `json:"id"`
-			Name   string             `json:"name"`
-			Input  json.RawMessage    `json:"input"`
-			Native []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeToolUse, v.ID, v.Name, v.Input, v.Native})
+			Type      string             `json:"type"`
+			ID        string             `json:"id"`
+			Name      string             `json:"name"`
+			Input     json.RawMessage    `json:"input"`
+			Signature string             `json:"signature,omitempty"`
+			Native    []NativeAnnotation `json:"native,omitempty"`
+		}{BlockTypeToolUse, v.ID, v.Name, v.Input, v.Signature, v.Native})
 	case ToolResultBlock:
 		content, err := marshalRequestBlocks(v.Content)
 		if err != nil {
@@ -743,6 +747,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			Text      string             `json:"text"`
 			Citations []wireTextCitation `json:"citations,omitempty"`
 			Logprobs  string             `json:"logprobs,omitempty"`
+			Signature string             `json:"signature,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -758,7 +763,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			}
 			cites = append(cites, TextCitation(c))
 		}
-		return TextBlock{Text: w.Text, Citations: cites, Native: w.Native, Logprobs: w.Logprobs}, nil
+		return TextBlock{Text: w.Text, Citations: cites, Native: w.Native, Logprobs: w.Logprobs, Signature: w.Signature}, nil
 	case BlockTypeThinking:
 		var w struct {
 			Thinking  string             `json:"thinking"`
@@ -857,10 +862,11 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		return DocumentBlock{MediaType: w.MediaType, Data: w.Data, URL: w.URL, FileID: w.FileID, Native: w.Native}, nil
 	case BlockTypeToolUse:
 		var w struct {
-			ID     string             `json:"id"`
-			Name   string             `json:"name"`
-			Input  json.RawMessage    `json:"input"`
-			Native []NativeAnnotation `json:"native,omitempty"`
+			ID        string             `json:"id"`
+			Name      string             `json:"name"`
+			Input     json.RawMessage    `json:"input"`
+			Signature string             `json:"signature,omitempty"`
+			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
@@ -868,7 +874,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		if len(w.Input) == 0 {
 			return nil, fmt.Errorf("ir: tool_use input is required (INV-1)")
 		}
-		return ToolUseBlock{ID: w.ID, Name: w.Name, Input: w.Input, Native: w.Native}, nil
+		return ToolUseBlock{ID: w.ID, Name: w.Name, Input: w.Input, Native: w.Native, Signature: w.Signature}, nil
 	case BlockTypeToolResult:
 		var w struct {
 			ToolUseID string             `json:"tool_use_id"`
