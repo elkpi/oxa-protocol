@@ -38,6 +38,7 @@ export interface IrSchemaRequestTextBlock {
   readonly text: string;
   readonly citations?: readonly (IrSchemaTextCitation)[];
   readonly logprobs?: string;
+  readonly signature?: string;
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -63,6 +64,7 @@ export interface IrSchemaRequestToolUseBlock {
   readonly id: string;
   readonly name: string;
   readonly input: string;
+  readonly signature?: string;
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -244,6 +246,7 @@ export interface IrSchemaTextBlock {
   readonly text: string;
   readonly citations?: readonly (IrSchemaTextCitation)[];
   readonly logprobs?: string;
+  readonly signature?: string;
 }
 
 export interface IrSchemaTextCitation {
@@ -284,6 +287,7 @@ export interface IrSchemaToolUseBlock {
   readonly id: string;
   readonly name: string;
   readonly input: string;
+  readonly signature?: string;
 }
 
 export interface IrSchemaToolResultBlock {

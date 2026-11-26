@@ -230,6 +230,11 @@
         "logprobs": {
           "type": "string"
         },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
+        },
         "native": {
           "type": "array",
           "items": {
@@ -410,6 +415,11 @@
         "input": {
           "type": "string",
           "description": "Raw JSON text (INV-1); never parsed or re-serialized by converters; may be malformed in degraded cases (spec/02)."
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
         },
         "native": {
           "type": "array",
@@ -1283,6 +1293,11 @@
         "logprobs": {
           "type": "string",
           "description": "Raw JSON array of token logprob objects (since 3.3.0)."
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
         }
       },
       "required": [
@@ -1455,6 +1470,11 @@
         "input": {
           "type": "string",
           "description": "Raw JSON text (INV-1); never parsed or re-serialized by converters; may be malformed in degraded cases (spec/02)."
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
         }
       },
       "required": [
