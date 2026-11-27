@@ -1,0 +1,677 @@
+package gemini
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"github.com/elkpi/oxa-protocol/go/v3/ir"
+)
+
+// EncodeRequest renders an IR request as a Gemini body (spec/18 §4).
+func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	o := newOptions(opts...)
+	out := &Request{}
+	var losses []ir.Loss
+
+	for i := range req.System {
+		block := &req.System[i]
+		part := Part{Text: stringPtr(block.Text)}
+		out.SystemInstruction = appendContent(out.SystemInstruction, part)
+		if block.Role == ir.SystemRoleDeveloper {
+			losses = append(losses, loss(fmt.Sprintf("system[%d]", i), "role", ir.LossDegraded,
+				"Gemini has no developer system tier"))
+		}
+		for key := range nativeExtra(block.Native) {
+			losses = append(losses, unmappedField(fmt.Sprintf("system[%d].native.%s", i, key), key))
+		}
+	}
+
+	calls, err := indexCalls(req.Messages)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := mergeSameRole(req.Messages)
+	for i := range merged {
+		content, cl, err := encodeMessage(o, &merged[i], i, calls)
+		if err != nil {
+			return nil, nil, err
+		}
+		out.Contents = append(out.Contents, content)
+		losses = append(losses, cl...)
+	}
+
+	tools, tl, err := encodeTools(req.Tools)
+	if err != nil {
+		return nil, nil, err
+	}
+	out.Tools = tools
+	losses = append(losses, tl...)
+
+	if req.ToolChoice != nil {
+		cfg, tl, err := encodeToolChoice(req.ToolChoice)
+		if err != nil {
+			return nil, nil, err
+		}
+		out.ToolConfig = cfg
+		losses = append(losses, tl...)
+	}
+
+	gen, pl, err := encodeParams(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	out.GenerationConfig = gen
+	losses = append(losses, pl...)
+
+	for i := range req.Native {
+		ann := &req.Native[i]
+		if ann.Source != "google" {
+			losses = append(losses, loss(fmt.Sprintf("native[%d]", i), "source",
+				ir.LossUnsupportedSemantic,
+				fmt.Sprintf("unsupported native option source %q", ann.Source)))
+			continue
+		}
+		switch ann.Kind {
+		case "safety_settings":
+			out.SafetySettings = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+		}
+	}
+	return out, losses, nil
+}
+
+// EncodeRequestJSON renders an IR request as JSON bytes.
+func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
+	wire, losses, err := EncodeRequest(req, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, losses, nil
+}
+
+func stringPtr(s string) *string { return &s }
+
+func appendContent(c *Content, parts ...Part) *Content {
+	if c == nil {
+		c = &Content{}
+	}
+	c.Parts = append(c.Parts, parts...)
+	return c
+}
+
+func nativeExtra(native []ir.NativeAnnotation) map[string]struct{} {
+	if len(native) == 0 {
+		return nil
+	}
+	out := map[string]struct{}{}
+	for _, ann := range native {
+		if ann.Source != "google" {
+			out[ann.Source] = struct{}{}
+		}
+	}
+	return out
+}
+
+type encodedCall struct {
+	name    string
+	native  bool
+	message int
+}
+
+// indexCalls maps IR tool-use IDs to their names and native-ID status so a
+// functionResponse can find its declared name.
+func indexCalls(messages []ir.Message) (map[string]encodedCall, error) {
+	out := map[string]encodedCall{}
+	for mi := range messages {
+		for _, block := range messages[mi].Content {
+			call, ok := block.(ir.ToolUseBlock)
+			if !ok {
+				continue
+			}
+			if _, dup := out[call.ID]; dup {
+				return nil, fmt.Errorf("gemini: duplicate tool-use id %q", call.ID)
+			}
+			out[call.ID] = encodedCall{name: call.Name, native: !isDefaultSynthetic(call.ID), message: mi}
+		}
+	}
+	return out, nil
+}
+
+func isDefaultSynthetic(id string) bool {
+	return len(id) > len(defaultToolIDPrefix) && id[:len(defaultToolIDPrefix)] == defaultToolIDPrefix
+}
+
+// mergeSameRole merges adjacent same-role messages, except a user message that
+// carries a tool result (spec/18 N-GM-20).
+func mergeSameRole(messages []ir.Message) []ir.Message {
+	if len(messages) == 0 {
+		return messages
+	}
+	out := []ir.Message{messages[0]}
+	for _, msg := range messages[1:] {
+		last := &out[len(out)-1]
+		if msg.Role == last.Role && !(last.Role == ir.RoleUser && hasToolResult(last.Content)) {
+			last.Content = append(last.Content, msg.Content...)
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+func hasToolResult(blocks []ir.Block) bool {
+	for _, b := range blocks {
+		if _, ok := b.(ir.ToolResultBlock); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]encodedCall) (Content, []ir.Loss, error) {
+	role := "user"
+	if msg.Role == ir.RoleAssistant {
+		role = "model"
+	}
+	content := Content{Role: role}
+	var losses []ir.Loss
+	sawCall := false
+	for j := range msg.Content {
+		block := msg.Content[j]
+		path := fmt.Sprintf("messages[%d].content[%d]", index, j)
+		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role)
+		if err != nil {
+			return Content{}, nil, err
+		}
+		content.Parts = append(content.Parts, parts...)
+		losses = append(losses, bl...)
+	}
+	return content, losses, nil
+}
+
+func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role) ([]Part, []ir.Loss, error) {
+	var parts []Part
+	var losses []ir.Loss
+	switch b := block.(type) {
+	case ir.TextBlock:
+		if len(b.Citations) > 0 {
+			losses = append(losses, loss(path+".citations", "citations",
+				ir.LossUnsupportedSemantic, "Gemini has no text citations field"))
+		}
+		for _, ann := range b.Native {
+			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
+		}
+		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(b.Signature)})
+	case ir.ThinkingBlock:
+		thought := true
+		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
+			ThoughtSignature: optString(b.Signature)})
+	case ir.ImageBlock:
+		if b.Data != "" {
+			parts = append(parts, Part{InlineData: &Blob{MimeType: b.MediaType, Data: b.Data}})
+		} else if b.URL != "" {
+			parts = append(parts, Part{FileData: &FileData{MimeType: b.MediaType, FileURI: b.URL}})
+		} else {
+			return nil, nil, fmt.Errorf("gemini: %s image carries neither data nor url", path)
+		}
+	case ir.DocumentBlock:
+		if b.FileID != "" || (b.MediaType != "" && b.MediaType != "application/pdf") {
+			return nil, nil, fmt.Errorf("gemini: %s document must be an inline or URL PDF", path)
+		}
+		if b.Data != "" {
+			parts = append(parts, Part{InlineData: &Blob{MimeType: "application/pdf", Data: b.Data}})
+		} else if b.URL != "" {
+			parts = append(parts, Part{FileData: &FileData{MimeType: "application/pdf", FileURI: b.URL}})
+		} else {
+			return nil, nil, fmt.Errorf("gemini: %s document carries neither data nor url", path)
+		}
+	case ir.ToolUseBlock:
+		if !*sawCall && b.Signature == "" {
+			losses = append(losses, loss(path, "signature", ir.LossDegraded,
+				"function call history carries no thought signature"))
+		}
+		*sawCall = true
+		args := b.Input
+		if len(bytes.TrimSpace(args)) == 0 {
+			args = json.RawMessage("{}")
+		}
+		call := &FunctionCall{Name: b.Name, Args: append(json.RawMessage(nil), bytes.TrimSpace(args)...)}
+		if !o.isSyntheticID(b.ID) {
+			call.ID = b.ID
+		}
+		parts = append(parts, Part{FunctionCall: call, ThoughtSignature: optString(b.Signature)})
+	case ir.ToolResultBlock:
+		call, ok := calls[b.ToolUseID]
+		if !ok {
+			return nil, nil, fmt.Errorf("gemini: %s tool result id %q has no matching call", path, b.ToolUseID)
+		}
+		response, nativeText, err := encodeFunctionResponse(b, call, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		fr := &FunctionResponse{Name: call.name, Response: response}
+		if call.native {
+			fr.ID = b.ToolUseID
+		}
+		if len(b.Content) == 1 {
+			if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" && text.Text == nativeText {
+				// unchanged original response text
+			}
+		}
+		parts = append(parts, Part{FunctionResponse: fr})
+	case ir.RefusalBlock:
+		losses = append(losses, loss(path, "type", ir.LossDegraded,
+			"refusal content is rendered as text"))
+		parts = append(parts, Part{Text: stringPtr(b.Refusal)})
+	case ir.CustomToolUseBlock, ir.CustomToolResultBlock:
+		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini has no custom tool representation"))
+	case ir.RedactedThinkingBlock, ir.EncryptedContentBlock, ir.WebSearchCallBlock,
+		ir.ToolReferenceBlock, ir.CompactionItemBlock, ir.ServerToolUseBlock,
+		ir.WebSearchToolResultBlock, ir.CompactionBlock,
+		ir.ApplyPatchToolUseBlock, ir.ApplyPatchToolResultBlock:
+		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini has no equivalent for this block"))
+	default:
+		return nil, nil, fmt.Errorf("gemini: unsupported IR block %T", block)
+	}
+	return parts, losses, nil
+}
+
+func optString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// encodeFunctionResponse writes the original response verbatim when the block
+// still carries the decoded function_response annotation and the text is only
+// the projected payload; otherwise it uses output/error (spec/18 N-GM-9).
+func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string) (json.RawMessage, string, error) {
+	var raw string
+	for _, ann := range b.Native {
+		if ann.Source == "google" && ann.Kind == "function_response" {
+			raw = ann.Value
+			break
+		}
+	}
+	if raw != "" && len(b.Content) == 1 {
+		if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" {
+			if projected, isErr, err := decodeFunctionResponseText([]byte(raw)); err == nil &&
+				projected == text.Text && isErr == b.IsError {
+				return json.RawMessage(raw), projected, nil
+			}
+		}
+	}
+	var text bytes.Buffer
+	for i, inner := range b.Content {
+		if i > 0 {
+			return nil, "", fmt.Errorf("gemini: %s multi-block tool results are not implemented", path)
+		}
+		switch v := inner.(type) {
+		case ir.TextBlock:
+			text.WriteString(v.Text)
+		default:
+			return nil, "", fmt.Errorf("gemini: %s non-text tool result content is not implemented", path)
+		}
+	}
+	key := "output"
+	if b.IsError {
+		key = "error"
+	}
+	payload, err := json.Marshal(map[string]string{key: text.String()})
+	if err != nil {
+		return nil, "", err
+	}
+	return payload, text.String(), nil
+}
+
+func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
+	var out []Tool
+	var losses []ir.Loss
+	var pendingNative *Tool
+	flush := func() {
+		if pendingNative != nil {
+			out = append(out, *pendingNative)
+			pendingNative = nil
+		}
+	}
+	for i := range tools {
+		tool := &tools[i]
+		path := fmt.Sprintf("tools[%d]", i)
+		switch tool.Type {
+		case "", ir.ToolTypeFunction:
+			flush()
+			decl, dl, err := encodeFunctionDeclaration(tool, i)
+			if err != nil {
+				return nil, nil, err
+			}
+			out = append(out, Tool{FunctionDeclarations: []FunctionDeclaration{decl}})
+			losses = append(losses, dl...)
+		case ir.ToolTypeNative:
+			if tool.Source != "google" {
+				flush()
+				losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+					fmt.Sprintf("native tool %q from %q cannot be represented by the target protocol", tool.Name, tool.Source)))
+				continue
+			}
+			definition := json.RawMessage(tool.Definition)
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(definition, &members); err != nil || len(members) != 1 {
+				return nil, nil, fmt.Errorf("gemini: %s google definition is not a one-member object", path)
+			}
+			if pendingNative == nil {
+				pendingNative = &Tool{Extra: map[string]json.RawMessage{}}
+			}
+			for key, value := range members {
+				pendingNative.Extra[key] = value
+			}
+		case ir.ToolTypeCustom:
+			flush()
+			losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+				"Gemini has no custom tool representation"))
+		default:
+			return nil, nil, fmt.Errorf("gemini: unsupported tool type %q", tool.Type)
+		}
+	}
+	flush()
+	return out, losses, nil
+}
+
+// MarshalJSON writes functionDeclarations first, then every native member.
+func (t Tool) MarshalJSON() ([]byte, error) {
+	obj := map[string]json.RawMessage{}
+	if len(t.FunctionDeclarations) > 0 {
+		raw, err := json.Marshal(t.FunctionDeclarations)
+		if err != nil {
+			return nil, err
+		}
+		obj["functionDeclarations"] = raw
+	}
+	for key, value := range t.Extra {
+		obj[key] = value
+	}
+	return json.Marshal(obj)
+}
+
+func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, []ir.Loss, error) {
+	path := fmt.Sprintf("tools[%d]", index)
+	decl := FunctionDeclaration{Name: tool.Name}
+	if tool.Description != "" {
+		desc := tool.Description
+		decl.Description = &desc
+	}
+	if len(tool.InputSchema) > 0 {
+		schema := append(json.RawMessage(nil), bytes.TrimSpace(tool.InputSchema)...)
+		sourceField := "parameters"
+		for _, ann := range tool.Native {
+			if ann.Source == "google" && ann.Kind == "function_parameters" {
+				var field string
+				if err := json.Unmarshal([]byte(ann.Value), &field); err == nil && field != "" {
+					sourceField = field
+				}
+			}
+		}
+		if sourceField == "parametersJsonSchema" {
+			decl.ParametersJSONSchema = schema
+		} else {
+			decl.Parameters = schema
+		}
+	}
+	var losses []ir.Loss
+	if tool.Strict != nil {
+		losses = append(losses, loss(path+".strict", "strict", ir.LossUnmappedField,
+			"Gemini has no strict field"))
+	}
+	for _, ann := range tool.Native {
+		if ann.Source != "google" {
+			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
+			continue
+		}
+		switch ann.Kind {
+		case "function_parameters":
+		case "response_schema":
+			decl.Response = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+		case "response_json_schema":
+			decl.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+		default:
+			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
+		}
+	}
+	return decl, losses, nil
+}
+
+func encodeToolChoice(choice *ir.ToolChoice) (*ToolConfig, []ir.Loss, error) {
+	var losses []ir.Loss
+	mode := ""
+	switch choice.Mode {
+	case ir.ToolChoiceAuto:
+		mode = "AUTO"
+	case ir.ToolChoiceNone:
+		mode = "NONE"
+	case ir.ToolChoiceAny:
+		mode = "ANY"
+	case ir.ToolChoiceTool:
+		mode = "ANY"
+	default:
+		return nil, nil, fmt.Errorf("gemini: unsupported tool choice mode %q", choice.Mode)
+	}
+	fc := &FunctionCallingConfig{Mode: mode}
+	if choice.Mode == ir.ToolChoiceTool {
+		fc.AllowedFunctionNames = []string{choice.Name}
+	}
+	if choice.DisableParallel != nil {
+		losses = append(losses, loss("tool_choice.disable_parallel", "disable_parallel",
+			ir.LossUnmappedField, "Gemini has no parallel tool switch"))
+	}
+	return &ToolConfig{FunctionCallingConfig: fc}, losses, nil
+}
+
+func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
+	p := &req.Params
+	var losses []ir.Loss
+	if len(p.StopSequences) > 5 {
+		return nil, nil, fmt.Errorf("gemini: at most five stop sequences are supported")
+	}
+	gen := &GenerationConfig{
+		Temperature:      p.Temperature,
+		TopP:             p.TopP,
+		MaxOutputTokens:  p.MaxTokens,
+		StopSequences:    append([]string(nil), p.StopSequences...),
+		ResponseLogprobs: p.Logprobs,
+	}
+	if p.TopLogprobs != nil {
+		value := int64(*p.TopLogprobs)
+		gen.Logprobs = &value
+	}
+	if p.Verbosity != "" {
+		losses = append(losses, loss("params.verbosity", "verbosity", ir.LossUnmappedField,
+			"Gemini has no verbosity field"))
+	}
+	if len(req.Metadata) > 0 {
+		losses = append(losses, loss("metadata", "metadata", ir.LossUnmappedField,
+			"Gemini has no metadata field"))
+	}
+	switch p.ReasoningEffort {
+	case "":
+	case "minimal":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MINIMAL"}
+	case "low":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "LOW"}
+	case "medium":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MEDIUM"}
+	case "high":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "HIGH"}
+	case "xhigh":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
+	case "max":
+		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
+		losses = append(losses, loss("params.reasoning_effort", "reasoning_effort",
+			ir.LossDegraded, "IR max reasoning effort degrades to XHIGH"))
+	default:
+		return nil, nil, fmt.Errorf("gemini: unsupported reasoning effort %q", p.ReasoningEffort)
+	}
+	if p.ResponseFormat != nil {
+		switch p.ResponseFormat.Type {
+		case "text":
+			gen.ResponseMimeType = "text/plain"
+		case "json_object":
+			gen.ResponseMimeType = "application/json"
+		case "json_schema":
+			gen.ResponseMimeType = "application/json"
+			if len(p.ResponseFormat.Schema) == 0 {
+				return nil, nil, fmt.Errorf("gemini: json_schema requires a schema")
+			}
+			gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
+			if p.ResponseFormat.Name != "" {
+				losses = append(losses, loss("params.response_format.name", "name",
+					ir.LossUnmappedField, "Gemini has no response format name field"))
+			}
+			if p.ResponseFormat.Description != "" {
+				losses = append(losses, loss("params.response_format.description", "description",
+					ir.LossUnmappedField, "Gemini has no response format description field"))
+			}
+			if p.ResponseFormat.Strict != nil {
+				losses = append(losses, loss("params.response_format.strict", "strict",
+					ir.LossUnmappedField, "Gemini has no strict field"))
+			}
+		default:
+			return nil, nil, fmt.Errorf("gemini: unsupported response format %q", p.ResponseFormat.Type)
+		}
+	}
+	for i := range req.Native {
+		ann := &req.Native[i]
+		if ann.Source != "google" {
+			continue
+		}
+		switch ann.Kind {
+		case "top_k":
+			value, err := strconv.ParseInt(ann.Value, 10, 64)
+			if err != nil {
+				return nil, nil, fmt.Errorf("gemini: invalid top_k %q", ann.Value)
+			}
+			gen.TopK = &value
+		case "thinking_include_thoughts":
+			value, err := strconv.ParseBool(ann.Value)
+			if err != nil {
+				return nil, nil, fmt.Errorf("gemini: invalid thinking_include_thoughts %q", ann.Value)
+			}
+			if gen.ThinkingConfig == nil {
+				gen.ThinkingConfig = &ThinkingConfig{}
+			}
+			gen.ThinkingConfig.IncludeThoughts = &value
+		case "thinking_budget":
+			value, err := strconv.ParseInt(ann.Value, 10, 64)
+			if err != nil {
+				return nil, nil, fmt.Errorf("gemini: invalid thinking_budget %q", ann.Value)
+			}
+			if gen.ThinkingConfig != nil && gen.ThinkingConfig.ThinkingLevel != "" {
+				losses = append(losses, loss("params.reasoning_effort", "thinking_budget",
+					ir.LossUnmappedField, "thinking budget has no field when a thinking level is set"))
+				continue
+			}
+			if gen.ThinkingConfig == nil {
+				gen.ThinkingConfig = &ThinkingConfig{}
+			}
+			gen.ThinkingConfig.ThinkingBudget = &value
+		case "safety_settings", "thinking_level", "response_mime_type", "text_enum_mime",
+			"response_schema", "response_json_schema":
+			// projected elsewhere
+		default:
+			losses = append(losses, unmappedField("native."+ann.Kind, ann.Kind))
+		}
+	}
+	return gen, losses, nil
+}
+
+// EncodeResponse renders an IR response as one Gemini candidate (spec/18 §6).
+func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, error) {
+	o := newOptions(opts...)
+	out := &Response{ResponseID: resp.ID, ModelVersion: o.models.Map(resp.Model)}
+	candidate := Candidate{Index: 0, Content: &Content{Role: "model"}}
+	var losses []ir.Loss
+	sawCall := false
+	for i := range resp.Content {
+		block := resp.Content[i]
+		path := fmt.Sprintf("content[%d]", i)
+		parts, bl, err := encodeBlock(o, block, path, nil, &sawCall, ir.RoleAssistant)
+		if err != nil {
+			return nil, nil, err
+		}
+		candidate.Content.Parts = append(candidate.Content.Parts, parts...)
+		losses = append(losses, bl...)
+	}
+	reason, rl, err := encodeFinishReason(resp.StopReason, resp.StopSequence)
+	if err != nil {
+		return nil, nil, err
+	}
+	candidate.FinishReason = reason
+	losses = append(losses, rl...)
+	usage, ul, err := encodeUsage(resp.Usage)
+	if err != nil {
+		return nil, nil, err
+	}
+	out.UsageMetadata = usage
+	out.Candidates = []Candidate{candidate}
+	losses = append(losses, ul...)
+	return out, losses, nil
+}
+
+// EncodeResponseJSON renders an IR response as JSON bytes.
+func EncodeResponseJSON(resp *ir.Response, opts ...Option) ([]byte, []ir.Loss, error) {
+	wire, losses, err := EncodeResponse(resp, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, losses, nil
+}
+
+func encodeFinishReason(stop ir.StopReason, sequence string) (string, []ir.Loss, error) {
+	switch stop {
+	case ir.StopEndTurn, ir.StopToolUse:
+		return "STOP", nil, nil
+	case ir.StopMaxTokens:
+		return "MAX_TOKENS", nil, nil
+	case ir.StopRefusal:
+		return "SAFETY", nil, nil
+	case ir.StopSequence:
+		return "STOP", []ir.Loss{loss("stop_reason", "stop_reason", ir.LossUnmappedValue,
+			"Gemini has no stop sequence name")}, nil
+	}
+	return "", nil, fmt.Errorf("gemini: IR stop reason %q has no Gemini equivalent", stop)
+}
+
+func encodeUsage(u ir.Usage) (*UsageMetadata, []ir.Loss, error) {
+	var reasoning int64
+	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens != nil {
+		reasoning = *u.OutputTokensDetails.ReasoningTokens
+	}
+	candidates := u.OutputTokens - reasoning
+	if candidates < 0 {
+		return nil, nil, fmt.Errorf("gemini: reasoning tokens exceed output tokens")
+	}
+	prompt := u.InputTokens
+	candidatesPtr := candidates
+	thoughts := reasoning
+	usage := &UsageMetadata{PromptTokenCount: &prompt, CandidatesTokenCount: &candidatesPtr}
+	if reasoning != 0 {
+		usage.ThoughtsTokenCount = &thoughts
+	}
+	if u.InputTokensDetails != nil && u.InputTokensDetails.CachedTokens != nil {
+		cached := *u.InputTokensDetails.CachedTokens
+		usage.CachedContentTokenCount = &cached
+	}
+	total := u.InputTokens + u.OutputTokens
+	usage.TotalTokenCount = &total
+	return usage, nil, nil
+}
