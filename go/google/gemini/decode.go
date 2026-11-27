@@ -757,6 +757,18 @@ func decodeToolChoice(cfg *ToolConfig) (*ir.ToolChoice, []ir.Loss, error) {
 	return nil, nil, fmt.Errorf("gemini: unknown toolConfig mode %q", fc.Mode)
 }
 
+func budgetEffort(budget int64) string {
+	switch {
+	case budget <= 1024:
+		return ir.ReasoningEffortMinimal
+	case budget <= 2048:
+		return ir.ReasoningEffortLow
+	case budget <= 8192:
+		return ir.ReasoningEffortMedium
+	}
+	return ir.ReasoningEffortHigh
+}
+
 func decodeParams(cfg *GenerationConfig) (ir.Params, []ir.NativeAnnotation, []ir.Loss, error) {
 	var params ir.Params
 	var native []ir.NativeAnnotation
