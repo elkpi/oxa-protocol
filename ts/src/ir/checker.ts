@@ -28,17 +28,11 @@ export function assertEventSequence(events: readonly Event[]): void {
       if (event.type === "content_block_delta") {
         if (event.index !== open.index || !matches(open.block, event.delta))
           fail("delta does not match open block");
-        if (open.block.type === "thinking") {
-          if (event.delta.type === "signature_delta") {
-            if (open.sawSignature)
-              fail("thinking block has multiple signatures");
-            open = { ...open, sawSignature: true };
-          } else if (
-            event.delta.type === "thinking_delta" &&
-            open.sawSignature
-          ) {
-            fail("thinking delta must precede signature delta");
-          }
+        if (event.delta.type === "signature_delta") {
+          if (open.sawSignature) fail("block has multiple signatures");
+          open = { ...open, sawSignature: true };
+        } else if (open.sawSignature) {
+          fail("content delta must precede signature delta");
         }
         if (
           event.delta.type === "custom_tool_input_delta" &&
@@ -100,10 +94,14 @@ export function assertEventSequence(events: readonly Event[]): void {
 function matches(block: Block, delta: Delta): boolean {
   return (
     (block.type === "text" &&
-      (delta.type === "text_delta" || delta.type === "citation_delta")) ||
+      (delta.type === "text_delta" ||
+        delta.type === "citation_delta" ||
+        delta.type === "signature_delta")) ||
     (block.type === "thinking" &&
       (delta.type === "thinking_delta" || delta.type === "signature_delta")) ||
-    (block.type === "tool_use" && delta.type === "input_json_delta") ||
+    (block.type === "tool_use" &&
+      (delta.type === "input_json_delta" ||
+        delta.type === "signature_delta")) ||
     (block.type === "custom_tool_use" &&
       delta.type === "custom_tool_input_delta")
   );

@@ -840,6 +840,9 @@ function encodeBlockBase(
       return {
         type: "text",
         text: block.text,
+        ...(block.signature === undefined
+          ? {}
+          : { signature: block.signature }),
         ...(block.citations && block.citations.length > 0
           ? {
               citations: block.citations.map((c) => ({
@@ -897,6 +900,9 @@ function encodeBlockBase(
         id: block.id,
         name: block.name,
         input: block.input,
+        ...(block.signature === undefined
+          ? {}
+          : { signature: block.signature }),
       };
     case "custom_tool_use":
       return {
@@ -1065,6 +1071,9 @@ function decodeBlockBase(
       return {
         type: "text",
         text: string(block.text, "block.text"),
+        ...(block.signature === undefined
+          ? {}
+          : { signature: nonEmptyString(block.signature, "block.signature") }),
         ...(cites && cites.length > 0 ? { citations: cites } : {}),
       };
     }
@@ -1133,6 +1142,9 @@ function decodeBlockBase(
         id: nonEmptyString(block.id, "block.id"),
         name: nonEmptyString(block.name, "block.name"),
         input: string(block.input, "block.input") as JsonText,
+        ...(block.signature === undefined
+          ? {}
+          : { signature: nonEmptyString(block.signature, "block.signature") }),
       };
     case "custom_tool_use":
       return {
