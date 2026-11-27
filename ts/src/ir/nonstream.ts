@@ -470,6 +470,37 @@ export function decodeRequest(document: JsonValue): Request {
               ) {
                 fail("native tool definition must be a valid JSON object");
               }
+              if (source === "google") {
+                // A google native tool has no `type` discriminator: its single
+                // member key identifies the tool (spec/16 N-NT-1, since 3.4.0).
+                const keys = Object.keys(defParsed);
+                if (keys.length !== 1)
+                  fail(
+                    "google native tool definition requires exactly one member key",
+                  );
+                const key = keys[0]!;
+                if (
+                  key === "" ||
+                  key === "function" ||
+                  key === "custom" ||
+                  key === "namespace" ||
+                  key === "toolbox" ||
+                  key === "type"
+                )
+                  fail(
+                    "google native tool definition requires exactly one member key",
+                  );
+                if (key !== name)
+                  fail(
+                    "google native tool definition key must match the tool name",
+                  );
+                return {
+                  type: "native" as const,
+                  name,
+                  source,
+                  definition,
+                };
+              }
               if (
                 typeof defParsed.type !== "string" ||
                 !defParsed.type ||
