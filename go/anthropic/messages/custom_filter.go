@@ -144,6 +144,9 @@ func (f *customStreamFilter) filter(ev ir.Event) (ir.Event, []ir.Loss, error) {
 }
 
 func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
+	// Every IR event fed to the encoder advances the ordinal, including the
+	// ones the custom filter consumes below, so it stays the event's index.
+	e.ordinal++
 	filtered, losses, err := e.customFilter.filter(ev)
 	if err != nil {
 		return nil, nil, err

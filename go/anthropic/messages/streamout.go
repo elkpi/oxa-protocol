@@ -36,8 +36,12 @@ type StreamEncoder struct {
 	thinkingParts    []string
 	signatureSeen    bool
 	citationLossSeen bool
-	deltaSeen        bool
-	done             bool
+	// ordinal counts applied IR events; partSigLossSeen reports a
+	// text/tool_use part-level signature once per open block.
+	ordinal         int
+	partSigLossSeen bool
+	deltaSeen       bool
+	done            bool
 }
 
 // NewStreamEncoder returns an event-stream encoder. The variadic Options match
@@ -121,8 +125,13 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openThinking = false
 			e.openIndex = event.Index
 			e.citationLossSeen = false
+			e.partSigLossSeen = false
 			var citesRaw json.RawMessage
-			var citeLosses []ir.Loss
+			var citeLosses, sigLosses []ir.Loss
+			if block.Signature != "" {
+				e.partSigLossSeen = true
+				sigLosses = append(sigLosses, partSignatureLoss(fmt.Sprintf("events[%d].block", e.ordinal-1)))
+			}
 			if len(block.Citations) > 0 {
 				var err error
 				citesRaw, citeLosses, err = encodeResponseCitations(block.Citations, fmt.Sprintf("content[%d].citations", event.Index))
@@ -136,7 +145,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 					}
 				}
 			}
-			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{Type: BlockTypeText, Text: block.Text, Citations: citesRaw}}}, citeLosses, nil
+			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{Type: BlockTypeText, Text: block.Text, Citations: citesRaw}}}, append(sigLosses, citeLosses...), nil
 		case ir.ThinkingBlock:
 			e.nextIndex++
 			e.blockOpen = true
@@ -181,9 +190,15 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openIndex = event.Index
 			e.toolInput = string(input)
 			e.toolParts = nil
-			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
+			start := []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
 				Type: BlockTypeToolUse, ID: block.ID, Name: block.Name, Input: json.RawMessage("{}"),
-			}}}, nil, nil
+			}}}
+			e.partSigLossSeen = false
+			if block.Signature != "" {
+				e.partSigLossSeen = true
+				return start, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", e.ordinal-1))}, nil
+			}
+			return start, nil, nil
 		case ir.CustomToolUseBlock:
 			if block.ID == "" {
 				return nil, nil, fmt.Errorf("anthropic: ContentBlockStart custom_tool_use id is required")
@@ -239,7 +254,16 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			return []*StreamEvent{{Type: EventTypeContentBlockDelta, Index: e.wireIndexAt(event.Index), Delta: &StreamDelta{Type: DeltaTypeThinking, Thinking: delta.Text}}}, nil, nil
 		case ir.SignatureDelta:
 			if !e.openThinking {
-				return nil, nil, fmt.Errorf("anthropic: SignatureDelta on non-thinking block")
+				if e.openCustom {
+					return nil, nil, fmt.Errorf("anthropic: SignatureDelta on non-thinking block")
+				}
+				// Open text or tool_use block (spec/01 §5.2, since 3.4.0):
+				// Anthropic has no host field, so report once and emit nothing.
+				if e.partSigLossSeen {
+					return nil, nil, nil
+				}
+				e.partSigLossSeen = true
+				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].delta", e.ordinal-1))}, nil
 			}
 			e.signatureSeen = true
 			return []*StreamEvent{{Type: EventTypeContentBlockDelta, Index: e.wireIndexAt(event.Index), Delta: &StreamDelta{Type: DeltaTypeSignature, Signature: delta.Signature}}}, nil, nil
