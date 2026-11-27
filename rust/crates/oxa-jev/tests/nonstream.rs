@@ -48,6 +48,7 @@ fn response_with(text: &str) -> oxa_ir::Response {
             text: text.to_owned(),
             citations: None,
             native: Vec::new(),
+            signature: None,
         }],
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,
@@ -251,6 +252,7 @@ fn non_derived_user_content_reports_a_loss_on_encode() {
                     text: "question q (noul): q?".to_owned(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -260,6 +262,7 @@ fn non_derived_user_content_reports_a_loss_on_encode() {
                     text: "CUSTOMER INPUT".to_owned(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
         ],
