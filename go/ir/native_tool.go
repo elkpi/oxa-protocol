@@ -20,6 +20,28 @@ func ValidateNativeTool(tool Tool) error {
 	if len(raw) == 0 || raw[0] != '{' {
 		return fmt.Errorf("ir: native tool definition must be a JSON object")
 	}
+	// A google native tool has no `type` discriminator: its single member key
+	// identifies the tool (spec/16 N-NT-1, since 3.4.0). The member value is
+	// opaque and the stored definition keeps its original text.
+	if tool.Source == "google" {
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &members); err != nil {
+			return fmt.Errorf("ir: native tool definition: %w", err)
+		}
+		if len(members) != 1 {
+			return fmt.Errorf("ir: google native tool definition requires exactly one member key")
+		}
+		for key := range members {
+			if key == "" || key == ToolTypeFunction || key == ToolTypeCustom ||
+				key == "namespace" || key == "toolbox" || key == "type" {
+				return fmt.Errorf("ir: google native tool definition requires exactly one member key")
+			}
+			if key != tool.Name {
+				return fmt.Errorf("ir: google native tool definition key must match the tool name")
+			}
+		}
+		return nil
+	}
 	var header struct {
 		Type        string `json:"type"`
 		Name        string `json:"name"`
