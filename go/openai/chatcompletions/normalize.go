@@ -13,6 +13,13 @@ func loss(path, field string, reason ir.LossReason, detail string) ir.Loss {
 	return ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail}
 }
 
+// partSignatureLoss reports a text or tool_use block signature. Chat
+// Completions has no host field for it (spec/01 §3.4).
+func partSignatureLoss(path string) ir.Loss {
+	return loss(path, "signature", ir.LossUnmappedField,
+		"Chat Completions carries no signature field on content parts or tool_calls")
+}
+
 // N-CC-1 normalizes Chat Completions string and parts-array content into IR
 // blocks, dropping unknown parts as semantic losses.
 func decodeContent(content any, path string, isUser ...bool) ([]ir.Block, []ir.Loss, error) {
@@ -579,6 +586,9 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			}
 			parts = append(parts, part)
 			text += value.Text
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
 				hasOpenAI := false
@@ -707,6 +717,9 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 		case ir.TextBlock:
 			text += value.Text
 			hasText = true
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
 				hasOpenAI := false
@@ -725,8 +738,7 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 				}
 				if hasOpenAI {
 					losses = append(losses, loss(
-						fmt.Sprintf("%s[%d].citations", path, i), "citations", ir.LossUnsupportedSemantic,
-						"openai text annotations; the target face cannot preserve source locations and replay metadata",
+						fmt.Sprintf("%s[%d].citations", path, i), "citations", ir.LossUnsupportedSemantic, "openai text annotations; the target face cannot preserve source locations and replay metadata",
 					))
 				}
 			}
@@ -762,6 +774,9 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 				ID: value.ID, Type: ToolTypeFunction,
 				Function: FunctionWire{Name: value.Name, Arguments: arguments},
 			})
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 		case ir.CustomToolUseBlock:
 			var inputStr string
 			if err := json.Unmarshal(value.Input, &inputStr); err != nil {
@@ -839,6 +854,9 @@ func encodeToolResult(result ir.ToolResultBlock, path string) (Message, []ir.Los
 		switch value := block.(type) {
 		case ir.TextBlock:
 			text += value.Text
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].signature", path, i)))
+			}
 		default:
 			losses = append(losses, loss(
 				fmt.Sprintf("%s.content[%d]", path, i), "content", ir.LossUnsupportedSemantic,
