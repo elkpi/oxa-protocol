@@ -143,6 +143,7 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                     text: String::new(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None
                 },
             },
             Event::ContentBlockDelta {
@@ -354,6 +355,7 @@ fn stream_decoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         },
         Event::ContentBlockDelta {
@@ -458,6 +460,7 @@ fn stream_encoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         })
         .unwrap();
@@ -516,6 +519,7 @@ fn stream_encoder_ordering_degrade_loss() {
             name: "weather".to_string(),
             input: "{}".to_string(),
             native: Vec::new(),
+            signature: None,
         },
     })
     .unwrap();
@@ -529,6 +533,7 @@ fn stream_encoder_ordering_degrade_loss() {
             text: String::new(),
             citations: None,
             native: Vec::new(),
+            signature: None,
         },
     })
     .unwrap();

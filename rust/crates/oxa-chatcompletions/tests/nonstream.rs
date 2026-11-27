@@ -187,6 +187,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                     text: "question".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -202,6 +203,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                         text: "answer".to_string(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     },
                 ],
             },
@@ -677,6 +679,7 @@ fn test_custom_tool_result_array_preserved() {
                     text: "hi".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -698,12 +701,14 @@ fn test_custom_tool_result_array_preserved() {
                             text: "line 1".to_string(),
                             citations: None,
                             native: Vec::new(),
+                            signature: None,
                         },
                         Block::Text {
                             logprobs: None,
                             text: "line 2".to_string(),
                             citations: None,
                             native: Vec::new(),
+                            signature: None,
                         },
                     ]),
                     native: Vec::new(),
