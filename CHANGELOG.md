@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `signature_delta` may close `text` and `tool_use` blocks in event streams.
   Chat Completions, Responses, Anthropic Messages, and Jev omit the signature
   with one `unmapped-field` loss per block.
+- Google native tool identity: a `source: "google"` definition is a one-member
+  JSON object whose key is the tool name (spec/16 N-NT-1). It is not
+  recoverable by the current faces.
 
 ## [v3.3.0] - 2026-11-12
 

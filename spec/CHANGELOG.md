@@ -8,6 +8,7 @@ precedence between spec, vectors, and schemas is defined in
 ## Unreleased
 
 - Part-level signature (Gemini face preparation): `TextBlock` and `ToolUseBlock` gain an optional opaque `signature` and accept one trailing `signature_delta` in event streams (spec/01 §3.4, §5.2). Faces without a host field — Chat Completions, Responses, Anthropic Messages, and Jev text — omit it with one `unmapped-field` loss per block, field `signature`. The IR contract stays `0.3.0`; exhaustive-match consumers need no new variant. No existing face produces the field.
+- Google native tool identity: a `source: "google"` definition is a one-member JSON object whose key is the tool name (spec/16 N-NT-1). It is not recoverable by the current faces.
 
 ## 3.3.0 - 2026-11-12
 
