@@ -33,6 +33,7 @@ fn decodes_function_call_arguments_without_normalizing_their_json_text() {
                 name: "weather".to_string(),
                 input: "{\"temperature\":1e+01}".to_string(),
                 native: Vec::new(),
+                signature: None
             }],
         }]
     );
@@ -51,6 +52,7 @@ fn encodes_tool_results_before_normal_user_content_and_reports_reordering() {
                     text: "Use the tool result.".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 },
                 Block::ToolResult {
                     tool_use_id: "call_1".to_string(),
@@ -59,6 +61,7 @@ fn encodes_tool_results_before_normal_user_content_and_reports_reordering() {
                         text: "Sunny".to_string(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     }],
                     is_error: None,
                     native: Vec::new(),
@@ -317,6 +320,7 @@ fn encodes_reasoning_summary_and_usage_details() {
                 text: "Answer.".to_string(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         ],
         stop_reason: StopReason::EndTurn,
@@ -395,6 +399,7 @@ fn encodes_refusal_with_the_required_empty_error_message() {
             text: "I cannot help with that.".to_string(),
             citations: None,
             native: Vec::new(),
+            signature: None,
         }],
         stop_reason: StopReason::Refusal,
         stop_sequence: None,

@@ -391,6 +391,7 @@ fn stream_decoder_opens_text_parts_under_reasoning_items() {
             text: String::new(),
             citations: None,
             native: Vec::new(),
+            signature: None
         }),
         "message parts under a reasoning item open a text block like the Go reference"
     );
@@ -505,6 +506,7 @@ fn stream_decoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         },
         Event::ContentBlockDelta {
@@ -783,6 +785,7 @@ fn stream_encoder_merges_consecutive_thinking_blocks_into_one_reasoning_item() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         })
         .unwrap();
@@ -856,6 +859,7 @@ fn stream_encoder_maps_reasoning_summary_and_signature_loss() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         })
         .unwrap();
@@ -927,6 +931,7 @@ fn stream_encoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         })
         .unwrap();

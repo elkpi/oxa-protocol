@@ -83,6 +83,8 @@ pub struct StreamEncoder {
     active_apply_patch_result: Option<Block>,
     completed: Vec<OutputItem>,
     event_ordinal: usize,
+    part_signature_reported: bool,
+    part_signature_delta_seen: bool,
 }
 
 impl StreamEncoder {
@@ -109,6 +111,8 @@ impl StreamEncoder {
             active_apply_patch_result: None,
             completed: Vec::new(),
             event_ordinal: 0,
+            part_signature_reported: false,
+            part_signature_delta_seen: false,
         }
     }
 
@@ -160,10 +164,23 @@ impl StreamEncoder {
                     )));
                 }
                 self.next_block_index += 1;
+                self.part_signature_reported = false;
+                self.part_signature_delta_seen = false;
                 match block {
                     Block::Text {
-                        text, citations, ..
-                    } => self.start_text_block(*index, text, citations.as_deref(), ordinal),
+                        text,
+                        citations,
+                        signature,
+                        ..
+                    } => {
+                        let (events, mut losses) =
+                            self.start_text_block(*index, text, citations.as_deref(), ordinal)?;
+                        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            self.part_signature_reported = true;
+                            losses.push(loss(format!("events[{ordinal}].block"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                        }
+                        Ok((events, losses))
+                    }
                     Block::WebSearchCall {
                         id,
                         status,
@@ -202,8 +219,20 @@ impl StreamEncoder {
                         ..
                     } => self.start_thinking_block(*index, thinking, signature.as_deref(), ordinal),
                     Block::ToolUse {
-                        id, name, input, ..
-                    } => self.start_function_call_block(*index, id, name, input),
+                        id,
+                        name,
+                        input,
+                        signature,
+                        ..
+                    } => {
+                        let (events, mut losses) =
+                            self.start_function_call_block(*index, id, name, input)?;
+                        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            self.part_signature_reported = true;
+                            losses.push(loss(format!("events[{ordinal}].block"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                        }
+                        Ok((events, losses))
+                    }
                     Block::CustomToolUse {
                         id, name, input, ..
                     } => self.start_custom_tool_call_block(*index, id, name, input),
@@ -235,6 +264,33 @@ impl StreamEncoder {
                     || active_block.kind == StreamOutputItemKind::Compaction
                 {
                     return Err(Error::new("responses: block received unexpected delta"));
+                }
+                if matches!(
+                    active_block.kind,
+                    StreamOutputItemKind::Message | StreamOutputItemKind::FunctionCall
+                ) {
+                    if matches!(delta, Delta::SignatureDelta { .. }) {
+                        if self.part_signature_delta_seen {
+                            return Err(Error::new("responses: duplicate signature_delta"));
+                        }
+                        self.part_signature_delta_seen = true;
+                        if self.part_signature_reported {
+                            return Ok((Vec::new(), Vec::new()));
+                        }
+                        self.part_signature_reported = true;
+                        return Ok((
+                            Vec::new(),
+                            vec![loss(
+                                format!("events[{ordinal}].delta"),
+                                "signature",
+                                LossReason::UnmappedField,
+                                "Responses carries no signature on message content parts or function_call items",
+                            )],
+                        ));
+                    }
+                    if self.part_signature_delta_seen {
+                        return Err(Error::new("responses: content delta after signature_delta"));
+                    }
                 }
                 let active_item = self.active_item.as_ref().expect("active item");
                 match active_block.kind {

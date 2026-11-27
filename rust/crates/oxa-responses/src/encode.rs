@@ -370,8 +370,12 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                 text: value,
                 citations,
                 logprobs,
+                signature,
                 ..
             } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("content[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                }
                 let mut part_annotations: Vec<Value> = Vec::new();
                 if let Some(cites) = citations
                     && !cites.is_empty()
@@ -530,8 +534,15 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                 apco_index += 1;
             }
             Block::ToolUse {
-                id, name, input, ..
+                id,
+                name,
+                input,
+                signature,
+                ..
             } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("content[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                }
                 let dot_idx = name.find('.');
                 let (ns, nm) = if let Some(idx) = dot_idx {
                     (Some(name[..idx].to_string()), name[idx + 1..].to_string())
