@@ -1429,6 +1429,8 @@ export class ResponsesStreamEncoder {
   #activeBlock: EncoderBlock | undefined;
   readonly #completed: ResponsesOutputItem[] = [];
   #eventOrdinal = 0;
+  #partSignatureLossSeen = false;
+  #partSignatureDeltaSeen = false;
 
   constructor(options: ResponsesStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
@@ -1447,10 +1449,56 @@ export class ResponsesStreamEncoder {
         return this.#result([
           { type: "response.created", response: this.#response("in_progress") },
         ]);
-      case "content_block_start":
-        return this.#startBlock(event, ordinal);
-      case "content_block_delta":
+      case "content_block_start": {
+        const result = this.#startBlock(event, ordinal);
+        this.#partSignatureDeltaSeen = false;
+        const hasSignature =
+          (event.block.type === "text" || event.block.type === "tool_use") &&
+          event.block.signature !== undefined;
+        this.#partSignatureLossSeen = hasSignature;
+        return hasSignature
+          ? {
+              value: result.value,
+              losses: [
+                ...result.losses,
+                {
+                  path: `events[${ordinal}].block`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            }
+          : result;
+      }
+      case "content_block_delta": {
+        if (
+          this.#activeBlock !== undefined &&
+          event.index === this.#activeBlock.index &&
+          (this.#activeBlock.kind === "text" ||
+            this.#activeBlock.kind === "tool")
+        ) {
+          if (event.delta.type === "signature_delta") {
+            if (this.#partSignatureDeltaSeen)
+              this.#lifecycle("duplicate signature_delta");
+            this.#partSignatureDeltaSeen = true;
+            if (this.#partSignatureLossSeen) return this.#result([]);
+            this.#partSignatureLossSeen = true;
+            return {
+              value: [],
+              losses: [
+                {
+                  path: `events[${ordinal}].delta`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            };
+          }
+          if (this.#partSignatureDeltaSeen)
+            this.#lifecycle("content delta after signature_delta");
+        }
         return this.#delta(event, ordinal);
+      }
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
