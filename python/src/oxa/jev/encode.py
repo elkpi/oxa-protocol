@@ -556,6 +556,14 @@ def encode_response(
     texts: list[str] = []
     for index, block in enumerate(resp.content):
         if getattr(block, "type", "") == "text":
+            if block.signature:
+                losses.append(
+                    _loss_unmapped(
+                        f"content[{index}].signature",
+                        "signature",
+                        "Jev answers carry no text signature",
+                    )
+                )
             texts.append(block.text)
         else:
             losses.append(
