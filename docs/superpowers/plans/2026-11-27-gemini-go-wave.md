@@ -284,6 +284,27 @@ Timebox: 70 minutes.
 
 ---
 
+### Task 6b: Cross-face Gemini native kinds
+
+**Files:**
+- Modify: `go/ir/native.go` (`appendAnnotationLoss`: the `source: "google"` branch; add exported kind constants)
+- Modify: `go/anthropic/messages/request_native.go` (write `top_k` from a `google` annotation)
+- Test: `go/ir/native_test.go`, `go/anthropic/messages/request_native_test.go`, and cross vectors from Task 3
+
+**Interfaces:**
+- Consumes: Task 6's decoded native kinds.
+- Produces: `NativeSourceGoogle`, `NativeKindSafetySettings`, `NativeKindThinkingIncludeThoughts`, `NativeKindFunctionResponse`, `NativeKindFunctionParameters`, `NativeKindResponseSchema`, `NativeKindResponseJSONSchema`, `NativeKindResponseMimeType`, `NativeKindTextEnumMime`, `NativeKindThinkingLevel` constants. Cross-face loss behavior per spec/15 §3.9 and spec/18 L26–L29. Gemini-side encoding is Task 5; this task only fixes the other three faces.
+
+- [ ] **Step 1: Write failing tests** — `TestGoogleNativeKindLosses` across CC/RE/AN targets: safety settings `unsupported-semantic`; includeThoughts `unmapped-field`; topK silent on Anthropic and `unmapped-field` on CC/RE; thinking budget degraded when projected, unmapped when a level exists; `function_response`/schema kinds silent. Add an Anthropic encode test asserting `top_k` is written from a `google` annotation.
+- [ ] **Step 2: Run, expect FAIL** — today every google annotation reports `unsupported native option source "google"`.
+- [ ] **Step 3: Implement** the `google` branch in `appendAnnotationLoss` and the Anthropic `top_k` write-back. Do not touch anthropic/openai sources.
+- [ ] **Step 4: Run, expect PASS** — `go -C go test ./ir ./anthropic/messages`.
+- [ ] **Step 5: Commit** — `feat(go): report Gemini native kinds on the other faces`
+
+Timebox: 50 minutes.
+
+---
+
 ### Task 7: Response encode
 
 **Files:**
@@ -391,6 +412,10 @@ Timebox: 60 minutes.
 - [ ] **Step 3: Report** — list commits and results. Do not push or open a pull request.
 
 Timebox: 40 minutes.
+
+## Execution Notes
+
+- **Ruling — cross-face Gemini native kinds need a face task.** The original plan folded `safety_settings`, `top_k`, and the thinking kinds into the Gemini package, but cross vectors encode Gemini-decoded IR through the existing CC/RE/AN faces, whose shared `appendAnnotationLoss` currently rejects every `google` annotation as an unknown source. Task 6b was added to fix that central path and the Anthropic `top_k` write-back. Cost if wrong: three extra files of churn, but without it every cross vector reports a wrong loss.
 
 ## Out of Scope
 
