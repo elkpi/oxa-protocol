@@ -10,6 +10,14 @@ ir::Loss make_ant_loss(std::string path, std::string field, std::string_view rea
     return ir::make_loss(std::move(path), std::move(field), reason, std::move(detail));
 }
 
+void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
+                           const std::string& path) {
+    if (signature && !signature->empty()) {
+        losses.push_back(make_ant_loss(path + ".signature", "signature", ir::LOSS_UNMAPPED_FIELD,
+                                       "Anthropic carries no signature field on text or tool_use blocks"));
+    }
+}
+
 bool is_custom_tool_input_schema(const json::Value& schema) {
     if (!schema.is_object()) return false;
     const auto* type_val = schema.find("type");
@@ -1490,6 +1498,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 
         if (shorthand) {
             const auto& tb = std::get<ir::TextBlock>(m.content[0]);
+            report_part_signature(losses, tb.signature, "messages[" + std::to_string(i) + "].content[0]");
             mw.set("content", json::Value::string(tb.text));
         } else {
             json::Value content_arr = json::Value::array();
@@ -1530,6 +1539,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     if (auto cc = get_block_cache_control(compaction->native)) bw.set("cache_control", std::move(*cc));
                     content_arr.push_back(std::move(bw));
                 } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+                    report_part_signature(losses, tb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     json::Value bw = json::Value::object();
                     bw.set("type", json::Value::string("text"));
                     bw.set("text", json::Value::string(tb->text));
@@ -1635,6 +1645,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     }
                     content_arr.push_back(std::move(bw));
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+                    report_part_signature(losses, tu->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     json::Value bw = json::Value::object();
                     bw.set("type", json::Value::string("tool_use"));
                     bw.set("id", json::Value::string(tu->id));
@@ -1672,6 +1683,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         for (std::size_t ci = 0; ci < vec->size(); ++ci) {
                             const auto& inner = (*vec)[ci].block;
                             if (const auto* itb = std::get_if<ir::TextBlock>(&inner)) {
+                                report_part_signature(losses, itb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].output[" + std::to_string(ci) + "]");
                                 json::Value ib = json::Value::object();
                                 ib.set("type", json::Value::string("text"));
                                 ib.set("text", json::Value::string(itb->text));
@@ -1725,6 +1737,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             return invalid_argument("anthropic: messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]: encrypted_content is not permitted in tool_result");
                         }
                         if (const auto* itb = std::get_if<ir::TextBlock>(&inner.block)) {
+                            report_part_signature(losses, itb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]");
                             if (itb->citations.has_value() && !itb->citations->empty()) {
                                 return invalid_argument("anthropic: messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "].citations: citations are not permitted in tool_result");
                             }
@@ -2033,6 +2046,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     for (std::size_t i = 0; i < resp.content.size(); ++i) {
         const auto& b = resp.content[i];
         if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+            report_part_signature(losses, tb->signature, "content[" + std::to_string(i) + "]");
             json::Value bw = json::Value::object();
             bw.set("type", json::Value::string("text"));
             bw.set("text", json::Value::string(tb->text));
@@ -2063,6 +2077,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             }
             content_arr.push_back(std::move(bw));
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+            report_part_signature(losses, tu->signature, "content[" + std::to_string(i) + "]");
             json::Value bw = json::Value::object();
             bw.set("type", json::Value::string("tool_use"));
             bw.set("id", json::Value::string(tu->id));
@@ -2577,6 +2592,7 @@ StreamEncoder::StreamEncoder(Options opts) : opts_(std::move(opts)) {}
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
     if (done_) return invalid_argument("anthropic: event applied after MessageDone");
+    const std::size_t ordinal = event_ordinal_++;
 
     std::vector<json::Value> chunks;
     std::vector<ir::Loss> losses;
@@ -2616,6 +2632,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         next_ir_index_++;
         block_open_ = true;
         open_ir_index_ = cbs->index;
+        part_signature_reported_ = false;
+        part_signature_delta_seen_ = false;
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
             if (custom->id.empty() || custom->name.empty()) {
                 return invalid_argument("anthropic: ContentBlockStart custom_tool_use id and name are required");
@@ -2701,6 +2719,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             tool_seen_ = true;
             tool_input_ = tu->input;
             tool_parts_.clear();
+            if (tu->signature && !tu->signature->empty()) {
+                part_signature_reported_ = true;
+                losses.push_back(make_ant_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                               ir::LOSS_UNMAPPED_FIELD,
+                                               "Anthropic carries no signature field on text or tool_use blocks"));
+            }
             cb.set("type", json::Value::string("tool_use"));
             cb.set("id", json::Value::string(tu->id));
             cb.set("name", json::Value::string(tu->name));
@@ -2726,6 +2750,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             open_thinking_ = false;
             open_redacted_ = false;
             citation_loss_seen_ = false;
+            if (tb->signature && !tb->signature->empty()) {
+                part_signature_reported_ = true;
+                losses.push_back(make_ant_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                               ir::LOSS_UNMAPPED_FIELD,
+                                               "Anthropic carries no signature field on text or tool_use blocks"));
+            }
             cb.set("type", json::Value::string("text"));
             if (!tb->text.empty()) cb.set("text", json::Value::string(tb->text));
             if (tb->citations.has_value() && !tb->citations->empty()) {
@@ -2757,6 +2787,20 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (skipped_atomic_) {
             return invalid_argument("anthropic: atomic block does not accept deltas");
+        }
+        if (!open_thinking_ && !open_custom_) {
+            if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
+                if (part_signature_delta_seen_) return invalid_argument("anthropic: duplicate signature_delta");
+                part_signature_delta_seen_ = true;
+                if (!part_signature_reported_) {
+                    part_signature_reported_ = true;
+                    losses.push_back(make_ant_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
+                                                   ir::LOSS_UNMAPPED_FIELD,
+                                                   "Anthropic carries no signature field on text or tool_use blocks"));
+                }
+                return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+            }
+            if (part_signature_delta_seen_) return invalid_argument("anthropic: content delta after signature_delta");
         }
         if (open_custom_) {
             const auto* ctd = std::get_if<ir::CustomToolInputDelta>(&cbd->delta);
