@@ -197,11 +197,11 @@ Timebox: 25 minutes.
 
 - [ ] **Step 1: Write the failing test**
 
-Add `google_native_tool_identity` to `codec.rs`, using the crate's existing request loader. Add `google_native_tool_is_omitted` to `oxa-chatcompletions/tests/nonstream.rs`.
+Add `accepts_google_native_tool_documents` and `rejects_invalid_google_native_tool_documents` to `codec.rs`, using the crate's existing request loader. Add `google_native_tool_is_omitted` to `oxa-chatcompletions/tests/nonstream.rs`.
 
 - [ ] **Step 2: Run and confirm failure**
 
-Run: `cd rust && cargo test -p oxa-ir --test codec google_native_tool_identity --offline`
+Run: `cd rust && cargo test -p oxa-ir --test codec google_native_tool --offline`
 Expected: FAIL with `native tool definition requires a native type`.
 
 - [ ] **Step 3: Implement the branch**
@@ -210,7 +210,7 @@ When `self.source == "google"`, apply the one-member rule to the already parsed 
 
 - [ ] **Step 4: Run and confirm success**
 
-Run: `cd rust && cargo test -p oxa-ir --test codec google_native_tool_identity --offline && cargo test -p oxa-chatcompletions --test nonstream google_native_tool_is_omitted --offline`
+Run: `cd rust && cargo test -p oxa-ir --test codec google_native_tool --offline && cargo test -p oxa-chatcompletions --test nonstream google_native_tool_is_omitted --offline`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -297,7 +297,7 @@ Timebox: 30 minutes.
 
 - [ ] **Step 1: Run the focused suites and the constant gate**
 
-Run: `make check-constants && cd go && go test -count=1 ./ir ./openai/chatcompletions && cd ../ts && npm run check && npm run build:test && node --test dist-test/test/native-tools.test.js && cd ../rust && cargo test -p oxa-ir --test codec google_native_tool_identity --offline && cargo test -p oxa-chatcompletions --test nonstream google_native_tool_is_omitted --offline && cd ../python && PYTHONPATH=src python3 -m unittest tests.test_native_tools && cd .. && cmake --build cpp/build --config Debug --target test_native_tools && ctest --test-dir cpp/build -C Debug -R '^test_native_tools$' --output-on-failure`
+Run: `make check-constants && cd go && go test -count=1 ./ir ./openai/chatcompletions && cd ../ts && npm run check && npm run build:test && node --test dist-test/test/native-tools.test.js && cd ../rust && cargo test -p oxa-ir --test codec google_native_tool --offline && cargo test -p oxa-chatcompletions --test nonstream google_native_tool_is_omitted --offline && cd ../python && PYTHONPATH=src python3 -m unittest tests.test_native_tools && cd .. && cmake --build cpp/build --config Debug --target test_native_tools && ctest --test-dir cpp/build -C Debug -R '^test_native_tools$' --output-on-failure`
 Expected: every command exits 0.
 
 - [ ] **Step 2: Confirm the vector suite is untouched**
@@ -310,6 +310,11 @@ Expected: no file under `vectors/` or `spec/schema/` is listed for this plan's c
 List the commits and every command result. Do not push or open a pull request.
 
 Timebox: 20 minutes.
+
+## Execution Notes
+
+- **Ruling — Rust test names.** The plan named one test `google_native_tool_identity`, but the implementation has two tests with names that share the `google_native_tool` prefix. The filter is `google_native_tool`, so both run; the original filter would have matched zero tests and reported a meaningless `0 passed`.
+- **Tasks 1–6 — verified, 2026-11-27.** Spec and both changelogs updated; five language commits landed. Go: `go test ./...` and `go vet` passed. TypeScript: `check`, `test:node` (313), and the native-tool file (9 tests) passed. Rust: workspace tests, clippy `-D warnings`, and `fmt --check` passed. Python: 242 unittest tests passed. C++: `ctest` 18/18 passed. No file under `vectors/` or `spec/schema/` changed in Tasks 1–6. Not pushed.
 
 ## Out of Scope
 
