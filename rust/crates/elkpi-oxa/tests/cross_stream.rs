@@ -218,6 +218,7 @@ fn cross_stream_rejects_illegal_decoder_output() {
                 name: "f".into(),
                 input: "{}".into(),
                 native: vec![],
+                signature: None,
             },
         },
         oxa_ir::Event::ContentBlockStop { index: 0 },

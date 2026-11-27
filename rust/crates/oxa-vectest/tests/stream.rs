@@ -26,6 +26,7 @@ fn text_block_start(index: i64) -> Event {
             text: String::new(),
             citations: None,
             native: Vec::new(),
+            signature: None,
         },
     }
 }
