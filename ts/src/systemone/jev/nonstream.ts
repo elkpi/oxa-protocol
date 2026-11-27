@@ -1024,6 +1024,13 @@ export function encodeResponse(
   const texts: string[] = [];
   response.content.forEach((block, index) => {
     if (block.type === "text") {
+      if (block.signature !== undefined)
+        losses.push({
+          path: `content[${index}].signature`,
+          field: "signature",
+          reason: "unmapped-field",
+          detail: "Jev answers carry no text signature",
+        });
       texts.push(block.text);
       return;
     }
