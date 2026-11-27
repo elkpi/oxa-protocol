@@ -62,6 +62,15 @@ class _StreamEncodeBlock:
     tool_started: bool = False
     tool_type: str = "function"
     citation_loss_seen: bool = False
+    # A text or tool_use part-level signature reports once per block; later
+    # carriers in the same block are absorbed.
+    part_signature_reported: bool = False
+    part_signature_delta_seen: bool = False
+
+
+_PART_SIGNATURE_DETAIL = (
+    "Chat Completions carries no signature field on content parts or tool_calls"
+)
 
 
 class StreamEncoder:
@@ -106,6 +115,34 @@ class StreamEncoder:
         ordinal = self._event_ordinal
         self._event_ordinal += 1
 
+        # A part-level signature on a text or tool_use block reports once per
+        # block: the first carrier (start block, else first signature_delta)
+        # reports and later carriers in the same block are absorbed.
+        if isinstance(ev, ContentBlockDelta) and isinstance(ev.delta, SignatureDelta):
+            active = self._active
+            if (
+                active is not None
+                and ev.index == active.index
+                and (
+                    active.kind == "text"
+                    or (active.kind == "tool" and active.tool_type != "custom")
+                )
+            ):
+                if active.part_signature_delta_seen:
+                    raise ValueError("chatcompletions: duplicate signature_delta")
+                active.part_signature_delta_seen = True
+                if active.part_signature_reported:
+                    return [], []
+                active.part_signature_reported = True
+                return [], [
+                    loss(
+                        f"events[{ordinal}].delta",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        _PART_SIGNATURE_DETAIL,
+                    )
+                ]
+
         if isinstance(ev, MessageStart):
             if self._started:
                 raise ValueError("chatcompletions: duplicate MessageStart")
@@ -132,6 +169,16 @@ class StreamEncoder:
                     index=ev.index,
                 )
                 losses: list[Loss] = []
+                if ev.block.signature:
+                    self._active.part_signature_reported = True
+                    losses.append(
+                        loss(
+                            f"events[{ordinal}].block",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            _PART_SIGNATURE_DETAIL,
+                        )
+                    )
                 if ev.block.citations:
                     self._active.citation_loss_seen = True
                     losses.append(
@@ -211,12 +258,24 @@ class StreamEncoder:
                     native_index=native_idx,
                     tool_type="function",
                 )
+                if ev.block.signature:
+                    self._active.part_signature_reported = True
+                    return [], [
+                        loss(
+                            f"events[{ordinal}].block",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            _PART_SIGNATURE_DETAIL,
+                        )
+                    ]
                 return [], []
             raise ValueError("chatcompletions: ContentBlockStart carries unsupported block")
 
         if isinstance(ev, ContentBlockDelta):
             if self._active is None or ev.index != self._active.index:
                 raise ValueError("chatcompletions: ContentBlockDelta out of grammar order")
+            if self._active.part_signature_delta_seen:
+                raise ValueError("chatcompletions: content delta after signature_delta")
 
             if self._active.kind == "redacted":
                 raise ValueError("chatcompletions: RedactedThinkingBlock received unexpected delta")
