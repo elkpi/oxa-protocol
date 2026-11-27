@@ -112,7 +112,7 @@
     "endpoint": {
       "type": "object",
       "properties": {
-        "protocol": { "enum": ["chatcompletions", "responses", "anthropic", "jev"] }
+        "protocol": { "enum": ["chatcompletions", "responses", "anthropic", "jev", "gemini"] }
       },
       "required": ["protocol"],
       "additionalProperties": false
