@@ -1269,20 +1269,41 @@ StatusOr<Request> load_request(const json::Value& v) {
                 if (!def_json.ok() || !def_json.value().is_object()) {
                     return invalid_argument("native tool definition must be a valid JSON object");
                 }
-                const auto* def_type = def_json.value().find("type");
-                if (def_type == nullptr || !def_type->is_string() || def_type->as_string().empty() ||
-                    def_type->as_string() == "function" || def_type->as_string() == "custom") {
-                    return invalid_argument("native tool definition requires a native type");
-                }
-                const auto* def_name = def_json.value().find("name");
-                const auto* def_server_label = def_json.value().find("server_label");
-                std::string expected_name = (def_name != nullptr && def_name->is_string() && !def_name->as_string().empty())
-                    ? def_name->as_string()
-                    : (def_server_label != nullptr && def_server_label->is_string() && !def_server_label->as_string().empty())
-                    ? def_server_label->as_string()
-                    : def_type->as_string();
-                if (expected_name != t.name) {
-                    return invalid_argument("native tool definition name must match tool name");
+                if (t.source == "google") {
+                    // A google native tool has no `type` discriminator: its
+                    // single member key identifies the tool (spec/16 N-NT-1).
+                    const auto& members = def_json.value().as_object();
+                    if (members.size() != 1) {
+                        return invalid_argument(
+                            "google native tool definition requires exactly one member key");
+                    }
+                    const std::string& key = members.begin()->first;
+                    if (key.empty() || key == "function" || key == "custom" || key == "namespace" ||
+                        key == "toolbox" || key == "type") {
+                        return invalid_argument(
+                            "google native tool definition requires exactly one member key");
+                    }
+                    if (key != t.name) {
+                        return invalid_argument(
+                            "google native tool definition key must match the tool name");
+                    }
+                } else {
+                    const auto* def_type = def_json.value().find("type");
+                    if (def_type == nullptr || !def_type->is_string() ||
+                        def_type->as_string().empty() || def_type->as_string() == "function" ||
+                        def_type->as_string() == "custom") {
+                        return invalid_argument("native tool definition requires a native type");
+                    }
+                    const auto* def_name = def_json.value().find("name");
+                    const auto* def_server_label = def_json.value().find("server_label");
+                    std::string expected_name = (def_name != nullptr && def_name->is_string() && !def_name->as_string().empty())
+                        ? def_name->as_string()
+                        : (def_server_label != nullptr && def_server_label->is_string() && !def_server_label->as_string().empty())
+                        ? def_server_label->as_string()
+                        : def_type->as_string();
+                    if (expected_name != t.name) {
+                        return invalid_argument("native tool definition name must match tool name");
+                    }
                 }
                 t.definition = std::move(def);
             } else {

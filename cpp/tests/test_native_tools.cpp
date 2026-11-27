@@ -109,12 +109,83 @@ static void test_encode_rejects_contradicting_native_identity() {
     CHECK(!empty.ok());
 }
 
+static std::string google_tool_document(const std::string& name, const std::string& source,
+                                        const std::string& definition) {
+    return R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"native","name":")" +
+           name + R"(","source":")" + source + R"(","definition":)" +
+           oxa::json::serialize(oxa::json::Value::string(definition)) + R"(}]})";
+}
+
+static void test_google_native_tool_identity() {
+    for (const char* definition : {
+             R"({"googleSearch":{}})",
+             R"({"googleSearch" : {"timeRangeFilter":"PAST_HOUR"}})",
+             R"({"googleSearch":null})",
+         }) {
+        auto parsed = oxa::json::parse(google_tool_document("googleSearch", "google", definition));
+        CHECK(parsed.ok());
+        auto loaded = oxa::ir::load_request(*parsed);
+        CHECK(loaded.ok());
+        CHECK((*loaded->tools)[0].definition.value_or("") == definition);
+    }
+
+    struct Rejected {
+        const char* name;
+        const char* definition;
+        const char* message;
+    };
+    const Rejected rejected[] = {
+        {"googleSearch", R"({})", "exactly one member key"},
+        {"googleSearch", R"({"googleSearch":{},"codeExecution":{}})", "exactly one member key"},
+        {"function", R"({"function":{}})", "exactly one member key"},
+        {"custom", R"({"custom":{}})", "exactly one member key"},
+        {"namespace", R"({"namespace":{}})", "exactly one member key"},
+        {"toolbox", R"({"toolbox":{}})", "exactly one member key"},
+        {"googleSearch", R"({"type":"googleSearch"})", "exactly one member key"},
+        {"search", R"({"googleSearch":{}})", "key must match the tool name"},
+        {"advisor", R"({"type":"advisor_20260301","name":"advisor"})", "exactly one member key"},
+    };
+    for (const auto& row : rejected) {
+        auto parsed = oxa::json::parse(google_tool_document(row.name, "google", row.definition));
+        CHECK(parsed.ok());
+        auto loaded = oxa::ir::load_request(*parsed);
+        CHECK(!loaded.ok());
+        CHECK_MSG(std::string(loaded.status().message()).find(row.message) != std::string::npos,
+                  std::string(loaded.status().message()));
+    }
+
+    auto advisor = oxa::json::parse(google_tool_document(
+        "advisor", "anthropic", R"({"type":"advisor_20260301","name":"advisor"})"));
+    CHECK(advisor.ok());
+    CHECK(oxa::ir::load_request(*advisor).ok());
+}
+
+static void test_google_native_tool_is_omitted() {
+    auto parsed = oxa::json::parse(
+        google_tool_document("googleSearch", "google", R"({"googleSearch":{}})"));
+    CHECK(parsed.ok());
+    auto loaded = oxa::ir::load_request(*parsed);
+    CHECK(loaded.ok());
+
+    auto encoded = oxa::openai::chatcompletions::encode_request(loaded.value());
+    CHECK(encoded.ok());
+    CHECK(encoded->value.find("tools") == nullptr);
+    CHECK(encoded->losses.size() == 1);
+    CHECK(encoded->losses[0].path == "tools[0]");
+    CHECK(encoded->losses[0].field == "type");
+    CHECK(encoded->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+    CHECK(encoded->losses[0].detail ==
+          R"(native tool "googleSearch" from "google" cannot be represented by the target protocol)");
+}
+
 int main() {
     test_native_tool_declaration_fidelity();
     test_malformed_native_declarations_rejected();
     test_native_tool_choice_without_explicit_tool_type();
     test_explicit_custom_label_keeps_input_schema();
     test_encode_rejects_contradicting_native_identity();
+    test_google_native_tool_identity();
+    test_google_native_tool_is_omitted();
     std::printf("test_native_tools passed\n");
     return 0;
 }
