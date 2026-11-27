@@ -105,6 +105,33 @@ int main() {
         CHECK(!oxa::ir::load_request(oxa::ir::dump_request(req)).ok());
     }
 
+    // A retained text block in a custom tool result must not silently lose
+    // its part signature on any of the three conversation faces.
+    {
+        oxa::ir::TextBlock signed_text{"result"};
+        signed_text.signature = "sig";
+        oxa::ir::CustomToolResultBlock result_block{
+            "call", std::vector<oxa::ir::BlockHolder>{{signed_text}}};
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"question"}}});
+        req.messages.push_back({"assistant", {oxa::ir::CustomToolUseBlock{"call", "f", "input"}}});
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"extra"}, result_block}});
+        for (const oxa::vectest::Converter* converter :
+             std::vector<const oxa::vectest::Converter*>{&cc, &ant, &resp}) {
+            auto encoded = converter->encode_request(req);
+            CHECK(encoded.ok());
+            bool found = false;
+            for (const auto& item : encoded->losses) {
+                if (item.field == "signature") {
+                    CHECK(item.path == "messages[2].content[1].output[0].signature");
+                    found = true;
+                }
+            }
+            CHECK(found);
+        }
+    }
+
     // 1. Chat Completions nonstream
     {
         auto r = oxa::vectest::run_nonstream(cc);
@@ -115,7 +142,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 79);
+        CHECK(r->executed == 81);
     }
 
     // 2. Anthropic nonstream
@@ -128,7 +155,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 148);
+        CHECK(r->executed == 150);
     }
 
     // 3. Responses nonstream
@@ -141,7 +168,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 204);
+        CHECK(r->executed == 206);
     }
 
     // 4. SystemOne Jev nonstream
@@ -154,7 +181,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 18);
+        CHECK(r->executed == 19);
     }
 
     // 5. Cross-protocol nonstream

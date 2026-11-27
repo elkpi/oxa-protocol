@@ -79,7 +79,34 @@ private:
     oxa::openai::responses::StreamEncoder encoder_;
 };
 
+static void test_part_signature_stream_lifecycle() {
+    ChatCompletionsStreamConverter cc;
+    AnthropicStreamConverter ant;
+    ResponsesStreamConverter responses;
+    for (oxa::vectest::StreamConverter* converter :
+         std::vector<oxa::vectest::StreamConverter*>{&cc, &ant, &responses}) {
+        converter->reset_stream_vector();
+        CHECK(converter->apply_ir_event(oxa::ir::MessageStart{"m", "model"}).ok());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"sig"}}).ok());
+        converter->reset_stream_vector();
+        CHECK(converter->apply_ir_event(oxa::ir::MessageStart{"m", "model"}).ok());
+        oxa::ir::TextBlock block{"text"};
+        block.signature = "start-sig";
+        auto opened = converter->apply_ir_event(oxa::ir::ContentBlockStart{0, block});
+        CHECK(opened.ok());
+        CHECK(opened->losses.size() == 1);
+        CHECK(opened->losses[0].path == "events[1].block");
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{1, oxa::ir::SignatureDelta{"sig"}}).ok());
+        auto signed_delta = converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"sig"}});
+        CHECK(signed_delta.ok());
+        CHECK(signed_delta->losses.empty());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"again"}}).ok());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::TextDelta{"late"}}).ok());
+    }
+}
+
 int main() {
+    test_part_signature_stream_lifecycle();
     // 1. Chat Completions stream
     {
         ChatCompletionsStreamConverter cc;
@@ -91,7 +118,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 8);
+        CHECK(r->executed == 9);
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 
@@ -106,7 +133,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 13);
+        CHECK(r->executed == 14);
         std::printf("test_stream (anthropic): all %zu vectors passed\n", r->executed);
     }
 
@@ -121,7 +148,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 31);
+        CHECK(r->executed == 32);
         std::printf("test_stream (responses): all %zu vectors passed\n", r->executed);
     }
 
@@ -411,6 +438,6 @@ int main() {
         }
     }
 
-    std::puts("test_stream: all 52 stream vectors and 12 cross stream vectors passed");
+    std::puts("test_stream: all 55 stream vectors and 12 cross stream vectors passed");
     return 0;
 }
