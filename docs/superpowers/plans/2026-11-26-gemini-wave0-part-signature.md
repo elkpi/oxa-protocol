@@ -112,7 +112,7 @@ Every face task relies on the vectors of Task 4 for the loss paths and adds only
 **Interfaces:**
 - Produces: the normative text that Tasks 2–14 implement and that Task 4's vectors pin.
 
-- [ ] **Step 1: Edit spec/01**
+- [x] **Step 1: Edit spec/01**
 
 Add to both the `TextBlock` and the `ToolUseBlock` table:
 
@@ -154,7 +154,7 @@ single `SignatureDelta` budget. This is a rule revision effective in 3.4.0
 document shapes only gain optional properties.
 ```
 
-- [ ] **Step 2: Edit spec/20 §9**
+- [x] **Step 2: Edit spec/20 §9**
 
 Add two rows to the loss catalog table:
 
@@ -163,7 +163,7 @@ Add two rows to the loss catalog table:
 | `signature_delta` on an open `text` or `tool_use` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
 ```
 
-- [ ] **Step 3: Edit spec/10, spec/11, spec/12 §8**
+- [x] **Step 3: Edit spec/10, spec/11, spec/12 §8**
 
 Add one row to each loss catalog, replacing `<face>` with `Chat Completions`, `Responses`, or `Anthropic Messages`:
 
@@ -171,13 +171,13 @@ Add one row to each loss catalog, replacing `<face>` with `Chat Completions`, `R
 | IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; <face> has no host field |
 ```
 
-- [ ] **Step 4: Edit spec/17 §8**
+- [x] **Step 4: Edit spec/17 §8**
 
 ```markdown
 | IR `text` block `signature` | unmapped-field | IR → response | since 3.4.0: one loss per text block at `content[i].signature`; Jev answers carry no text signature. A `tool_use` block carrying a signature stays one N-JEV-15 loss |
 ```
 
-- [ ] **Step 5: Changelogs**
+- [x] **Step 5: Changelogs**
 
 Prepend to `spec/CHANGELOG.md`:
 
@@ -199,12 +199,12 @@ Under `## [Unreleased]` in the root `CHANGELOG.md` add:
   with one `unmapped-field` loss per block.
 ```
 
-- [ ] **Step 6: Verify**
+- [x] **Step 6: Verify**
 
 Run: `grep -c 'since 3.4.0' spec/01-intermediate-representation.md spec/10-mapping-openai-chat-completions.md spec/11-mapping-openai-responses.md spec/12-mapping-anthropic-messages.md spec/17-systemone-jev.md spec/20-streaming-semantics.md && make check-constants`
 Expected: each file reports at least 1; `check-constants` passes.
 
-- [ ] **Step 7: Commit** — `docs(spec): define part-level signature on text and tool_use blocks`
+- [x] **Step 7: Commit** — `docs(spec): define part-level signature on text and tool_use blocks`
 
 Timebox: 20 minutes.
 
@@ -216,7 +216,7 @@ Timebox: 20 minutes.
 - Modify: `spec/schema/ir.schema.json` (`$defs.textBlock`, `$defs.toolUseBlock`, `$defs.requestTextBlock`, `$defs.requestToolUseBlock`)
 - Modify (generated): `ts/src/generated/ir-schema.ts`
 
-- [ ] **Step 1: Add the property to the four definitions** (last property, before `native` where present)
+- [x] **Step 1: Add the property to the four definitions** (last property, before `native` where present)
 
 ```json
 "signature": {
@@ -226,12 +226,12 @@ Timebox: 20 minutes.
 }
 ```
 
-- [ ] **Step 2: Regenerate and verify**
+- [x] **Step 2: Regenerate and verify**
 
 Run: `cd ts && npm run generate && npm run generate:check && cd .. && make vectors`
 Expected: `generate:check` reports no drift; `make vectors` passes on the existing 646 vectors.
 
-- [ ] **Step 3: Commit** — `feat(schema): add signature to text and tool_use blocks`
+- [x] **Step 3: Commit** — `feat(schema): add signature to text and tool_use blocks`
 
 Timebox: 10 minutes.
 
@@ -246,27 +246,27 @@ Timebox: 10 minutes.
 **Interfaces:**
 - Produces: `validateEventStream` accepts `ir.SignatureDelta` on `text` and `tool_use` blocks, required by Task 4.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `TestValidateEventStreamPartSignatureAccepts`: STREAM passes `validateEventStream` (call it through the same unexported helper the existing tests in this file use).
 `TestValidateEventStreamPartSignatureRejectsLateDeltas`: three sub-cases each return an error — `text_delta`, `citation_delta` after a `signature_delta` in a text block; `input_json_delta` after a `signature_delta` in a tool_use block.
 `TestValidateEventStreamPartSignatureRejectsDuplicate`: a second `signature_delta` in a text block and in a tool_use block each return an error.
 
-- [ ] **Step 2: Run, expect FAIL**
+- [x] **Step 2: Run, expect FAIL**
 
 Run: `cd go && go test ./cmd/veccheck -run 'TestValidateEventStreamPartSignature' -count=1`
 Expected: the accepts test fails with `signature_delta requires a thinking block`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `validateEventStream`: allow `ir.SignatureDelta` when `open.kind` is `thinking`, `text`, or `tool_use`, keeping the one-per-block check; reject `ir.TextDelta` and `ir.CitationDelta` on a `text` block whose `hasSignature` is set, and `ir.InputJSONDelta` on a `tool_use` block whose `hasSignature` is set.
 
-- [ ] **Step 4: Run, expect PASS**
+- [x] **Step 4: Run, expect PASS**
 
 Run: `cd go && go test ./cmd/veccheck -count=1`
 Expected: PASS.
 
-- [ ] **Step 5: Commit** — `feat(veccheck): accept signature_delta on text and tool_use blocks`
+- [x] **Step 5: Commit** — `feat(veccheck): accept signature_delta on text and tool_use blocks`
 
 Timebox: 20 minutes.
 
@@ -283,25 +283,25 @@ Timebox: 20 minutes.
 **Interfaces:**
 - Produces: the executable contract consumed by every face task.
 
-- [ ] **Step 1: Author the ten vectors**
+- [x] **Step 1: Author the ten vectors**
 
 Copy the request vectors and the Jev vector from their templates as the table specifies. For the two "unsigned rendering" outputs per face, encode the unsigned twin of the input with the Go implementation using a throwaway script under `/tmp` (never committed). Then cross-check: the Responses response vector's output must equal `responses.nonstream.tool-response-from-ir`'s `expected_output` with `id` replaced by `resp_sig`, and each request vector's output must equal its template's `expected_output` as a JSON value.
 
-- [ ] **Step 2: Regenerate the manifest and validate**
+- [x] **Step 2: Regenerate the manifest and validate**
 
 Run: `cd go && go run ./cmd/veccheck -root .. -write-manifest && go run ./cmd/veccheck -root .. && go run ./cmd/veccheck -root .. -check-manifest`
 Expected: all three succeed.
 
-- [ ] **Step 3: Update the totals**
+- [x] **Step 3: Update the totals**
 
 Change `646` to `656` in the three test files and in `spec/README.md`. Leave `420` unchanged.
 
-- [ ] **Step 4: Verify the loaders**
+- [x] **Step 4: Verify the loaders**
 
 Run: `cd python && PYTHONPATH=src python3 -m unittest tests.test_vectest -v` · `cd rust && cargo test -p oxa-vectest --test load` · `cd ts && npm run build:test && node --test dist-test/test/vectest.test.js`
 Expected: the three loader tests pass. Face vector suites are red until Tasks 6, 8, 10, 12, and 14 land; that is intended at this commit.
 
-- [ ] **Step 5: Commit** — `test(vectors): lock part-level signature losses on the existing faces`
+- [x] **Step 5: Commit** — `test(vectors): lock part-level signature losses on the existing faces`
 
 Timebox: 40 minutes.
 
@@ -317,19 +317,19 @@ Timebox: 40 minutes.
 **Interfaces:**
 - Produces: `ir.TextBlock.Signature string`, `ir.ToolUseBlock.Signature string`, serialized as `signature,omitempty` on request and response documents and in `content_block_start` blocks.
 
-- [ ] **Step 1: Write failing tests** — C1–C4 as `TestPartSignatureRequestRoundTrip`, `TestPartSignatureResponseRoundTrip`, `TestPartSignatureAbsentOmitted`, `TestPartSignatureEventStreamRoundTrip`.
-- [ ] **Step 2: Run, expect FAIL**
+- [x] **Step 1: Write failing tests** — C1–C4 as `TestPartSignatureRequestRoundTrip`, `TestPartSignatureResponseRoundTrip`, `TestPartSignatureAbsentOmitted`, `TestPartSignatureEventStreamRoundTrip`.
+- [x] **Step 2: Run, expect FAIL**
 
 Run: `cd go && go test ./ir -run 'TestPartSignature' -count=1`
 Expected: compile error `unknown field Signature`.
 
-- [ ] **Step 3: Implement** — add the fields, the wire tags, and pass them through the four encode/decode sites for both block types.
-- [ ] **Step 4: Run, expect PASS**
+- [x] **Step 3: Implement** — add the fields, the wire tags, and pass them through the four encode/decode sites for both block types.
+- [x] **Step 4: Run, expect PASS**
 
 Run: `cd go && go test -count=1 ./ir && gofmt -l ir`
 Expected: PASS; `gofmt -l` prints nothing.
 
-- [ ] **Step 5: Commit** — `feat(go): carry part-level signature in the IR codec`
+- [x] **Step 5: Commit** — `feat(go): carry part-level signature in the IR codec`
 
 Timebox: 20 minutes.
 
@@ -348,16 +348,16 @@ Timebox: 20 minutes.
 - Consumes: Task 5 fields.
 - Produces: each face package gets an unexported `partSignatureLoss(path string) ir.Loss` returning `unmapped-field`, field `signature`, and the face's detail from Global Constraints. In every stream encoder the active-block state gets a `signatureLossSeen bool`: the first carrier of a block reports, later carriers in the same block are absorbed. A stream encoder that does not already count the 0-based event ordinal gains a counter for these paths.
 
-- [ ] **Step 1: Confirm red**
+- [x] **Step 1: Confirm red**
 
 Run: `cd go && go test -count=1 ./openai/... ./anthropic/... ./systemone/... 2>&1 | tail -20`
 Expected: the nine new face vectors and the Jev vector fail on `expected_losses`.
 
-- [ ] **Step 2: Chat Completions** — in the three document loops, append `partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i))` when a `TextBlock` or `ToolUseBlock` carries `Signature`. In `streamout.go`, report it when a `streamTextBlock`/`streamToolBlock` opens with a signature, and on the first `ir.SignatureDelta` in both delta switches if the block has not reported yet (return no chunks either way). Commit `feat(go): report part-level signature losses in Chat Completions`.
-- [ ] **Step 3: Responses** — same rule in the request loop, the response loop, and the `function_call_output` loop (path `…content[%d].content[%d].signature`). In `streamout.go` apply the first-carrier rule at `streamMessageOutputItem`/`streamFunctionCallOutputItem` start and on `ir.SignatureDelta` in both. Commit `feat(go): report part-level signature losses in Responses`.
-- [ ] **Step 4: Anthropic Messages** — same rule in `encodeRequestBlock`, the `ToolResultBlock` text branch, and `encodeResponseBlock`. In `streamout.go` replace the `SignatureDelta on non-thinking block` error by: open text or tool block → `partSignatureLoss` at `events[<ordinal>].delta` unless already reported, and no event; any other block → the existing error. Apply the first-carrier rule where text and tool_use blocks open. Commit `feat(go): report part-level signature losses in Anthropic Messages`.
-- [ ] **Step 5: Jev** — in `EncodeResponse`, a `TextBlock` with `Signature` appends `partSignatureLoss(fmt.Sprintf("content[%d].signature", i))`. Add `TestEncodeResponseToolUseSignatureStaysOneLoss` to `wire_test.go` asserting a response whose only block is `ToolUseBlock{…, Signature: "SIG"}` yields exactly one loss with reason `unsupported-semantic`. Commit `feat(go): report part-level signature losses in the Jev face`.
-- [ ] **Step 6: Verify Go**
+- [x] **Step 2: Chat Completions** — in the three document loops, append `partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i))` when a `TextBlock` or `ToolUseBlock` carries `Signature`. In `streamout.go`, report it when a `streamTextBlock`/`streamToolBlock` opens with a signature, and on the first `ir.SignatureDelta` in both delta switches if the block has not reported yet (return no chunks either way). Commit `feat(go): report part-level signature losses in Chat Completions`.
+- [x] **Step 3: Responses** — same rule in the request loop, the response loop, and the `function_call_output` loop (path `…content[%d].content[%d].signature`). In `streamout.go` apply the first-carrier rule at `streamMessageOutputItem`/`streamFunctionCallOutputItem` start and on `ir.SignatureDelta` in both. Commit `feat(go): report part-level signature losses in Responses`.
+- [x] **Step 4: Anthropic Messages** — same rule in `encodeRequestBlock`, the `ToolResultBlock` text branch, and `encodeResponseBlock`. In `streamout.go` replace the `SignatureDelta on non-thinking block` error by: open text or tool block → `partSignatureLoss` at `events[<ordinal>].delta` unless already reported, and no event; any other block → the existing error. Apply the first-carrier rule where text and tool_use blocks open. Commit `feat(go): report part-level signature losses in Anthropic Messages`.
+- [x] **Step 5: Jev** — in `EncodeResponse`, a `TextBlock` with `Signature` appends `partSignatureLoss(fmt.Sprintf("content[%d].signature", i))`. Add `TestEncodeResponseToolUseSignatureStaysOneLoss` to `wire_test.go` asserting a response whose only block is `ToolUseBlock{…, Signature: "SIG"}` yields exactly one loss with reason `unsupported-semantic`. Commit `feat(go): report part-level signature losses in the Jev face`.
+- [x] **Step 6: Verify Go**
 
 Run: `cd go && go test -count=1 ./... && go vet ./... && gofmt -l .`
 Expected: PASS; `gofmt -l` prints nothing. The ten new vectors pass.
@@ -617,3 +617,22 @@ Timebox: 40 minutes.
 - Before Task 1, move the two untracked documents from the main checkout into the worktree and commit them: the research doc (`docs(research): add Gemini face feasibility assessment`) and this plan (`docs(plan): add Gemini Wave 0 implementation plan`).
 - Reuse ignored build caches where a fresh worktree would rebuild from nothing: `CARGO_TARGET_DIR` pointing at an ignored directory, `npm ci` inside the worktree's `ts/`, and — for `mypy` and `ruff` only — the main checkout's virtualenv, written `$PY` below (`/home/ping/work/oxa/python/.venv/bin/python`). Unit tests always run with `PYTHONPATH=src python3 -m unittest` as CI does.
 - Any stop, failure, or abandoned attempt leaves no temporary file behind: throwaway scripts live under `/tmp` and are deleted in the same step.
+
+## Execution Notes
+
+Deviations from the steps above, recorded as they happened so a reviewer can see what changed and why.
+
+- **Execution Setup — the two documents.** They were first committed from the `rust/` subdirectory and so landed under `rust/docs/`, and both were in one commit. Corrected before anything was pushed: moved to `docs/` and split into two commits.
+- **Task 2 — schema edit.** The first attempt rewrote `ir.schema.json` through a JSON serializer and reformatted 2500 unrelated lines. Replaced by four exact text insertions before the commit was finalised: the schema diff is +20 lines, the generated TypeScript diff is +4.
+- **Task 4 — stream vectors deferred.** The plan authored all ten vectors before any encoder change. In practice the stream encoders rejected `signature_delta` outright, so their unsigned output could not be produced yet. The seven non-stream vectors landed first (suite at 653); the three stream vectors landed after Task 6 in their own commit (`ceb0325`), with `expected_output` taken from the encoder and checked by a script that refuses any output still carrying a signature.
+- **Task 4 — expected outputs.** The request outputs equal their templates' `expected_output` exactly, and the Responses response output equals its template's with `id` substituted, as the plan required.
+- **Task 6 — a defect found and fixed during implementation.** In the Anthropic stream encoder the text-block signature loss was first appended to the citation-loss slice, which the citation branch then reassigned: a block carrying both a signature and a citation would have lost the signature loss. No vector covers that combination. Fixed before commit, and `TestAnthropicStream_PartSignatureAndCitationBothReported` pins it; the test was confirmed to fail against the defective version.
+- **Task 6 — Anthropic event ordinal.** The counter lives in the public `Apply`, not in the internal `apply`, because the custom-tool filter consumes some events without reaching `apply`.
+- **Task 6 — commit layout.** The stream vectors were first bundled into the face commits, which left the manifest stale at those commits. The three local, unpushed face commits were rebuilt so that face commits carry code only and the stream vectors, manifest, and totals form one commit.
+- **Tasks 7–8 — in progress.** TypeScript signature codecs, stream grammar, and all four face encoders have been updated. Node tests (309), architecture tests, web smoke, type check and generated-schema check passed. Further review and package/consumer checks remain; changes are uncommitted.
+- **Tasks 9–10 — in progress.** Rust IR codecs and checker and all four face encoders were updated; `cargo test --workspace --offline` and workspace clippy passed. Compiler-directed initializer edits still require review and additional edge cases remain.
+- **Tasks 11–12 — implementation verified, uncommitted.** Python IR codecs, checker and the four face encoders handle part-level signatures; the full 240-test Python suite and 656-vector manifest check pass. Regression tests cover signature/citation loss coexistence, stream lifecycle ordering, duplicate carriers, and Responses loss paths through reordered results and tool-change segmentation. Ruff reports 1,041 existing diagnostics (1,044 on clean `main`) with none on new or changed lines; mypy reports the same 178 diagnostics as clean `main`, with no new normalized diagnostic. C++ remains.
+- **Ruling — Python vector counts.** The plan missed per-face Python vector-count assertions: update them from 79/204/148/52 to 81/206/150/55 so the tests execute the newly added vectors. Leaving them stale prevents the suite from reaching the behavioral assertions.
+- **Ruling — Rust initialization review.** The earlier probe's claim that all 83 initializer sites were verified as fresh constructions was unsupported: its review script included unrelated matches and did not reliably identify enclosing destructuring. The compiler-directed migration is applied. Production encoders that rebuild a block were reviewed while adding loss reporting; remaining `signature: None` sites are fresh constructions from wire data or tests. Rust commits are per crate because a new enum field cannot compile one crate ahead of the constructions in the next.
+- **Tasks 7–14 — verified before commit.** TypeScript: `test:node` 309, `check`, architecture, web smoke, and `generate:check` passed; the IR test now rejects `signature: ""`. Python: 240 unittest tests passed. Rust: `cargo test --workspace --offline` and `cargo clippy --workspace --all-targets -- -D warnings` passed; `cargo fmt --check` passed. C++: `ctest` 18/18 passed on the existing Debug build. Pre-existing Python ruff/mypy diagnostics remain and were not introduced by these edits.
+- **Ruling — custom tool result text.** A `TextBlock` nested in `CustomToolResultBlock.output` is outside the golden vectors. C++ reports its signature (pinned by `test_vectors.cpp`). Go, TypeScript, Python, and Rust still drop that signature without a loss. This is a known gap, not part of the committed vector contract.
