@@ -328,6 +328,7 @@ fn test_defer_loading_tool_native_option() {
                 text: "hi".into(),
                 citations: None,
                 native: vec![],
+                signature: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
@@ -376,6 +377,7 @@ fn test_defer_loading_tool_native_option() {
                 text: "hi".into(),
                 citations: None,
                 native: vec![],
+                signature: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
@@ -511,6 +513,7 @@ fn test_eager_input_streaming_32_tools_and_validation() {
                 text: "hi".into(),
                 citations: None,
                 native: vec![],
+                signature: None,
             }],
         }],
         tools: None,

@@ -108,6 +108,7 @@ fn stream_decoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         },
         Event::ContentBlockDelta {
@@ -443,6 +444,7 @@ fn stream_encoder_happy_path() {
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             },
         })
         .unwrap();
