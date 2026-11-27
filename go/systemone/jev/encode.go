@@ -400,6 +400,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	var texts []string
 	for i, b := range resp.Content {
 		if tb, ok := b.(ir.TextBlock); ok {
+			if tb.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("content[%d].signature", i)))
+			}
 			texts = append(texts, tb.Text)
 			continue
 		}
@@ -463,6 +466,17 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		Answers: out,
 		Usage:   Usage{InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens},
 	}, losses, nil
+}
+
+// partSignatureLoss reports a text block signature. Jev answers have no
+// host field for it (spec/01 §3.4, spec/17).
+func partSignatureLoss(path string) ir.Loss {
+	return ir.Loss{
+		Path:   path,
+		Field:  "signature",
+		Reason: ir.LossUnmappedField,
+		Detail: "Jev answers carry no text signature",
+	}
 }
 
 func usageLosses(u ir.Usage) []ir.Loss {

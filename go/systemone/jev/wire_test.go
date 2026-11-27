@@ -557,3 +557,25 @@ func TestJevRoundTrip(t *testing.T) {
 		t.Errorf("urgent = %+v", urgent)
 	}
 }
+
+// A tool_use block is dropped as one whole unit (N-JEV-15); its signature
+// must not add a second loss (spec/02 §4).
+func TestEncodeResponseToolUseSignatureStaysOneLoss(t *testing.T) {
+	_, losses, err := EncodeResponse(&ir.Response{
+		ID: "jev", Model: "jev-latest", StopReason: ir.StopEndTurn,
+		Content: []ir.Block{
+			ir.TextBlock{Text: `{"q":{"type":"noul","noul":1}}`},
+			ir.ToolUseBlock{ID: "call_1", Name: "tool", Input: json.RawMessage(`{}`), Signature: "SIG"},
+		},
+		Usage: ir.Usage{InputTokens: 1, OutputTokens: 1},
+	})
+	if err != nil {
+		t.Fatalf("EncodeResponse: %v", err)
+	}
+	if len(losses) != 1 {
+		t.Fatalf("expected exactly 1 loss, got: %+v", losses)
+	}
+	if losses[0].Field != "type" || losses[0].Reason != ir.LossUnsupportedSemantic || losses[0].Path != "content[1]" {
+		t.Fatalf("expected the whole-block loss at content[1], got: %+v", losses[0])
+	}
+}
