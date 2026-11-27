@@ -1547,17 +1547,41 @@ def load_request(data: dict[str, Any] | str) -> Request:
                     def_parsed = json.loads(definition)
                 except Exception as e:
                     raise CodecError("native tool definition must be a valid JSON object") from e
-                if not isinstance(def_parsed, dict) or not isinstance(def_parsed.get("type"), str) or not def_parsed["type"] or def_parsed["type"] in ("function", "custom"):
+                if not isinstance(def_parsed, dict):
                     raise CodecError("native tool definition requires a native type")
-                expected_name = (
-                    def_parsed.get("name")
-                    if isinstance(def_parsed.get("name"), str) and def_parsed.get("name")
-                    else def_parsed.get("server_label")
-                    if isinstance(def_parsed.get("server_label"), str) and def_parsed.get("server_label")
-                    else def_parsed.get("type")
-                )
-                if expected_name != name:
-                    raise CodecError("native tool definition name must match tool name")
+                if source == "google":
+                    # A google native tool has no `type` discriminator: its
+                    # single member key identifies the tool (spec/16 N-NT-1).
+                    keys = list(def_parsed)
+                    if (
+                        len(keys) != 1
+                        or not keys[0]
+                        or keys[0] in ("function", "custom", "namespace", "toolbox", "type")
+                    ):
+                        raise CodecError(
+                            "google native tool definition requires exactly one member key"
+                        )
+                    if keys[0] != name:
+                        raise CodecError(
+                            "google native tool definition key must match the tool name"
+                        )
+                else:
+                    if (
+                        not isinstance(def_parsed.get("type"), str)
+                        or not def_parsed["type"]
+                        or def_parsed["type"] in ("function", "custom")
+                    ):
+                        raise CodecError("native tool definition requires a native type")
+                    expected_name = (
+                        def_parsed.get("name")
+                        if isinstance(def_parsed.get("name"), str) and def_parsed.get("name")
+                        else def_parsed.get("server_label")
+                        if isinstance(def_parsed.get("server_label"), str)
+                        and def_parsed.get("server_label")
+                        else def_parsed.get("type")
+                    )
+                    if expected_name != name:
+                        raise CodecError("native tool definition name must match tool name")
                 tools.append(Tool(type="native", name=name, source=source, definition=definition))
             elif tool_type == "custom":
                 if "input_schema" in t or "source" in t or "definition" in t:

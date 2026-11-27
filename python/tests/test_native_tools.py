@@ -146,6 +146,77 @@ class NativeToolsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_request(empty)
 
+    def test_google_native_tool_identity(self) -> None:
+        def document(name: str, source: str, definition: str) -> dict:
+            return {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+                "tools": [
+                    {"type": "native", "name": name, "source": source, "definition": definition}
+                ],
+            }
+
+        for definition in (
+            '{"googleSearch":{}}',
+            '{"googleSearch" : {"timeRangeFilter":"PAST_HOUR"}}',
+            '{"googleSearch":null}',
+        ):
+            loaded = load_request(document("googleSearch", "google", definition))
+            self.assertEqual(loaded.tools[0].definition, definition)
+
+        rejected = [
+            ("googleSearch", "{}", "exactly one member key"),
+            ("googleSearch", '{"googleSearch":{},"codeExecution":{}}', "exactly one member key"),
+            ("function", '{"function":{}}', "exactly one member key"),
+            ("custom", '{"custom":{}}', "exactly one member key"),
+            ("namespace", '{"namespace":{}}', "exactly one member key"),
+            ("toolbox", '{"toolbox":{}}', "exactly one member key"),
+            ("googleSearch", '{"type":"googleSearch"}', "exactly one member key"),
+            ("search", '{"googleSearch":{}}', "key must match the tool name"),
+            (
+                "advisor",
+                '{"type":"advisor_20260301","name":"advisor"}',
+                "exactly one member key",
+            ),
+        ]
+        for name, definition, message in rejected:
+            with self.assertRaises(Exception) as caught:
+                load_request(document(name, "google", definition))
+            self.assertIn(message, str(caught.exception))
+
+        advisor = load_request(
+            document("advisor", "anthropic", '{"type":"advisor_20260301","name":"advisor"}')
+        )
+        self.assertEqual(len(advisor.tools), 1)
+
+    def test_google_native_tool_is_omitted_by_chat_completions(self) -> None:
+        req = load_request(
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+                "tools": [
+                    {
+                        "type": "native",
+                        "name": "googleSearch",
+                        "source": "google",
+                        "definition": '{"googleSearch":{}}',
+                    }
+                ],
+            }
+        )
+        cc, cc_losses = encode_cc_request(req)
+        self.assertNotIn("tools", cc)
+        self.assertEqual(len(cc_losses), 1)
+        self.assertEqual(cc_losses[0].path, "tools[0]")
+        self.assertEqual(cc_losses[0].field, "type")
+        self.assertEqual(cc_losses[0].reason, "unsupported-semantic")
+        self.assertEqual(
+            cc_losses[0].detail,
+            'native tool "googleSearch" from "google" cannot be represented by the target protocol',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
