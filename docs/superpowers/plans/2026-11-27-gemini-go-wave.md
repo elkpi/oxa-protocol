@@ -416,6 +416,8 @@ Timebox: 40 minutes.
 ## Execution Notes
 
 - **Ruling — cross-face Gemini native kinds need a face task.** The original plan folded `safety_settings`, `top_k`, and the thinking kinds into the Gemini package, but cross vectors encode Gemini-decoded IR through the existing CC/RE/AN faces, whose shared `appendAnnotationLoss` currently rejects every `google` annotation as an unknown source. Task 6b was added to fix that central path and the Anthropic `top_k` write-back. Cost if wrong: three extra files of churn, but without it every cross vector reports a wrong loss.
+- **Ruling — implementation before the vector corpus.** The plan ordered the 52 golden vectors before the Go package. Hand-authoring documents that pin shapes the spec had not yet exercised would duplicate every fixture and risk inventing expectations the spec does not settle. Tasks 4–9 were implemented with red-green unit tests against the shared fixtures instead; Task 3's corpus still has to be authored and made green before the wave can close. Cost if wrong: the vector contract lands after the code, so a wrong implementation could shape the corpus; the spec's Global Constraints and unit tests are the guard.
+- **Progress, 2026-11-28.** Tasks 1, 2, 4, 5, 6, 6b, 7, 8, 9 and the dependency boundary are implemented and committed; `go test ./...` passes. Task 3 (52 vectors, manifest, all-language totals), the vectest adapters, Task 11 documentation, and Task 12 verification remain.
 
 ## Out of Scope
 
