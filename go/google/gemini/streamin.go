@@ -1,0 +1,295 @@
+package gemini
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/elkpi/oxa-protocol/go/v3/ir"
+)
+
+// StreamDecoder incrementally converts Gemini response chunks into IR events
+// (spec/18 §7, N-S-12).
+type StreamDecoder struct {
+	o *options
+
+	id, model string
+	started   bool
+	done      bool
+	flushed   bool
+	nextIndex int
+	openIndex int
+	openKind  string // text | thinking | none
+	sawDelta  bool
+
+	bufferedCalls []bufferedCall
+	usage         ir.Usage
+	losses        []ir.Loss
+	lossSeen      map[string]bool
+}
+
+type bufferedCall struct {
+	call ir.ToolUseBlock
+}
+
+// NewStreamDecoder returns a decoder for Gemini stream chunks.
+func NewStreamDecoder(opts ...Option) *StreamDecoder {
+	return &StreamDecoder{o: newOptions(opts...), lossSeen: map[string]bool{}}
+}
+
+// Feed pushes one parsed GenerateContentResponse chunk.
+func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
+	if d.done {
+		return nil, fmt.Errorf("gemini: chunk after message_done")
+	}
+	if d.flushed {
+		return nil, fmt.Errorf("gemini: chunk after Flush")
+	}
+	if !d.started {
+		d.started = true
+		d.id = chunk.ResponseID
+		d.model = d.o.models.Map(chunk.ModelVersion)
+		events := []ir.Event{ir.MessageStart{ID: d.id, Model: d.model}}
+		rest, err := d.process(chunk)
+		return append(events, rest...), err
+	}
+	if chunk.ResponseID != d.id || d.o.models.Map(chunk.ModelVersion) != d.model {
+		return nil, fmt.Errorf("gemini: chunk identity changed")
+	}
+	return d.process(chunk)
+}
+
+// FeedJSON parses a chunk and pushes it.
+func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
+	var chunk Response
+	if err := json.Unmarshal(raw, &chunk); err != nil {
+		return nil, fmt.Errorf("gemini: chunk: %w", err)
+	}
+	return d.Feed(&chunk)
+}
+
+func (d *StreamDecoder) process(chunk *Response) ([]ir.Event, error) {
+	var events []ir.Event
+	if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" && len(chunk.Candidates) == 0 {
+		d.addLoss("promptFeedback.blockReason", "blockReason", ir.LossDegraded,
+			"promptFeedback block reason degrades to refusal")
+		for _, l := range safetyRatingLosses("promptFeedback.safetyRatings", chunk.PromptFeedback.SafetyRatings) {
+			d.add(l)
+		}
+		events = append(events, d.openEvents()...)
+		events = append(events, ir.MessageDelta{StopReason: ir.StopRefusal, Usage: d.currentUsage(chunk)})
+		events = append(events, ir.MessageDone{})
+		d.done = true
+		return events, nil
+	}
+	if chunk.UsageMetadata != nil {
+		usage, ul := decodeUsage(chunk.UsageMetadata)
+		d.usage = usage
+		for _, l := range ul {
+			d.add(l)
+		}
+	}
+	if len(chunk.Candidates) == 0 {
+		return events, nil
+	}
+	for i := 1; i < len(chunk.Candidates); i++ {
+		d.addLoss(fmt.Sprintf("candidates[%d]", i), "type", ir.LossUnsupportedSemantic,
+			"additional candidates are not represented")
+	}
+	candidate := &chunk.Candidates[0]
+	if candidate.Content != nil {
+		for j := range candidate.Content.Parts {
+			partEvents, err := d.part(&candidate.Content.Parts[j], j)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, partEvents...)
+		}
+	}
+	if candidate.FinishReason != "" {
+		var stop ir.StopReason
+		switch {
+		case candidate.FinishReason == "STOP" && len(d.bufferedCalls) > 0:
+			stop = ir.StopToolUse
+		case candidate.FinishReason == "STOP":
+			stop = ir.StopEndTurn
+		case candidate.FinishReason == "MAX_TOKENS":
+			stop = ir.StopMaxTokens
+		case filterFinishReasons[candidate.FinishReason] || len(candidate.FinishReason) > 6 && candidate.FinishReason[:6] == "IMAGE_":
+			stop = ir.StopRefusal
+			d.addLoss("candidates[0].finishReason", "finishReason", ir.LossDegraded,
+				fmt.Sprintf("filtered finish reason %s has no IR equivalent", candidate.FinishReason))
+		default:
+			stop = ir.StopOther
+			d.addLoss("candidates[0].finishReason", "finishReason", ir.LossUnmappedValue,
+				fmt.Sprintf("unmapped finish reason %s", candidate.FinishReason))
+		}
+		events = append(events, d.closeOpen()...)
+		events = append(events, d.replayCalls()...)
+		events = append(events, ir.MessageDelta{StopReason: stop, Usage: d.usage})
+		events = append(events, ir.MessageDone{})
+		d.done = true
+	}
+	return events, nil
+}
+
+func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
+	path := fmt.Sprintf("candidates[0].content.parts[%d]", partIndex)
+	var events []ir.Event
+	for _, l := range partFieldLosses(path, part) {
+		if part.FunctionCall != nil && l.Field == "partialArgs" {
+			continue
+		}
+		if part.FunctionCall != nil && l.Field == "willContinue" {
+			continue
+		}
+		d.add(l)
+	}
+	switch {
+	case len(part.ToolCall) > 0, len(part.ToolResponse) > 0, len(part.ExecutableCode) > 0, len(part.CodeExecutionResult) > 0:
+		d.addLoss(path, "type", ir.LossUnsupportedSemantic, "Gemini server tool history has no IR equivalent")
+		return nil, nil
+	case part.FunctionCall != nil:
+		call := part.FunctionCall
+		if _, ok := part.FunctionCall.Extra["partialArgs"]; ok {
+			d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
+				"streamed function call arguments are not supported")
+			return nil, nil
+		}
+		if _, ok := part.FunctionCall.Extra["willContinue"]; ok {
+			d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
+				"streamed function call arguments are not supported")
+			return nil, nil
+		}
+		if call.Name == "" {
+			return nil, fmt.Errorf("gemini: %s functionCall requires a name", path)
+		}
+		input := "{}"
+		if len(call.Args) > 0 {
+			trimmed := bytes.TrimSpace(call.Args)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				return nil, fmt.Errorf("gemini: %s functionCall args must be a JSON object", path)
+			}
+			input = string(trimmed)
+		}
+		id := call.ID
+		if id == "" {
+			id = d.o.toolID(ToolUseIDContext{PartIndex: partIndex, Name: call.Name, Input: input})
+		}
+		tool := ir.ToolUseBlock{ID: id, Name: call.Name, Input: json.RawMessage(input)}
+		if part.ThoughtSignature != nil {
+			tool.Signature = *part.ThoughtSignature
+		}
+		d.bufferedCalls = append(d.bufferedCalls, bufferedCall{call: tool})
+		return nil, nil
+	case part.InlineData != nil || part.FileData != nil:
+		d.addLoss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")
+		return nil, nil
+	case part.Text != nil:
+		text := *part.Text
+		thought := part.Thought != nil && *part.Thought
+		signature := ""
+		if part.ThoughtSignature != nil {
+			signature = *part.ThoughtSignature
+		}
+		if text == "" && signature == "" {
+			return nil, nil
+		}
+		if thought && d.openKind != "thinking" {
+			events = append(events, d.closeOpen()...)
+			events = append(events, ir.ContentBlockStart{Index: d.nextIndex, Block: ir.ThinkingBlock{}})
+			d.openKind = "thinking"
+			d.openIndex = d.nextIndex
+			d.nextIndex++
+		}
+		if !thought {
+			if d.openKind == "thinking" {
+				events = append(events, d.closeOpen()...)
+			}
+			if d.openKind != "text" && (text != "" || signature != "") {
+				events = append(events, ir.ContentBlockStart{Index: d.nextIndex, Block: ir.TextBlock{}})
+				d.openKind = "text"
+				d.openIndex = d.nextIndex
+				d.nextIndex++
+			}
+		}
+		if text != "" {
+			if thought {
+				events = append(events, ir.ContentBlockDelta{Index: d.openIndex, Delta: ir.ThinkingDelta{Text: text}})
+			} else {
+				events = append(events, ir.ContentBlockDelta{Index: d.openIndex, Delta: ir.TextDelta{Text: text}})
+			}
+		}
+		if signature != "" {
+			if d.openKind == "" {
+				d.addLoss(path, "thoughtSignature", ir.LossUnsupportedSemantic,
+					"stream part signature has no open block")
+				return events, nil
+			}
+			events = append(events, ir.ContentBlockDelta{Index: d.openIndex,
+				Delta: ir.SignatureDelta{Signature: signature}})
+			events = append(events, d.closeOpen()...)
+		}
+		return events, nil
+	}
+	return nil, fmt.Errorf("gemini: %s carries no content", path)
+}
+
+func (d *StreamDecoder) openEvents() []ir.Event { return nil }
+
+func (d *StreamDecoder) closeOpen() []ir.Event {
+	if d.openKind == "" {
+		return nil
+	}
+	events := []ir.Event{ir.ContentBlockStop{Index: d.openIndex}}
+	d.openKind = ""
+	d.sawDelta = false
+	return events
+}
+
+func (d *StreamDecoder) replayCalls() []ir.Event {
+	var events []ir.Event
+	for _, buffered := range d.bufferedCalls {
+		events = append(events, ir.ContentBlockStart{Index: d.nextIndex, Block: buffered.call})
+		events = append(events, ir.ContentBlockStop{Index: d.nextIndex})
+		d.nextIndex++
+	}
+	d.bufferedCalls = nil
+	return events
+}
+
+// Flush confirms that the stream reached a terminal condition.
+func (d *StreamDecoder) Flush() ([]ir.Event, error) {
+	if d.flushed {
+		return nil, fmt.Errorf("gemini: Flush called twice")
+	}
+	d.flushed = true
+	if !d.done {
+		return nil, fmt.Errorf("gemini: stream ended without a terminal finishReason")
+	}
+	return nil, nil
+}
+
+// Losses returns the losses the decoder recorded.
+func (d *StreamDecoder) Losses() []ir.Loss { return append([]ir.Loss(nil), d.losses...) }
+
+func (d *StreamDecoder) add(l ir.Loss) {
+	key := l.Path + "|" + string(l.Reason)
+	if d.lossSeen[key] {
+		return
+	}
+	d.lossSeen[key] = true
+	d.losses = append(d.losses, l)
+}
+
+func (d *StreamDecoder) addLoss(path, field string, reason ir.LossReason, detail string) {
+	d.add(loss(path, field, reason, detail))
+}
+
+func (d *StreamDecoder) currentUsage(chunk *Response) ir.Usage {
+	if chunk.UsageMetadata != nil {
+		usage, _ := decodeUsage(chunk.UsageMetadata)
+		return usage
+	}
+	return ir.Usage{}
+}
