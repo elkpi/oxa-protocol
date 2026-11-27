@@ -349,9 +349,23 @@ void test_round_trip() {
           std::string(oxa::systemone::jev::QUESTION_TYPE_NOUL));
 }
 
+void test_signed_unrepresentable_tool_reports_one_loss() {
+    auto response = response_with(R"({"q":{"type":"noul","noul":1}})");
+    oxa::ir::ToolUseBlock tool{"call", "f", "{}"};
+    tool.signature = "opaque";
+    response.content.push_back(std::move(tool));
+    auto result = oxa::systemone::jev::encode_response(response);
+    CHECK(result.ok());
+    CHECK(result->losses.size() == 1);
+    CHECK(result->losses[0].path == "content[1]");
+    CHECK(result->losses[0].field == "type");
+    CHECK(result->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+}
+
 }  // namespace
 
 int main() {
+    test_signed_unrepresentable_tool_reports_one_loss();
     test_scalar_context_recovery();
     test_structural_errors();
     test_unknown_answer_fields();
