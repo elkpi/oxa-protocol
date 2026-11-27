@@ -40,19 +40,22 @@ type streamOutputItem struct {
 }
 
 type streamEncodeBlock struct {
-	index            int
-	kind             streamOutputItemKind
-	contentIndex     int
-	text             string
-	toolInput        string
-	fragments        []string
-	signature        string
-	signatureSeen    bool
-	applyPatchCall   *ir.ApplyPatchToolUseBlock
-	applyPatchResult *ir.ApplyPatchToolResultBlock
-	citationLossSeen bool
-	webSearch        *OutputItem
-	compaction       *OutputItem
+	index         int
+	kind          streamOutputItemKind
+	contentIndex  int
+	text          string
+	toolInput     string
+	fragments     []string
+	signature     string
+	signatureSeen bool
+	// partSignatureLossSeen reports a text/tool_use part-level signature once
+	// per block; later carriers in the same block are absorbed.
+	partSignatureLossSeen bool
+	applyPatchCall        *ir.ApplyPatchToolUseBlock
+	applyPatchResult      *ir.ApplyPatchToolResultBlock
+	citationLossSeen      bool
+	webSearch             *OutputItem
+	compaction            *OutputItem
 }
 
 // StreamEncoder incrementally converts an IR event stream into OpenAI
@@ -193,6 +196,8 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 					return nil, []ir.Loss{l}, nil
 				}
 				return nil, nil, nil
+			case ir.SignatureDelta:
+				return nil, e.partSignatureDeltaLoss(), nil
 			default:
 				return nil, nil, fmt.Errorf("responses: TextBlock received non-text delta %T", event.Delta)
 			}
@@ -240,6 +245,9 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.activeBlock.fragments = append(e.activeBlock.fragments, fragment)
 			return []*StreamEvent{{Type: EventTypeResponseCustomToolInputDelta, ItemID: e.activeItem.id, OutputIndex: e.activeItem.outputIndex, Delta: fragment}}, nil, nil
 		case streamFunctionCallOutputItem:
+			if _, ok := event.Delta.(ir.SignatureDelta); ok {
+				return nil, e.partSignatureDeltaLoss(), nil
+			}
 			delta, ok := event.Delta.(ir.InputJSONDelta)
 			if !ok {
 				return nil, nil, fmt.Errorf("responses: ToolUseBlock received non-input-json delta %T", event.Delta)
@@ -327,6 +335,16 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 	}
 }
 
+// partSignatureDeltaLoss reports a signature_delta on the active text or
+// tool_use block once; later carriers in the same block are absorbed.
+func (e *StreamEncoder) partSignatureDeltaLoss() []ir.Loss {
+	if e.activeBlock.partSignatureLossSeen {
+		return nil
+	}
+	e.activeBlock.partSignatureLossSeen = true
+	return []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].delta", e.eventOrdinal-1))}
+}
+
 func (e *StreamEncoder) startTextBlock(index int, block ir.TextBlock) ([]*StreamEvent, []ir.Loss, error) {
 	var out []*StreamEvent
 	if e.activeItem != nil {
@@ -359,6 +377,10 @@ func (e *StreamEncoder) startTextBlock(index int, block ir.TextBlock) ([]*Stream
 		Part:         &part,
 	})
 	var losses []ir.Loss
+	if block.Signature != "" {
+		e.activeBlock.partSignatureLossSeen = true
+		losses = append(losses, partSignatureLoss(fmt.Sprintf("events[%d].block", e.eventOrdinal-1)))
+	}
 	if len(block.Citations) > 0 {
 		e.activeBlock.citationLossSeen = true
 		losses = append(losses, loss(
@@ -430,6 +452,10 @@ func (e *StreamEncoder) startFunctionCallBlock(index int, block ir.ToolUseBlock)
 	e.activeItem = item
 	e.activeBlock = &streamEncodeBlock{
 		index: index, kind: streamFunctionCallOutputItem, toolInput: input,
+	}
+	if block.Signature != "" {
+		e.activeBlock.partSignatureLossSeen = true
+		return append(out, added), []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", e.eventOrdinal-1))}, nil
 	}
 	return append(out, added), nil, nil
 }

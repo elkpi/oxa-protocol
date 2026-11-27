@@ -336,6 +336,9 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 		for k, block := range result.Content {
 			if text, ok := block.(ir.TextBlock); ok {
 				output += text.Text
+				if text.Signature != "" {
+					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
+				}
 				continue
 			}
 			losses = append(losses, loss(
@@ -376,6 +379,9 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			otherBlocks++
 			losses = append(losses, loss(fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic, ir.WebSearchHistoryLossDetail))
 		case ir.TextBlock:
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 			part := ContentPart{Type: PartTypeInputText, Text: value.Text}
 			if pcb := ir.OpenAIBreakpointWire(value.Native); len(pcb) > 0 {
 				part.PromptCacheBreakpoint = pcb
@@ -508,6 +514,9 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 			}
 			parts = append(parts, ContentPart{Type: "refusal", Refusal: value.Refusal})
 		case ir.TextBlock:
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 			text += value.Text
 			hasText = true
 			parts = append(parts, ContentPart{Type: PartTypeOutputText, Text: value.Text})
@@ -594,6 +603,9 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 			calls = append(calls, InputItem{
 				Type: ItemTypeFunctionCall, CallID: value.ID, Name: nm, Namespace: ns, Arguments: arguments,
 			})
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+			}
 		case ir.WebSearchCallBlock:
 			item, err := encodeWebSearchCall(value, fmt.Sprintf("%s[%d]", path, i))
 			if err != nil {
@@ -663,6 +675,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 				refusalMsg = value.Refusal
 			}
 		case ir.TextBlock:
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("content[%d].signature", i)))
+			}
 			var partAnnotations []json.RawMessage
 			hasAnthropic := false
 			for _, c := range value.Citations {
@@ -772,6 +787,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 				Type: ItemTypeFunctionCall, ID: "fc_abc123", Status: StatusCompleted,
 				CallID: value.ID, Name: nm, Namespace: ns, Arguments: arguments,
 			})
+			if value.Signature != "" {
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("content[%d].signature", i)))
+			}
 		case ir.CompactionItemBlock:
 			if value.EncryptedContent == "" {
 				return nil, nil, fmt.Errorf("responses: content[%d].encrypted_content is required", i)
