@@ -859,3 +859,21 @@ fn encode_restores_image_breakpoint() {
     };
     assert!(parts[0].prompt_cache_breakpoint.is_some());
 }
+
+#[test]
+fn google_native_tool_is_omitted() {
+    let req: oxa_ir::Request = oxa_ir::from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"native","name":"googleSearch","source":"google","definition":"{\"googleSearch\":{}}"}]}"#,
+    )
+    .expect("google native tool");
+    let (wire, losses) = encode_request(&req, &Config::default()).expect("encode");
+    assert!(wire.tools.is_none());
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "tools[0]");
+    assert_eq!(losses[0].field, "type");
+    assert_eq!(losses[0].reason, LossReason::UnsupportedSemantic);
+    assert_eq!(
+        losses[0].detail,
+        r#"native tool "googleSearch" from "google" cannot be represented by the target protocol"#
+    );
+}

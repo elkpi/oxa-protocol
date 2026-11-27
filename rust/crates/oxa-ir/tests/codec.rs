@@ -355,3 +355,68 @@ fn integers_stay_integers_in_value_comparison() {
     assert_ne!(value("1"), value("1.0"));
     assert_eq!(value("120"), value("120"));
 }
+
+fn google_tool_document(name: &str, source: &str, definition: &str) -> String {
+    format!(
+        r#"{{"specVersion":"0.3.0","model":"m","messages":[{{"role":"user","content":[{{"type":"text","text":"hi"}}]}}],"tools":[{{"type":"native","name":"{name}","source":"{source}","definition":{}}}]}}"#,
+        serde_json::to_string(definition).expect("definition must serialize")
+    )
+}
+
+#[test]
+fn accepts_google_native_tool_documents() {
+    let definitions = [
+        r#"{"googleSearch":{}}"#,
+        r#"{"googleSearch" : {"timeRangeFilter":"PAST_HOUR"}}"#,
+        r#"{"googleSearch":null}"#,
+    ];
+    for definition in definitions {
+        let document = google_tool_document("googleSearch", "google", definition);
+        let request: Request = from_json(&document).expect("valid google native tool");
+        assert_eq!(
+            request.tools.expect("tools")[0].definition.as_deref(),
+            Some(definition)
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_google_native_tool_documents() {
+    let cases = [
+        ("googleSearch", r#"{}"#, "exactly one member key"),
+        (
+            "googleSearch",
+            r#"{"googleSearch":{},"codeExecution":{}}"#,
+            "exactly one member key",
+        ),
+        ("function", r#"{"function":{}}"#, "exactly one member key"),
+        ("custom", r#"{"custom":{}}"#, "exactly one member key"),
+        ("namespace", r#"{"namespace":{}}"#, "exactly one member key"),
+        ("toolbox", r#"{"toolbox":{}}"#, "exactly one member key"),
+        (
+            "googleSearch",
+            r#"{"type":"googleSearch"}"#,
+            "exactly one member key",
+        ),
+        (
+            "search",
+            r#"{"googleSearch":{}}"#,
+            "key must match the tool name",
+        ),
+        (
+            "advisor",
+            r#"{"type":"advisor_20260301","name":"advisor"}"#,
+            "exactly one member key",
+        ),
+    ];
+    for (name, definition, expected) in cases {
+        let document = google_tool_document(name, "google", definition);
+        let error =
+            from_json::<Request>(&document).expect_err("google native tool must be rejected");
+        let message = error.to_string();
+        assert!(
+            message.contains(expected),
+            "error {message:?} lacks {expected:?} for {definition}"
+        );
+    }
+}
