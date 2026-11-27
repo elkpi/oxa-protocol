@@ -9,6 +9,14 @@ use oxa_ir::{
 };
 use serde_json::Value;
 
+#[test]
+fn part_signatures_round_trip_in_response() {
+    let input = r#"{"specVersion":"0.3.0","id":"id","model":"m","content":[{"type":"text","text":"hello","signature":"text-sig"},{"type":"tool_use","id":"c","name":"f","input":"{}","signature":"call-sig"}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}}"#;
+    let response: Response = from_json(input).expect("decode response");
+    let output = to_json(&response).expect("encode response");
+    assert_current_encoding_matches(input, &output);
+}
+
 fn value(s: &str) -> Value {
     serde_json::from_str(s).expect("test JSON must parse")
 }

@@ -63,6 +63,7 @@ fn validate_with(stream: &EventStream, allow_synthesized: bool) -> Result<(), Vi
     let mut next_index: i64 = 0;
     // The currently open block: (index, kind). INV-5 allows at most one.
     let mut open: Option<(i64, OpenBlock)> = None;
+    let mut part_signature_seen = false;
 
     for (i, event) in stream.events.iter().enumerate() {
         match event {
@@ -89,6 +90,7 @@ fn validate_with(stream: &EventStream, allow_synthesized: bool) -> Result<(), Vi
                     ));
                 }
                 next_index += 1;
+                part_signature_seen = false;
                 open = Some(match block {
                     Block::Text { .. } => (*index, OpenBlock::Text),
                     Block::Thinking { .. } => (
@@ -169,7 +171,17 @@ fn validate_with(stream: &EventStream, allow_synthesized: bool) -> Result<(), Vi
                     ));
                 }
                 match (kind, delta) {
-                    (OpenBlock::Text, Delta::TextDelta { .. } | Delta::CitationDelta { .. }) => {}
+                    (OpenBlock::Text, Delta::TextDelta { .. } | Delta::CitationDelta { .. }) => {
+                        if part_signature_seen {
+                            return Err(violate(i, "content delta after signature_delta"));
+                        }
+                    }
+                    (OpenBlock::Text | OpenBlock::Tool(_), Delta::SignatureDelta { .. }) => {
+                        if part_signature_seen {
+                            return Err(violate(i, "multiple signatures in block"));
+                        }
+                        part_signature_seen = true;
+                    }
                     (OpenBlock::Thinking { signature_seen }, Delta::ThinkingDelta { .. }) => {
                         if *signature_seen {
                             return Err(violate(i, "thinking delta after signature_delta"));
@@ -182,6 +194,9 @@ fn validate_with(stream: &EventStream, allow_synthesized: bool) -> Result<(), Vi
                         *signature_seen = true;
                     }
                     (OpenBlock::Tool(tool), Delta::InputJsonDelta { partial_json }) => {
+                        if part_signature_seen {
+                            return Err(violate(i, "input_json_delta after signature_delta"));
+                        }
                         tool.fragments.push_str(partial_json);
                         tool.fragment_count += 1;
                     }

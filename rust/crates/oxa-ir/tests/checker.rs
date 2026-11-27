@@ -8,6 +8,71 @@ use oxa_ir::{
     validate_event_stream_for_encoder,
 };
 
+#[test]
+fn text_and_tool_signature_deltas_close_their_blocks() {
+    let signature = || Event::ContentBlockDelta {
+        index: 0,
+        delta: Delta::SignatureDelta {
+            signature: "sig".into(),
+        },
+    };
+    for block in [text_block_start(0, ""), tool_start(0, "{}")] {
+        let mut events = vec![start(), block.clone()];
+        if matches!(
+            block,
+            Event::ContentBlockStart {
+                block: Block::ToolUse { .. },
+                ..
+            }
+        ) {
+            events.push(input_delta(0, "{}"));
+        }
+        events.extend([
+            signature(),
+            block_stop(0),
+            message_delta(StopReason::EndTurn),
+            done(),
+        ]);
+        let stream = EventStream { events };
+        assert!(validate_event_stream(&stream).is_ok());
+        let duplicate = EventStream {
+            events: vec![
+                start(),
+                block.clone(),
+                signature(),
+                signature(),
+                block_stop(0),
+                message_delta(StopReason::EndTurn),
+                done(),
+            ],
+        };
+        assert!(validate_event_stream(&duplicate).is_err());
+        let trailing = if matches!(
+            block,
+            Event::ContentBlockStart {
+                block: Block::Text { .. },
+                ..
+            }
+        ) {
+            text_delta(0, "late")
+        } else {
+            input_delta(0, "{}")
+        };
+        let invalid = EventStream {
+            events: vec![
+                start(),
+                block,
+                signature(),
+                trailing,
+                block_stop(0),
+                message_delta(StopReason::EndTurn),
+                done(),
+            ],
+        };
+        assert!(validate_event_stream(&invalid).is_err());
+    }
+}
+
 fn text_block_start(index: i64, text: &str) -> Event {
     Event::ContentBlockStart {
         index,
@@ -16,6 +81,7 @@ fn text_block_start(index: i64, text: &str) -> Event {
             text: text.to_string(),
             citations: None,
             native: Vec::new(),
+            signature: None,
         },
     }
 }
@@ -37,6 +103,7 @@ fn tool_start(index: i64, input: &str) -> Event {
             name: "get_weather".to_string(),
             input: input.to_string(),
             native: Vec::new(),
+            signature: None,
         },
     }
 }

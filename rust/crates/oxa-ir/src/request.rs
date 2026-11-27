@@ -129,6 +129,8 @@ pub enum Block {
         citations: Option<Vec<TextCitation>>,
         #[serde(rename = "logprobs", default, skip_serializing_if = "Option::is_none")]
         logprobs: Option<String>,
+        #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -202,6 +204,8 @@ pub enum Block {
         name: String,
         #[serde(rename = "input")]
         input: String,
+        #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -464,6 +468,7 @@ impl std::fmt::Debug for Block {
                 citations,
                 logprobs,
                 native,
+                ..
             } => f
                 .debug_struct("Text")
                 .field("text", text)
@@ -527,6 +532,7 @@ impl std::fmt::Debug for Block {
                 name,
                 input,
                 native,
+                ..
             } => f
                 .debug_struct("ToolUse")
                 .field("id", id)
