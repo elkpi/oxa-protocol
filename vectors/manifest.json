@@ -1740,6 +1740,16 @@
       "sha256": "000b1711c237dc62e71333033dbf74c82a10e7ae4c49d3df38c586a7dacca3dd"
     },
     {
+      "name": "anthropic.stream.part-signature-from-ir",
+      "file": "anthropic/stream/part-signature-from-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "signature"
+      ],
+      "sha256": "71927e507feb6e502c10d5dcba5d9989f46d9e748d3b4c3eda8eeaf8919fb564"
+    },
+    {
       "name": "anthropic.stream.redacted-thinking-from-ir",
       "file": "anthropic/stream/redacted-thinking-from-ir.json",
       "tags": [
@@ -2696,6 +2706,16 @@
         "n-cc-12"
       ],
       "sha256": "fa4888ad1886b6636f2d8b1f38d49943cb81c1a34d55fd8acf11324a8d61f78c"
+    },
+    {
+      "name": "chatcompletions.stream.part-signature-from-ir",
+      "file": "chatcompletions/stream/part-signature-from-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "signature"
+      ],
+      "sha256": "b4f013bea1fefa99cc1595e0e7973fff519218960f802c6d2a4d429d922ebab8"
     },
     {
       "name": "chatcompletions.stream.unknown-event-field-to-ir",
@@ -7283,6 +7303,16 @@
         "n-r-13"
       ],
       "sha256": "7b572642c6628147563c42712e1b9a9b53a20f0539fe3e7eaa062e7f0e5b542f"
+    },
+    {
+      "name": "responses.stream.part-signature-from-ir",
+      "file": "responses/stream/part-signature-from-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "signature"
+      ],
+      "sha256": "c9efad92045df8977476a90bbebd4dc94a9d17c643138c902fa3c1637d3d105c"
     },
     {
       "name": "responses.stream.skipped-part-loss",
