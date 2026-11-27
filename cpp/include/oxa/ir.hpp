@@ -252,6 +252,8 @@ struct TextBlock {
     std::string text;
     std::optional<std::vector<TextCitation>> citations;
     std::optional<std::string> logprobs;  // raw JSON text (INV-1); output-side only
+    // Opaque provider signature (spec/01 §3.4; since 3.4.0). Carried verbatim.
+    std::optional<std::string> signature;
     std::vector<NativeAnnotation> native;
     std::string role;
 
@@ -319,6 +321,8 @@ struct ToolUseBlock {
     std::string id;
     std::string name;
     std::string input;
+    // Opaque provider signature (spec/01 §3.4; since 3.4.0). Carried verbatim.
+    std::optional<std::string> signature;
     std::vector<NativeAnnotation> native;
 
     ToolUseBlock() = default;

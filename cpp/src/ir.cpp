@@ -272,6 +272,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
             out.set("citations", std::move(cites));
         }
         if (t->logprobs.has_value()) out.set("logprobs", json::Value::string(*t->logprobs));
+        if (t->signature.has_value()) out.set("signature", json::Value::string(*t->signature));
         return out;
     }
     if (const auto* rt = std::get_if<RedactedThinkingBlock>(&b)) {
@@ -325,6 +326,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         out.set("id", json::Value::string(tu->id));
         out.set("name", json::Value::string(tu->name));
         out.set("input", json::Value::string(tu->input));
+        if (tu->signature.has_value()) out.set("signature", json::Value::string(*tu->signature));
         return out;
     }
     if (const auto* cu = std::get_if<CustomToolUseBlock>(&b)) {
@@ -517,6 +519,10 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
             if (!lp->is_string()) return invalid_argument("text block logprobs must be a string");
             block.logprobs = lp->as_string();
         }
+        if (const auto* sig = v.find("signature")) {
+            if (!sig->is_string()) return invalid_argument("text block signature must be a string");
+            block.signature = sig->as_string();
+        }
         if (const auto* cites_val = v.find("citations")) {
             if (!cites_val->is_array()) {
                 return invalid_argument("text block citations must be an array");
@@ -622,6 +628,10 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         OXA_ASSIGN_OR_RETURN(tu.name, require_string(v, "name", "tool_use block"));
         OXA_ASSIGN_OR_RETURN(tu.input, require_string(v, "input", "tool_use block"));
         if (tu.id.empty() || tu.name.empty()) return invalid_argument("tool_use id and name must be non-empty");
+        if (const auto* sig = v.find("signature")) {
+            if (!sig->is_string()) return invalid_argument("tool_use block signature must be a string");
+            tu.signature = sig->as_string();
+        }
         return Block(std::move(tu));
     }
     if (kind == BLOCK_TYPE_CUSTOM_TOOL_USE) {
@@ -1765,6 +1775,9 @@ Status validate_with(const std::vector<Event>& events, bool allow_synthesized) {
     bool open_is_thinking = false;
     bool open_is_atomic = false;
     bool signature_seen = false;
+    // A text or tool_use part-level signature closes its block (spec/01 §5.2,
+    // since 3.4.0): nothing may follow it and only one may arrive.
+    bool part_signature_seen = false;
     OpenTool tool;
 
     for (std::size_t i = 0; i < events.size(); ++i) {
@@ -1792,6 +1805,7 @@ Status validate_with(const std::vector<Event>& events, bool allow_synthesized) {
                                         ", want " + std::to_string(next_index));
             }
             next_index += 1;
+            part_signature_seen = false;
             open = true;
             open_index = cbs->index;
             if (const auto* tb = std::get_if<TextBlock>(&cbs->block)) {
@@ -1845,8 +1859,19 @@ Status validate_with(const std::vector<Event>& events, bool allow_synthesized) {
             }
             if (open_is_tool) {
                 if (!open_is_custom_tool) {
-                    if (const auto* ij = std::get_if<InputJsonDelta>(&cbd->delta)) { tool.fragments += ij->partial_json; ++tool.fragment_count; }
-                    else return invalid_argument("event " + std::to_string(i) + ": wrong delta type for function tool");
+                    if (std::holds_alternative<SignatureDelta>(cbd->delta)) {
+                        if (part_signature_seen) {
+                            return invalid_argument("event " + std::to_string(i) +
+                                                    ": multiple signatures in tool_use block");
+                        }
+                        part_signature_seen = true;
+                    } else if (const auto* ij = std::get_if<InputJsonDelta>(&cbd->delta)) {
+                        if (part_signature_seen) {
+                            return invalid_argument("event " + std::to_string(i) +
+                                                    ": input_json_delta after signature_delta");
+                        }
+                        tool.fragments += ij->partial_json; ++tool.fragment_count;
+                    } else return invalid_argument("event " + std::to_string(i) + ": wrong delta type for function tool");
                 } else if (const auto* custom = std::get_if<CustomToolInputDelta>(&cbd->delta)) {
                     tool.fragments += custom->text; ++tool.fragment_count;
                 } else {
@@ -1872,8 +1897,18 @@ Status validate_with(const std::vector<Event>& events, bool allow_synthesized) {
                         ": delta type does not match the open thinking block kind");
                 }
             } else {
-                if (std::holds_alternative<TextDelta>(cbd->delta) ||
-                    std::holds_alternative<CitationDelta>(cbd->delta)) {
+                if (std::holds_alternative<SignatureDelta>(cbd->delta)) {
+                    if (part_signature_seen) {
+                        return invalid_argument("event " + std::to_string(i) +
+                                                ": multiple signatures in text block");
+                    }
+                    part_signature_seen = true;
+                } else if (std::holds_alternative<TextDelta>(cbd->delta) ||
+                           std::holds_alternative<CitationDelta>(cbd->delta)) {
+                    if (part_signature_seen) {
+                        return invalid_argument("event " + std::to_string(i) +
+                                                ": content delta after signature_delta");
+                    }
                     // ok on text blocks
                 } else {
                     return invalid_argument(

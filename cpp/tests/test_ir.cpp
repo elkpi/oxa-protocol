@@ -345,6 +345,67 @@ void assert_rejects(std::vector<Event> events, std::size_t event_index, const ch
     CHECK_MSG(s.message().find(fragment) != std::string_view::npos, std::string(s.message()));
 }
 
+// ---- part-level signature (spec/01 §3.4, §5.2; since 3.4.0) -----------------
+
+Event signature_delta(std::int64_t i) {
+    return ContentBlockDelta{i, SignatureDelta{"sig"}};
+}
+
+void part_signature_tests() {
+    // A signature on a text or tool_use block survives the canonical IR JSON.
+    for (const char* doc : {
+        R"({"type":"text","text":"hi","signature":"text-sig"})",
+        R"({"type":"tool_use","id":"c","name":"f","input":"{}","signature":"call-sig"})"}) {
+        auto value = oxa::json::parse(doc);
+        CHECK(value.ok());
+        auto response_block = load_block(*value);
+        CHECK(response_block.ok());
+        CHECK(oxa::json::structurally_equal(dump_block(*response_block), *value));
+        auto request_block = load_request_block(*value);
+        CHECK(request_block.ok());
+        CHECK(oxa::json::structurally_equal(dump_request_block(*request_block), *value));
+    }
+    // An absent signature emits no key.
+    auto unsigned_doc = oxa::json::parse(R"({"type":"text","text":"hi"})");
+    CHECK(unsigned_doc.ok());
+    auto unsigned_block = load_block(*unsigned_doc);
+    CHECK(unsigned_block.ok());
+    CHECK(dump_block(*unsigned_block).find("signature") == nullptr);
+
+    // A start-block signature and one later delta are separately permitted.
+    TextBlock signed_text{""};
+    signed_text.signature = "start";
+    CHECK(validate_event_stream({start(), ContentBlockStart{0, signed_text}, signature_delta(0),
+                                 block_stop(0), msg_delta(std::string(STOP_END_TURN)), done()}).ok());
+    const Event citation = ContentBlockDelta{0, CitationDelta{TextCitation{"openai", R"({"type":"url_citation"})"}}};
+    CHECK(validate_event_stream({start(), text_start(0), citation, signature_delta(0), block_stop(0),
+                                 msg_delta(std::string(STOP_END_TURN)), done()}).ok());
+    assert_rejects({start(), text_start(0), signature_delta(0), citation, block_stop(0),
+                    msg_delta(std::string(STOP_END_TURN)), done()}, 3, "after signature_delta");
+
+    // One trailing signature_delta closes a text or tool_use block.
+    CHECK(validate_event_stream_for_encoder({start(), text_start(0), signature_delta(0), block_stop(0),
+                                             msg_delta(std::string(STOP_END_TURN)), done()})
+              .ok());
+    CHECK(validate_event_stream_for_encoder({start(), tool_start(0, "{}"), input_delta(0, "{}"),
+                                             signature_delta(0), block_stop(0),
+                                             msg_delta(std::string(STOP_TOOL_USE)), done()})
+              .ok());
+    // Nothing may follow it, nor may a second one arrive.
+    assert_rejects({start(), text_start(0), signature_delta(0), text_delta(0, "late"), block_stop(0),
+                    msg_delta(std::string(STOP_END_TURN)), done()},
+                   3, "after signature_delta");
+    assert_rejects({start(), tool_start(0, "{}"), input_delta(0, "{}"), signature_delta(0),
+                    input_delta(0, "{}"), block_stop(0), msg_delta(std::string(STOP_TOOL_USE)), done()},
+                   4, "after signature_delta");
+    assert_rejects({start(), text_start(0), signature_delta(0), signature_delta(0), block_stop(0),
+                    msg_delta(std::string(STOP_END_TURN)), done()},
+                   3, "multiple signatures");
+    assert_rejects({start(), tool_start(0, "{}"), signature_delta(0), signature_delta(0),
+                    block_stop(0), msg_delta(std::string(STOP_TOOL_USE)), done()},
+                   3, "multiple signatures");
+}
+
 void checker_tests() {
     CHECK(validate_event_stream({start(), text_start(0), text_delta(0, "hello"), block_stop(0),
                                  msg_delta(std::string(STOP_END_TURN)), done()}).ok());
@@ -473,6 +534,7 @@ void tool_strict_tests() {
 int main() {
     codec_tests();
     tool_strict_tests();
+    part_signature_tests();
     checker_tests();
     std::puts("test_ir: all checks passed");
     return 0;
