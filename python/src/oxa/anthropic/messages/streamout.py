@@ -28,6 +28,7 @@ from oxa.anthropic.messages.encode import encode_stop_reason
 from oxa.anthropic.messages.normalize import loss
 from oxa.ir import (
     LOSS_DEGRADED,
+    LOSS_UNMAPPED_FIELD,
     LOSS_UNSUPPORTED_SEMANTIC,
     STOP_END_TURN,
     STOP_TOOL_USE,
@@ -93,7 +94,14 @@ class StreamEncoder:
         "_citation_loss_seen",
         "_delta_seen",
         "_done",
+        # A text or tool_use part-level signature reports once per block; the
+        # ordinal is the event's index in the IR stream.
+        "_event_ordinal",
+        "_part_signature_reported",
+        "_part_signature_delta_seen",
     )
+
+    _PART_SIGNATURE_DETAIL = "Anthropic carries no signature field on text or tool_use blocks"
 
     def __init__(self, table: Table | None = None) -> None:
         self._table = table
@@ -121,11 +129,46 @@ class StreamEncoder:
         self._citation_loss_seen = False
         self._delta_seen = False
         self._done = False
+        self._event_ordinal = 0
+        self._part_signature_reported = False
+        self._part_signature_delta_seen = False
+
+    def _part_signature_loss(self, carrier: str, ordinal: int) -> Loss:
+        return loss(
+            f"events[{ordinal}].{carrier}",
+            "signature",
+            LOSS_UNMAPPED_FIELD,
+            self._PART_SIGNATURE_DETAIL,
+        )
 
     def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
         """Pushes one IR event and returns the emitted wire events and losses."""
         if self._done:
             raise ValueError("anthropic: event applied after message_done")
+
+        ordinal = self._event_ordinal
+        self._event_ordinal += 1
+
+        # A signature_delta on an open text or tool_use block reports once and
+        # emits nothing; later carriers in the same block are absorbed.
+        if (
+            isinstance(ev, ContentBlockDelta)
+            and isinstance(ev.delta, SignatureDelta)
+            and self._open_index >= 0
+            and ev.index == self._open_index
+            and not self._open_thinking
+            and not self._open_custom
+            and not self._open_redacted
+            and not self._open_omitted
+            and not self._open_apply_patch
+        ):
+            if self._part_signature_delta_seen:
+                raise ValueError("anthropic: duplicate signature_delta")
+            self._part_signature_delta_seen = True
+            if self._part_signature_reported:
+                return [], []
+            self._part_signature_reported = True
+            return [], [self._part_signature_loss("delta", ordinal)]
 
         if isinstance(ev, MessageStart):
             if self._started:
@@ -161,7 +204,11 @@ class StreamEncoder:
                 content_block = {"type": BLOCK_TYPE_TEXT}
                 if ev.block.text:
                     content_block["text"] = ev.block.text
+                self._part_signature_delta_seen = False
+                self._part_signature_reported = bool(ev.block.signature)
                 losses = []
+                if ev.block.signature:
+                    losses.append(self._part_signature_loss("block", ordinal))
                 if ev.block.citations:
                     has_openai = any(c.source == "openai" for c in ev.block.citations)
                     if has_openai:
@@ -285,6 +332,9 @@ class StreamEncoder:
                 self._tool_seen = True
                 self._tool_input = ev.block.input
                 self._tool_parts.clear()
+                self._part_signature_delta_seen = False
+                self._part_signature_reported = bool(ev.block.signature)
+                losses = [self._part_signature_loss("block", ordinal)] if ev.block.signature else []
                 return [
                     {
                         "type": EVENT_TYPE_CONTENT_BLOCK_START,
@@ -296,13 +346,22 @@ class StreamEncoder:
                             "input": {},
                         },
                     }
-                ], []
+                ], losses
 
             raise ValueError("anthropic: ContentBlockStart carries unsupported block")
 
         if isinstance(ev, ContentBlockDelta):
             if self._open_index != ev.index:
                 raise ValueError("anthropic: ContentBlockDelta out of grammar order")
+            if (
+                self._part_signature_delta_seen
+                and not self._open_thinking
+                and not self._open_custom
+                and not self._open_redacted
+                and not self._open_omitted
+                and not self._open_apply_patch
+            ):
+                raise ValueError("anthropic: content delta after signature_delta")
 
             if self._open_apply_patch:
                 raise ValueError("anthropic: apply patch block does not accept deltas")
