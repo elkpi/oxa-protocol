@@ -370,6 +370,8 @@ def dump_block(block: Block) -> dict[str, Any]:
             out["citations"] = [{"source": c.source, "value": c.value} for c in block.citations]
         if block.logprobs is not None:
             out["logprobs"] = block.logprobs
+        if block.signature is not None:
+            out["signature"] = block.signature
         return out
     if isinstance(block, RedactedThinkingBlock):
         return {"type": BLOCK_TYPE_REDACTED_THINKING, "data": block.data}
@@ -415,6 +417,7 @@ def dump_block(block: Block) -> dict[str, Any]:
             "id": block.id,
             "name": block.name,
             "input": block.input,
+            **({"signature": block.signature} if block.signature is not None else {}),
         }
     if isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
@@ -519,6 +522,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             out["citations"] = [{"source": c.source, "value": c.value} for c in block.citations]
         if block.logprobs is not None:
             out["logprobs"] = block.logprobs
+        if block.signature is not None:
+            out["signature"] = block.signature
         if block.role:
             raise CodecError("role is only permitted on system blocks")
     elif isinstance(block, RedactedThinkingBlock):
@@ -584,6 +589,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             "id": block.id,
             "name": block.name,
             "input": block.input,
+            **({"signature": block.signature} if block.signature is not None else {}),
         }
     elif isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
@@ -728,7 +734,12 @@ def load_block(data: dict[str, Any]) -> Block:
         logprobs = data.get("logprobs")
         if logprobs is not None and not isinstance(logprobs, str):
             raise CodecError("logprobs must be a string")
-        return TextBlock(text=data["text"], citations=tuple(cites) if cites else None, logprobs=logprobs)
+        return TextBlock(
+            text=data["text"],
+            citations=tuple(cites) if cites else None,
+            logprobs=logprobs,
+            signature=data.get("signature"),
+        )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
         if not isinstance(d, str):
@@ -757,6 +768,7 @@ def load_block(data: dict[str, Any]) -> Block:
             id=data["id"],
             name=data["name"],
             input=data["input"],
+            signature=data.get("signature"),
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])
@@ -853,7 +865,13 @@ def load_request_block(data: dict[str, Any]) -> Block:
         logprobs = data.get("logprobs")
         if logprobs is not None and not isinstance(logprobs, str):
             raise CodecError("logprobs must be a string")
-        return TextBlock(text=data["text"], citations=tuple(cites) if cites else None, native=native, logprobs=logprobs)
+        return TextBlock(
+            text=data["text"],
+            citations=tuple(cites) if cites else None,
+            native=native,
+            logprobs=logprobs,
+            signature=data.get("signature"),
+        )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
         if not isinstance(d, str):
@@ -892,6 +910,7 @@ def load_request_block(data: dict[str, Any]) -> Block:
             name=data["name"],
             input=data["input"],
             native=native,
+            signature=data.get("signature"),
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])

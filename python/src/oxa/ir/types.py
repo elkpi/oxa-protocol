@@ -71,6 +71,7 @@ class TextBlock:
     citations: tuple[TextCitation, ...] | None = None
     logprobs: str | None = None
     role: str = ""
+    signature: str | None = None
     type: str = field(default=BLOCK_TYPE_TEXT, init=False)
 
     def __post_init__(self) -> None:
@@ -177,6 +178,7 @@ class ToolUseBlock:
     name: str
     input: str
     native: tuple[NativeAnnotation, ...] = ()
+    signature: str | None = None
     type: str = field(default=BLOCK_TYPE_TOOL_USE, init=False)
 
     def __post_init__(self) -> None:
