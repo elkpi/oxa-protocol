@@ -10,7 +10,7 @@ and only when, they appear in all capitals, as shown here.
 ## 1. Scope
 
 oxa converts structured request, response, and streaming payloads between
-four protocol faces:
+five protocol faces:
 
 | Face | Protocol | Mapping document |
 |------|----------|------------------|
@@ -18,6 +18,10 @@ four protocol faces:
 | Responses | OpenAI Responses | [11](11-mapping-openai-responses.md) |
 | Anthropic | Anthropic Messages | [12](12-mapping-anthropic-messages.md) |
 | Jev | SystemOne Jev | [17](17-systemone-jev.md) |
+| Gemini | Google Gemini `generateContent` | [18](18-mapping-google-gemini.md) |
+
+Gemini is a conversational face from implementation version 3.4.0; the
+OpenAI-compatible endpoint and the Interactions API are not faces.
 
 Version 1 covers:
 

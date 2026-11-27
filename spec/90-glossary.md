@@ -4,8 +4,8 @@ Status: normative for terminology. These definitions fix how documents 00–20
 and `vectors/README.md` use these terms; where a term has a normative home,
 the entry links to it.
 
-**AN / CC / RE / JE** — The four protocol faces: Anthropic Messages, OpenAI
-Chat Completions, OpenAI Responses, SystemOne Jev
+**AN / CC / RE / GM / JE** — The five protocol faces: Anthropic Messages,
+OpenAI Chat Completions, OpenAI Responses, Google Gemini, SystemOne Jev
 ([00, §1](00-scope-and-architecture.md)).
 
 **Absorb (skip-and-absorb)** — Decoder behavior for an unsupported native
@@ -52,7 +52,7 @@ semantically unmappable is a loss, never an error ([02, §4](02-loss-policy.md))
 `content_block_start`, `content_block_delta`, `content_block_stop`,
 `message_delta`, `message_done` ([01, §5](01-intermediate-representation.md)).
 
-**Face** — One of the four supported protocols viewed as a conversion
+**Face** — One of the five supported protocols (CC, RE, AN, GM, JE) viewed as a conversion
 endpoint. Each face implements exactly face → IR and IR → face, and nothing
 else ([00, §4](00-scope-and-architecture.md)).
 
@@ -145,6 +145,14 @@ weaker than IR equality and tolerant of chunking differences
 
 **SSE (framing)** — Server-Sent Events treated as an opaque byte-framing
 adapter with no JSON, model, loss, or IR knowledge ([20, §6](20-streaming-semantics.md)).
+
+**Thought signature** — The opaque provider reasoning-replay token Gemini
+attaches to a part (`thoughtSignature`), carried on the IR block's
+`signature` and never rewritten ([18, N-GM-4](18-mapping-google-gemini.md)).
+
+**Synthetic tool ID** — A Gemini function-call ID generated when the wire
+omits one: `gemini_call_<contentIndex>_<partIndex>`, omitted again on
+encoding ([18, N-GM-8](18-mapping-google-gemini.md)).
 
 **Vector path grammar** — `vectors/<face>/<mode>/<area>-<case>.json`, with
 the dotted `name` derived from the relative path

@@ -284,6 +284,33 @@ indexes. AN stop reasons map directly for `end_turn`, `max_tokens`,
 `stop_sequence` is emitted only when its IR stop reason is `stop_sequence`,
 as required by [01, §4.1](01-intermediate-representation.md#41-response).
 
+## 5a. Google Gemini profile — N-S-12
+
+Gemini streaming is a sequence of parsed `GenerateContentResponse` chunks.
+The decoder emits `message_start` on the first chunk from `responseId` and
+`modelVersion`; later chunks must repeat the same values. Consecutive text
+parts coalesce into one `TextBlock`, `thought: true` parts into one
+`ThinkingBlock`, and an empty text part without a signature is a no-op.
+
+A `thoughtSignature` belongs to the part that carries it. A classic
+`functionCall` arrives complete and is buffered until the retained candidate's
+`finishReason`, then replayed between `content_block_start` and
+`content_block_stop`. `partialArgs`/`willContinue` report one
+`unsupported-semantic` loss per call and absorb that call's remaining chunks.
+`usageMetadata` is cumulative and the last value wins.
+
+`MessageDelta` and `MessageDone` are emitted when the retained candidate
+carries `finishReason`; `Flush` only confirms, and a stream that reaches
+`Flush` without a terminal condition is a structural error. A chunk whose only
+content is `promptFeedback.blockReason` terminates as `refusal` and reports
+one `degraded` loss. Repeated field losses report once per field per stream.
+
+The encoder emits no chunk for `MessageStart`. Each text or thinking delta
+emits one chunk holding that part; a tool block emits one completed
+`functionCall` chunk at `content_block_stop`; `MessageDelta` emits the
+terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries
+`responseId` and `modelVersion`.
+
 ## 6. SSE boundary — N-S-8
 
 SSE is a byte framing layer, not a fourth protocol face. The optional
@@ -332,6 +359,7 @@ Each rule has a stable ID usable as a streaming vector tag.
 | N-S-9 | stream comparison and vector expectations |
 | N-S-10 | M7 streaming tool-argument aggregation |
 | N-S-11 | M9 streaming reasoning profile |
+| N-S-12 | Google Gemini chunk profile, terminal and Flush behavior |
 
 ## 9. Loss catalog
 

@@ -1,0 +1,203 @@
+# 18 — Mapping Google Gemini
+
+Status: ready. Applies from implementation version 3.4.0. The IR contract stays `0.3.0`.
+
+This document maps Google Gemini native `POST /v1beta/models/{model}:generateContent` and `:streamGenerateContent` to the intermediate representation (IR). Rule IDs use the `N-GM-*` prefix. The generic streaming rules are in [20](20-streaming-semantics.md); the loss policy is in [02](02-loss-policy.md).
+
+## 1. Scope
+
+- Gemini is a conversational face: `contents[]` maps to `Message[]`, `parts[]` to `Block[]`.
+- Included: text, thinking summaries, part-level thought signatures, images, PDFs, function declarations, function calls and responses, built-in tool declarations as `source: "google"` native tools, generation settings, tool choice, safety settings, and both stream profiles.
+- Excluded: the OpenAI-compatible endpoint, the Interactions API, JSON-array stream framing (the caller supplies one parsed chunk at a time, `N-GM-27`), grounding citation projection, server-tool history, OpenAPI dialect translation, and model aliases.
+- Only `candidates[0]` enters the IR (`N-GM-15`).
+
+## 2. Wire facts
+
+- The endpoint is `POST /v1beta/models/{model}:generateContent`; the streaming endpoint is `:streamGenerateContent`, served as SSE with `?alt=sse` or as a JSON array. oxa consumes one parsed `GenerateContentResponse` object per call.
+- The request body MAY carry `model`. A present body `model` wins; otherwise `WithRequestModel` supplies it; otherwise `Request.Model` is empty (`N-GM-5`).
+- `streamGenerateContent` chunks repeat `responseId` and `modelVersion` and carry cumulative `usageMetadata`. `finishReason` appears only on the final chunk of the retained candidate.
+- Function-call argument deltas (`partialArgs`, `willContinue`) are a Vertex-only preview and are not supported (`N-GM-60`).
+
+## 3. Request decode — Gemini → IR
+
+**N-GM-1.** `systemInstruction.parts[]` maps one part to one `SystemBlock`. A `role: "model"` system part is a structural error. Non-text system parts are structural errors (the wire documents text only).
+
+**N-GM-2.** `contents[].role` maps `user` → `RoleUser`, `model` → `RoleAssistant`. An absent role is accepted only on `contents[0]` and means `user`; an absent role elsewhere, or any other value, is a structural error.
+
+**N-GM-3.** `contents[].parts[]` map in order. Decoding does not merge adjacent contents with the same role.
+
+**N-GM-4.** A `text` part maps to `TextBlock`, or to `ThinkingBlock` when `thought: true`. `thoughtSignature` maps to that block's `signature`. An empty text part without a signature is a no-op in streams and maps to an empty `TextBlock` in a document.
+
+**N-GM-5.** `model` resolution follows §2.
+
+**N-GM-6.** `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Audio, video, other document types, and generated images are unsupported media (`N-GM-18`).
+
+**N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `displayName`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR.
+
+**N-GM-8.** A `functionCall` part maps to `ToolUseBlock`. `name` is required. `args`, when present, must be a JSON object and becomes the block's raw `input` text; an absent `args` becomes `"{}"`. `thoughtSignature` maps to the block signature. A missing `id` is synthesized as `gemini_call_<contentIndex>_<partIndex>`; `WithToolUseIDGenerator(prefix, gen)` replaces the suffix and the prefix.
+
+**N-GM-9.** A `functionResponse` part maps to `ToolResultBlock`:
+- `response` is required and must be a JSON object.
+- `{"output": X}` becomes one `TextBlock`; X is used as-is when it is a string, otherwise as canonical compact JSON text.
+- `{"error": X}` becomes the same text with `IsError: true`.
+- Any other object becomes one `TextBlock` holding its canonical compact JSON.
+- The original `response` text is stored in a `function_response` native annotation on the block.
+- The `tool_use_id` pairs to a preceding call: by `id` when both sides carry one, otherwise by `name` plus encounter order. A missing match or a `name` conflict is a structural error.
+
+**N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4.
+
+**N-GM-11.** `tools[]` items:
+- `functionDeclarations[]` map to function `Tool`s. `name` is required. `description` is optional. `parameters` and `parametersJsonSchema` are mutually exclusive; the chosen field is stored verbatim as the tool's `input_schema` and remembered with a `function_parameters` native annotation. `response` and `responseJsonSchema` are likewise mutually exclusive and preserved with a `response_schema` annotation.
+- Any other single member (`googleSearch`, `googleSearchRetrieval`, `codeExecution`, `urlContext`, `fileSearch`, `googleMaps`, `mcpServers`, `computerUse`, and unknown built-ins) becomes one native `Tool` with `source: "google"`, `name` equal to the member key, and `definition` the one-member object text with the member value preserved verbatim ([16](16-native-tool-declarations.md), N-NT-1).
+- One item with `functionDeclarations` plus other members yields the function tools first, then one native tool per other member in source order.
+
+**N-GM-12.** An item that has neither `functionDeclarations` nor any other member is a structural error. A name-less function declaration is a structural error.
+
+**N-GM-13.** `toolConfig.functionCallingConfig.mode` maps `AUTO` → `auto`, `NONE` → `none`, `ANY` → `any`, and `ANY` with exactly one `allowedFunctionNames` entry → `{mode: "tool", name}`. `ANY` with several names reports one `degraded` loss and stays `any` (`N-GM-33`). `VALIDATED` reports one `degraded` loss and becomes `auto`.
+
+**N-GM-14.** `generationConfig` maps:
+- `temperature` → `Params.Temperature`; `topP` → `Params.TopP`; `maxOutputTokens` → `Params.MaxTokens`; `stopSequences` → `Params.StopSequences`.
+- `responseLogprobs` → `Params.Logprobs`; `logprobs` → `Params.TopLogprobs`.
+- `responseMimeType` + schema → `Params.ResponseFormat`: `application/json` with `responseJsonSchema` → `json_schema` (schema text verbatim, `response_schema` kind `response_json_schema`); `application/json` without a schema → `json_object`; `text/plain` → `text`; `text/x.enum` keeps the MIME value in a `text_enum_mime` native annotation.
+- `thinkingConfig.thinkingLevel` → `Params.ReasoningEffort` (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`/`XHIGH`).
+- `thinkingConfig.thinkingBudget` and `includeThoughts`, `topK`, `seed`, penalties, `candidateCount`, `cachedContent`, `retrievalConfig`, `labels`, and any other generation field follow §5 of the research record: the first two travel as native kinds, `topK` as `top_k`, and the remainder report one `unmapped-field` loss at their own path.
+- `safetySettings[]` maps to the `safety_settings` native kind with the original array text.
+- A request-level field not listed in §2 reports one `unmapped-field` loss at its own path.
+
+**N-GM-15.** Only `candidates[0]` maps to the IR response. Each further candidate reports one `unsupported-semantic` loss at `candidates[i]`.
+
+**N-GM-16.** `responseId` → `Response.ID`; `modelVersion` → `Response.Model`. Both are envelopes and report no loss when absent.
+
+**N-GM-17.** Additional candidate fields (`safetyRatings`, `citationMetadata`, `groundingMetadata`, `urlContextMetadata`, `avgLogprobs`, `logprobsResult`, `tokenCount`, `continuationToken`, `finishMessage`, `index`) each report one `unmapped-field` loss; `responseId`, `modelVersion`, `modelStatus`, and `serviceTier` follow the same rule when outside the mapped set.
+
+**N-GM-18.** Unsupported media, server-tool history (`toolCall`, `toolResponse`, `executableCode`, `codeExecutionResult`), and any part the mapping does not recognize report one whole-part `unsupported-semantic` loss and are dropped. A dropped part produces no further field losses.
+
+## 4. Request encode — IR → Gemini
+
+**N-GM-19.** `Request.Model` is not written to the body. The caller passes it in the endpoint path.
+
+**N-GM-20.** Adjacent messages with the same role merge by concatenating their parts. A user message that contains a `ToolResultBlock` is never merged with the following message. Merging reports no loss.
+
+**N-GM-21.** `SystemBlock`s become `systemInstruction.parts[]`. A developer-tier block reports one `degraded` loss and is written as an ordinary part.
+
+**N-GM-22.** Function tools become `tools[].functionDeclarations[]`: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
+
+**N-GM-23.** A `source: "google"` native tool is written as a one-member `tools[]` item whose key is the tool name and whose value is the `definition` member value verbatim. A native tool from any other source reports one `unsupported-semantic` loss with the N-NT-3 detail and is dropped. Adjacent Google native tools that came from one wire item are merged back in their original order.
+
+**N-GM-24.** `ToolChoice` maps `auto` → `AUTO`, `none` → `NONE`, `any` → `ANY`, and `{mode:"tool"}` → `ANY` with one `allowedFunctionNames` entry. A tool choice that names a dropped tool is omitted and reports one `unsupported-semantic` loss at `tool_choice`. `disable_parallel` reports one `unmapped-field` loss.
+
+**N-GM-25.** `Params` maps back per `N-GM-14`. `ReasoningEffort: "max"` becomes `XHIGH` with one `degraded` loss. `Verbosity`, `Metadata`, and any unsupported field report one `unmapped-field` loss. More than five stop sequences is a structural error.
+
+**N-GM-26.** Part mappings invert `N-GM-4`, `N-GM-6`, `N-GM-8`, and `N-GM-9`. A signature is written to the part that carries its block. A `ThinkingBlock` becomes a `thought: true` text part. A `RefusalBlock` becomes a text part and reports one `degraded` loss. A custom-tool use or result block reports one `unsupported-semantic` loss and is dropped. A `DocumentBlock` whose media is not a PDF and an `ImageBlock` without inline data or a URL are structural errors.
+
+**N-GM-27.** A function-call history step whose first `ToolUseBlock` carries no signature reports one `degraded` loss at the block path; the encoder writes no `thoughtSignature` and never synthesizes a placeholder.
+
+**N-GM-28.** A `ToolUseBlock` whose ID carries the configured synthetic prefix omits `id`. Any other ID is written verbatim; the matching `functionResponse` writes `id` only when its call carried a native ID.
+
+**N-GM-29.** `Params.MaxTokens` → `maxOutputTokens`; `stop_sequences` → `stopSequences`; `temperature`, `top_p` map 1:1; `logprobs`/`top_logprobs` map to `responseLogprobs`/`logprobs`; `response_format` maps to `responseMimeType` plus `responseJsonSchema` (`json_schema`), or `responseMimeType: "application/json"` (`json_object`), or `text/plain` (`text`).
+
+**N-GM-30.** `safety_settings`, `top_k`, `thinking_budget`, and `thinking_include_thoughts` native kinds are written back verbatim on the Gemini face. No loss.
+
+## 5. Response decode — Gemini → IR
+
+**N-GM-31.** Parts map per `N-GM-4`, `N-GM-6`, `N-GM-8`, `N-GM-9`, and `N-GM-18`.
+
+**N-GM-32.** `finishReason` maps:
+- `STOP` → `end_turn`, or `tool_use` when the retained candidate holds a `functionCall`; zero loss.
+- `MAX_TOKENS` → `max_tokens`; zero loss.
+- Filter classes (`SAFETY`, `RECITATION`, `LANGUAGE`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `ESCALATION`, `PUP_LIMITED_DISABLED`, `IMAGE_*`) → `refusal` plus one `degraded` loss.
+- Everything else, including `OTHER` → `other` plus one `unmapped-value` loss.
+- An absent `finishReason` on a non-stream response is a structural error.
+
+**N-GM-33.** `promptFeedback.blockReason` with no candidates → `StopReason: "refusal"` and one `degraded` loss at `promptFeedback.blockReason`. `safetyRatings` fields report `unmapped-field` each.
+
+**N-GM-34.** `usageMetadata` maps per the Global Constraints: `OutputTokens` is the sum of the candidate and thought counts, and the reasoning detail is the thought count. `toolUsePromptTokenCount`, modality details, and any other field report `unmapped-field`.
+
+## 6. Response encode — IR → Gemini
+
+**N-GM-35.** The document has one candidate with `index: 0` and `content.parts` from the response blocks, in `N-GM-26` order. `responseId` is the IR ID; `modelVersion` the IR model.
+
+**N-GM-36.** `finishReason` maps `end_turn`/`tool_use` → `STOP`, `max_tokens` → `MAX_TOKENS`, `refusal` → `SAFETY` (no loss), `stop_sequence` → `STOP` plus one `unmapped-value` loss, and `other` is a structural error.
+
+**N-GM-37.** `usageMetadata` emits `promptTokenCount`, `candidatesTokenCount = output_tokens - reasoning_tokens`, `thoughtsTokenCount = reasoning_tokens`, and `cachedContentTokenCount`. A negative candidate count is a structural error. `totalTokenCount` is derived.
+
+## 7. Streaming — N-S-12
+
+**N-GM-53.** The decoder emits `message_start` on the first chunk using `responseId` and `modelVersion`. Every later chunk must repeat the same values; a change is a structural error.
+
+**N-GM-54.** Consecutive text parts aggregate into one `TextBlock` run; a `thought: true` run becomes one `ThinkingBlock`. An empty text part without a signature is a no-op.
+
+**N-GM-55.** A signature attaches to the part that carries it: a `functionCall` part to its tool block, a text part to the open text block, a thought part to the open thinking block. A signature with no open block reports one `unsupported-semantic` loss and is dropped.
+
+**N-GM-56.** Classic function calls arrive complete; the decoder buffers a call until the candidate finishes and replays it between `content_block_start` and `content_block_stop`.
+
+**N-GM-57.** `partialArgs` or `willContinue` on a function call reports one `unsupported-semantic` loss per call and absorbs the rest of that call's chunks.
+
+**N-GM-58.** `usageMetadata` is cumulative; the decoder keeps the last value.
+
+**N-GM-59.** `message_delta` and `message_done` are emitted when the retained candidate carries `finishReason`; `Flush` only confirms. `Flush` before a terminal condition is a structural error. A chunk whose only content is `promptFeedback.blockReason` terminates as `refusal`.
+
+**N-GM-60.** A loss caused by a repeated field reports once per field per stream; later occurrences are absorbed.
+
+**N-GM-61.** The encoder emits no chunk for `message_start`. Each `text_delta`/`thinking_delta` emits one chunk holding that part. A tool block emits one completed `functionCall` chunk at `content_block_stop`. `message_delta` emits the terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries `responseId` and `modelVersion`.
+
+**N-GM-62.** IR stream grammar is that of [20](20-streaming-semantics.md). `signature_delta` closes a text or tool_use block and emits nothing.
+
+## 8. Loss catalog
+
+Paths are relative to the input document unless stated. `D` = decode, `E` = encode, `SD`/`SE` = stream decode/encode.
+
+| # | Condition | Path | Field | Reason | Detail (verbatim) |
+|---|---|---|---|---|---|
+| L1 | unsupported media or unknown part (D/SD) | `contents[i].parts[j]` | `type` | `unsupported-semantic` | `Gemini part has no supported IR representation` |
+| L2 | server-tool history part (D/SD) | `contents[i].parts[j]` | `type` | `unsupported-semantic` | `Gemini server tool history has no IR equivalent` |
+| L3 | unmapped part field (D) | `contents[i].parts[j].<field>` | `<field>` | `unmapped-field` | `Gemini part field <field> has no IR equivalent` |
+| L4 | unmapped request field (D) | its own path | `<field>` | `unmapped-field` | `Gemini <field> has no IR equivalent` |
+| L5 | `VALIDATED` tool mode (D) | `toolConfig.functionCallingConfig.mode` | `mode` | `degraded` | `VALIDATED tool mode degrades to auto` |
+| L6 | `ANY` with several names (D) | `toolConfig.functionCallingConfig.allowedFunctionNames` | `allowedFunctionNames` | `degraded` | `multiple allowed function names degrade to any` |
+| L7 | additional candidates (D) | `candidates[i]` | `type` | `unsupported-semantic` | `additional candidates are not represented` |
+| L8 | unmapped candidate field (D) | `candidates[0].<field>` or nested path | `<field>` | `unmapped-field` | `Gemini candidate field <field> has no IR equivalent` |
+| L9 | blocked prompt (D/SD) | `promptFeedback.blockReason` | `blockReason` | `degraded` | `promptFeedback block reason degrades to refusal` |
+| L10 | unmapped safety rating field (D) | `promptFeedback.safetyRatings[i].<field>` | `<field>` | `unmapped-field` | `Gemini safety rating field <field> has no IR equivalent` |
+| L11 | filter-class finish reason (D/SD) | `candidates[0].finishReason` | `finishReason` | `degraded` | `filtered finish reason <REASON> has no IR equivalent` |
+| L12 | other finish reason (D/SD) | `candidates[0].finishReason` | `finishReason` | `unmapped-value` | `unmapped finish reason <REASON>` |
+| L13 | unmapped usage field (D/SD) | `usageMetadata.<field>` | `<field>` | `unmapped-field` | `Gemini usage field <field> has no IR equivalent` |
+| L14 | developer system tier (E) | `system[i]` | `role` | `degraded` | `Gemini has no developer system tier` |
+| L15 | native tool from another source (E) | `tools[i]` | `type` | `unsupported-semantic` | `native tool "<name>" from "<source>" cannot be represented by the target protocol` |
+| L16 | custom tool declaration or block (E/SE) | its block path | `type` | `unsupported-semantic` | `Gemini has no custom tool representation` |
+| L17 | unsigned function-call history (E) | `messages[i].content[j]` | `signature` | `degraded` | `function call history carries no thought signature` |
+| L18 | IR `max` effort (E) | `params.reasoning_effort` | `reasoning_effort` | `degraded` | `IR max reasoning effort degrades to XHIGH` |
+| L19 | projected thinking budget (E) | `native[i]` | `thinking_budget` | `degraded` | `thinking budget was projected to a reasoning effort` |
+| L20 | thinking budget beside a level (E) | `native[i]` | `thinking_budget` | `unmapped-field` | `thinking budget has no field when a thinking level is set` |
+| L21 | unmapped IR param (E) | `params.<field>` | `<field>` | `unmapped-field` | `Gemini has no <field> field` |
+| L22 | refusal response block (E) | `content[i]` | `type` | `degraded` | `refusal content is rendered as text` |
+| L23 | `stop_sequence` (E) | `stop_reason` | `stop_reason` | `unmapped-value` | `Gemini has no stop sequence name` |
+| L24 | streamed argument preview (SD) | `candidates[0].content.parts[j]` | `functionCall` | `unsupported-semantic` | `streamed function call arguments are not supported` |
+| L25 | unowned stream signature (SD) | the part path | `thoughtSignature` | `unsupported-semantic` | `stream part signature has no open block` |
+| L26 | safety settings on another face | `native[i]` | `safety_settings` | `unsupported-semantic` | `Gemini safety settings have no target equivalent` |
+| L27 | thinking budget on another face | `native[i]` | `thinking_budget` | `degraded` / `unmapped-field` | L19 / L20 detail |
+| L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
+| L29 | topK on Chat Completions or Responses | `native[i]` | `top_k` | `unmapped-field` | `Gemini topK has no target equivalent` |
+
+`function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss.
+
+## 9. Native kinds
+
+New native kind names, all with source `google`: `safety_settings`, `top_k`, `thinking_budget`, `thinking_include_thoughts`, `function_parameters`, `response_schema`, `response_json_schema`, `response_mime_type`, `text_enum_mime`, `function_response`, `thinking_level`. [15](15-native-request-options.md) §5 carries the cross-face rule for each kind; this document's L26–L29 are the losses.
+
+## 10. Examples
+
+Request:
+
+```json
+{"contents":[{"role":"user","parts":[{"text":"Hello"}]}],
+ "generationConfig":{"temperature":0.2,"maxOutputTokens":64}}
+```
+
+Response:
+
+```json
+{"responseId":"resp_1","modelVersion":"gemini-3-pro",
+ "candidates":[{"content":{"role":"model","parts":[{"text":"Answer."}]},"finishReason":"STOP"}],
+ "usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}
+```

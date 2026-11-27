@@ -6,11 +6,11 @@ Status: normative (since 3.2.0). 扩展 [02](02-loss-policy.md)、[10](10-mappin
 
 一部分调用方把同一组协议面用于「控制面」流量：请求携带特权指令、结构化输出契约、工具选择与输出预算，客户端自行解析响应流并据此执行策略。控制面请求在协议层面**就是普通请求**——oxa 不设 control-plane 专用机制、不识别客户端、不参与路由或授权决策。
 
-本文档的职责是把已有的、分散在 spec/10、11、12、15、20 中的映射规则，对一组 vendor-neutral 的控制面语义给出**一份权威的 3×3 跨面定级矩阵**、一条流生命周期契约摘要、以及 loss 契约的稳定性承诺，使网关可以在不解析自由文本 detail 的前提下做出确定性的放行/降级/拒绝决策。
+本文档的职责是把已有的、分散在 spec/10、11、12、15、18、20 中的映射规则，对一组 vendor-neutral 的控制面语义给出一份权威的 **4×4 跨面定级矩阵**、一条流生命周期契约摘要、以及 loss 契约的稳定性承诺，使网关可以在不解析自由文本 detail 的前提下做出确定性的放行/降级/拒绝决策。
 
 **定级基准（normative）**：矩阵按**规范期望**定级——每格的等级与 loss 锚点由 spec/10、11、12、15、20 的映射规则决定。实现行为与矩阵不符属于实现缺陷，MUST 以修实现或修向量的方式消除，MUST NOT 通过改矩阵迁就实现现状。定级的语义细节一律回指各映射文档；本文档不复制它们的正文。
 
-矩阵覆盖 Chat Completions（CC）、Responses（RE）、Anthropic Messages（AN）三个对话面。Jev 面（[17](17-systemone-jev.md)）是评估协议投影，不在本矩阵范围内。非流响应矩阵与流生命周期契约同样适用于 Jev 的适用部分，见 spec/17。
+矩阵覆盖 Chat Completions（CC）、Responses（RE）、Anthropic Messages（AN）、Google Gemini（GM）四个对话面。Jev 面（[17](17-systemone-jev.md)）是评估协议投影，不在本矩阵范围内。非流响应矩阵与流生命周期契约同样适用于 Jev 的适用部分，见 spec/17。
 
 **非目标**：识别任何客户端或产品、检查提示词或会话标识、选择模型或提供方、实现路由/回退/限流、判定工具动作安全性、合成任何 verdict。这些是网关或客户端的职责；oxa 提供的是本矩阵所述的协议保真度。
 
@@ -27,8 +27,8 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 ## 3. 控制面语义清单
 
-| # | 语义 | IR 承载 | CC wire | RE wire | AN wire | 权威规则 |
-|---|------|---------|---------|---------|---------|----------|
+| # | 语义 | IR 承载 | CC wire | RE wire | AN wire | GM wire | 权威规则 |
+|---|------|---------|---------|---------|---------|---------|----------|
 | 1 | privileged instruction | `System[]`（`SystemBlock.Role`: system/developer tier） | `system` / `developer` 消息 | `instructions` / developer item | 顶层 `system` | spec/01 §3.2；N-R-5；N-AN-* |
 | 2 | 结构化输出 | `Params.ResponseFormat` | `response_format`（嵌套 `json_schema`） | `text.format`（扁平） | `output_config.format` | N-CC-13；N-R-14；N-AN-12 |
 | 3 | 强制工具选择（具名） | `ToolChoice{Mode:"tool", Name}` | `tool_choice` 具名对象 | `tool_choice` 具名对象 | `tool_choice.type:"tool"` | N-CC-7；N-R-9；N-AN-6 |
@@ -43,7 +43,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 语义 1–6 为请求侧，7–10 为响应侧；第 10 行（响应关联标识）不设 IR 语义，只有传输信封表示。
 
-## 4. 请求转换矩阵（3×3）
+## 4. 请求转换矩阵（4×4）
 
 方向记号：`R→C` 表示 Responses 源 → Chat Completions 目标。列顺序固定：R→R、R→A、R→C、A→R、A→C、A→A、C→R、C→A、C→C。
 
@@ -66,7 +66,32 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 未知字段与未知枚举值始终按 spec/02 报 `unmapped-field` / `unmapped-value`，与上表「已知但不可表示」的语义区别开：前者是输入审计，后者是能力定级。
 
-## 5. 响应转换矩阵（3×3）
+### 4.1 Gemini 扩展列（规范 3.4.0）
+
+三个对话面之间的 3×3 子矩阵保持上表不变；Gemini 相关方向单列如下，与上表共同构成 4×4。列顺序：G→R、G→A、G→C、R→G、A→G、C→G、G→G。
+
+| 语义 | G→R | G→A | G→C | R→G | A→G | C→G | G→G |
+|------|-----|-----|-----|-----|-----|-----|-----|
+| privileged instruction | P | P | P | D¹ | D¹ | D¹ | P |
+| 结构化输出 | P² | P² | P² | P² | P² | P² | P |
+| 强制工具选择（具名） | P | P | P | P | P | P | P |
+| 禁用工具（`none`） | P | P | P | P | P | P | P |
+| 工具循环历史 | R | R | R | P | P | P | R |
+| 输出预算 | P | P | P | P | P | P | P |
+| part 级推理签名 | D³ | D³ | D³ | D⁴ | D⁴ | D⁴ | P |
+| `source: google` native tool | U⁵ | U⁵ | U⁵ | U⁵ | U⁵ | U⁵ | P |
+| `safetySettings` | U⁶ | U⁶ | U⁶ | — | — | — | P |
+| `topK` / thinking native kinds | D/U⁷ | P/D⁷ | U⁷ | — | — | — | P |
+
+- **¹ R/A/C→G privileged instruction**：developer 层级 system block 在目标面无对应层级，`degraded | system[i] | role`（N-GM-21，L14）。
+- **² 结构化输出**：两套 schema 方言原样携带、不翻译，因此定级为 P；方言被上游拒绝的风险是已记录的盲区（research R2），不属于 loss。
+- **³ G→R/A/C 签名**：`unmapped-field | <block path>.signature | signature`（Wave 0a 规则），块其余部分正常转换。G→G 零损。
+- **⁴ R/A/C→G 签名**：带签名的块原样写回；无签名的 function-call 历史 `degraded | messages[i].content[j] | signature`（N-GM-27，L17）。
+- **⁵ native tool**：跨面整项省略，`unsupported-semantic | tools[i] | type`，detail 为 N-NT-3 原文（L15）。
+- **⁶ safetySettings**：`unsupported-semantic | native[i] | safety_settings`（L26）。
+- **⁷ topK/thinking kinds**：`topK` 到 AN 为 P，到 CC/RE 为 U（`unmapped-field`，L29）；`thinking_budget` 为 D/U（L19/L20），`thinking_include_thoughts` 为 U（`unmapped-field`，L28），`thinking_level` 已投影为 P。
+
+## 5. 响应转换矩阵（4×4）
 
 | 语义 | R→R | R→A | R→C | A→R | A→C | A→A | C→R | C→A | C→C |
 |------|-----|-----|-----|-----|-----|-----|-----|-----|-----|
@@ -78,11 +103,30 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 响应侧三面映射为 1:1（各映射文档）；refusal、thinking、citations、web_search_call、Apply Patch 等扩展语义不在控制面清单内，其定级回指 spec/11、12、13、14、16、20 的对应规则与 loss catalog。R 格的含义见 §2：ID 与索引由目标面重建，内容语义不受影响。
 
+### 5.1 Gemini 扩展列（规范 3.4.0）
+
+| 语义 | G→R | G→A | G→C | R→G | A→G | C→G | G→G |
+|------|-----|-----|-----|-----|-----|-----|-----|
+| 响应正文文本 | P | P | P | P | P | P | P |
+| 工具调用 | P | P | P | P | P | P | P |
+| 停止原因 | D¹ | D¹ | D¹ | P | P | P | P |
+| usage | P² | P² | P² | P² | P² | P² | P |
+| 响应关联标识 | R | R | R | R | R | R | R |
+| part 级推理签名 | D³ | D³ | D³ | — | — | — | P |
+| 额外候选 | U⁴ | U⁴ | U⁴ | — | — | — | — |
+| 被拦提示（无候选） | D⁵ | D⁵ | D⁵ | — | — | — | P |
+
+- **¹ G→R/A/C 停止原因**：过滤类 `finishReason` 在解码时已降级为 `refusal`，`degraded | candidates[0].finishReason | finishReason`（L11）；`OTHER` 及其余为 `unmapped-value`（L12）。
+- **² usage**：G 的 `candidatesTokenCount` 不含思考 token，解码时与 `thoughtsTokenCount` 相加，`output_tokens` 语义与其他面一致（N-GM-34）。
+- **³ 签名**：响应块上的签名在非 G 目标面省略，`unmapped-field`（L3 同源规则）。
+- **⁴ 额外候选**：解码即省略，`unsupported-semantic | candidates[i] | type`（L7）。
+- **⁵ 被拦提示**：`refusal` + `degraded | promptFeedback.blockReason | blockReason`（L9）。反向 R/A/C→G 的 `RefusalBlock` 渲染为文本并 `degraded`（L22）。
+
 ## 6. 流生命周期契约
 
 流语义的完整规范在 [spec/20](20-streaming-semantics.md)；本节只声明跨面消费方依赖的契约要点：
 
-1. **终端观察表**：CC 的 `finish_reason`（usage-only 尾块 MAY 跟随）、RE 的 `response.completed` / `.incomplete` / `.failed`、AN 的 `message_delta` → `message_stop`（N-S-1）。
+1. **终端观察表**：CC 的 `finish_reason`（usage-only 尾块 MAY 跟随）、RE 的 `response.completed` / `.incomplete` / `.failed`、AN 的 `message_delta` → `message_stop`、GM 的保留候选 `finishReason`（N-S-1、N-S-12）。
 2. **禁假终端**：解码器 MUST NOT 在原生生机缺失时虚构 stop reason、usage 或终端事件（N-S-1）；上游流在部分文本交付后失败时，不存在任何产生成功终端的路径。
 3. **增量保真**：文本 delta 保序、工具参数分片按遭遇顺序拼接等价（INV-5/INV-6；N-S-9 等价规则；M7 工具参数聚合 N-S-10）。
 4. **信封重建**：目标面的 chunk/item ID 与索引由编码器重建（spec/20 §2.3 允许合成），**不承诺跨面 round-trip 保真**；调用方 MUST NOT 假设跨面流保持传输标识恒等。同面 round-trip 的信封保真由各面向量锁定。
@@ -124,6 +168,12 @@ golden vectors 是本矩阵的可执行形式。自 3.2.0 起：
 - C→A privileged instruction degraded 锚点（含 schema 降级）：`cross.nonstream.chatcompletions-to-anthropic-developer-json-schema-request`；
 - 禁用工具（`none`）：RE 面 `responses.nonstream.tool-choice-none-{to,from}-ir` 与全部 6 个跨面向量 `cross.nonstream.{responses,anthropic,chatcompletions}-to-{chatcompletions,responses,anthropic}-tool-choice-none`；
 - `cross/stream/` 全部 9 对：`{responses,anthropic,chatcompletions}-to-{responses,anthropic,chatcompletions}-multi-delta-text`（文本 delta 分片与信封重建断言）、`chatcompletions-to-anthropic-tool-arguments`（工具参数分片）、`chatcompletions-to-anthropic-usage-only-terminal`（usage-only 终止）。
+
+3.4.0 起的 Gemini 锁定集合：
+
+- §4.1 的 D/U 锚点：`gemini.nonstream.request-native-tools-to-ir`（native tool、safety settings、thinking kinds）、`chatcompletions-to-gemini-tool-loop-request`（无签名历史 degraded）、`gemini-to-chatcompletions-tool-loop-request`（source google 省略）；
+- §5.1 的 D/U 锚点：`gemini.nonstream.response-refusal-to-ir`（被拦提示）、`gemini.nonstream.response-text-to-ir`（usage 与签名）、`responses-to-gemini-tool-response`（refusal 渲染为文本）；
+- Gemini 流的 6 个有序对：`vectors/cross/stream/` 中 `*-to-gemini-*` 与 `gemini-to-*-*` 的 text/tool/thinking 向量（N-S-12）。
 
 ## 10. 参考
 
