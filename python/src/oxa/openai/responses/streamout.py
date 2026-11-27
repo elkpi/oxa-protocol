@@ -103,10 +103,29 @@ class _StreamEncodeBlock:
     signature: str = ""
     signature_seen: bool = False
     citation_loss_seen: bool = False
+    # A text or tool_use part-level signature reports once per block; later
+    # carriers in the same block are absorbed.
+    part_signature_reported: bool = False
+    part_signature_delta_seen: bool = False
+
+
+_PART_SIGNATURE_DETAIL = (
+    "Responses carries no signature on message content parts or function_call items"
+)
 
 
 def _stream_generated_item_id(prefix: str, ordinal: int) -> str:
     return f"{prefix}_abc{123 + 333 * ordinal:03}"
+
+
+def _part_signature_loss(block: object, ordinal: int) -> Loss | None:
+    """The loss for a signature carried by a text or tool_use start block."""
+    signature = getattr(block, "signature", None)
+    if not signature:
+        return None
+    return loss(
+        f"events[{ordinal}].block", "signature", LOSS_UNMAPPED_FIELD, _PART_SIGNATURE_DETAIL
+    )
 
 
 class StreamEncoder:
@@ -157,6 +176,18 @@ class StreamEncoder:
         self._completed: list[dict[str, Any]] = []
         self._event_ordinal = 0
 
+    def _with_part_signature(
+        self,
+        events: list[dict[str, Any]],
+        losses: list[Loss],
+        part_signature: Loss | None,
+    ) -> tuple[list[dict[str, Any]], list[Loss]]:
+        """Marks the active block as having reported its signature, if it has one."""
+        if part_signature is None or self._active_block is None:
+            return events, losses
+        self._active_block.part_signature_reported = True
+        return events, [*losses, part_signature]
+
     def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
         """Pushes one IR event and returns the emitted wire events and losses."""
         if self._done or (self._delta and not isinstance(ev, MessageDone)):
@@ -164,6 +195,28 @@ class StreamEncoder:
 
         ordinal = self._event_ordinal
         self._event_ordinal += 1
+
+        if isinstance(ev, ContentBlockDelta) and isinstance(ev.delta, SignatureDelta):
+            active = self._active_block
+            if (
+                active is not None
+                and ev.index == active.index
+                and active.kind in ("message", "function_call")
+            ):
+                if active.part_signature_delta_seen:
+                    raise ValueError("responses: duplicate signature_delta")
+                active.part_signature_delta_seen = True
+                if active.part_signature_reported:
+                    return [], []
+                active.part_signature_reported = True
+                return [], [
+                    loss(
+                        f"events[{ordinal}].delta",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        _PART_SIGNATURE_DETAIL,
+                    )
+                ]
 
         if isinstance(ev, MessageStart):
             if self._started:
@@ -192,8 +245,12 @@ class StreamEncoder:
                     f"responses: ContentBlockStart index {ev.index}, want {self._next_block_index}"
                 )
             self._next_block_index += 1
+            part_signature = _part_signature_loss(ev.block, ordinal)
             if isinstance(ev.block, TextBlock):
-                return self._start_text_block(ev.index, ev.block.text, ordinal, ev.block.citations)
+                events, losses = self._start_text_block(
+                    ev.index, ev.block.text, ordinal, ev.block.citations
+                )
+                return self._with_part_signature(events, losses, part_signature)
             if isinstance(ev.block, RedactedThinkingBlock):
                 self._active_block = _StreamEncodeBlock(index=ev.index, kind="redacted", content_index=0)
                 return [], [
@@ -211,7 +268,10 @@ class StreamEncoder:
             if isinstance(ev.block, ApplyPatchToolResultBlock):
                 return self._start_apply_patch_result_block(ev.index, ev.block)
             if isinstance(ev.block, ToolUseBlock):
-                return self._start_function_call_block(ev.index, ev.block.id, ev.block.name, ev.block.input)
+                events, losses = self._start_function_call_block(
+                    ev.index, ev.block.id, ev.block.name, ev.block.input
+                )
+                return self._with_part_signature(events, losses, part_signature)
             if isinstance(ev.block, CustomToolUseBlock):
                 return self._start_custom_tool_block(ev.index, ev.block.id, ev.block.name, ev.block.input)
             if isinstance(ev.block, WebSearchCallBlock):
@@ -225,6 +285,8 @@ class StreamEncoder:
         if isinstance(ev, ContentBlockDelta):
             if self._active_block is None or ev.index != self._active_block.index:
                 raise ValueError("responses: ContentBlockDelta out of grammar order")
+            if self._active_block.part_signature_delta_seen:
+                raise ValueError("responses: content delta after signature_delta")
             active_item = self._active_item
             assert active_item is not None
 
