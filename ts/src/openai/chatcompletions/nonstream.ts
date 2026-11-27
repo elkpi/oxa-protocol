@@ -1294,6 +1294,10 @@ function encodeUserContent(
     const block = blocks[index]!;
     if (block.type === "text") {
       text += block.text;
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       const pcb = getPromptCacheBreakpoint(block);
       if (pcb !== undefined) hasImage = true;
       parts.push({
@@ -1482,6 +1486,10 @@ function encodeAssistant(
     } else if (block.type === "text") {
       hasText = true;
       content += block.text;
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       if (block.citations && block.citations.length > 0) {
         let hasAnthropic = false;
         let hasOpenAI = false;
@@ -1541,7 +1549,11 @@ function encodeAssistant(
         losses.push(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
-    } else if (block.type === "tool_use")
+    } else if (block.type === "tool_use") {
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       toolCalls.push({
         id: block.id,
         type: "function",
@@ -1550,7 +1562,7 @@ function encodeAssistant(
           arguments: block.input,
         },
       });
-    else if (block.type === "web_search_call")
+    } else if (block.type === "web_search_call")
       losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
     else if (block.type === "compaction_item")
       losses.push({
@@ -1638,8 +1650,17 @@ function encodeToolResult(
   let content = "";
   for (let index = 0; index < result.content.length; index += 1) {
     const block = result.content[index]!;
-    if (block.type === "text") content += block.text;
-    else
+    if (block.type === "text") {
+      content += block.text;
+      if (block.signature !== undefined)
+        losses.push(
+          loss(
+            `${path}.content[${index}].signature`,
+            "signature",
+            "unmapped-field",
+          ),
+        );
+    } else
       losses.push(
         loss(`${path}.content[${index}]`, "content", "unsupported-semantic"),
       );

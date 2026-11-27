@@ -442,6 +442,8 @@ export class ChatCompletionsStreamEncoder {
   #orderingDegrade = false;
   #pendingTools: ChatCompletionsChunk[] = [];
   #eventOrdinal = 0;
+  #partSignatureLossSeen = false;
+  #partSignatureDeltaSeen = false;
 
   constructor(options: ChatCompletionsStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
@@ -458,10 +460,57 @@ export class ChatCompletionsStreamEncoder {
         this.#id = event.id;
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
-      case "content_block_start":
-        return this.#startBlock(event, ordinal);
-      case "content_block_delta":
+      case "content_block_start": {
+        const result = this.#startBlock(event, ordinal);
+        this.#partSignatureDeltaSeen = false;
+        const hasSignature =
+          (event.block.type === "text" || event.block.type === "tool_use") &&
+          event.block.signature !== undefined;
+        this.#partSignatureLossSeen = hasSignature;
+        return hasSignature
+          ? {
+              value: result.value,
+              losses: [
+                ...result.losses,
+                {
+                  path: `events[${ordinal}].block`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            }
+          : result;
+      }
+      case "content_block_delta": {
+        if (
+          this.#active !== undefined &&
+          event.index === this.#active.index &&
+          (this.#active.kind === "text" ||
+            (this.#active.kind === "tool" &&
+              this.#active.toolType !== "custom"))
+        ) {
+          if (event.delta.type === "signature_delta") {
+            if (this.#partSignatureDeltaSeen)
+              this.#lifecycle("duplicate signature_delta");
+            this.#partSignatureDeltaSeen = true;
+            if (this.#partSignatureLossSeen) return this.#result([]);
+            this.#partSignatureLossSeen = true;
+            return {
+              value: [],
+              losses: [
+                {
+                  path: `events[${ordinal}].delta`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            };
+          }
+          if (this.#partSignatureDeltaSeen)
+            this.#lifecycle("content delta after signature_delta");
+        }
         return this.#delta(event, ordinal);
+      }
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
