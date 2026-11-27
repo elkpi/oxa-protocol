@@ -13,6 +13,14 @@ ir::Loss make_resp_loss(std::string path, std::string field, std::string_view re
     return ir::make_loss(std::move(path), std::move(field), reason, std::move(detail));
 }
 
+void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
+                           const std::string& path) {
+    if (signature && !signature->empty()) {
+        losses.push_back(make_resp_loss(path + ".signature", "signature", ir::LOSS_UNMAPPED_FIELD,
+                                       "Responses carries no signature on message content parts or function_call items"));
+    }
+}
+
 StatusOr<ir::Block> decode_web_search_item(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
     const auto* id = item.find("id");
     const auto* status = item.find("status");
@@ -2005,6 +2013,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             ir::Message m{original.role, std::vector<ir::Block>(original.content.begin() + static_cast<std::ptrdiff_t>(start), original.content.begin() + static_cast<std::ptrdiff_t>(end))};
         if (m.role == ir::ROLE_USER) {
             std::vector<const ir::Block*> results;
+            std::vector<std::size_t> result_indexes;
             std::vector<const ir::Block*> normal;
             std::optional<std::size_t> first_normal;
             std::optional<std::size_t> last_result;
@@ -2016,6 +2025,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     std::holds_alternative<ir::CustomToolResultBlock>(b) ||
                     std::holds_alternative<ir::ApplyPatchToolResultBlock>(b)) {
                     results.push_back(&b);
+                    result_indexes.push_back(start + bi);
                     last_result = bi;
                 } else if (const auto* doc = std::get_if<ir::DocumentBlock>(&b)) {
                     int s_count = 0;
@@ -2060,6 +2070,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         std::string(ir::WEB_SEARCH_HISTORY_LOSS_DETAIL)));
                 } else {
+                    if (const auto* utb = std::get_if<ir::TextBlock>(&b)) {
+                        report_part_signature(losses, utb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(start + bi) + "]");
+                    }
                     if (const auto* utb = std::get_if<ir::TextBlock>(&b);
                         utb && utb->citations.has_value() && !utb->citations->empty()) {
                         bool has_anthropic = false;
@@ -2108,9 +2121,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     if (const auto* text = std::get_if<std::string>(&custom->output)) item.set("output", json::Value::string(*text));
                     else {
                         json::Value parts = json::Value::array();
-                        for (const auto& inner : std::get<std::vector<ir::BlockHolder>>(custom->output)) {
+                        const auto& output = std::get<std::vector<ir::BlockHolder>>(custom->output);
+                        for (std::size_t ci = 0; ci < output.size(); ++ci) {
+                            const auto& inner = output[ci];
                             json::Value part = json::Value::object();
                             if (const auto* text = std::get_if<ir::TextBlock>(&inner.block)) {
+                                report_part_signature(losses, text->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(ci) + "]");
                                 part.set("type", json::Value::string("input_text"));
                                 part.set("text", json::Value::string(text->text));
                             } else if (const auto* image = std::get_if<ir::ImageBlock>(&inner.block)) {
@@ -2132,6 +2148,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         const auto& inner = tr->content[ci];
                         if (const auto* part = std::get_if<ir::TextBlock>(&inner.block)) {
                             text += part->text;
+                            report_part_signature(losses, part->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]");
                         } else {
                             losses.push_back(make_resp_loss(
                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(ri) + "].content[" + std::to_string(ci) + "]",
@@ -2234,6 +2251,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             "Responses request reasoning items carry no provider signature"));
                     }
                 } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+                    report_part_signature(losses, tb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(start + bi) + "]");
                     a_txt += tb->text;
                     has_text = true;
                     json::Value p = json::Value::object();
@@ -2304,6 +2322,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     item.set("operation", encode_apply_patch_operation(ap->operation));
                     fc_items.push_back(std::move(item));
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+                    report_part_signature(losses, tu->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(start + bi) + "]");
                     json::Value fc = json::Value::object();
                     fc.set("type", json::Value::string("function_call"));
                     fc.set("call_id", json::Value::string(tu->id));
@@ -2756,6 +2775,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             text_parts.push_back(std::move(op));
             if (!refusal_msg.has_value()) refusal_msg = ref->refusal;
         } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+            report_part_signature(losses, tb->signature, "content[" + std::to_string(i) + "]");
             json::Value part_annotations = json::Value::array();
             if (tb->citations.has_value() && !tb->citations->empty()) {
                 bool has_anthropic = false;
@@ -2811,6 +2831,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     "Responses reasoning items carry no provider signature"));
             }
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+            report_part_signature(losses, tu->signature, "content[" + std::to_string(i) + "]");
             json::Value fc = json::Value::object();
             fc.set("type", json::Value::string("function_call"));
             fc.set("id", json::Value::string("fc_abc123"));
@@ -2847,9 +2868,12 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                 result.set("output", json::Value::string(*output));
             else {
                 json::Value parts = json::Value::array();
-                for (const auto& inner : std::get<std::vector<ir::BlockHolder>>(custom_result->output)) {
+                const auto& output_blocks = std::get<std::vector<ir::BlockHolder>>(custom_result->output);
+                for (std::size_t ci = 0; ci < output_blocks.size(); ++ci) {
+                    const auto& inner = output_blocks[ci];
                     json::Value part = json::Value::object();
                     if (const auto* text = std::get_if<ir::TextBlock>(&inner.block)) {
+                        report_part_signature(losses, text->signature, "content[" + std::to_string(i) + "].output[" + std::to_string(ci) + "]");
                         part.set("type", json::Value::string("input_text"));
                         part.set("text", json::Value::string(text->text));
                     } else if (const auto* image = std::get_if<ir::ImageBlock>(&inner.block)) {
@@ -4510,6 +4534,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         next_block_index_++;
         if (const auto* tb = std::get_if<ir::TextBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_text_block(cbs->index, *tb, ordinal));
+            if (tb->signature && !tb->signature->empty()) {
+                active_block_->part_signature_reported = true;
+                res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
+            }
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ws = std::get_if<ir::WebSearchCallBlock>(&cbs->block)) {
@@ -4534,6 +4562,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_function_call_block(cbs->index, *tu));
+            if (tu->signature && !tu->signature->empty()) {
+                active_block_->part_signature_reported = true;
+                res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
+            }
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
@@ -4554,6 +4586,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     if (const auto* cbd = std::get_if<ir::ContentBlockDelta>(&event)) {
         if (!active_block_.has_value() || cbd->index != active_block_->index) {
             return invalid_argument("responses: ContentBlockDelta out of grammar order");
+        }
+        if (active_block_->kind == OutputItemKind::Message || active_block_->kind == OutputItemKind::FunctionCall) {
+            if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
+                if (active_block_->part_signature_delta_seen) return invalid_argument("responses: duplicate signature_delta");
+                active_block_->part_signature_delta_seen = true;
+                if (active_block_->part_signature_reported) return Conversion<std::vector<json::Value>>{{}, {}};
+                active_block_->part_signature_reported = true;
+                return Conversion<std::vector<json::Value>>{{}, {make_resp_loss("events[" + std::to_string(ordinal) + "].delta", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items")}};
+            }
+            if (active_block_->part_signature_delta_seen) return invalid_argument("responses: content delta after signature_delta");
         }
         if (active_block_->kind == OutputItemKind::ApplyPatchCall || active_block_->kind == OutputItemKind::ApplyPatchResult) {
             return invalid_argument("responses: apply patch item does not accept deltas");

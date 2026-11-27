@@ -224,6 +224,8 @@ private:
         std::string signature;
         bool signature_seen = false;
         bool citation_loss_seen = false;
+        bool part_signature_reported = false;
+        bool part_signature_delta_seen = false;
         std::size_t ordinal = 0;
     };
 

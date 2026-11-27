@@ -39,7 +39,49 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 204);
+    CHECK(rep_res->executed == 206);
+
+    // A tool-change boundary splits the encoded request but not the source
+    // indexes used by signature loss paths.
+    {
+        oxa::ir::TextBlock signed_text{"second"};
+        signed_text.signature = "sig";
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"first"}, signed_text}});
+        oxa::ir::ToolChangeGroup group;
+        group.message_index = 0;
+        group.content_index = 1;
+        req.tool_change_groups.push_back(group);
+        auto result = oxa::openai::responses::encode_request(req);
+        CHECK(result.ok());
+        CHECK(result->losses.size() == 1);
+        CHECK(result->losses[0].path == "messages[0].content[1].signature");
+        CHECK(result->losses[0].field == "signature");
+    }
+
+    // Hoisting function results does not change the source block indexes in
+    // losses for signed text nested in a tool result.
+    {
+        oxa::ir::TextBlock signed_text{"result"};
+        signed_text.signature = "sig";
+        oxa::ir::ToolResultBlock result_block{"call", {{signed_text}}};
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"question"}}});
+        req.messages.push_back({"assistant", {oxa::ir::ToolUseBlock{"call", "f", "{}"}}});
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"extra"}, result_block}});
+        auto result = oxa::openai::responses::encode_request(req);
+        CHECK(result.ok());
+        bool found = false;
+        for (const auto& item : result->losses) {
+            if (item.field == "signature") {
+                CHECK(item.path == "messages[2].content[1].content[0].signature");
+                found = true;
+            }
+        }
+        CHECK(found);
+    }
 
     {
         const char* existing = R"({"type":"function","name":"existing","parameters":{"type":"object"}})";
