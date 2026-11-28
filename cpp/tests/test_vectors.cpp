@@ -1,4 +1,5 @@
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/systemone/jev.hpp"
@@ -24,6 +25,23 @@ public:
 
 // A registered Gemini converter must be invoked even before its real C++
 // implementation exists. Delegating to CC is sufficient to detect dispatch.
+class GeminiConverter : public oxa::vectest::Converter {
+public:
+    std::string_view face() const override { return "gemini"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        return oxa::google::gemini::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
+        return oxa::google::gemini::decode_response(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        return oxa::google::gemini::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        return oxa::google::gemini::encode_response(resp);
+    }
+};
+
 class ProbeGeminiConverter : public ChatCompletionsConverter {
 public:
     mutable std::size_t calls = 0;
@@ -212,9 +230,24 @@ int main() {
         CHECK(r->executed == 19);
     }
 
+    // 4b. Google Gemini nonstream
+    {
+        GeminiConverter gemini;
+        auto r = oxa::vectest::run_nonstream(gemini);
+        CHECK_MSG(r.ok(), r.status().to_string());
+        if (!r->failures.empty()) {
+            for (const auto& f : r->failures) {
+                std::fprintf(stderr, "GEMINI FAIL: %s: %s\n", f.vector_name.c_str(), f.message.c_str());
+            }
+        }
+        CHECK(r->failures.empty());
+        CHECK(r->executed == 15);
+    }
+
     // 5. Cross-protocol nonstream
     {
-        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev};
+        GeminiConverter gemini;
+        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini};
         auto r = oxa::vectest::run_cross(convs);
         CHECK_MSG(r.ok(), r.status().to_string());
         if (!r->failures.empty()) {
@@ -223,7 +256,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 133); // the C++ runner registers no Gemini pairs yet; loaded total grows but executed stays
+        CHECK(r->executed == 151); // includes the 18 loaded Gemini cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

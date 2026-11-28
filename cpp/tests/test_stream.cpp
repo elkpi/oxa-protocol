@@ -1,4 +1,5 @@
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
@@ -52,6 +53,31 @@ public:
 private:
     oxa::anthropic::messages::StreamDecoder decoder_;
     oxa::anthropic::messages::StreamEncoder encoder_;
+};
+
+class GeminiStreamConverter : public oxa::vectest::StreamConverter {
+public:
+    std::string_view face() const override { return "gemini"; }
+    void reset_stream_vector() override {
+        decoder_ = oxa::google::gemini::StreamDecoder();
+        encoder_ = oxa::google::gemini::StreamEncoder();
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> decode_native_event(const oxa::json::Value& event) override {
+        return decoder_.feed(event);
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> flush_decoder() override {
+        return decoder_.flush();
+    }
+    std::vector<oxa::ir::Loss> decoder_losses() const override {
+        return decoder_.losses();
+    }
+    oxa::StatusOr<oxa::Conversion<std::vector<oxa::json::Value>>> apply_ir_event(const oxa::ir::Event& event) override {
+        return encoder_.apply(event);
+    }
+
+private:
+    oxa::google::gemini::StreamDecoder decoder_;
+    oxa::google::gemini::StreamEncoder encoder_;
 };
 
 class ResponsesStreamConverter : public oxa::vectest::StreamConverter {
@@ -152,6 +178,20 @@ int main() {
         std::printf("test_stream (responses): all %zu vectors passed\n", r->executed);
     }
 
+    // 3b. Google Gemini stream
+    {
+        GeminiStreamConverter gemini;
+        auto r = oxa::vectest::run_stream(gemini);
+        CHECK_MSG(r.ok(), r.status().to_string());
+        if (!r->failures.empty()) {
+            for (const auto& f : r->failures) {
+                std::fprintf(stderr, "STREAM FAIL (Gemini): %s: %s\n", f.vector_name.c_str(), f.message.c_str());
+            }
+        }
+        CHECK(r->failures.empty());
+        CHECK(r->executed == 6);
+    }
+
     // 4. Cross stream lane: source native events -> IR -> target native events
     {
         auto run_pair = [&](oxa::vectest::StreamConverter& s,
@@ -183,7 +223,17 @@ int main() {
         run_pair(resp, cc, 2);
         run_pair(resp, ant, 2);
         run_pair(resp, resp, 1);
-        std::printf("test_stream (cross): all 12 cross stream vectors passed\n");
+        {
+            GeminiStreamConverter gemini_a;
+            GeminiStreamConverter gemini_b;
+            run_pair(cc, gemini_a, 3);
+            run_pair(gemini_a, cc, 3);
+            run_pair(resp, gemini_a, 3);
+            run_pair(gemini_b, resp, 3);
+            run_pair(ant, gemini_a, 3);
+            run_pair(gemini_b, ant, 3);
+        }
+        std::printf("test_stream (cross): all cross stream vectors passed\n");
     }
 
     // 5. Unit tests for stream decoder/encoder edge cases & grammar checks

@@ -1,0 +1,100 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "oxa/ir.hpp"
+#include "oxa/json.hpp"
+#include "oxa/modelmap.hpp"
+#include "oxa/status.hpp"
+
+namespace oxa::google::gemini {
+
+// Synthetic tool-call id prefix (spec/18 N-GM-8).
+inline constexpr std::string_view DEFAULT_TOOL_ID_PREFIX = "gemini_call_";
+
+struct Options {
+    modelmap::Table model_map;
+    std::string request_model;
+    std::string tool_id_prefix = std::string(DEFAULT_TOOL_ID_PREFIX);
+};
+
+// Non-streaming converters (spec/18 §3–§6).
+StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire,
+                                                 const Options& opts = {});
+StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
+                                                 const Options& opts = {});
+StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
+                                                  const Options& opts = {});
+StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
+                                                  const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
+                                                 const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
+                                                  const Options& opts = {});
+
+// Streaming converters (spec/20 N-S-12).
+class StreamDecoder {
+public:
+    explicit StreamDecoder(Options opts = {});
+
+    StatusOr<std::vector<ir::Event>> feed(const json::Value& chunk);
+    StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
+    StatusOr<std::vector<ir::Event>> flush();
+    const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+
+private:
+    StatusOr<std::vector<ir::Event>> process(const json::Value& chunk);
+    void add(const ir::Loss& loss);
+    std::vector<ir::Event> close_open();
+    std::vector<ir::Event> replay_calls();
+
+    Options opts_;
+    std::string id_;
+    std::string model_;
+    bool started_ = false;
+    bool done_ = false;
+    bool flushed_ = false;
+    std::int64_t next_index_ = 0;
+    std::int64_t open_index_ = -1;
+    std::string open_kind_;
+    struct BufferedCall {
+        std::string id;
+        std::string name;
+        std::string input;
+        std::string signature;
+    };
+    std::vector<BufferedCall> buffered_;
+    ir::Usage usage_;
+    std::vector<ir::Loss> losses_;
+    std::vector<std::string> loss_seen_;
+};
+
+class StreamEncoder {
+public:
+    explicit StreamEncoder(Options opts = {});
+
+    StatusOr<Conversion<std::vector<json::Value>>> apply(const ir::Event& event);
+
+private:
+    Options opts_;
+    bool started_ = false;
+    bool finished_ = false;
+    bool done_ = false;
+    std::string id_;
+    std::string model_;
+    std::int64_t next_index_ = 0;
+    std::int64_t index_ = -1;
+    std::string kind_;
+    ir::Block block_;
+    std::string signature_;
+    bool signature_delta_seen_ = false;
+    std::string fragments_;
+    bool fragment_seen_ = false;
+    bool citation_loss_seen_ = false;
+    std::size_t ordinal_ = 0;
+};
+
+}  // namespace oxa::google::gemini
