@@ -6,8 +6,9 @@ in-process libraries.
 [![CI](https://github.com/elkpi/oxa-protocol/actions/workflows/ci.yml/badge.svg)](https://github.com/elkpi/oxa-protocol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**Latest coordinated release: v3.1.0.** The source tree targets Spec 3.1.0 across Go,
-TypeScript, Rust, Python, and C++, using 589 shared golden vectors.
+**Latest coordinated release: v3.3.0.** The source tree targets Spec 3.3.0 across Go,
+TypeScript, Rust, Python, and C++, using 713 shared golden vectors. The unreleased
+Google Gemini face ships in Go first; see [spec/18](spec/18-mapping-google-gemini.md).
 
 ## What is oxa?
 
@@ -54,28 +55,28 @@ without a corresponding vector update.
 
 | Language   | Directory | Source | Latest published |
 | ---------- | --------- | ------ | ---------------- |
-| Go         | `go/`     | 3.1.0  | 3.1.0            |
-| TypeScript | `ts/`     | 3.1.0  | 3.1.0            |
-| Rust       | `rust/`   | 3.1.0  | 3.1.0            |
-| Python     | `python/` | 3.1.0  | 3.1.0            |
-| C++        | `cpp/`    | 3.1.0  | 3.1.0            |
+| Go         | `go/`     | 3.3.0  | 3.3.0            |
+| TypeScript | `ts/`     | 3.3.0  | 3.3.0            |
+| Rust       | `rust/`   | 3.3.0  | 3.3.0            |
+| Python     | `python/` | 3.3.0  | 3.3.0            |
+| C++        | `cpp/`    | 3.3.0  | 3.3.0            |
 
 ## Directory overview
 
 ```
 spec/      Protocol-conversion specification
 vectors/   Golden test vectors generated from the spec
-go/        Go reference implementation (v3.1.0)
-ts/        TypeScript implementation (v3.1.0)
+go/        Go reference implementation (v3.3.0)
+ts/        TypeScript implementation (v3.3.0)
 docs/      Design docs and the release checklist
-rust/      Rust implementation (v3.1.0)
-python/    Python implementation (v3.1.0)
-cpp/       C++ implementation (v3.1.0)
+rust/      Rust implementation (v3.3.0)
+python/    Python implementation (v3.3.0)
+cpp/       C++ implementation (v3.3.0)
 ```
 
 ## Current capabilities
 
-The source tree targets Spec 3.1.0 across Go, TypeScript, Rust,
+The source tree targets Spec 3.3.0 across Go, TypeScript, Rust,
 Python, and C++, converting each protocol face through a shared intermediate
 representation (IR). The IR document contract is 0.3.0. The SystemOne Jev
 face ([spec/17](spec/17-systemone-jev.md)) ships in all five implementations:
@@ -88,7 +89,7 @@ the Python package, and the C++ library.
 | Responses ↔ IR          | requests and responses (reasoning, usage, structured output formats)       | text + thinking/signature events + function-call aggregation |
 | Anthropic Messages ↔ IR | requests and responses (thinking, usage, JSON Schema structured output) | text + thinking/signature events + `input_json_delta` aggregation |
 | SystemOne Jev ↔ IR      | evaluation requests and typed answers (all five languages; nonstream by protocol) | none (Jev has no streaming mode)             |
-| Google Gemini ↔ IR      | in progress, Go only; see [spec/18](spec/18-mapping-google-gemini.md) | in progress, Go only; cross-face coverage is incomplete |
+| Google Gemini ↔ IR      | Go only (unreleased); requests and responses with thought signatures and native tool declarations | Go only; text, `functionCall`/`functionResponse` aggregation, and thinking/signature events |
 | Any face → any face     | two-step composition (below); locked by cross vectors | caller-composed via IR events (`Feed` → `Apply`)            |
 
 Semantic gaps are never silent: every conversion also returns an ordered
