@@ -17,6 +17,33 @@ type Call = { readonly name: string; readonly native: boolean };
 function fail(message: string): never {
   throw new OxaError("type-violation", `gemini: ${message}`);
 }
+
+/** N-GM-24: whether a named tool choice references a tool Gemini drops. */
+function toolChoiceDropped(
+  req: Request,
+  name: string | undefined,
+  toolType: "function" | "custom" | "native" | "apply_patch" | undefined,
+): boolean {
+  const kind = toolType ?? "function";
+  const tools = req.tools ?? [];
+  switch (kind) {
+    case "function":
+      return !tools.some(
+        (tool) =>
+          tool.name === name &&
+          (tool.type === undefined || tool.type === "function"),
+      );
+    case "native":
+      return !tools.some(
+        (tool) =>
+          tool.type === "native" &&
+          tool.name === name &&
+          tool.source === "google",
+      );
+    default:
+      return true;
+  }
+}
 function encodeParts(
   blocks: readonly Block[],
   path: string,
@@ -225,13 +252,31 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   if ((p?.stop_sequences?.length ?? 0) > 5)
     fail("at most five stop sequences are supported");
   let effort: string | undefined;
-  switch (p?.reasoning_effort) {
-    case undefined: break;
-    case "max":
-      effort = "XHIGH";
-      losses.push({ path: "params.reasoning_effort", field: "reasoning_effort", reason: "degraded", detail: "IR max reasoning effort degrades to XHIGH" });
-      break;
-    default: effort = p!.reasoning_effort.toUpperCase();
+  // A reasoning effort a thinking budget projected is restored as that budget
+  // below, not as a thinkingLevel (N-NAT-3 §3.1).
+  const effortFromBudget = (req.native ?? []).some(
+    (ann) =>
+      ann.source === "google" &&
+      ann.kind === "thinking_budget" &&
+      ann.projection?.origin === "budget" &&
+      ann.projection.effort === p?.reasoning_effort,
+  );
+  if (!effortFromBudget) {
+    switch (p?.reasoning_effort) {
+      case undefined:
+        break;
+      case "max":
+        effort = "XHIGH";
+        losses.push({
+          path: "params.reasoning_effort",
+          field: "reasoning_effort",
+          reason: "degraded",
+          detail: "IR max reasoning effort degrades to XHIGH",
+        });
+        break;
+      default:
+        effort = p!.reasoning_effort.toUpperCase();
+    }
   }
   const tools: JsonObject[] = [];
   for (const [i, tool] of (req.tools ?? []).entries()) {
@@ -297,16 +342,33 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       });
     if (choice.mode === "tool" && !choice.name)
       fail("tool choice requires a function name");
-    const mode =
-      choice.mode === "auto" ? "AUTO" : choice.mode === "none" ? "NONE" : "ANY";
-    toolConfig = {
-      functionCallingConfig: {
-        mode,
-        ...(choice.mode === "tool"
-          ? { allowedFunctionNames: [choice.name!] }
-          : {}),
-      },
-    };
+    if (
+      choice.mode === "tool" &&
+      toolChoiceDropped(req, choice.name, choice.tool_type)
+    ) {
+      // N-GM-24: a choice naming a dropped tool is omitted, not widened.
+      losses.push({
+        path: "tool_choice",
+        field: "tool_choice",
+        reason: "unsupported-semantic",
+        detail: "Gemini tool choice names a dropped tool",
+      });
+    } else {
+      const mode =
+        choice.mode === "auto"
+          ? "AUTO"
+          : choice.mode === "none"
+            ? "NONE"
+            : "ANY";
+      toolConfig = {
+        functionCallingConfig: {
+          mode,
+          ...(choice.mode === "tool"
+            ? { allowedFunctionNames: [choice.name!] }
+            : {}),
+        },
+      };
+    }
   }
   const nativeMap = new Map(
     (req.native ?? [])
@@ -325,7 +387,10 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   };
   const thinking: JsonObject =
     nativeMap.has("thinking_budget") && effort === undefined
-      ? { ...thinkingBase, thinkingBudget: parseJson(nativeMap.get("thinking_budget")!) }
+      ? {
+          ...thinkingBase,
+          thinkingBudget: parseJson(nativeMap.get("thinking_budget")!),
+        }
       : thinkingBase;
   if (nativeMap.has("thinking_budget") && effort !== undefined)
     losses.push({
@@ -336,8 +401,26 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
     });
   for (const ann of req.native ?? []) {
     if (ann.source !== "google") continue;
-    if (["top_k", "thinking_include_thoughts", "thinking_budget", "safety_settings", "thinking_level", "response_mime_type", "text_enum_mime", "response_schema", "response_json_schema"].includes(ann.kind)) continue;
-    losses.push({ path: `native.${ann.kind}`, field: ann.kind, reason: "unmapped-field", detail: `Gemini ${ann.kind} has no IR equivalent` });
+    if (
+      [
+        "top_k",
+        "thinking_include_thoughts",
+        "thinking_budget",
+        "safety_settings",
+        "thinking_level",
+        "response_mime_type",
+        "text_enum_mime",
+        "response_schema",
+        "response_json_schema",
+      ].includes(ann.kind)
+    )
+      continue;
+    losses.push({
+      path: `native.${ann.kind}`,
+      field: ann.kind,
+      reason: "unmapped-field",
+      detail: `Gemini ${ann.kind} has no IR equivalent`,
+    });
   }
   const format = p?.response_format;
   if (format?.type === "json_schema") {
@@ -372,7 +455,9 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
           ? { responseMimeType: "application/json" }
           : {
               responseMimeType: "application/json",
-              responseJsonSchema: format.schema,
+              ...(nativeMap.has("response_schema")
+                ? {}
+                : { responseJsonSchema: format.schema }),
             }),
     ...(p?.temperature === undefined
       ? {}
@@ -385,12 +470,29 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       ? {}
       : { stopSequences: [...p.stop_sequences] }),
     ...(p?.logprobs === undefined ? {} : { responseLogprobs: p.logprobs }),
-    ...(p?.top_logprobs === undefined ? {} : { logprobs: integer(p.top_logprobs) }),
+    ...(p?.top_logprobs === undefined
+      ? {}
+      : { logprobs: integer(p.top_logprobs) }),
     ...(nativeMap.has("top_k")
       ? { topK: parseJson(nativeMap.get("top_k")!) }
       : {}),
+    // Same-face fidelity: the source schema dialect and MIME come back from
+    // the native kinds instead of the generic json_schema projection.
+    ...(nativeMap.has("response_schema")
+      ? { responseSchema: parseJson(nativeMap.get("response_schema")!) }
+      : nativeMap.has("response_json_schema")
+        ? {
+            responseJsonSchema: parseJson(
+              nativeMap.get("response_json_schema")!,
+            ),
+          }
+        : {}),
+    ...(nativeMap.has("text_enum_mime")
+      ? { responseMimeType: parseJson(nativeMap.get("text_enum_mime")!) }
+      : {}),
     ...(Object.keys(thinking).length ? { thinkingConfig: thinking } : {}),
   };
+
   return {
     value: {
       ...(system?.length ? { systemInstruction: { parts: system } } : {}),

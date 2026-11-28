@@ -108,8 +108,8 @@ export function decodeRequest(
           path: `generationConfig.${key}`,
           field: key,
           reason: "unmapped-field",
-            detail: `Gemini ${key} has no IR equivalent`,
-          });
+          detail: `Gemini ${key} has no IR equivalent`,
+        });
     }
     const numeric = (
       value: JsonValue | undefined,
@@ -169,12 +169,41 @@ export function decodeRequest(
           value: JSON.stringify(thinking.thinkingLevel),
         });
       }
-      if (thinking.thinkingBudget !== undefined)
-        native.push({
-          source: "google",
+      if (thinking.thinkingBudget !== undefined) {
+        if (
+          !isJsonNumber(thinking.thinkingBudget) ||
+          !thinking.thinkingBudget.isInteger
+        )
+          throw new OxaError(
+            "type-violation",
+            "gemini: thinkingBudget must be an integer",
+          );
+        const budget = BigInt(thinking.thinkingBudget.token);
+        const annotation = {
+          source: "google" as const,
           kind: "thinking_budget",
           value: stringifyJson(thinking.thinkingBudget),
-        });
+        };
+        // N-NAT-3 §3.1: a budget without an explicit level approximates the
+        // IR effort and records the projection for exact same-face restore.
+        if (thinking.thinkingLevel === undefined && budget >= 0n) {
+          const mapped =
+            budget <= 1024n
+              ? "minimal"
+              : budget <= 2048n
+                ? "low"
+                : budget <= 8192n
+                  ? "medium"
+                  : "high";
+          effort = mapped;
+          native.push({
+            ...annotation,
+            projection: { origin: "budget", effort: mapped },
+          });
+        } else {
+          native.push(annotation);
+        }
+      }
       audit(thinking, "generationConfig.thinkingConfig", [
         "thinkingLevel",
         "thinkingBudget",
@@ -193,34 +222,81 @@ export function decodeRequest(
         });
       }
     }
-    if ((gen.responseSchema !== undefined) && gen.responseJsonSchema !== undefined)
-      throw new OxaError("type-violation", "gemini: generationConfig carries both responseSchema and responseJsonSchema");
+    if (
+      gen.responseSchema !== undefined &&
+      gen.responseJsonSchema !== undefined
+    )
+      throw new OxaError(
+        "type-violation",
+        "gemini: generationConfig carries both responseSchema and responseJsonSchema",
+      );
     let responseFormat: NonNullable<Request["params"]>["response_format"];
-    const schemaKey = gen.responseSchema !== undefined ? "responseSchema" : gen.responseJsonSchema !== undefined ? "responseJsonSchema" : undefined;
+    const schemaKey =
+      gen.responseSchema !== undefined
+        ? "responseSchema"
+        : gen.responseJsonSchema !== undefined
+          ? "responseJsonSchema"
+          : undefined;
     if (schemaKey !== undefined) {
       const schema = object(gen[schemaKey], `generationConfig.${schemaKey}`);
       responseFormat = { type: "json_schema", schema };
-      native.push({ source: "google", kind: schemaKey === "responseSchema" ? "response_schema" : "response_json_schema", value: sourceTextOf(schema) ?? stringifyJson(schema) });
+      native.push({
+        source: "google",
+        kind:
+          schemaKey === "responseSchema"
+            ? "response_schema"
+            : "response_json_schema",
+        value: sourceTextOf(schema) ?? stringifyJson(schema),
+      });
     }
     if (gen.responseMimeType !== undefined) {
-      if (typeof gen.responseMimeType !== "string") throw new OxaError("type-violation", "gemini: responseMimeType must be a string");
+      if (typeof gen.responseMimeType !== "string")
+        throw new OxaError(
+          "type-violation",
+          "gemini: responseMimeType must be a string",
+        );
       switch (gen.responseMimeType) {
-        case "": break;
-        case "application/json": responseFormat ??= { type: "json_object" }; break;
-        case "text/plain": responseFormat = { type: "text" }; break;
-        case "text/x.enum": native.push({ source: "google", kind: "text_enum_mime", value: JSON.stringify(gen.responseMimeType) }); break;
-        default: losses.push({ path: "generationConfig.responseMimeType", field: "responseMimeType", reason: "unmapped-field", detail: "Gemini responseMimeType has no IR equivalent" });
+        case "":
+          break;
+        case "application/json":
+          responseFormat ??= { type: "json_object" };
+          break;
+        case "text/plain":
+          responseFormat = { type: "text" };
+          break;
+        case "text/x.enum":
+          native.push({
+            source: "google",
+            kind: "text_enum_mime",
+            value: JSON.stringify(gen.responseMimeType),
+          });
+          break;
+        default:
+          losses.push({
+            path: "generationConfig.responseMimeType",
+            field: "responseMimeType",
+            reason: "unmapped-field",
+            detail: "Gemini responseMimeType has no IR equivalent",
+          });
       }
     }
     const flag = (field: string): boolean | undefined => {
       if (gen[field] === undefined) return undefined;
-      if (typeof gen[field] !== "boolean") throw new OxaError("type-violation", `gemini: ${field} must be boolean`);
+      if (typeof gen[field] !== "boolean")
+        throw new OxaError(
+          "type-violation",
+          `gemini: ${field} must be boolean`,
+        );
       return gen[field];
     };
     const logprobs = flag("responseLogprobs");
     let topLogprobs: bigint | undefined;
     if (gen.logprobs !== undefined) {
-      if (!isJsonNumber(gen.logprobs) || !gen.logprobs.isInteger) throw new OxaError("type-violation", "gemini: logprobs must be an integer");
+      if (!isJsonNumber(gen.logprobs) || !gen.logprobs.isInteger)
+        throw new OxaError(
+          "type-violation",
+          "gemini: logprobs must be an integer",
+        );
       topLogprobs = BigInt(gen.logprobs.token);
     }
     params = {
@@ -229,7 +305,9 @@ export function decodeRequest(
       ...(topP === undefined ? {} : { top_p: topP }),
       ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
       ...(stops === undefined ? {} : { stop_sequences: stops }),
-      ...(responseFormat === undefined ? {} : { response_format: responseFormat }),
+      ...(responseFormat === undefined
+        ? {}
+        : { response_format: responseFormat }),
       ...(logprobs === undefined ? {} : { logprobs }),
       ...(topLogprobs === undefined ? {} : { top_logprobs: topLogprobs }),
     };

@@ -155,6 +155,9 @@ for (const [name, mode] of [
   ["gemini.nonstream.unsigned-tool-loop-request-from-ir", "request"],
   ["gemini.nonstream.refusal-response-from-ir", "response"],
   ["gemini.nonstream.native-tools-request-from-ir", "request"],
+  ["gemini.nonstream.dropped-tool-choice-from-ir", "request"],
+  ["gemini.nonstream.thinking-budget-request-from-ir", "request"],
+  ["gemini.nonstream.enum-schema-request-from-ir", "request"],
 ] as const) {
   test(`shared vector ${name}`, () => {
     const root = findRepoRoot(process.cwd());
@@ -187,6 +190,8 @@ const cases = [
   ["gemini.nonstream.multimodal-request-to-ir", "request"],
   ["gemini.nonstream.refusal-response-to-ir", "response"],
   ["gemini.nonstream.native-tools-request-to-ir", "request"],
+  ["gemini.nonstream.thinking-budget-request-to-ir", "request"],
+  ["gemini.nonstream.enum-schema-request-to-ir", "request"],
 ] as const;
 for (const [name, mode] of cases) {
   test(`shared vector ${name}`, () => {

@@ -212,7 +212,9 @@ export function decodePart(
       return {
         value: {
           type: mime === "application/pdf" ? "document" : "image",
-          media_type: mime,
+          ...(mime === "application/pdf" && part.fileData !== undefined
+            ? {}
+            : { media_type: mime }),
           ...location,
         },
         losses,

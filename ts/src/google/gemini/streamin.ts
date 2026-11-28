@@ -32,6 +32,8 @@ export class GeminiStreamDecoder {
   readonly #options: GeminiOptions;
   readonly #calls = new CallRegistry();
   readonly #buffered: ToolUseBlock[] = [];
+  readonly #skippedCalls = new Set<string>();
+  readonly #usedCallIds = new Set<string>();
   readonly #losses: Loss[] = [];
   readonly #lossSeen = new Set<string>();
   #add(...losses: readonly Loss[]): void {
@@ -130,22 +132,38 @@ export class GeminiStreamDecoder {
         const part = object(value, `candidate.parts[${index}]`);
         if (part.functionCall !== undefined) {
           const call = object(part.functionCall, "functionCall");
+          const key =
+            typeof call.id === "string" && call.id !== ""
+              ? `id:${call.id}`
+              : `name:${String(call.name ?? "")}`;
           if (
+            this.#skippedCalls.has(key) ||
             call.partialArgs !== undefined ||
             call.willContinue !== undefined
           ) {
-            this.#add({
-              path: `candidates[0].content.parts[${index}]`,
-              field: "functionCall",
-              reason: "unsupported-semantic",
-              detail: "streamed function call arguments are not supported",
-            });
+            if (!this.#skippedCalls.has(key)) {
+              this.#skippedCalls.add(key);
+              this.#add({
+                path: `candidates[0].content.parts[${index}]`,
+                field: "functionCall",
+                reason: "unsupported-semantic",
+                detail: "streamed function call arguments are not supported",
+              });
+            }
             return;
           }
           const decoded = decodePart(part, 0, index, this.#calls);
           if (decoded.value?.type !== "tool_use")
             this.#error("invalid function call");
-          this.#buffered.push(decoded.value);
+          let block = decoded.value;
+          if (typeof call.id !== "string" || call.id === "") {
+            for (let suffix = 1; this.#usedCallIds.has(block.id); suffix++)
+              block = { ...block, id: `gemini_call_${suffix}_${index}` };
+          } else if (this.#usedCallIds.has(block.id)) {
+            this.#error("duplicate function call id");
+          }
+          this.#usedCallIds.add(block.id);
+          this.#buffered.push(block);
           this.#add(...decoded.losses);
           return;
         }

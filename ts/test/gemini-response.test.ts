@@ -27,11 +27,27 @@ test("Gemini response retains thinking, text signature, and thought usage", () =
 });
 
 test("Gemini response audits unknown envelope fields", () => {
-  const wire = parseJson('{"responseId":"r","modelVersion":"m","modelStatus":"ok","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}') as JsonObject;
+  const wire = parseJson(
+    '{"responseId":"r","modelVersion":"m","modelStatus":"ok","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}',
+  ) as JsonObject;
   const result = decodeResponse(wire);
-  assert.deepEqual(result.losses, [{ path: "modelStatus", field: "modelStatus", reason: "unmapped-field", detail: "Gemini modelStatus has no IR equivalent" }]);
-  const blocked = decodeResponse(parseJson('{"promptFeedback":{"blockReason":"SAFETY","filter":true}}') as JsonObject);
-  assert.deepEqual(blocked.losses.map((loss) => loss.path).sort(), ["promptFeedback.blockReason", "promptFeedback.filter"].sort());
+  assert.deepEqual(result.losses, [
+    {
+      path: "modelStatus",
+      field: "modelStatus",
+      reason: "unmapped-field",
+      detail: "Gemini modelStatus has no IR equivalent",
+    },
+  ]);
+  const blocked = decodeResponse(
+    parseJson(
+      '{"promptFeedback":{"blockReason":"SAFETY","filter":true}}',
+    ) as JsonObject,
+  );
+  assert.deepEqual(
+    blocked.losses.map((loss) => loss.path).sort(),
+    ["promptFeedback.blockReason", "promptFeedback.filter"].sort(),
+  );
 });
 
 test("Gemini extra candidates report one loss while keeping candidate zero", () => {

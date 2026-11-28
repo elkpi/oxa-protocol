@@ -144,7 +144,13 @@ export function decodeResponse(
         });
     for (const key of Object.keys(wire))
       if (
-        !["responseId", "modelVersion", "candidates", "promptFeedback", "usageMetadata"].includes(key)
+        ![
+          "responseId",
+          "modelVersion",
+          "candidates",
+          "promptFeedback",
+          "usageMetadata",
+        ].includes(key)
       )
         losses.push({
           path: key,
@@ -254,7 +260,13 @@ export function decodeResponse(
       });
   for (const key of Object.keys(wire))
     if (
-      !["responseId", "modelVersion", "candidates", "promptFeedback", "usageMetadata"].includes(key)
+      ![
+        "responseId",
+        "modelVersion",
+        "candidates",
+        "promptFeedback",
+        "usageMetadata",
+      ].includes(key)
     )
       losses.push({
         path: key,
