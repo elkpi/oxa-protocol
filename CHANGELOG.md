@@ -20,6 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the Google Gemini face (spec/18): native `generateContent` request,
   response, and streaming conversion with part signatures, function-call
   history, and Google native tool declarations.
+- Map Gemini `functionResponse.parts[]` for multi-block and media tool
+  results; the encoder writes those blocks to `parts[]` with an empty
+  `response` projection.
+
+### Fixed
+
+- Thinking-block signatures now report at the part-level loss paths:
+  `events[e].block` for a start-carried signature and `events[e].delta` for
+  the first `signature_delta`, with `e` the 0-based event ordinal
+  (spec/20 §9, §11.1).
+- Preserve raw `functionCall.args` tokens in Gemini stream chunks through
+  `gemini.EncodeStreamChunkJSON`; `encoding/json` otherwise compacts the
+  opaque span.
 
 ## [v3.3.0] - 2026-11-12
 
