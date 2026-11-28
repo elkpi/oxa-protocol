@@ -262,7 +262,8 @@ class StreamEncoder:
                     )
                 ]
             if isinstance(ev.block, ThinkingBlock):
-                return self._start_thinking_block(ev.index, ev.block)
+                events, losses = self._start_thinking_block(ev.index, ev.block)
+                return self._with_part_signature(events, losses, part_signature)
             if isinstance(ev.block, ApplyPatchToolUseBlock):
                 return self._start_apply_patch_call_block(ev.index, ev.block)
             if isinstance(ev.block, ApplyPatchToolResultBlock):
@@ -335,10 +336,16 @@ class StreamEncoder:
                         }
                     ], []
                 if isinstance(ev.delta, SignatureDelta):
+                    if self._active_block.part_signature_delta_seen:
+                        raise ValueError("responses: duplicate signature_delta")
+                    self._active_block.part_signature_delta_seen = True
                     self._active_block.signature_seen = True
+                    if self._active_block.part_signature_reported:
+                        return [], []
+                    self._active_block.part_signature_reported = True
                     return [], [
                         loss(
-                            f"events[{ev.index}].delta.signature",
+                            f"events[{ordinal}].delta",
                             "signature",
                             LOSS_UNMAPPED_FIELD,
                             "Responses carries no signature delta in streaming reasoning",
@@ -589,15 +596,6 @@ class StreamEncoder:
         self._active_item.content[block.content_index]["text"] = block.text
         part = dict(self._active_item.content[block.content_index])
         losses: list[Loss] = []
-        if block.signature and not block.signature_seen:
-            losses.append(
-                loss(
-                    f"events[{block.index}].block.signature",
-                    "signature",
-                    LOSS_UNMAPPED_FIELD,
-                    "Responses carries no signature in reasoning summary",
-                )
-            )
         self._active_block = None
         return [
             {

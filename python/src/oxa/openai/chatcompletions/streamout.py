@@ -124,7 +124,7 @@ class StreamEncoder:
                 active is not None
                 and ev.index == active.index
                 and (
-                    active.kind == "text"
+                    active.kind in ("text", "thinking")
                     or (active.kind == "tool" and active.tool_type != "custom")
                 )
             ):
@@ -223,6 +223,16 @@ class StreamEncoder:
                 return [], [loss(f"events[{ordinal}].block", "type", LOSS_UNSUPPORTED_SEMANTIC, detail)]
             if isinstance(ev.block, ThinkingBlock):
                 self._active = _StreamEncodeBlock(kind="thinking", index=ev.index)
+                if ev.block.signature:
+                    self._active.part_signature_reported = True
+                    return [], [
+                        loss(
+                            f"events[{ordinal}].block",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            _PART_SIGNATURE_DETAIL,
+                        )
+                    ]
                 return [], []
             if isinstance(ev.block, CustomToolUseBlock):
                 if not ev.block.id or not ev.block.name:
@@ -299,15 +309,6 @@ class StreamEncoder:
             if self._active.kind == "thinking":
                 if isinstance(ev.delta, ThinkingDelta):
                     return [self._chunk({"reasoning_content": ev.delta.text})], []
-                if isinstance(ev.delta, SignatureDelta):
-                    return [], [
-                        loss(
-                            f"events[{ev.index}].delta.signature",
-                            "signature",
-                            LOSS_UNMAPPED_FIELD,
-                            "Chat Completions carries no signature delta",
-                        )
-                    ]
                 raise ValueError("chatcompletions: ThinkingBlock received non-thinking delta")
             if self._active.kind == "apply_patch":
                 raise ValueError("chatcompletions: apply patch block does not accept deltas")
