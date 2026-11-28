@@ -54,7 +54,7 @@ func TestStreamEncodeToolBlockAtStop(t *testing.T) {
 	e := NewStreamEncoder()
 	applyEvent(t, e, ir.MessageStart{ID: "r", Model: "m"})
 	applyEvent(t, e, ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
-		ID: "native_1", Name: "f", Input: json.RawMessage(`{"a":1}`), Signature: "SIG"}})
+		ID: "native_1", Name: "f", Input: json.RawMessage(`"{\"a\":1}"`), Signature: "SIG"}})
 	chunks := applyEvent(t, e, ir.ContentBlockStop{Index: 0})
 	if len(chunks) != 1 {
 		t.Fatalf("chunks = %#v", chunks)
@@ -70,7 +70,7 @@ func TestStreamEncodeOmitsSyntheticID(t *testing.T) {
 	e := NewStreamEncoder()
 	applyEvent(t, e, ir.MessageStart{ID: "r", Model: "m"})
 	applyEvent(t, e, ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
-		ID: "gemini_call_0_0", Name: "f", Input: json.RawMessage(`{}`)}})
+		ID: "gemini_call_0_0", Name: "f", Input: json.RawMessage(`"{}"`)}})
 	chunks := applyEvent(t, e, ir.ContentBlockStop{Index: 0})
 	if chunks[0].Candidates[0].Content.Parts[0].FunctionCall.ID != "" {
 		t.Fatal("synthetic id must be omitted")

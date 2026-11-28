@@ -123,7 +123,7 @@ func TestEncodeRequestDoesNotMergeToolResultTurn(t *testing.T) {
 		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "q"}}},
 		{Role: ir.RoleAssistant, Content: []ir.Block{
 			ir.TextBlock{Text: "calling", Signature: "S"},
-			ir.ToolUseBlock{ID: "native_1", Name: "f", Input: json.RawMessage(`{}`), Signature: "S2"},
+			ir.ToolUseBlock{ID: "native_1", Name: "f", Input: json.RawMessage(`"{}"`), Signature: "S2"},
 		}},
 		{Role: ir.RoleUser, Content: []ir.Block{
 			ir.ToolResultBlock{ToolUseID: "native_1", Content: []ir.Block{ir.TextBlock{Text: "r"}}},
@@ -225,7 +225,7 @@ func TestEncodeRequestParamsAndNativeOptions(t *testing.T) {
 func TestEncodeRequestUnsignedFunctionCallDegraded(t *testing.T) {
 	req := &ir.Request{Messages: []ir.Message{
 		{Role: ir.RoleAssistant, Content: []ir.Block{
-			ir.ToolUseBlock{ID: "native_1", Name: "f", Input: json.RawMessage(`{}`)},
+			ir.ToolUseBlock{ID: "native_1", Name: "f", Input: json.RawMessage(`"{}"`)},
 		}},
 	}}
 	_, losses := mustEncodeRequest(t, req)
@@ -268,7 +268,7 @@ func TestEncodeResponseTextAndSignature(t *testing.T) {
 
 func TestEncodeResponseToolCallsWithSignature(t *testing.T) {
 	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse, Content: []ir.Block{
-		ir.ToolUseBlock{ID: "gemini_call_0_0", Name: "f", Input: json.RawMessage(`{"a":1}`), Signature: "SIG"},
+		ir.ToolUseBlock{ID: "gemini_call_0_0", Name: "f", Input: json.RawMessage(`"{\"a\":1}"`), Signature: "SIG"},
 	}}
 	wire, losses := mustEncodeResponse(t, resp)
 	if len(losses) != 0 {

@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -15,9 +16,16 @@ type StreamEncoder struct {
 	finished  bool
 	done      bool
 
-	activeKind string
-	activeTool *ir.ToolUseBlock
-	signature  string
+	activeKind         string
+	activeTool         *ir.ToolUseBlock
+	activeIndex        int
+	nextIndex          int
+	signature          string
+	signatureDeltaSeen bool
+	toolFragments      string
+	toolFragmentSeen   bool
+	eventOrdinal       int
+	citationLossSeen   bool
 }
 
 // NewStreamEncoder returns an encoder for Gemini stream chunks.
@@ -35,6 +43,8 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 	if !isStart && !isDone && !e.started {
 		return nil, nil, fmt.Errorf("gemini: stream must start with message_start")
 	}
+	ordinal := e.eventOrdinal
+	e.eventOrdinal++
 	switch v := ev.(type) {
 	case ir.MessageStart:
 		if e.started {
@@ -48,6 +58,14 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		if e.activeKind != "" {
 			return nil, nil, fmt.Errorf("gemini: block already open")
 		}
+		if v.Index != e.nextIndex {
+			return nil, nil, fmt.Errorf("gemini: block index %d, want %d", v.Index, e.nextIndex)
+		}
+		e.activeIndex = v.Index
+		e.signatureDeltaSeen = false
+		e.toolFragments = ""
+		e.toolFragmentSeen = false
+		e.citationLossSeen = false
 		switch b := v.Block.(type) {
 		case ir.TextBlock:
 			e.activeKind = "text"
@@ -65,8 +83,11 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		}
 		return nil, nil, nil
 	case ir.ContentBlockDelta:
-		if e.activeKind == "" {
-			return nil, nil, fmt.Errorf("gemini: delta without an open block")
+		if e.activeKind == "" || v.Index != e.activeIndex {
+			return nil, nil, fmt.Errorf("gemini: delta does not match open block")
+		}
+		if e.signatureDeltaSeen {
+			return nil, nil, fmt.Errorf("gemini: delta after signature_delta")
 		}
 		switch d := v.Delta.(type) {
 		case ir.TextDelta:
@@ -81,19 +102,35 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			thought := true
 			return e.chunk(&Part{Text: stringPtr(d.Text), Thought: &thought}), nil, nil
 		case ir.SignatureDelta:
-			if e.signature != "" {
-				return nil, nil, fmt.Errorf("gemini: duplicate signature")
-			}
+			e.signatureDeltaSeen = true
 			e.signature = d.Signature
 			return nil, nil, nil
-		case ir.InputJSONDelta, ir.CitationDelta:
+		case ir.InputJSONDelta:
+			if e.activeKind != "tool" {
+				return nil, nil, fmt.Errorf("gemini: input delta on %s block", e.activeKind)
+			}
+			var fragment string
+			if err := json.Unmarshal(d.PartialJSON, &fragment); err != nil {
+				return nil, nil, fmt.Errorf("gemini: input delta must be a JSON string token: %w", err)
+			}
+			e.toolFragments += fragment
+			e.toolFragmentSeen = true
 			return nil, nil, nil
+		case ir.CitationDelta:
+			if e.activeKind != "text" {
+				return nil, nil, fmt.Errorf("gemini: citation delta on %s block", e.activeKind)
+			}
+			if e.citationLossSeen {
+				return nil, nil, nil
+			}
+			e.citationLossSeen = true
+			return nil, []ir.Loss{loss(fmt.Sprintf("events[%d].delta.citation", ordinal), "citations", ir.LossUnsupportedSemantic, "Gemini has no text citations field")}, nil
 		default:
 			return nil, nil, fmt.Errorf("gemini: unsupported delta %T", v.Delta)
 		}
 	case ir.ContentBlockStop:
-		if e.activeKind == "" {
-			return nil, nil, fmt.Errorf("gemini: stop without an open block")
+		if e.activeKind == "" || v.Index != e.activeIndex {
+			return nil, nil, fmt.Errorf("gemini: stop does not match open block")
 		}
 		var chunks []*Response
 		switch e.activeKind {
@@ -108,7 +145,14 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 					ThoughtSignature: stringPtr(e.signature)})
 			}
 		case "tool":
-			call := &FunctionCall{Name: e.activeTool.Name, Args: e.activeTool.Input}
+			args, err := functionArgsFromIR(e.activeTool.Input)
+			if err != nil {
+				return nil, nil, err
+			}
+			if e.toolFragmentSeen && e.toolFragments != string(args) {
+				return nil, nil, fmt.Errorf("gemini: tool input does not match delta fragments")
+			}
+			call := &FunctionCall{Name: e.activeTool.Name, Args: args}
 			if !e.o.isSyntheticID(e.activeTool.ID) {
 				call.ID = e.activeTool.ID
 			}
@@ -119,10 +163,14 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			chunks = e.chunk(part)
 		}
 		e.activeKind = ""
+		e.nextIndex++
 		e.activeTool = nil
 		e.signature = ""
 		return chunks, nil, nil
 	case ir.MessageDelta:
+		if e.activeKind != "" {
+			return nil, nil, fmt.Errorf("gemini: message_delta with an open block")
+		}
 		reason, losses, err := encodeFinishReason(v.StopReason, v.StopSequence)
 		if err != nil {
 			return nil, nil, err

@@ -531,7 +531,11 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 				Name: call.Name, Input: input,
 			})
 		}
-		b := ir.ToolUseBlock{ID: id, Name: call.Name, Input: json.RawMessage(input)}
+		inputToken, err := json.Marshal(input)
+		if err != nil {
+			return nil, nil, fmt.Errorf("gemini: %s functionCall args: %w", path, err)
+		}
+		b := ir.ToolUseBlock{ID: id, Name: call.Name, Input: inputToken}
 		if p.ThoughtSignature != nil {
 			b.Signature = *p.ThoughtSignature
 		}

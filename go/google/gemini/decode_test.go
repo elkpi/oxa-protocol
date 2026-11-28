@@ -64,7 +64,7 @@ func TestDecodeRequestToolLoop(t *testing.T) {
 	if !ok || call.ID != "native_1" || call.Name != "weather" || call.Signature != "SIG_CALL" {
 		t.Fatalf("call = %+v", assistant.Content[1])
 	}
-	if string(call.Input) != `{"city":"Paris"}` {
+	if string(call.Input) != `"{\"city\":\"Paris\"}"` {
 		t.Fatalf("input = %s", call.Input)
 	}
 	result, ok := req.Messages[2].Content[0].(ir.ToolResultBlock)

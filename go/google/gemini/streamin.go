@@ -176,7 +176,11 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		if id == "" {
 			id = d.o.toolID(ToolUseIDContext{PartIndex: partIndex, Name: call.Name, Input: input})
 		}
-		tool := ir.ToolUseBlock{ID: id, Name: call.Name, Input: json.RawMessage(input)}
+		inputToken, err := json.Marshal(input)
+		if err != nil {
+			return nil, fmt.Errorf("gemini: %s functionCall args: %w", path, err)
+		}
+		tool := ir.ToolUseBlock{ID: id, Name: call.Name, Input: inputToken}
 		if part.ThoughtSignature != nil {
 			tool.Signature = *part.ThoughtSignature
 		}

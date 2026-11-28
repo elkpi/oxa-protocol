@@ -28,7 +28,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		}
 	}
 
-	calls, err := indexCalls(req.Messages)
+	calls, err := indexCalls(o, req.Messages)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -125,7 +125,7 @@ type encodedCall struct {
 
 // indexCalls maps IR tool-use IDs to their names and native-ID status so a
 // functionResponse can find its declared name.
-func indexCalls(messages []ir.Message) (map[string]encodedCall, error) {
+func indexCalls(o *options, messages []ir.Message) (map[string]encodedCall, error) {
 	out := map[string]encodedCall{}
 	for mi := range messages {
 		for _, block := range messages[mi].Content {
@@ -136,14 +136,10 @@ func indexCalls(messages []ir.Message) (map[string]encodedCall, error) {
 			if _, dup := out[call.ID]; dup {
 				return nil, fmt.Errorf("gemini: duplicate tool-use id %q", call.ID)
 			}
-			out[call.ID] = encodedCall{name: call.Name, native: !isDefaultSynthetic(call.ID), message: mi}
+			out[call.ID] = encodedCall{name: call.Name, native: !o.isSyntheticID(call.ID), message: mi}
 		}
 	}
 	return out, nil
-}
-
-func isDefaultSynthetic(id string) bool {
-	return len(id) > len(defaultToolIDPrefix) && id[:len(defaultToolIDPrefix)] == defaultToolIDPrefix
 }
 
 // mergeSameRole merges adjacent same-role messages, except a user message that
@@ -236,11 +232,11 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 				"function call history carries no thought signature"))
 		}
 		*sawCall = true
-		args := b.Input
-		if len(bytes.TrimSpace(args)) == 0 {
-			args = json.RawMessage("{}")
+		args, err := functionArgsFromIR(b.Input)
+		if err != nil {
+			return nil, nil, fmt.Errorf("gemini: %s.input: %w", path, err)
 		}
-		call := &FunctionCall{Name: b.Name, Args: append(json.RawMessage(nil), bytes.TrimSpace(args)...)}
+		call := &FunctionCall{Name: b.Name, Args: args}
 		if !o.isSyntheticID(b.ID) {
 			call.ID = b.ID
 		}
@@ -281,6 +277,19 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		return nil, nil, fmt.Errorf("gemini: unsupported IR block %T", block)
 	}
 	return parts, losses, nil
+}
+
+// functionArgsFromIR unwraps the IR JSON string token without reserializing its contents.
+func functionArgsFromIR(token json.RawMessage) (json.RawMessage, error) {
+	var args string
+	if err := json.Unmarshal(token, &args); err != nil {
+		return nil, fmt.Errorf("tool input must be a JSON string token: %w", err)
+	}
+	raw := json.RawMessage(args)
+	if !json.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{' {
+		return nil, fmt.Errorf("functionCall args must be a JSON object")
+	}
+	return raw, nil
 }
 
 func optString(s string) *string {
