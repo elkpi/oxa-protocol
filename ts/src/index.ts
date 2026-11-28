@@ -14,3 +14,4 @@ export * as chatcompletions from "./openai/chatcompletions/index.js";
 export * as responses from "./openai/responses/index.js";
 export * as anthropic from "./anthropic/messages/index.js";
 export * as jev from "./systemone/jev/index.js";
+export * as gemini from "./google/gemini/index.js";

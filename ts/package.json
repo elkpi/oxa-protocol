@@ -58,6 +58,10 @@
     "./systemone/jev": {
       "types": "./dist/systemone/jev/index.d.ts",
       "import": "./dist/systemone/jev/index.js"
+    },
+    "./google/gemini": {
+      "types": "./dist/google/gemini/index.d.ts",
+      "import": "./dist/google/gemini/index.js"
     }
   },
   "engines": {
@@ -70,6 +74,7 @@
     "dist/*.d.ts",
     "dist/*.d.ts.map",
     "dist/anthropic/messages",
+    "dist/google/gemini",
     "dist/ir",
     "dist/json",
     "dist/openai/chatcompletions",

@@ -1,0 +1,273 @@
+import { OxaError } from "../../error.js";
+import type { Block, Event, StopReason, Usage } from "../../ir/index.js";
+type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
+import {
+  isJsonArray,
+  isJsonNumber,
+  parseJson,
+  type JsonObject,
+  type JsonValue,
+} from "../../json/index.js";
+import type { Loss } from "../../loss.js";
+import { mapModel } from "../../modelmap.js";
+import { CallRegistry } from "./call-registry.js";
+import { decodePart } from "./parts.js";
+import { decodeUsage } from "./response.js";
+import type { GeminiOptions } from "./request.js";
+
+function object(value: JsonValue | undefined, path: string): JsonObject {
+  if (
+    value === undefined ||
+    value === null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  )
+    throw new OxaError("type-violation", `gemini: ${path} must be an object`);
+  return value;
+}
+
+/** Incrementally decode Gemini chunks into ordered IR events. */
+export class GeminiStreamDecoder {
+  readonly #options: GeminiOptions;
+  readonly #calls = new CallRegistry();
+  readonly #buffered: ToolUseBlock[] = [];
+  readonly #losses: Loss[] = [];
+  readonly #lossSeen = new Set<string>();
+  #add(...losses: readonly Loss[]): void {
+    for (const loss of losses) {
+      const key = `${loss.path.replace(/\[\d+\]/g, "[]")}|${loss.field}|${loss.reason}`;
+      if (!this.#lossSeen.has(key)) {
+        this.#lossSeen.add(key);
+        this.#losses.push(loss);
+      }
+    }
+  }
+  #started = false;
+  #terminal = false;
+  #flushed = false;
+  #id = "";
+  #model = "";
+  #nextIndex = 0;
+  #openIndex = -1;
+  #openKind: "text" | "thinking" | undefined;
+  #usage: Usage = { input_tokens: 0n, output_tokens: 0n };
+  constructor(options: GeminiOptions = {}) {
+    this.#options = options;
+  }
+  #error(message: string): never {
+    throw new OxaError("stream-lifecycle", `gemini: ${message}`);
+  }
+  #close(): Event[] {
+    if (this.#openKind === undefined) return [];
+    this.#openKind = undefined;
+    return [{ type: "content_block_stop", index: this.#openIndex }];
+  }
+  feedJSON(raw: string): readonly Event[] {
+    return this.Feed(object(parseJson(raw), "stream chunk"));
+  }
+  Feed(chunk: JsonObject): readonly Event[] {
+    if (this.#terminal || this.#flushed)
+      this.#error("chunk after stream termination");
+    const id = chunk.responseId === undefined ? "" : chunk.responseId;
+    const model = chunk.modelVersion === undefined ? "" : chunk.modelVersion;
+    if (typeof id !== "string" || typeof model !== "string")
+      this.#error("invalid stream identity");
+    const mapped = mapModel(this.#options.modelMapper, model);
+    const events: Event[] = [];
+    if (!this.#started) {
+      this.#started = true;
+      this.#id = id;
+      this.#model = mapped;
+      events.push({ type: "message_start", id, model: mapped });
+    } else if (id !== this.#id || mapped !== this.#model)
+      this.#error("chunk identity changed");
+    if (chunk.usageMetadata !== undefined) {
+      const result = decodeUsage(chunk.usageMetadata);
+      this.#usage = result.value;
+      this.#add(...result.losses);
+    }
+    if (!isJsonArray(chunk.candidates) || chunk.candidates.length === 0) {
+      if (chunk.promptFeedback !== undefined) {
+        const feedback = object(chunk.promptFeedback, "promptFeedback");
+        if (
+          typeof feedback.blockReason === "string" &&
+          feedback.blockReason !== ""
+        ) {
+          this.#add({
+            path: "promptFeedback.blockReason",
+            field: "blockReason",
+            reason: "degraded",
+            detail: "promptFeedback block reason degrades to refusal",
+          });
+          events.push(
+            ...this.#close(),
+            {
+              type: "message_delta",
+              stop_reason: "refusal",
+              usage: this.#usage,
+            },
+            { type: "message_done" },
+          );
+          this.#terminal = true;
+        }
+      }
+      return events;
+    }
+    for (let i = 1; i < chunk.candidates.length; i++)
+      this.#add({
+        path: `candidates[${i}]`,
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: "additional candidates are not represented",
+      });
+    const candidate = object(chunk.candidates[0], "candidates[0]");
+    if (candidate.content !== undefined) {
+      const content = object(candidate.content, "candidate.content");
+      if (!isJsonArray(content.parts))
+        this.#error("candidate parts must be an array");
+      content.parts.forEach((value, index) => {
+        const part = object(value, `candidate.parts[${index}]`);
+        if (part.functionCall !== undefined) {
+          const call = object(part.functionCall, "functionCall");
+          if (
+            call.partialArgs !== undefined ||
+            call.willContinue !== undefined
+          ) {
+            this.#add({
+              path: `candidates[0].content.parts[${index}]`,
+              field: "functionCall",
+              reason: "unsupported-semantic",
+              detail: "streamed function call arguments are not supported",
+            });
+            return;
+          }
+          const decoded = decodePart(part, 0, index, this.#calls);
+          if (decoded.value?.type !== "tool_use")
+            this.#error("invalid function call");
+          this.#buffered.push(decoded.value);
+          this.#add(...decoded.losses);
+          return;
+        }
+        if (part.text === undefined) {
+          this.#add({
+            path: `candidates[0].content.parts[${index}]`,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "Gemini part has no supported IR representation",
+          });
+          return;
+        }
+        if (
+          typeof part.text !== "string" ||
+          (part.thoughtSignature !== undefined &&
+            typeof part.thoughtSignature !== "string")
+        )
+          this.#error("invalid text part");
+        const kind = part.thought === true ? "thinking" : "text";
+        if (part.text === "" && !part.thoughtSignature) return;
+        if (this.#openKind !== kind) {
+          events.push(...this.#close());
+          this.#openIndex = this.#nextIndex++;
+          this.#openKind = kind;
+          events.push({
+            type: "content_block_start",
+            index: this.#openIndex,
+            block:
+              kind === "thinking"
+                ? { type: "thinking", thinking: "" }
+                : { type: "text", text: "" },
+          });
+        }
+        if (part.text !== "")
+          events.push({
+            type: "content_block_delta",
+            index: this.#openIndex,
+            delta:
+              kind === "thinking"
+                ? { type: "thinking_delta", text: part.text }
+                : { type: "text_delta", text: part.text },
+          });
+        if (
+          typeof part.thoughtSignature === "string" &&
+          part.thoughtSignature !== ""
+        ) {
+          events.push({
+            type: "content_block_delta",
+            index: this.#openIndex,
+            delta: {
+              type: "signature_delta",
+              signature: part.thoughtSignature,
+            },
+          });
+          events.push(...this.#close());
+        }
+      });
+    }
+    if (candidate.finishReason !== undefined && candidate.finishReason !== "") {
+      if (typeof candidate.finishReason !== "string")
+        this.#error("invalid finish reason");
+      const reason = candidate.finishReason;
+      let stop: StopReason;
+      if (reason === "STOP")
+        stop = this.#buffered.length ? "tool_use" : "end_turn";
+      else if (reason === "MAX_TOKENS") stop = "max_tokens";
+      else if (
+        [
+          "SAFETY",
+          "RECITATION",
+          "LANGUAGE",
+          "BLOCKLIST",
+          "PROHIBITED_CONTENT",
+          "SPII",
+          "ESCALATION",
+          "PUP_LIMITED_DISABLED",
+        ].includes(reason) ||
+        reason.startsWith("IMAGE_")
+      ) {
+        stop = "refusal";
+        this.#add({
+          path: "candidates[0].finishReason",
+          field: "finishReason",
+          reason: "degraded",
+          detail: `filtered finish reason ${reason} has no IR equivalent`,
+        });
+      } else {
+        stop = "other";
+        this.#add({
+          path: "candidates[0].finishReason",
+          field: "finishReason",
+          reason: "unmapped-value",
+          detail: `unmapped finish reason ${reason}`,
+        });
+      }
+      events.push(...this.#close());
+      for (const block of this.#buffered) {
+        const index = this.#nextIndex++;
+        events.push({ type: "content_block_start", index, block });
+        if (block.input !== "{}" && block.input !== "")
+          events.push({
+            type: "content_block_delta",
+            index,
+            delta: { type: "input_json_delta", partial_json: block.input },
+          });
+        events.push({ type: "content_block_stop", index });
+      }
+      events.push(
+        { type: "message_delta", stop_reason: stop, usage: this.#usage },
+        { type: "message_done" },
+      );
+      this.#terminal = true;
+    }
+    return events;
+  }
+  Flush(): readonly Event[] {
+    if (this.#flushed || !this.#terminal)
+      this.#error("stream ended without terminal or was already flushed");
+    this.#flushed = true;
+    return [];
+  }
+  Losses(): readonly Loss[] {
+    return [...this.#losses];
+  }
+}

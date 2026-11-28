@@ -1,0 +1,231 @@
+import { OxaError } from "../../error.js";
+import type { Block, Event } from "../../ir/index.js";
+import {
+  integer,
+  isJsonArray,
+  isJsonNumber,
+  parseJson,
+  type JsonObject,
+} from "../../json/index.js";
+import type { ConversionResult, Loss } from "../../loss.js";
+import { mapModel } from "../../modelmap.js";
+import type { GeminiOptions } from "./request.js";
+
+/** Stateful IR-to-Gemini streaming encoder (N-S-12). */
+export class GeminiStreamEncoder {
+  readonly #options: GeminiOptions;
+  #started = false;
+  #terminal = false;
+  #done = false;
+  #id = "";
+  #model = "";
+  #nextIndex = 0;
+  #index = -1;
+  #block:
+    | Extract<Block, { type: "text" | "thinking" | "tool_use" }>
+    | undefined;
+  #signature: string | undefined;
+  #signatureDelta = false;
+  #fragments: string[] = [];
+  #citationSeen = false;
+  #ordinal = 0;
+  constructor(options: GeminiOptions = {}) {
+    this.#options = options;
+  }
+
+  #error(message: string): never {
+    throw new OxaError("stream-lifecycle", `gemini: ${message}`);
+  }
+  #chunk(part: JsonObject): JsonObject {
+    return {
+      responseId: this.#id,
+      modelVersion: this.#model,
+      candidates: [
+        { index: integer(0n), content: { role: "model", parts: [part] } },
+      ],
+    };
+  }
+  Apply(event: Event): ConversionResult<readonly JsonObject[]> {
+    const ordinal = this.#ordinal++;
+    if (this.#done || (this.#terminal && event.type !== "message_done"))
+      this.#error("event after terminal");
+    switch (event.type) {
+      case "message_start":
+        if (this.#started) this.#error("duplicate message_start");
+        this.#started = true;
+        this.#id = event.id;
+        this.#model = mapModel(this.#options.modelMapper, event.model);
+        return { value: [], losses: [] };
+      case "content_block_start":
+        if (
+          !this.#started ||
+          this.#block !== undefined ||
+          event.index !== this.#nextIndex
+        )
+          this.#error("invalid block start");
+        if (
+          event.block.type !== "text" &&
+          event.block.type !== "thinking" &&
+          event.block.type !== "tool_use"
+        )
+          this.#error("unsupported block type");
+        this.#block = event.block;
+        this.#index = event.index;
+        this.#signature = event.block.signature;
+        this.#signatureDelta = false;
+        this.#fragments = [];
+        this.#citationSeen = false;
+        return { value: [], losses: [] };
+      case "content_block_delta": {
+        const block = this.#block;
+        if (
+          block === undefined ||
+          event.index !== this.#index ||
+          this.#signatureDelta
+        )
+          this.#error("invalid block delta");
+        const d = event.delta;
+        if (d.type === "signature_delta") {
+          this.#signatureDelta = true;
+          this.#signature = d.signature;
+          return { value: [], losses: [] };
+        }
+        if (d.type === "text_delta" && block.type === "text")
+          return { value: [this.#chunk({ text: d.text })], losses: [] };
+        if (d.type === "thinking_delta" && block.type === "thinking")
+          return {
+            value: [this.#chunk({ text: d.text, thought: true })],
+            losses: [],
+          };
+        if (d.type === "input_json_delta" && block.type === "tool_use") {
+          this.#fragments.push(d.partial_json);
+          return { value: [], losses: [] };
+        }
+        if (d.type === "citation_delta" && block.type === "text") {
+          const losses: Loss[] = this.#citationSeen
+            ? []
+            : [
+                {
+                  path: `events[${ordinal}].delta.citation`,
+                  field: "citations",
+                  reason: "unsupported-semantic",
+                  detail: "Gemini has no text citations field",
+                },
+              ];
+          this.#citationSeen = true;
+          return { value: [], losses };
+        }
+        return this.#error("delta does not match block");
+      }
+      case "content_block_stop": {
+        const block = this.#block;
+        if (block === undefined || event.index !== this.#index)
+          this.#error("invalid block stop");
+        let part: JsonObject | undefined;
+        if (block.type === "tool_use") {
+          if (
+            this.#fragments.length &&
+            this.#fragments.join("") !== block.input
+          )
+            this.#error("tool input does not match fragments");
+          const args = parseJson(block.input);
+          if (
+            args === null ||
+            typeof args !== "object" ||
+            isJsonArray(args) ||
+            isJsonNumber(args)
+          )
+            this.#error("function arguments must be an object");
+          const functionCall: JsonObject = {
+            ...(!block.id.startsWith("gemini_call_") ? { id: block.id } : {}),
+            name: block.name,
+            args,
+          };
+          part = {
+            functionCall,
+            ...(this.#signature === undefined
+              ? {}
+              : { thoughtSignature: this.#signature }),
+          };
+        } else if (this.#signature !== undefined)
+          part = {
+            text: "",
+            ...(block.type === "thinking" ? { thought: true } : {}),
+            thoughtSignature: this.#signature,
+          };
+        this.#block = undefined;
+        this.#nextIndex++;
+        return {
+          value: part === undefined ? [] : [this.#chunk(part)],
+          losses: [],
+        };
+      }
+      case "message_delta": {
+        if (!this.#started || this.#block !== undefined)
+          this.#error("terminal event before block stop");
+        const losses: Loss[] = [];
+        let reason: string;
+        switch (event.stop_reason) {
+          case "end_turn":
+          case "tool_use":
+            reason = "STOP";
+            break;
+          case "max_tokens":
+            reason = "MAX_TOKENS";
+            break;
+          case "refusal":
+            reason = "SAFETY";
+            break;
+          case "stop_sequence":
+            reason = "STOP";
+            losses.push({
+              path: "stop_reason",
+              field: "stop_reason",
+              reason: "unmapped-value",
+              detail: "Gemini has no stop sequence name",
+            });
+            break;
+          default:
+            return this.#error("unsupported stop reason");
+        }
+        const reasoning =
+          event.usage.output_tokens_details?.reasoning_tokens ?? 0n;
+        if (reasoning > event.usage.output_tokens)
+          this.#error("reasoning tokens exceed output tokens");
+        const usageMetadata: JsonObject = {
+          promptTokenCount: integer(event.usage.input_tokens),
+          candidatesTokenCount: integer(event.usage.output_tokens - reasoning),
+          totalTokenCount: integer(
+            event.usage.input_tokens + event.usage.output_tokens,
+          ),
+          ...(event.usage.output_tokens_details === undefined
+            ? {}
+            : { thoughtsTokenCount: integer(reasoning) }),
+          ...(event.usage.input_tokens_details === undefined
+            ? {}
+            : {
+                cachedContentTokenCount: integer(
+                  event.usage.input_tokens_details.cached_tokens,
+                ),
+              }),
+        };
+        this.#terminal = true;
+        return {
+          value: [
+            {
+              responseId: this.#id,
+              modelVersion: this.#model,
+              candidates: [{ index: integer(0n), finishReason: reason }],
+              usageMetadata,
+            },
+          ],
+          losses,
+        };
+      }
+      case "message_done":
+        if (!this.#terminal) this.#error("message_done before terminal");
+        this.#done = true;
+        return { value: [], losses: [] };
+    }
+  }
+}

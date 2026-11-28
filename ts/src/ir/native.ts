@@ -931,6 +931,60 @@ function appendOmissionLoss(
   target: string,
   breakpointHost = false,
 ): void {
+  if (ann.source === "google") {
+    if (
+      [
+        "function_response",
+        "function_parameters",
+        "response_schema",
+        "response_json_schema",
+        "response_mime_type",
+        "thinking_level",
+        "text_enum_mime",
+      ].includes(ann.kind)
+    )
+      return;
+    if (ann.kind === "top_k" && target === "anthropic") return;
+    if (ann.kind === "safety_settings")
+      losses.push({
+        path,
+        field: "safety_settings",
+        reason: "unsupported-semantic",
+        detail: "Gemini safety settings have no target equivalent",
+      });
+    else if (ann.kind === "top_k")
+      losses.push({
+        path,
+        field: "top_k",
+        reason: "unmapped-field",
+        detail: "Gemini topK has no target equivalent",
+      });
+    else if (ann.kind === "thinking_include_thoughts")
+      losses.push({
+        path,
+        field: "thinking_include_thoughts",
+        reason: "unmapped-field",
+        detail: "Gemini thinking includeThoughts has no target equivalent",
+      });
+    else if (ann.kind === "thinking_budget")
+      losses.push({
+        path,
+        field: "thinking_budget",
+        reason: currentEffort === undefined ? "degraded" : "unmapped-field",
+        detail:
+          currentEffort === undefined
+            ? "thinking budget was projected to a reasoning effort"
+            : "thinking budget has no field when a thinking level is set",
+      });
+    else
+      losses.push({
+        path,
+        field: "kind",
+        reason: "unsupported-semantic",
+        detail: `unsupported google native option kind "${ann.kind}"`,
+      });
+    return;
+  }
   if (ann.source === NATIVE_SOURCE_OPENAI) {
     switch (ann.kind) {
       case NATIVE_KIND_MAX_COMPLETION_TOKENS:

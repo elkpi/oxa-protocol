@@ -18,6 +18,27 @@ test("rejects direct face-to-face imports", () => {
   );
 });
 
+test("enforces the Gemini spoke boundary in both directions", () => {
+  assert.deepEqual(
+    forbiddenImports(
+      "src/google/gemini/bad.ts",
+      'import "../../openai/responses/index.js";',
+    ),
+    [
+      "src/google/gemini/bad.ts imports openai/responses from another protocol face",
+    ],
+  );
+  assert.deepEqual(
+    forbiddenImports(
+      "src/openai/responses/bad.ts",
+      'import "../../google/gemini/index.js";',
+    ),
+    [
+      "src/openai/responses/bad.ts imports google/gemini from another protocol face",
+    ],
+  );
+});
+
 test("rejects SSE imports of IR or protocol faces", () => {
   assert.deepEqual(
     forbiddenImports(

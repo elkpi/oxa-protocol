@@ -7,6 +7,7 @@ const faceRoots = [
   "openai/responses",
   "anthropic/messages",
   "systemone/jev",
+  "google/gemini",
 ] as const;
 
 function normalizeModulePath(path: string): string {

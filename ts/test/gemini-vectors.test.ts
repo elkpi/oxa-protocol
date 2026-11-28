@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  encodeRequest as encodeIrRequest,
+  encodeResponse as encodeIrResponse,
+} from "../src/ir/index.js";
+import type { JsonObject } from "../src/json/index.js";
+import {
+  compareJson,
+  compareLosses,
+  findRepoRoot,
+  loadVectors,
+} from "../src/vectest/index.js";
+import { decodeRequest } from "../src/google/gemini/request.js";
+import { decodeResponse } from "../src/google/gemini/response.js";
+import { GeminiStreamEncoder } from "../src/google/gemini/streamout.js";
+import { decodeEventStream, encodeEventStream } from "../src/ir/index.js";
+import { GeminiStreamDecoder } from "../src/google/gemini/streamin.js";
+import type { Loss } from "../src/loss.js";
+import { encodeRequest, encodeResponse } from "../src/google/gemini/encode.js";
+import {
+  decodeRequest as decodeIrRequest,
+  decodeResponse as decodeIrResponse,
+} from "../src/ir/index.js";
+import * as anthropic from "../src/anthropic/messages/index.js";
+import * as chatcompletions from "../src/openai/chatcompletions/index.js";
+import * as responses from "../src/openai/responses/index.js";
+import * as jev from "../src/systemone/jev/index.js";
+
+test("runs all nonstream Gemini cross-face shared vectors", () => {
+  const root = findRepoRoot(process.cwd());
+  assert.ok(root);
+  const faces = {
+    gemini: { decodeRequest, encodeRequest, decodeResponse, encodeResponse },
+    anthropic,
+    chatcompletions,
+    responses,
+    jev,
+  };
+  const vectors = loadVectors(root).filter(
+    (v) =>
+      v.name.startsWith("cross.nonstream.") &&
+      ((v.document.source as JsonObject).protocol === "gemini" ||
+        (v.document.target as JsonObject).protocol === "gemini"),
+  );
+  assert.ok(vectors.length > 0);
+  for (const vector of vectors) {
+    const source =
+      faces[
+        (vector.document.source as JsonObject).protocol as keyof typeof faces
+      ];
+    const target =
+      faces[
+        (vector.document.target as JsonObject).protocol as keyof typeof faces
+      ];
+    const tags = vector.document.tags as readonly string[];
+    const isResponse = tags.includes("response");
+    let decoded:
+      | ReturnType<typeof decodeRequest>
+      | ReturnType<typeof decodeResponse>;
+    let encoded: ReturnType<typeof encodeRequest>;
+    try {
+      decoded = isResponse
+        ? source.decodeResponse(vector.document.input as JsonObject)
+        : source.decodeRequest(vector.document.input as JsonObject);
+      encoded = isResponse
+        ? target.encodeResponse(
+            decoded.value as Parameters<typeof encodeResponse>[0],
+          )
+        : target.encodeRequest(
+            decoded.value as Parameters<typeof encodeRequest>[0],
+          );
+    } catch (error) {
+      assert.fail(`${vector.name}: ${String(error)}`);
+    }
+    assert.equal(
+      compareJson(vector.document.expected_output!, encoded.value),
+      undefined,
+      vector.name,
+    );
+    assert.equal(
+      compareLosses(
+        vector.document.expected_losses as unknown as readonly Loss[],
+        [...decoded.losses, ...encoded.losses],
+      ),
+      undefined,
+      vector.name,
+    );
+  }
+});
+
+for (const name of [
+  "gemini.stream.text-to-ir",
+  "gemini.stream.tools-to-ir",
+  "gemini.stream.refusal-to-ir",
+]) {
+  test(`shared vector ${name}`, () => {
+    const root = findRepoRoot(process.cwd());
+    assert.ok(root);
+    const vector = loadVectors(root).find((v) => v.name === name);
+    assert.ok(vector);
+    const decoder = new GeminiStreamDecoder();
+    const input = vector.document.input as {
+      readonly events: readonly JsonObject[];
+    };
+    const events = input.events.flatMap((event) => decoder.Feed(event));
+    events.push(...decoder.Flush());
+    assert.equal(
+      compareJson(vector.document.expected_ir!, encodeEventStream({ events })),
+      undefined,
+    );
+    assert.equal(
+      compareLosses(
+        vector.document.expected_losses as unknown as readonly Loss[],
+        decoder.Losses(),
+      ),
+      undefined,
+    );
+  });
+}
+
+for (const name of [
+  "gemini.stream.text-from-ir",
+  "gemini.stream.tools-from-ir",
+  "gemini.stream.thinking-from-ir",
+]) {
+  test(`shared vector ${name}`, () => {
+    const root = findRepoRoot(process.cwd());
+    assert.ok(root);
+    const vector = loadVectors(root).find((v) => v.name === name);
+    assert.ok(vector);
+    const encoder = new GeminiStreamEncoder();
+    const output: JsonObject[] = [];
+    const losses = decodeEventStream(vector.document.input!).events.flatMap(
+      (event) => {
+        const result = encoder.Apply(event);
+        output.push(...result.value);
+        return result.losses;
+      },
+    );
+    assert.equal(
+      compareJson(vector.document.expected_output!, { events: output }),
+      undefined,
+    );
+    assert.equal(compareLosses([], losses), undefined);
+  });
+}
+
+for (const [name, mode] of [
+  ["gemini.nonstream.text-request-from-ir", "request"],
+  ["gemini.nonstream.tool-loop-request-from-ir", "request"],
+  ["gemini.nonstream.text-response-from-ir", "response"],
+  ["gemini.nonstream.tool-response-from-ir", "response"],
+  ["gemini.nonstream.multimodal-request-from-ir", "request"],
+  ["gemini.nonstream.unsigned-tool-loop-request-from-ir", "request"],
+  ["gemini.nonstream.refusal-response-from-ir", "response"],
+  ["gemini.nonstream.native-tools-request-from-ir", "request"],
+] as const) {
+  test(`shared vector ${name}`, () => {
+    const root = findRepoRoot(process.cwd());
+    assert.ok(root);
+    const vector = loadVectors(root).find((v) => v.name === name);
+    assert.ok(vector);
+    const result =
+      mode === "request"
+        ? encodeRequest(decodeIrRequest(vector.document.input!))
+        : encodeResponse(decodeIrResponse(vector.document.input!));
+    assert.equal(
+      compareJson(vector.document.expected_output!, result.value),
+      undefined,
+    );
+    assert.equal(
+      compareLosses(
+        vector.document.expected_losses as unknown as readonly Loss[],
+        result.losses,
+      ),
+      undefined,
+    );
+  });
+}
+
+const cases = [
+  ["gemini.nonstream.text-request-to-ir", "request"],
+  ["gemini.nonstream.tool-loop-request-to-ir", "request"],
+  ["gemini.nonstream.text-response-to-ir", "response"],
+  ["gemini.nonstream.tool-response-to-ir", "response"],
+  ["gemini.nonstream.multimodal-request-to-ir", "request"],
+  ["gemini.nonstream.refusal-response-to-ir", "response"],
+  ["gemini.nonstream.native-tools-request-to-ir", "request"],
+] as const;
+for (const [name, mode] of cases) {
+  test(`shared vector ${name}`, () => {
+    const root = findRepoRoot(process.cwd());
+    assert.ok(root);
+    const vector = loadVectors(root).find((v) => v.name === name);
+    assert.ok(vector);
+    const input = vector.document.input as JsonObject;
+    const result =
+      mode === "request" ? decodeRequest(input) : decodeResponse(input);
+    const actual =
+      mode === "request"
+        ? encodeIrRequest(result.value as Parameters<typeof encodeIrRequest>[0])
+        : encodeIrResponse(
+            result.value as Parameters<typeof encodeIrResponse>[0],
+          );
+    assert.equal(compareJson(vector.document.expected_ir!, actual), undefined);
+    assert.equal(
+      compareLosses(
+        vector.document.expected_losses as unknown as readonly Loss[],
+        result.losses,
+      ),
+      undefined,
+    );
+  });
+}
