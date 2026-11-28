@@ -122,7 +122,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& chunk) {
         id_ = response_id;
         model_ = opts_.model_map.map(model_version);
         events.push_back(ir::Event{ir::MessageStart{response_id, model_}});
-    } else if (response_id != id_) {
+    } else if (response_id != id_ || opts_.model_map.map(model_version) != model_) {
         return oxa::invalid_argument("gemini: chunk identity changed");
     }
     OXA_ASSIGN_OR_RETURN(auto produced, process(chunk));
@@ -197,24 +197,33 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
             if (!part.is_object()) return oxa::invalid_argument("gemini: " + path + " must be an object");
             if (const json::Value* call = member(part, "functionCall")) {
                 if (!call->is_object()) return oxa::invalid_argument("gemini: " + path + " functionCall must be an object");
-                if (member(*call, "partialArgs") != nullptr || member(*call, "willContinue") != nullptr) {
-                    add(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                  "streamed function call arguments are not supported"));
-                    continue;
-                }
                 std::string name;
                 if (const json::Value* value = member(*call, "name"); value != nullptr && value->is_string()) name = value->as_string();
+                std::string native_id;
+                if (const json::Value* value = member(*call, "id"); value != nullptr && value->is_string()) native_id = value->as_string();
+                const std::string key = native_id.empty() ? "name:" + name : "id:" + native_id;
+                if (skipped_calls_.count(key) != 0 || member(*call, "partialArgs") != nullptr || member(*call, "willContinue") != nullptr) {
+                    if (skipped_calls_.insert(key).second)
+                        add(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                      "streamed function call arguments are not supported"));
+                    continue;
+                }
                 if (name.empty()) return oxa::invalid_argument("gemini: " + path + " functionCall requires a name");
                 std::string input = "{}";
                 if (const json::Value* args = member(*call, "args")) {
                     if (!args->is_object()) return oxa::invalid_argument("gemini: " + path + " functionCall args must be a JSON object");
                     input = raw_text(*args);
                 }
-                std::string native_id;
-                if (const json::Value* value = member(*call, "id"); value != nullptr && value->is_string()) native_id = value->as_string();
                 std::string call_id = native_id.empty()
                                           ? prefix_of(opts_) + "0_" + std::to_string(j)
                                           : native_id;
+                if (native_id.empty()) {
+                    for (std::size_t suffix = 1; used_call_ids_.count(call_id) != 0; ++suffix)
+                        call_id = prefix_of(opts_) + std::to_string(suffix) + "_" + std::to_string(j);
+                } else if (used_call_ids_.count(call_id) != 0) {
+                    return oxa::invalid_argument("gemini: duplicate function call id");
+                }
+                used_call_ids_.insert(call_id);
                 std::string signature;
                 if (const json::Value* value = member(part, "thoughtSignature");
                     value != nullptr && value->is_string()) {

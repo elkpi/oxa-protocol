@@ -132,6 +132,31 @@ static void test_part_signature_stream_lifecycle() {
 }
 
 int main() {
+    {
+        oxa::google::gemini::StreamDecoder d;
+        auto first = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]})"));
+        CHECK(first.ok());
+        auto second = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]})"));
+        CHECK(second.ok());
+        for (const auto& e : *second) if (const auto* start = std::get_if<oxa::ir::ContentBlockStart>(&e)) CHECK(!std::holds_alternative<oxa::ir::ToolUseBlock>(start->block));
+        CHECK(d.losses().size() == 1);
+    }
+    {
+        oxa::google::gemini::StreamDecoder d;
+        auto first = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]})"));
+        CHECK(first.ok());
+        auto second = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]})"));
+        CHECK(second.ok());
+        std::vector<std::string> ids;
+        for (const auto& e : *second) if (const auto* start = std::get_if<oxa::ir::ContentBlockStart>(&e)) if (const auto* call = std::get_if<oxa::ir::ToolUseBlock>(&start->block)) ids.push_back(call->id);
+        CHECK(ids.size() == 2);
+        CHECK(ids[0] != ids[1]);
+    }
+    {
+        oxa::google::gemini::StreamDecoder d;
+        CHECK(d.feed(std::string_view(R"({"responseId":"r","modelVersion":"first"})")).ok());
+        CHECK(!d.feed(std::string_view(R"({"responseId":"r","modelVersion":"second"})")).ok());
+    }
     test_part_signature_stream_lifecycle();
     // 1. Chat Completions stream
     {

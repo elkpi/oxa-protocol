@@ -41,6 +41,24 @@ bool has_tool_result(const std::vector<ir::Block>& blocks) {
     return false;
 }
 
+// N-GM-24: whether a named tool choice references a tool Gemini drops.
+bool tool_choice_dropped(const ir::Request& req) {
+    if (!req.tool_choice.has_value()) return false;
+    const ir::ToolChoice& choice = *req.tool_choice;
+    const std::string kind = choice.tool_type.value_or("function");
+    const std::string name = choice.name.value_or("");
+    if (!req.tools.has_value()) return true;
+    for (const auto& tool : *req.tools) {
+        if (tool.name != name) continue;
+        if (kind == "function" && (tool.type.empty() || tool.type == "function")) return false;
+        if (kind == "native" && tool.type == "native" &&
+            tool.source.value_or("") == "google") {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::vector<ir::Message> merge_same_role(const std::vector<ir::Message>& messages) {
     std::vector<ir::Message> out;
     for (const auto& message : messages) {
@@ -176,12 +194,14 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             *saw_call = true;
             OXA_ASSIGN_OR_RETURN(auto args, parse_object_text(call->input, "functionCall args"));
+            (void)args;
             json::Value function_call = json::Value::object();
             if (!is_synthetic_id(opts, call->id)) {
                 function_call.set("id", json::Value::string(call->id));
             }
             function_call.set("name", json::Value::string(call->name));
-            function_call.set("args", std::move(args));
+            // INV-1: the argument text is carried verbatim, never re-marshaled.
+            function_call.set("args", json::Value::raw(std::string(call->input)));
             json::Value part = json::Value::object();
             part.set("functionCall", std::move(function_call));
             if (call->signature.has_value()) {
@@ -212,7 +232,8 @@ StatusOr<std::vector<json::Value>> encode_parts(
                         const json::Value* projected = member(*parsed, key);
                         if (projected != nullptr && projected->is_string() &&
                             projected->as_string() == text->text) {
-                            function_response.set("response", std::move(*parsed));
+                            // INV-1: restore the original response text verbatim.
+                            function_response.set("response", json::Value::raw(ann.value));
                             restored = true;
                         }
                         break;
@@ -350,7 +371,20 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
                                         std::string(ir::LOSS_UNMAPPED_FIELD),
                                         "Gemini has no verbosity field"));
         }
+        // A reasoning effort a thinking budget projected is restored as that budget
+        // below, not as a thinkingLevel (N-NAT-3 §3.1).
+        bool effort_from_budget = false;
         if (params.reasoning_effort.has_value()) {
+            for (const auto& ann : native) {
+                if (ann.source == "google" && ann.kind == "thinking_budget" &&
+                    ann.projection.has_value() && ann.projection->origin == "budget" &&
+                    ann.projection->effort == *params.reasoning_effort) {
+                    effort_from_budget = true;
+                    break;
+                }
+            }
+        }
+        if (params.reasoning_effort.has_value() && !effort_from_budget) {
             std::string effort = *params.reasoning_effort;
             if (effort == "max") {
                 effort = "XHIGH";
@@ -418,9 +452,20 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
                 thinking.set("thinkingBudget", std::move(value));
                 has_thinking = true;
             }
+        } else if (ann.kind == "response_schema") {
+            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
+            // The source dialect wins over the generic JSON-schema member.
+            generation.as_object().erase("responseJsonSchema");
+            generation.set("responseSchema", std::move(value));
+        } else if (ann.kind == "response_json_schema") {
+            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
+            generation.as_object().erase("responseSchema");
+            generation.set("responseJsonSchema", std::move(value));
+        } else if (ann.kind == "text_enum_mime") {
+            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
+            generation.set("responseMimeType", std::move(value));
         } else if (ann.kind == "safety_settings" || ann.kind == "thinking_level" ||
-                   ann.kind == "response_mime_type" || ann.kind == "text_enum_mime" ||
-                   ann.kind == "response_schema" || ann.kind == "response_json_schema") {
+                   ann.kind == "response_mime_type") {
             continue;
         } else {
             losses->push_back(unmapped("native." + ann.kind, ann.kind));
@@ -481,7 +526,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
         OXA_ASSIGN_OR_RETURN(auto tools, encode_tools(*req.tools, &losses));
         json::Value array = json::Value::array();
         for (auto& tool : tools) array.push_back(std::move(tool));
-        out.set("tools", std::move(array));
+        if (!array.as_array().empty()) out.set("tools", std::move(array));
     }
     if (req.tool_choice.has_value()) {
         const ir::ToolChoice& choice = *req.tool_choice;
@@ -490,30 +535,37 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
                                        std::string(ir::LOSS_UNMAPPED_FIELD),
                                        "Gemini has no parallel tool switch"));
         }
-        std::string mode;
-        if (choice.mode == "auto") {
-            mode = "AUTO";
-        } else if (choice.mode == "none") {
-            mode = "NONE";
-        } else if (choice.mode == "any" || choice.mode == "tool") {
-            mode = "ANY";
+        if (choice.mode == "tool" && !choice.name.has_value()) {
+            return oxa::invalid_argument("gemini: tool choice requires a function name");
+        }
+        if (choice.mode == "tool" && tool_choice_dropped(req)) {
+            // N-GM-24: the whole choice is omitted rather than widened.
+            losses.push_back(make_loss("tool_choice", "tool_choice",
+                                       std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                       "Gemini tool choice names a dropped tool"));
         } else {
-            return oxa::invalid_argument("gemini: unsupported tool choice mode \"" + choice.mode +
-                                         "\"");
-        }
-        json::Value config = json::Value::object();
-        config.set("mode", json::Value::string(mode));
-        if (choice.mode == "tool") {
-            if (!choice.name.has_value()) {
-                return oxa::invalid_argument("gemini: tool choice requires a function name");
+            std::string mode;
+            if (choice.mode == "auto") {
+                mode = "AUTO";
+            } else if (choice.mode == "none") {
+                mode = "NONE";
+            } else if (choice.mode == "any" || choice.mode == "tool") {
+                mode = "ANY";
+            } else {
+                return oxa::invalid_argument("gemini: unsupported tool choice mode \"" + choice.mode +
+                                             "\"");
             }
-            json::Value names = json::Value::array();
-            names.push_back(json::Value::string(*choice.name));
-            config.set("allowedFunctionNames", std::move(names));
+            json::Value config = json::Value::object();
+            config.set("mode", json::Value::string(mode));
+            if (choice.mode == "tool") {
+                json::Value names = json::Value::array();
+                names.push_back(json::Value::string(*choice.name));
+                config.set("allowedFunctionNames", std::move(names));
+            }
+            json::Value tool_config = json::Value::object();
+            tool_config.set("functionCallingConfig", std::move(config));
+            out.set("toolConfig", std::move(tool_config));
         }
-        json::Value tool_config = json::Value::object();
-        tool_config.set("functionCallingConfig", std::move(config));
-        out.set("toolConfig", std::move(tool_config));
     }
     OXA_ASSIGN_OR_RETURN(auto generation, encode_params(req, req.native, &losses));
     if (!generation.as_object().empty()) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +68,8 @@ private:
         std::string signature;
     };
     std::vector<BufferedCall> buffered_;
+    std::set<std::string> skipped_calls_;
+    std::set<std::string> used_call_ids_;
     ir::Usage usage_;
     std::vector<ir::Loss> losses_;
     std::vector<std::string> loss_seen_;

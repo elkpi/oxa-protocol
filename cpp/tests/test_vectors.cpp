@@ -178,6 +178,78 @@ int main() {
         }
     }
 
+    // A Gemini PDF fileData URL must decode to the IR document shape that
+    // spec/schema/ir.schema.json allows: url only, no media_type.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.com/a.pdf"}}]}]})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        CHECK(decoded->value.messages.size() == 1);
+        CHECK(decoded->value.messages[0].content.size() == 1);
+        const auto* doc = std::get_if<oxa::ir::DocumentBlock>(&decoded->value.messages[0].content[0]);
+        CHECK(doc != nullptr);
+        CHECK(doc->url.has_value() && *doc->url == "https://example.com/a.pdf");
+        CHECK(!doc->media_type.has_value());
+    }
+
+    // INV-1: function-call argument text reaches the wire byte-for-byte.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]}]})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find(R"("args":{ "x" : 1e+02 })") != std::string::npos);
+    }
+
+    // Gemini topK crosses to the Anthropic face with a 1:1 write-back and no
+    // loss (spec/15 §5).
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"topK":40,"maxOutputTokens":64}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        auto encoded = oxa::anthropic::messages::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        CHECK(encoded->losses.empty());
+        const auto* tk = encoded->value.find("top_k");
+        CHECK(tk != nullptr && tk->is_int() && tk->as_int() == 40);
+    }
+
+    // A thinking budget without a thinkingLevel projects an effort and the same
+    // face restores the exact budget (N-NAT-3 §3.1).
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        CHECK(decoded->value.params.has_value());
+        CHECK(decoded->value.params->reasoning_effort == std::optional<std::string>("medium"));
+        CHECK(decoded->value.native.size() == 1);
+        const auto& ann = decoded->value.native[0];
+        CHECK(ann.kind == "thinking_budget");
+        CHECK(ann.value == "8192");
+        CHECK(ann.projection.has_value() && ann.projection->origin == "budget" &&
+              ann.projection->effort == "medium");
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        CHECK(encoded->losses.empty());
+        const auto* gen = encoded->value.find("generationConfig");
+        CHECK(gen != nullptr);
+        const auto* thinking = gen->find("thinkingConfig");
+        CHECK(thinking != nullptr);
+        const auto* budget = thinking->find("thinkingBudget");
+        CHECK(budget != nullptr && budget->is_int() && budget->as_int() == 8192);
+        CHECK(thinking->find("thinkingLevel") == nullptr);
+    }
+
     // 1. Chat Completions nonstream
     {
         auto r = oxa::vectest::run_nonstream(cc);
@@ -241,7 +313,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 15);
+        CHECK(r->executed == 20);
     }
 
     // 5. Cross-protocol nonstream

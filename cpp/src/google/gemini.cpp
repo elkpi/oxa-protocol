@@ -222,7 +222,6 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
             OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
             if (mime == "application/pdf") {
                 ir::DocumentBlock block;
-                block.media_type = mime;
                 block.url = url;
                 return std::optional<ir::Block>{ir::Block{std::move(block)}};
             }
@@ -302,7 +301,6 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
                     OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
                     if (mime == "application/pdf") {
                         ir::DocumentBlock block;
-                        block.media_type = mime;
                         block.url = url;
                         out.push_back(ir::Block{std::move(block)});
                     } else {
@@ -684,8 +682,24 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
                     std::nullopt, std::nullopt});
             }
             if (const Value* budget = member(*thinking, "thinkingBudget")) {
-                native.push_back(ir::NativeAnnotation{"google", "thinking_budget", raw_text(*budget),
-                                                      std::nullopt, std::nullopt});
+                if (!budget->is_int() || budget->as_int() < 0) {
+                    return err("thinkingBudget must be a non-negative integer");
+                }
+                ir::NativeAnnotation annotation{"google", "thinking_budget", raw_text(*budget),
+                                                std::nullopt, std::nullopt};
+                // N-NAT-3 §3.1: a budget without an explicit level approximates
+                // the IR effort and records the projection for exact restore.
+                if (level.empty()) {
+                    const std::int64_t value = budget->as_int();
+                    const std::string mapped = value <= 1024   ? "minimal"
+                                               : value <= 2048 ? "low"
+                                               : value <= 8192 ? "medium"
+                                                               : "high";
+                    params.reasoning_effort = mapped;
+                    has_params = true;
+                    annotation.projection = ir::NativeProjection{"budget", mapped};
+                }
+                native.push_back(std::move(annotation));
             }
             if (const Value* include = member(*thinking, "includeThoughts")) {
                 if (!include->is_bool()) return err("includeThoughts must be boolean");
