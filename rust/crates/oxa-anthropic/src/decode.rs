@@ -519,7 +519,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
         model: config.map_model(&wire.model),
         content,
         stop_reason: stop,
-        stop_sequence: non_empty(wire.stop_sequence.clone().unwrap_or_default()),
+        stop_sequence: non_empty(wire.stop_sequence.clone()),
         usage: wire
             .usage
             .as_ref()

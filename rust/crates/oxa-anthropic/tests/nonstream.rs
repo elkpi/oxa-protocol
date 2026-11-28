@@ -922,6 +922,18 @@ fn ir_response_rejects_document_blocks() {
     assert!(err.to_string().contains("request-side only"));
 }
 #[test]
+fn wire_response_stop_sequence_remains_a_string() {
+    let response = oxa_anthropic::Response {
+        stop_sequence: "END".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(response.stop_sequence, "END");
+    let parsed: oxa_anthropic::Response =
+        serde_json::from_str(r#"{"stop_sequence":null}"#).unwrap();
+    assert!(parsed.stop_sequence.is_empty());
+}
+
+#[test]
 fn stop_sequence_null_and_empty_are_accepted_on_decode() {
     let config = oxa_anthropic::Config::default();
     for value in ["null", "\"\""] {
