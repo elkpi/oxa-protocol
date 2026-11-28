@@ -4457,6 +4457,30 @@
       "sha256": "762b21c2aa7ada14d3f32f340d89ddba6de5e5b15f37c4699d509fe7fbc3cb2d"
     },
     {
+      "name": "cross.stream.anthropic-to-gemini-thinking",
+      "file": "cross/stream/anthropic-to-gemini-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "signature"
+      ],
+      "sha256": "96bf05acf1174776ee113ff99c59f8e6947edcc81616c18795949a79112c06cf"
+    },
+    {
+      "name": "cross.stream.anthropic-to-gemini-tool-arguments",
+      "file": "cross/stream/anthropic-to-gemini-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "inv-1"
+      ],
+      "sha256": "945f5d1c208c62c760e6db5bf06fbab395c68feada554d6d3b13c60f5acb3210"
+    },
+    {
       "name": "cross.stream.anthropic-to-responses-multi-delta-text",
       "file": "cross/stream/anthropic-to-responses-multi-delta-text.json",
       "tags": [
@@ -4514,6 +4538,29 @@
       "sha256": "1976b7d5bc645305846baa9f810eb9d25ecbe9068922759429c3848d61684815"
     },
     {
+      "name": "cross.stream.chatcompletions-to-gemini-thinking",
+      "file": "cross/stream/chatcompletions-to-gemini-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking"
+      ],
+      "sha256": "0cea42000132e53e11dc200941495c415ab6daecefafc554f82818fd7d1923d4"
+    },
+    {
+      "name": "cross.stream.chatcompletions-to-gemini-tool-arguments",
+      "file": "cross/stream/chatcompletions-to-gemini-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "inv-1"
+      ],
+      "sha256": "7e69111958fea0dd09cf5a3f176bacea0dd2a2e7b906c34b7dc4e3fb0c2ce31b"
+    },
+    {
       "name": "cross.stream.chatcompletions-to-responses-multi-delta-text",
       "file": "cross/stream/chatcompletions-to-responses-multi-delta-text.json",
       "tags": [
@@ -4537,6 +4584,30 @@
       "sha256": "53493515318c5dc247d87ef7d94b4621072a3d81b4e51a94a641e85f947d2eec"
     },
     {
+      "name": "cross.stream.gemini-to-anthropic-thinking",
+      "file": "cross/stream/gemini-to-anthropic-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "signature"
+      ],
+      "sha256": "e6dae735c2f527c3f08cd2771020b42fa05e725ad753b152c4139c91e530b83f"
+    },
+    {
+      "name": "cross.stream.gemini-to-anthropic-tool-arguments",
+      "file": "cross/stream/gemini-to-anthropic-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "signature"
+      ],
+      "sha256": "9a72280d4183c9083ac3e302f72063373d051462892ddf967b66fce37bc72363"
+    },
+    {
       "name": "cross.stream.gemini-to-chatcompletions-text",
       "file": "cross/stream/gemini-to-chatcompletions-text.json",
       "tags": [
@@ -4546,6 +4617,30 @@
         "n-gm-55"
       ],
       "sha256": "48ba82b68534a7a7bb4ccffea25fdb6db736d86f7d22d91be1186d9889c11472"
+    },
+    {
+      "name": "cross.stream.gemini-to-chatcompletions-thinking",
+      "file": "cross/stream/gemini-to-chatcompletions-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "signature"
+      ],
+      "sha256": "52b071b976de69bd977b792e04b23c19c2648333638fb4ac079717c78d64f9b6"
+    },
+    {
+      "name": "cross.stream.gemini-to-chatcompletions-tool-arguments",
+      "file": "cross/stream/gemini-to-chatcompletions-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "signature"
+      ],
+      "sha256": "bacd728745d464c715fad6d188223ef2f1968418c7574eab211b595ad595531c"
     },
     {
       "name": "cross.stream.gemini-to-responses-text",
@@ -4558,6 +4653,30 @@
         "signature"
       ],
       "sha256": "f3a41f7ffef1e44b227664a445dda7928b2bb978650a008e8ef168b13526c5e3"
+    },
+    {
+      "name": "cross.stream.gemini-to-responses-thinking",
+      "file": "cross/stream/gemini-to-responses-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "signature"
+      ],
+      "sha256": "f39754a4f14bd1db7a159d83717b66b9a33d80c64904252ea5cd3f864605bcf7"
+    },
+    {
+      "name": "cross.stream.gemini-to-responses-tool-arguments",
+      "file": "cross/stream/gemini-to-responses-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "signature"
+      ],
+      "sha256": "b0b41a728f292823c5045fb173d341ad6c2756f16ab88304119b1165e22f3d8a"
     },
     {
       "name": "cross.stream.responses-to-anthropic-compaction-item",
@@ -4613,6 +4732,29 @@
         "text"
       ],
       "sha256": "7d23549cac3e3f15229f1b74be7af1564b4af076f77d276ddb379d09733673d1"
+    },
+    {
+      "name": "cross.stream.responses-to-gemini-thinking",
+      "file": "cross/stream/responses-to-gemini-thinking.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking"
+      ],
+      "sha256": "1776bba946f47c8ca24c8e720ac79b689d9ad76684c5db0f6dfce14a3c11881b"
+    },
+    {
+      "name": "cross.stream.responses-to-gemini-tool-arguments",
+      "file": "cross/stream/responses-to-gemini-tool-arguments.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "tool-arguments",
+        "inv-1"
+      ],
+      "sha256": "b541168bb45148c7ccc1a2885ff8b9fcdb3dd010a3a096d60221e1ecd201d8f8"
     },
     {
       "name": "cross.stream.responses-to-responses-multi-delta-text",

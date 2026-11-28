@@ -1,0 +1,13 @@
+{
+  "name": "cross.stream.gemini-to-chatcompletions-thinking",
+  "description": "Gemini thought parts map to Chat Completions reasoning_content deltas; the thought signature delta is consumed with one loss at its event ordinal and the answer text follows.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"events": [{"responseId": "resp_gm_think", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Weighing options.", "thought": true}]}}]}, {"responseId": "resp_gm_think", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "", "thought": true, "thoughtSignature": "SIG_THINK"}]}}]}, {"responseId": "resp_gm_think", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Checked."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "thoughtsTokenCount": 4, "totalTokenCount": 9}}]},
+  "expected_output": {"events":[{"id":"resp_gm_think","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]},{"id":"resp_gm_think","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"reasoning_content":"Weighing options."},"finish_reason":null}]},{"id":"resp_gm_think","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"content":"Checked."},"finish_reason":null}]},{"id":"resp_gm_think","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":6,"total_tokens":9,"completion_tokens_details":{"reasoning_tokens":4}}}]},
+  "expected_losses": [{"path": "events[3].delta", "field": "signature", "reason": "unmapped-field", "detail": "Chat Completions carries no signature field on content parts or tool_calls"}],
+  "tags": ["stream", "cross", "response", "thinking", "signature"]
+}

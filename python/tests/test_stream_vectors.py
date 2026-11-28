@@ -76,7 +76,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 18, "expected 18 cross stream vectors")
+        self.assertEqual(len(vectors), 30, "expected 30 cross stream vectors")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:
