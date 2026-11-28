@@ -56,6 +56,8 @@ class StreamDecoder:
         self._open_index = -1
         self._open_kind = ""
         self._buffered: list[tuple[str, str, str, str]] = []
+        self._skipped_calls: set[str] = set()
+        self._used_call_ids: set[str] = set()
         self._usage = Usage()
         self._losses: list[Loss] = []
         self._loss_seen: set[str] = set()
@@ -83,7 +85,9 @@ class StreamDecoder:
                 self._table.map(model_version) if self._table is not None else model_version
             )
             events.append(MessageStart(id=response_id, model=self._model))
-        elif response_id != self._id:
+        elif response_id != self._id or (
+            self._table.map(model_version) if self._table is not None else model_version
+        ) != self._model:
             raise GeminiStreamError("gemini: chunk identity changed")
         if "usageMetadata" in chunk:
             usage_losses: list[Loss] = []
@@ -186,16 +190,19 @@ class StreamDecoder:
         status = part.get("functionCall")
         if status is not None:
             call = _object(status, f"{path}.functionCall")
-            extra = set(part["functionCall"]) - {"id", "name", "args"}
-            if extra & {"partialArgs", "willContinue"}:
-                self._add(
-                    Loss(
-                        path=path,
-                        field="functionCall",
-                        reason=LOSS_UNSUPPORTED_SEMANTIC,
-                        detail="streamed function call arguments are not supported",
+            extra = set(call) - {"id", "name", "args"}
+            key = f'id:{call["id"]}' if call.get("id") else f'name:{call.get("name", "")}'
+            if key in self._skipped_calls or extra & {"partialArgs", "willContinue"}:
+                if key not in self._skipped_calls:
+                    self._skipped_calls.add(key)
+                    self._add(
+                        Loss(
+                            path=path,
+                            field="functionCall",
+                            reason=LOSS_UNSUPPORTED_SEMANTIC,
+                            detail="streamed function call arguments are not supported",
+                        )
                     )
-                )
                 return
             name = _string(call.get("name"), f"{path}.functionCall.name")
             if not name:
@@ -219,6 +226,13 @@ class StreamDecoder:
             else:
                 index = token_path[-1]
                 call_id = f"{DEFAULT_TOOL_ID_PREFIX}0_{index}"
+                suffix = 1
+                while call_id in self._used_call_ids:
+                    call_id = f"{DEFAULT_TOOL_ID_PREFIX}{suffix}_{index}"
+                    suffix += 1
+            if call_id in self._used_call_ids:
+                raise GeminiStreamError("gemini: duplicate function call id")
+            self._used_call_ids.add(call_id)
             signature = part.get("thoughtSignature")
             self._buffered.append(
                 (

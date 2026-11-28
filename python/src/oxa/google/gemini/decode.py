@@ -22,6 +22,7 @@ from oxa.ir import (
     Loss,
     Message,
     NativeAnnotation,
+    NativeProjection,
     OutputTokensDetails,
     Params,
     Request,
@@ -239,6 +240,8 @@ def _decode_part(
         if mime.startswith("image/"):
             return ImageBlock(media_type=mime, **location)
         if mime == "application/pdf":
+            if key == "fileData":
+                return DocumentBlock(**location)
             return DocumentBlock(media_type=mime, **location)
         losses.append(
             Loss(
@@ -287,7 +290,7 @@ def _tp_nested_part(
                     media_type=mime, data=_string(media.get("data"), f"{loc}.data")
                 )
             return DocumentBlock(
-                media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
+                url=_string(media.get("fileUri"), f"{loc}.fileUri")
             )
         if key == "fileData" and not mime:
             raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
@@ -495,13 +498,42 @@ def _decode_params(
                 )
             )
         if "thinkingBudget" in thinking:
-            native.append(
-                NativeAnnotation(
+            budget = thinking["thinkingBudget"]
+            if not isinstance(budget, int) or isinstance(budget, bool) or budget < 0:
+                raise _GeminiError("gemini: thinkingBudget must be a non-negative integer")
+            annotation = NativeAnnotation(
+                source="google",
+                kind="thinking_budget",
+                value=_compact(budget),
+            )
+            if not thinking.get("thinkingLevel"):
+                # N-NAT-3 §3.1: a budget without an explicit level approximates
+                # the IR effort and records the projection for exact restore.
+                mapped = (
+                    "minimal"
+                    if budget <= 1024
+                    else "low"
+                    if budget <= 2048
+                    else "medium"
+                    if budget <= 8192
+                    else "high"
+                )
+                params = Params(
+                    temperature=params.temperature,
+                    top_p=params.top_p,
+                    max_tokens=params.max_tokens,
+                    stop_sequences=params.stop_sequences,
+                    reasoning_effort=mapped,  # type: ignore[arg-type]
+                    logprobs=params.logprobs,
+                    top_logprobs=params.top_logprobs,
+                )
+                annotation = NativeAnnotation(
                     source="google",
                     kind="thinking_budget",
-                    value=_compact(thinking["thinkingBudget"]),
+                    value=_compact(budget),
+                    projection=NativeProjection(origin="budget", effort=mapped),
                 )
-            )
+            native.append(annotation)
         if "includeThoughts" in thinking:
             if not isinstance(thinking["includeThoughts"], bool):
                 raise _GeminiError("gemini: includeThoughts must be boolean")

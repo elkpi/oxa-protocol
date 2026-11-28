@@ -287,6 +287,27 @@ def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _tool_choice_dropped(req: Request) -> bool:
+    """N-GM-24: whether a named tool choice references a tool Gemini drops."""
+    choice = req.tool_choice
+    assert choice is not None
+    kind = choice.tool_type or "function"
+    tools = req.tools or []
+    if kind == "function":
+        return not any(
+            tool.name == choice.name and tool.type in ("", "function")
+            for tool in tools
+        )
+    if kind == "native":
+        return not any(
+            tool.name == choice.name
+            and tool.type == "native"
+            and tool.source == "google"
+            for tool in tools
+        )
+    return True
+
+
 def _encode_params(
     req: Request, native: dict[str, str], losses: list[Any]
 ) -> dict[str, Any] | None:
@@ -318,7 +339,17 @@ def _encode_params(
             )
         effort = params.reasoning_effort
         thinking: dict[str, Any] = {}
-        if effort is not None:
+        # A reasoning effort a thinking budget projected is restored as that
+        # budget below, not as a thinkingLevel (N-NAT-3 §3.1).
+        effort_from_budget = any(
+            ann.source == "google"
+            and ann.kind == "thinking_budget"
+            and ann.projection is not None
+            and ann.projection.origin == "budget"
+            and ann.projection.effort == effort
+            for ann in req.native
+        )
+        if effort is not None and not effort_from_budget:
             if effort == "max":
                 thinking["thinkingLevel"] = "XHIGH"
                 losses.append(
@@ -403,13 +434,18 @@ def _encode_params(
             continue
         if ann.kind == "top_k":
             generation["topK"] = json.loads(ann.value)
+        elif ann.kind == "response_schema":
+            # The source dialect wins over the generic JSON-schema field.
+            generation.pop("responseJsonSchema", None)
+            generation["responseSchema"] = json.loads(ann.value)
+        elif ann.kind == "response_json_schema":
+            generation["responseJsonSchema"] = json.loads(ann.value)
+        elif ann.kind == "text_enum_mime":
+            generation["responseMimeType"] = json.loads(ann.value)
         elif ann.kind in {
             "safety_settings",
             "thinking_level",
             "response_mime_type",
-            "text_enum_mime",
-            "response_schema",
-            "response_json_schema",
             "thinking_include_thoughts",
             "thinking_budget",
         }:
@@ -467,16 +503,27 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             )
         if choice.mode == "tool" and not choice.name:
             _fail("tool choice requires a function name")
-        mode = {
-            "auto": "AUTO",
-            "none": "NONE",
-            "any": "ANY",
-            "tool": "ANY",
-        }[choice.mode]
-        config: dict[str, Any] = {"mode": mode}
-        if choice.mode == "tool":
-            config["allowedFunctionNames"] = [choice.name]
-        out["toolConfig"] = {"functionCallingConfig": config}
+        if choice.mode == "tool" and _tool_choice_dropped(req):
+            # N-GM-24: a choice naming a dropped tool is omitted, not widened.
+            losses.append(
+                _loss(
+                    "tool_choice",
+                    "tool_choice",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "Gemini tool choice names a dropped tool",
+                )
+            )
+        else:
+            mode = {
+                "auto": "AUTO",
+                "none": "NONE",
+                "any": "ANY",
+                "tool": "ANY",
+            }[choice.mode]
+            config: dict[str, Any] = {"mode": mode}
+            if choice.mode == "tool":
+                config["allowedFunctionNames"] = [choice.name]
+            out["toolConfig"] = {"functionCallingConfig": config}
 
     native = {
         ann.kind: ann.value
