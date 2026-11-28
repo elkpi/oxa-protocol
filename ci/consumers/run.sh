@@ -100,7 +100,7 @@ run_rust_consumer() {
     local target="$TMP/cargo-target"
     local crates="$TMP/rust-crates"
     mkdir -p "$crates"
-    for crate in oxa-ir oxa-modelmap oxa-chatcompletions oxa-anthropic oxa-jev oxa-responses oxa-sse elkpi-oxa; do
+    for crate in oxa-ir oxa-modelmap oxa-chatcompletions oxa-anthropic oxa-jev oxa-responses oxa-sse oxa-gemini elkpi-oxa; do
         local manifest="$ROOT/rust/crates/$crate/Cargo.toml"
         local package_list="$TMP/$crate.package-list"
         (
@@ -124,6 +124,7 @@ run_rust_consumer() {
             -e "s/oxa-jev = { workspace = true }/oxa-jev = { version = \"$VERSION\", path = \"..\/oxa-jev\" }/" \
             -e "s/oxa-responses = { workspace = true }/oxa-responses = { version = \"$VERSION\", path = \"..\/oxa-responses\" }/" \
             -e "s/oxa-sse = { workspace = true }/oxa-sse = { version = \"$VERSION\", path = \"..\/oxa-sse\" }/" \
+            -e "s/oxa-gemini = { workspace = true }/oxa-gemini = { version = \"$VERSION\", path = \"..\/oxa-gemini\" }/" \
             -e 's/serde = { workspace = true }/serde = { version = "1", features = ["derive"] }/' \
             -e 's/serde_json = { workspace = true }/serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }/' \
             -e '/^\[dev-dependencies\]/,$d' \
