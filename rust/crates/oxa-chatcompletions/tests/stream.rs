@@ -216,7 +216,10 @@ fn stream_encoder_maps_thinking_and_usage_details() {
         })
         .unwrap();
     assert!(signature.is_empty());
-    assert!(losses.is_empty(), "start-carried signature absorbs the delta");
+    assert!(
+        losses.is_empty(),
+        "start-carried signature absorbs the delta"
+    );
     encoder
         .apply(&Event::ContentBlockStop { index: 0 })
         .unwrap();
