@@ -4,8 +4,20 @@ import unittest
 
 from dataclasses import replace
 
+from oxa.google.gemini import (
+    StreamDecoder as GeminiStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamEncoder as GeminiStreamEncoder,
+)
 from oxa.anthropic.messages import (
     StreamDecoder as AnthropicStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamDecoder as GeminiStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamEncoder as GeminiStreamEncoder,
 )
 from oxa.anthropic.messages import (
     StreamEncoder as AnthropicStreamEncoder,
@@ -43,6 +55,10 @@ FACES = {
         lambda table: ResponsesStreamDecoder(table=table),
         lambda table: ResponsesStreamEncoder(table=table),
     ),
+    "gemini": (
+        lambda table: GeminiStreamDecoder(table=table),
+        lambda table: GeminiStreamEncoder(table=table),
+    ),
 }
 
 
@@ -67,7 +83,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 55, "expected 55 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 61, "expected 61 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()
@@ -86,11 +102,6 @@ class StreamVectorsTest(unittest.TestCase):
                     "protocol-to-protocol",
                     f"unexpected conversion for {vector.name}",
                 )
-                # The Gemini face is Go-only until its Python wave lands
-                # (spec/18); its cross vectors are skipped here.
-                if vector.source.protocol == "gemini" or vector.target.protocol == "gemini":
-                    continue
-
                 self.assertIn(vector.source.protocol, FACES, vector.name)
                 self.assertIn(vector.target.protocol, FACES, vector.name)
                 run_cross_stream_vector(
@@ -100,7 +111,9 @@ class StreamVectorsTest(unittest.TestCase):
                 )
                 seen_pairs.add((vector.source.protocol, vector.target.protocol))
 
-        expected_pairs = {(s, t) for s in FACES for t in FACES}
+        expected_pairs = {
+            (s, t) for s in FACES for t in FACES if (s, t) != ("gemini", "gemini")
+        }
         self.assertEqual(
             seen_pairs,
             expected_pairs,

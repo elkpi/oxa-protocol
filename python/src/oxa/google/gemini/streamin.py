@@ -1,0 +1,360 @@
+"""Gemini stream chunks → IR events (spec/18 §7, N-S-12)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from oxa._wire import RawDocument
+from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, FILTER_FINISH_REASONS, _decode_usage
+from oxa.ir import (
+    LOSS_DEGRADED,
+    LOSS_UNMAPPED_VALUE,
+    LOSS_UNSUPPORTED_SEMANTIC,
+    STOP_END_TURN,
+    STOP_MAX_TOKENS,
+    STOP_OTHER,
+    STOP_REFUSAL,
+    STOP_TOOL_USE,
+    ContentBlockDelta,
+    ContentBlockStart,
+    ContentBlockStop,
+    Event,
+    InputJsonDelta,
+    Loss,
+    MessageDelta,
+    MessageDone,
+    MessageStart,
+    SignatureDelta,
+    TextBlock,
+    TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
+    ToolUseBlock,
+    Usage,
+)
+from oxa.modelmap import Table
+
+FILTER = frozenset(FILTER_FINISH_REASONS)
+
+
+class GeminiStreamError(ValueError):
+    pass
+
+
+class StreamDecoder:
+    """Incrementally converts Gemini response chunks into ordered IR events."""
+
+    def __init__(self, table: Table | None = None) -> None:
+        self._table = table
+        self._id = ""
+        self._model = ""
+        self._started = False
+        self._done = False
+        self._flushed = False
+        self._next_index = 0
+        self._open_index = -1
+        self._open_kind = ""
+        self._buffered: list[tuple[str, str, str, str]] = []
+        self._usage = Usage()
+        self._losses: list[Loss] = []
+        self._loss_seen: set[str] = set()
+
+    def losses(self) -> list[Loss]:
+        return list(self._losses)
+
+    def feed_json(self, raw_text: str) -> list[Event]:
+        document = RawDocument(raw_text)
+        return self.feed(document.data, document.text)
+
+    def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
+        document = RawDocument(raw_text) if raw_text else None
+        if self._done:
+            raise GeminiStreamError("gemini: chunk after message_done")
+        if self._flushed:
+            raise GeminiStreamError("gemini: chunk after flush")
+        response_id = _string(chunk.get("responseId", ""), "responseId")
+        model_version = _string(chunk.get("modelVersion", ""), "modelVersion")
+        events: list[Event] = []
+        if not self._started:
+            self._started = True
+            self._id = response_id
+            self._model = (
+                self._table.map(model_version) if self._table is not None else model_version
+            )
+            events.append(MessageStart(id=response_id, model=self._model))
+        elif response_id != self._id:
+            raise GeminiStreamError("gemini: chunk identity changed")
+        if "usageMetadata" in chunk:
+            usage_losses: list[Loss] = []
+            self._usage = _decode_usage(chunk["usageMetadata"], usage_losses)
+            for loss in usage_losses:
+                self._add(loss)
+        candidates = chunk.get("candidates", [])
+        if not isinstance(candidates, list):
+            raise GeminiStreamError("gemini: candidates must be an array")
+        if not candidates:
+            feedback = chunk.get("promptFeedback")
+            if isinstance(feedback, dict) and feedback.get("blockReason"):
+                self._add(
+                    Loss(
+                        path="promptFeedback.blockReason",
+                        field="blockReason",
+                        reason=LOSS_DEGRADED,
+                        detail="promptFeedback block reason degrades to refusal",
+                    )
+                )
+                events.extend(self._close_open())
+                events.append(
+                    MessageDelta(stop_reason=STOP_REFUSAL, usage=self._usage)
+                )
+                events.append(MessageDone())
+                self._done = True
+            return events
+        for i in range(1, len(candidates)):
+            self._add(
+                Loss(
+                    path=f"candidates[{i}]",
+                    field="type",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail="additional candidates are not represented",
+                )
+            )
+        candidate = _object(candidates[0], "candidates[0]")
+        content = candidate.get("content")
+        if content is not None:
+            content = _object(content, "candidates[0].content")
+            parts = content.get("parts", [])
+            if not isinstance(parts, list):
+                raise GeminiStreamError("gemini: candidate parts must be an array")
+            for j, item in enumerate(parts):
+                self._part(
+                    _object(item, f"candidates[0].content.parts[{j}]"),
+                    f"candidates[0].content.parts[{j}]",
+                    events,
+                    document,
+                    ("candidates", 0, "content", "parts", j),
+                )
+        finish = candidate.get("finishReason")
+        if isinstance(finish, str) and finish:
+            if finish == "STOP":
+                stop = STOP_TOOL_USE if self._buffered else STOP_END_TURN
+            elif finish == "MAX_TOKENS":
+                stop = STOP_MAX_TOKENS
+            elif finish in FILTER or finish.startswith("IMAGE_"):
+                stop = STOP_REFUSAL
+                self._add(
+                    Loss(
+                        path="candidates[0].finishReason",
+                        field="finishReason",
+                        reason=LOSS_DEGRADED,
+                        detail=f"filtered finish reason {finish} has no IR equivalent",
+                    )
+                )
+            else:
+                stop = STOP_OTHER
+                self._add(
+                    Loss(
+                        path="candidates[0].finishReason",
+                        field="finishReason",
+                        reason=LOSS_UNMAPPED_VALUE,
+                        detail=f"unmapped finish reason {finish}",
+                    )
+                )
+            events.extend(self._close_open())
+            events.extend(self._replay_calls())
+            events.append(MessageDelta(stop_reason=stop, usage=self._usage))
+            events.append(MessageDone())
+            self._done = True
+        return events
+
+    def _add(self, loss: Loss) -> None:
+        key = f"{_dedupe_path(loss.path)}|{loss.reason}"
+        if key in self._loss_seen:
+            return
+        self._loss_seen.add(key)
+        self._losses.append(loss)
+
+    def _part(
+        self,
+        part: dict[str, Any],
+        path: str,
+        events: list[Event],
+        document: RawDocument | None,
+        token_path: tuple[str | int, ...],
+    ) -> None:
+        status = part.get("functionCall")
+        if status is not None:
+            call = _object(status, f"{path}.functionCall")
+            extra = set(part["functionCall"]) - {"id", "name", "args"}
+            if extra & {"partialArgs", "willContinue"}:
+                self._add(
+                    Loss(
+                        path=path,
+                        field="functionCall",
+                        reason=LOSS_UNSUPPORTED_SEMANTIC,
+                        detail="streamed function call arguments are not supported",
+                    )
+                )
+                return
+            name = _string(call.get("name"), f"{path}.functionCall.name")
+            if not name:
+                raise GeminiStreamError(f"gemini: {path} functionCall requires a name")
+            if "args" in call:
+                args = _object(call["args"], f"{path}.functionCall.args")
+                input_text = (
+                    document.text[
+                        document.tokens[token_path + ("functionCall", "args")][0] :
+                        document.tokens[token_path + ("functionCall", "args")][1]
+                    ]
+                    if document is not None
+                    and token_path + ("functionCall", "args") in document.tokens
+                    else json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+                )
+            else:
+                input_text = "{}"
+            call_id = call.get("id")
+            if call_id:
+                call_id = _string(call_id, f"{path}.functionCall.id")
+            else:
+                index = token_path[-1]
+                call_id = f"{DEFAULT_TOOL_ID_PREFIX}0_{index}"
+            signature = part.get("thoughtSignature")
+            self._buffered.append(
+                (
+                    call_id,
+                    name,
+                    input_text,
+                    signature if isinstance(signature, str) else "",
+                )
+            )
+            return
+        if any(k in part for k in ("inlineData", "fileData")):
+            self._add(
+                Loss(
+                    path=path,
+                    field="type",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail="Gemini part has no supported IR representation",
+                )
+            )
+            return
+        if any(
+            k in part
+            for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+        ):
+            self._add(
+                Loss(
+                    path=path,
+                    field="type",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail="Gemini server tool history has no IR equivalent",
+                )
+            )
+            return
+        if "text" not in part:
+            raise GeminiStreamError(f"gemini: {path} carries no content")
+        text = _string(part["text"], f"{path}.text")
+        thought = part.get("thought") is True
+        signature = part.get("thoughtSignature")
+        if signature is not None and not isinstance(signature, str):
+            raise GeminiStreamError("gemini: invalid thoughtSignature")
+        signature = signature or ""
+        if text == "" and not signature:
+            return
+        if thought and self._open_kind != "thinking":
+            events.extend(self._close_open())
+            events.append(
+                ContentBlockStart(index=self._next_index, block=ThinkingBlock(thinking=""))
+            )
+            self._open_kind = "thinking"
+            self._open_index = self._next_index
+            self._next_index += 1
+        if not thought and self._open_kind == "thinking":
+            events.extend(self._close_open())
+        if not thought and self._open_kind != "text" and (text != "" or signature != ""):
+            events.append(
+                ContentBlockStart(index=self._next_index, block=TextBlock(text=""))
+            )
+            self._open_kind = "text"
+            self._open_index = self._next_index
+            self._next_index += 1
+        if text != "":
+            delta: Any = (
+                ThinkingDelta(text=text) if thought else TextDelta(text=text)
+            )
+            events.append(ContentBlockDelta(index=self._open_index, delta=delta))
+        if signature != "":
+            if self._open_kind == "":
+                self._add(
+                    Loss(
+                        path=path,
+                        field="thoughtSignature",
+                        reason=LOSS_UNSUPPORTED_SEMANTIC,
+                        detail="stream part signature has no open block",
+                    )
+                )
+                return
+            events.append(
+                ContentBlockDelta(
+                    index=self._open_index, delta=SignatureDelta(signature=signature)
+                )
+            )
+            events.extend(self._close_open())
+
+    def _close_open(self) -> list[Event]:
+        if self._open_kind == "":
+            return []
+        self._open_kind = ""
+        return [ContentBlockStop(index=self._open_index)]
+
+    def _replay_calls(self) -> list[Event]:
+        events: list[Event] = []
+        for call_id, name, input_text, signature in self._buffered:
+            block = ToolUseBlock(
+                id=call_id,
+                name=name,
+                input=input_text,
+                signature=signature or None,
+            )
+            events.append(ContentBlockStart(index=self._next_index, block=block))
+            if input_text and input_text != "{}":
+                events.append(
+                    ContentBlockDelta(
+                        index=self._next_index, delta=InputJsonDelta(partial_json=input_text)
+                    )
+                )
+            events.append(ContentBlockStop(index=self._next_index))
+            self._next_index += 1
+        self._buffered = []
+        return events
+
+    def flush(self) -> list[Event]:
+        if self._flushed:
+            raise GeminiStreamError("gemini: flush called twice")
+        self._flushed = True
+        if not self._done:
+            raise GeminiStreamError("gemini: stream ended without a terminal finishReason")
+        return []
+
+
+def _dedupe_path(path: str) -> str:
+    segments = []
+    for segment in path.replace("]", "[").split("["):
+        if segment.isdigit():
+            segments.append("[]")
+        else:
+            segments.append(segment)
+    return "".join(segments)
+
+
+def _object(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise GeminiStreamError(f"gemini: {path} must be an object")
+    return value
+
+
+def _string(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise GeminiStreamError(f"gemini: {path} must be a string")
+    return value

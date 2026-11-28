@@ -2,6 +2,18 @@
 
 import unittest
 
+from oxa.google.gemini import (
+    decode_request as gm_decode_request,
+)
+from oxa.google.gemini import (
+    decode_response as gm_decode_response,
+)
+from oxa.google.gemini import (
+    encode_request as gm_encode_request,
+)
+from oxa.google.gemini import (
+    encode_response as gm_encode_response,
+)
 from oxa.anthropic.messages import (
     decode_request as an_decode_request,
 )
@@ -67,6 +79,7 @@ DECODERS = {
         lambda wire, raw_text, table: jev_decode_request_json(raw_text, table),
         lambda wire, raw_text, table: jev_decode_response_json(raw_text, table),
     ),
+    "gemini": (gm_decode_request, gm_decode_response),
 }
 
 ENCODERS = {
@@ -80,6 +93,7 @@ ENCODERS = {
         lambda req, table: jev_encode_request(req, table),
         lambda resp, table: jev_encode_response(resp, table),
     ),
+    "gemini": (gm_encode_request, gm_encode_response),
 }
 
 
@@ -97,11 +111,6 @@ class CrossVectorsTest(unittest.TestCase):
             with self.subTest(vector=vector.name):
                 src_proto = vector.source.protocol
                 tgt_proto = vector.target.protocol
-
-                # The Gemini face is Go-only until its Python wave lands
-                # (spec/18); its cross vectors are skipped here.
-                if src_proto == "gemini" or tgt_proto == "gemini":
-                    continue
 
                 self.assertIn(src_proto, DECODERS, f"unknown source protocol {src_proto}")
                 self.assertIn(tgt_proto, ENCODERS, f"unknown target protocol {tgt_proto}")
