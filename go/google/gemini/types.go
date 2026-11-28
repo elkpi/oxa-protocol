@@ -210,14 +210,6 @@ func unknownKeys(raw map[string]json.RawMessage, known ...string) map[string]jso
 	return out
 }
 
-func decodeJSONObject(raw []byte, what string) (map[string]json.RawMessage, error) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("gemini: %s must be a JSON object", what)
-	}
-	return obj, nil
-}
-
 func captureExtra(data []byte, extra *map[string]json.RawMessage, known ...string) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {

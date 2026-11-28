@@ -23,6 +23,8 @@ type StreamDecoder struct {
 	sawDelta  bool
 
 	bufferedCalls []bufferedCall
+	skippedCalls  map[string]bool
+	usedCallIDs   map[string]bool
 	usage         ir.Usage
 	losses        []ir.Loss
 	lossSeen      map[string]bool
@@ -34,7 +36,7 @@ type bufferedCall struct {
 
 // NewStreamDecoder returns a decoder for Gemini stream chunks.
 func NewStreamDecoder(opts ...Option) *StreamDecoder {
-	return &StreamDecoder{o: newOptions(opts...), lossSeen: map[string]bool{}}
+	return &StreamDecoder{o: newOptions(opts...), lossSeen: map[string]bool{}, skippedCalls: map[string]bool{}, usedCallIDs: map[string]bool{}}
 }
 
 // Feed pushes one parsed GenerateContentResponse chunk.
@@ -151,14 +153,18 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		return nil, nil
 	case part.FunctionCall != nil:
 		call := part.FunctionCall
-		if _, ok := part.FunctionCall.Extra["partialArgs"]; ok {
-			d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
-				"streamed function call arguments are not supported")
-			return nil, nil
+		key := "id:" + call.ID
+		if call.ID == "" {
+			key = "name:" + call.Name
 		}
-		if _, ok := part.FunctionCall.Extra["willContinue"]; ok {
-			d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
-				"streamed function call arguments are not supported")
+		_, partial := call.Extra["partialArgs"]
+		_, continued := call.Extra["willContinue"]
+		if d.skippedCalls[key] || partial || continued {
+			if !d.skippedCalls[key] {
+				d.skippedCalls[key] = true
+				d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
+					"streamed function call arguments are not supported")
+			}
 			return nil, nil
 		}
 		if call.Name == "" {
@@ -175,7 +181,18 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		id := call.ID
 		if id == "" {
 			id = d.o.toolID(ToolUseIDContext{PartIndex: partIndex, Name: call.Name, Input: input})
+			if d.usedCallIDs[id] {
+				for suffix := 1; d.usedCallIDs[id]; suffix++ {
+					id = d.o.toolID(ToolUseIDContext{ContentIndex: suffix, PartIndex: partIndex, Name: call.Name, Input: input})
+					if suffix > len(d.usedCallIDs) {
+						return nil, fmt.Errorf("gemini: tool id generator produced a duplicate id")
+					}
+				}
+			}
+		} else if d.usedCallIDs[id] {
+			return nil, fmt.Errorf("gemini: duplicate function call id %q", id)
 		}
+		d.usedCallIDs[id] = true
 		inputToken, err := json.Marshal(input)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: %s functionCall args: %w", path, err)

@@ -501,7 +501,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":
-			return ir.DocumentBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
 		case media == "":
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
@@ -611,7 +611,7 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":
-			return ir.DocumentBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
 		case media == "":
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
@@ -886,10 +886,19 @@ func decodeParams(cfg *GenerationConfig) (ir.Params, []ir.NativeAnnotation, []ir
 			})
 		}
 		if tc.ThinkingBudget != nil {
-			native = append(native, ir.NativeAnnotation{
+			ann := ir.NativeAnnotation{
 				Source: "google", Kind: "thinking_budget",
 				Value: strconv.FormatInt(*tc.ThinkingBudget, 10),
-			})
+			}
+			// N-NAT-3 §3.1: a budget without an explicit level approximates
+			// Params.ReasoningEffort and records the projection so the same
+			// face can restore the exact budget on re-encode.
+			if tc.ThinkingLevel == "" {
+				mapped := budgetEffort(*tc.ThinkingBudget)
+				params.ReasoningEffort = mapped
+				ann.Projection = &ir.NativeProjection{Origin: "budget", Effort: mapped}
+			}
+			native = append(native, ann)
 		}
 		if tc.IncludeThoughts != nil {
 			native = append(native, ir.NativeAnnotation{

@@ -153,27 +153,33 @@ func TestEncodeRequestDeveloperSystemDegraded(t *testing.T) {
 }
 
 func TestEncodeRequestToolChoiceModes(t *testing.T) {
+	fnTool := ir.Tool{Name: "f"}
 	cases := []struct {
 		choice *ir.ToolChoice
+		tools  []ir.Tool
 		mode   string
 		names  []string
 		hits   int
 		detail string
 	}{
-		{&ir.ToolChoice{Mode: ir.ToolChoiceAuto}, "AUTO", nil, 0, ""},
-		{&ir.ToolChoice{Mode: ir.ToolChoiceNone}, "NONE", nil, 0, ""},
-		{&ir.ToolChoice{Mode: ir.ToolChoiceAny}, "ANY", nil, 0, ""},
-		{&ir.ToolChoice{Mode: ir.ToolChoiceTool, Name: "f"}, "ANY", []string{"f"}, 0, ""},
-		{&ir.ToolChoice{Mode: ir.ToolChoiceTool, Name: "f", DisableParallel: boolPtr(true)}, "ANY", []string{"f"}, 1, "Gemini has no parallel tool switch"},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceAuto}, nil, "AUTO", nil, 0, ""},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceNone}, nil, "NONE", nil, 0, ""},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceAny}, nil, "ANY", nil, 0, ""},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceTool, Name: "f"}, []ir.Tool{fnTool}, "ANY", []string{"f"}, 0, ""},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceTool, Name: "f", DisableParallel: boolPtr(true)}, []ir.Tool{fnTool}, "ANY", []string{"f"}, 1, "Gemini has no parallel tool switch"},
+		{&ir.ToolChoice{Mode: ir.ToolChoiceTool, Name: "f", ToolType: ir.ToolTypeCustom}, nil, "", nil, 1, "Gemini tool choice names a dropped tool"},
 	}
 	for _, tc := range cases {
-		req := &ir.Request{ToolChoice: tc.choice}
+		req := &ir.Request{Tools: tc.tools, ToolChoice: tc.choice}
 		wire, losses := mustEncodeRequest(t, req)
-		if wire.ToolConfig == nil || wire.ToolConfig.FunctionCallingConfig == nil ||
+		if tc.mode == "" {
+			if wire.ToolConfig != nil {
+				t.Fatalf("choice %+v -> dropped choice must omit toolConfig, got %+v", tc.choice, wire.ToolConfig)
+			}
+		} else if wire.ToolConfig == nil || wire.ToolConfig.FunctionCallingConfig == nil ||
 			wire.ToolConfig.FunctionCallingConfig.Mode != tc.mode {
 			t.Fatalf("choice %+v -> %+v", tc.choice, wire.ToolConfig)
-		}
-		if len(wire.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) != len(tc.names) {
+		} else if len(wire.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) != len(tc.names) {
 			t.Fatalf("names = %+v", wire.ToolConfig.FunctionCallingConfig.AllowedFunctionNames)
 		}
 		if len(losses) != tc.hits {

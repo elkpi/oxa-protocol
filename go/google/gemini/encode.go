@@ -51,7 +51,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	losses = append(losses, tl...)
 
 	if req.ToolChoice != nil {
-		cfg, tl, err := encodeToolChoice(req.ToolChoice)
+		cfg, tl, err := encodeToolChoice(req)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -158,7 +158,7 @@ func mergeSameRole(messages []ir.Message) []ir.Message {
 	out := []ir.Message{messages[0]}
 	for _, msg := range messages[1:] {
 		last := &out[len(out)-1]
-		if msg.Role == last.Role && !(last.Role == ir.RoleUser && hasToolResult(last.Content)) {
+		if msg.Role == last.Role && (last.Role != ir.RoleUser || !hasToolResult(last.Content)) {
 			last.Content = append(last.Content, msg.Content...)
 			continue
 		}
@@ -547,8 +547,18 @@ func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, [
 	return decl, losses, nil
 }
 
-func encodeToolChoice(choice *ir.ToolChoice) (*ToolConfig, []ir.Loss, error) {
+func encodeToolChoice(req *ir.Request) (*ToolConfig, []ir.Loss, error) {
+	choice := req.ToolChoice
 	var losses []ir.Loss
+	if choice.DisableParallel != nil {
+		losses = append(losses, loss("tool_choice.disable_parallel", "disable_parallel",
+			ir.LossUnmappedField, "Gemini has no parallel tool switch"))
+	}
+	if choice.Mode == ir.ToolChoiceTool && toolChoiceDropped(req) {
+		losses = append(losses, loss("tool_choice", "tool_choice",
+			ir.LossUnsupportedSemantic, "Gemini tool choice names a dropped tool"))
+		return nil, losses, nil
+	}
 	mode := ""
 	switch choice.Mode {
 	case ir.ToolChoiceAuto:
@@ -566,11 +576,35 @@ func encodeToolChoice(choice *ir.ToolChoice) (*ToolConfig, []ir.Loss, error) {
 	if choice.Mode == ir.ToolChoiceTool {
 		fc.AllowedFunctionNames = []string{choice.Name}
 	}
-	if choice.DisableParallel != nil {
-		losses = append(losses, loss("tool_choice.disable_parallel", "disable_parallel",
-			ir.LossUnmappedField, "Gemini has no parallel tool switch"))
-	}
 	return &ToolConfig{FunctionCallingConfig: fc}, losses, nil
+}
+
+// toolChoiceDropped reports whether a named tool choice references a tool the
+// Gemini face does not emit (N-GM-24): a custom tool, a native tool from
+// another source, or a name absent from the request.
+func toolChoiceDropped(req *ir.Request) bool {
+	choice := req.ToolChoice
+	kind := choice.ToolType
+	if kind == "" {
+		kind = ir.ToolTypeFunction
+	}
+	switch kind {
+	case ir.ToolTypeFunction:
+		for i := range req.Tools {
+			tool := &req.Tools[i]
+			if tool.Name == choice.Name && (tool.Type == "" || tool.Type == ir.ToolTypeFunction) {
+				return false
+			}
+		}
+	case ir.ToolTypeNative:
+		for i := range req.Tools {
+			tool := &req.Tools[i]
+			if tool.Name == choice.Name && tool.Type == ir.ToolTypeNative && tool.Source == "google" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
@@ -598,24 +632,38 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 		losses = append(losses, loss("metadata", "metadata", ir.LossUnmappedField,
 			"Gemini has no metadata field"))
 	}
-	switch p.ReasoningEffort {
-	case "":
-	case "minimal":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MINIMAL"}
-	case "low":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "LOW"}
-	case "medium":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MEDIUM"}
-	case "high":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "HIGH"}
-	case "xhigh":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
-	case "max":
-		gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
-		losses = append(losses, loss("params.reasoning_effort", "reasoning_effort",
-			ir.LossDegraded, "IR max reasoning effort degrades to XHIGH"))
-	default:
-		return nil, nil, fmt.Errorf("gemini: unsupported reasoning effort %q", p.ReasoningEffort)
+	// A reasoning effort that a thinking budget projected is restored as that
+	// budget below, not as a thinkingLevel (N-NAT-3 §3.1).
+	effortFromBudget := false
+	for i := range req.Native {
+		ann := &req.Native[i]
+		if ann.Source == "google" && ann.Kind == "thinking_budget" &&
+			ann.Projection != nil && ann.Projection.Origin == "budget" &&
+			ann.Projection.Effort == p.ReasoningEffort {
+			effortFromBudget = true
+			break
+		}
+	}
+	if !effortFromBudget {
+		switch p.ReasoningEffort {
+		case "":
+		case "minimal":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MINIMAL"}
+		case "low":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "LOW"}
+		case "medium":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "MEDIUM"}
+		case "high":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "HIGH"}
+		case "xhigh":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
+		case "max":
+			gen.ThinkingConfig = &ThinkingConfig{ThinkingLevel: "XHIGH"}
+			losses = append(losses, loss("params.reasoning_effort", "reasoning_effort",
+				ir.LossDegraded, "IR max reasoning effort degrades to XHIGH"))
+		default:
+			return nil, nil, fmt.Errorf("gemini: unsupported reasoning effort %q", p.ReasoningEffort)
+		}
 	}
 	if p.ResponseFormat != nil {
 		switch p.ResponseFormat.Type {
@@ -680,8 +728,21 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				gen.ThinkingConfig = &ThinkingConfig{}
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
-		case "safety_settings", "thinking_level", "response_mime_type", "text_enum_mime",
-			"response_schema", "response_json_schema":
+		case "response_schema":
+			// The OpenAPI dialect wins over the generic JSON-schema field so a
+			// Gemini-origin request round-trips to its original member.
+			gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+			gen.ResponseJSONSchema = nil
+		case "response_json_schema":
+			gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+			gen.ResponseSchema = nil
+		case "text_enum_mime":
+			var mime string
+			if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
+				return nil, nil, fmt.Errorf("gemini: invalid text_enum_mime %q", ann.Value)
+			}
+			gen.ResponseMimeType = mime
+		case "safety_settings", "thinking_level", "response_mime_type":
 			// projected elsewhere
 		default:
 			losses = append(losses, unmappedField("native."+ann.Kind, ann.Kind))
