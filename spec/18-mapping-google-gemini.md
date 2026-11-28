@@ -62,7 +62,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - `responseLogprobs` → `Params.Logprobs`; `logprobs` → `Params.TopLogprobs`.
 - `responseMimeType` + schema → `Params.ResponseFormat`: `application/json` with `responseJsonSchema` → `json_schema` (schema text verbatim, `response_schema` kind `response_json_schema`); `application/json` without a schema → `json_object`; `text/plain` → `text`; `text/x.enum` keeps the MIME value in a `text_enum_mime` native annotation.
 - `thinkingConfig.thinkingLevel` → `Params.ReasoningEffort` (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`/`XHIGH`).
-- `thinkingConfig.thinkingBudget` and `includeThoughts`, `topK`, `seed`, penalties, `candidateCount`, `cachedContent`, `retrievalConfig`, `labels`, and any other generation field follow §5 of the research record: the first two travel as native kinds, `topK` as `top_k`, and the remainder report one `unmapped-field` loss at their own path.
+- `thinkingConfig.thinkingBudget` and `includeThoughts`, `topK`, `seed`, penalties, `candidateCount`, `cachedContent`, `retrievalConfig`, `labels`, and any other generation field follow §5 of the research record: the first two travel as native kinds, `topK` as `top_k`, and the remainder report one `unmapped-field` loss at their own path. When `thinkingBudget` appears without a `thinkingLevel`, it also approximates `Params.ReasoningEffort` through the N-NAT-3 §3.1 budget table and records a `{origin: "budget", effort}` projection; encoding back to Gemini restores the exact budget when that effort is unedited.
 - `safetySettings[]` maps to the `safety_settings` native kind with the original array text.
 - A request-level field not listed in §2 reports one `unmapped-field` loss at its own path.
 
@@ -86,7 +86,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-23.** A `source: "google"` native tool is written as a one-member `tools[]` item whose key is the tool name and whose value is the `definition` member value verbatim. A native tool from any other source reports one `unsupported-semantic` loss with the N-NT-3 detail and is dropped. Adjacent Google native tools that came from one wire item are merged back in their original order.
 
-**N-GM-24.** `ToolChoice` maps `auto` → `AUTO`, `none` → `NONE`, `any` → `ANY`, and `{mode:"tool"}` → `ANY` with one `allowedFunctionNames` entry. A tool choice that names a dropped tool is omitted and reports one `unsupported-semantic` loss at `tool_choice`. `disable_parallel` reports one `unmapped-field` loss.
+**N-GM-24.** `ToolChoice` maps `auto` → `AUTO`, `none` → `NONE`, `any` → `ANY`, and `{mode:"tool"}` → `ANY` with one `allowedFunctionNames` entry. A tool choice that names a dropped tool is omitted and reports one `unsupported-semantic` loss at `tool_choice` (L30). `disable_parallel` reports one `unmapped-field` loss.
 
 **N-GM-25.** `Params` maps back per `N-GM-14`. `ReasoningEffort: "max"` becomes `XHIGH` with one `degraded` loss. `Verbosity`, `Metadata`, and any unsupported field report one `unmapped-field` loss. More than five stop sequences is a structural error.
 
@@ -180,6 +180,7 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L27 | thinking budget on another face | `native[i]` | `thinking_budget` | `degraded` / `unmapped-field` | L19 / L20 detail |
 | L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
 | L29 | topK on Chat Completions or Responses | `native[i]` | `top_k` | `unmapped-field` | `Gemini topK has no target equivalent` |
+| L30 | tool choice naming a dropped tool (E) | `tool_choice` | `tool_choice` | `unsupported-semantic` | `Gemini tool choice names a dropped tool` |
 
 `function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss.
 
