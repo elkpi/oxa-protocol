@@ -146,6 +146,10 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			)}, nil
 		case ir.ThinkingBlock:
 			e.active = &streamEncodeBlock{kind: streamThinkingBlock, index: event.Index}
+			if block.Signature != "" {
+				e.active.signatureSeen = true
+				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal))}, nil
+			}
 			return nil, nil, nil
 		case ir.ToolUseBlock:
 			if block.ID == "" || block.Name == "" {
@@ -226,11 +230,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 				text := delta.Text
 				return []*Chunk{e.chunk(DeltaPayload{ReasoningContent: &text})}, nil, nil
 			case ir.SignatureDelta:
-				l := loss(
-					fmt.Sprintf("events[%d].delta.signature", event.Index), "signature", ir.LossUnmappedField,
-					"Chat Completions carries no signature delta",
-				)
-				return nil, []ir.Loss{l}, nil
+				return nil, e.partSignatureDeltaLoss(event.Index, ordinal), nil
 			default:
 				return nil, nil, fmt.Errorf("chatcompletions: ThinkingBlock received non-thinking delta %T", event.Delta)
 			}

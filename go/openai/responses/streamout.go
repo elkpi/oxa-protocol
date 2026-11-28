@@ -47,9 +47,8 @@ type streamEncodeBlock struct {
 	toolInput     string
 	fragments     []string
 	signature     string
-	signatureSeen bool
-	// partSignatureLossSeen reports a text/tool_use part-level signature once
-	// per block; later carriers in the same block are absorbed.
+	// partSignatureLossSeen reports a part-level signature once per block;
+	// later carriers in the same block are absorbed.
 	partSignatureLossSeen bool
 	applyPatchCall        *ir.ApplyPatchToolUseBlock
 	applyPatchResult      *ir.ApplyPatchToolResultBlock
@@ -135,7 +134,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		case ir.TextBlock:
 			out, losses, err = e.startTextBlock(event.Index, block)
 		case ir.ThinkingBlock:
-			out, losses, err = e.startThinkingBlock(event.Index, block)
+			out, losses, err = e.startThinkingBlock(event.Index, block, ordinal)
 		case ir.EncryptedContentBlock:
 			out, losses, err = e.startEncryptedBlock(event.Index, block)
 		case ir.RedactedThinkingBlock:
@@ -221,9 +220,12 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 					Delta:        delta.Text,
 				}}, nil, nil
 			case ir.SignatureDelta:
-				e.activeBlock.signatureSeen = true
+				if e.activeBlock.partSignatureLossSeen {
+					return nil, nil, nil
+				}
+				e.activeBlock.partSignatureLossSeen = true
 				return nil, []ir.Loss{{
-					Path:   fmt.Sprintf("events[%d].delta.signature", event.Index),
+					Path:   fmt.Sprintf("events[%d].delta", e.eventOrdinal-1),
 					Field:  "signature",
 					Reason: ir.LossUnmappedField,
 					Detail: "Responses carries no signature delta in streaming reasoning",
@@ -391,7 +393,7 @@ func (e *StreamEncoder) startTextBlock(index int, block ir.TextBlock) ([]*Stream
 	return out, losses, nil
 }
 
-func (e *StreamEncoder) startThinkingBlock(index int, block ir.ThinkingBlock) ([]*StreamEvent, []ir.Loss, error) {
+func (e *StreamEncoder) startThinkingBlock(index int, block ir.ThinkingBlock, ordinal int) ([]*StreamEvent, []ir.Loss, error) {
 	var out []*StreamEvent
 	if e.activeItem != nil {
 		switch e.activeItem.kind {
@@ -419,6 +421,11 @@ func (e *StreamEncoder) startThinkingBlock(index int, block ir.ThinkingBlock) ([
 		text:         block.Thinking,
 		signature:    block.Signature,
 	}
+	var losses []ir.Loss
+	if block.Signature != "" {
+		e.activeBlock.partSignatureLossSeen = true
+		losses = append(losses, partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
+	}
 	out = append(out, &StreamEvent{
 		Type:         EventTypeResponseReasoningSummaryPartAdded,
 		ItemID:       e.activeItem.id,
@@ -426,7 +433,7 @@ func (e *StreamEncoder) startThinkingBlock(index int, block ir.ThinkingBlock) ([
 		ContentIndex: contentIndex,
 		Part:         &part,
 	})
-	return out, nil, nil
+	return out, losses, nil
 }
 
 func (e *StreamEncoder) startFunctionCallBlock(index int, block ir.ToolUseBlock) ([]*StreamEvent, []ir.Loss, error) {
@@ -493,15 +500,6 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 	block := e.activeBlock
 	e.activeItem.content[block.contentIndex].Text = block.text
 	part := e.activeItem.content[block.contentIndex]
-	var losses []ir.Loss
-	if block.signature != "" && !block.signatureSeen {
-		losses = append(losses, ir.Loss{
-			Path:   fmt.Sprintf("events[%d].block.signature", block.index),
-			Field:  "signature",
-			Reason: ir.LossUnmappedField,
-			Detail: "Responses carries no signature in reasoning summary",
-		})
-	}
 	e.activeBlock = nil
 	return []*StreamEvent{
 		{
@@ -511,7 +509,7 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 			ContentIndex: block.contentIndex,
 			Part:         &part,
 		},
-	}, losses, nil
+	}, nil, nil
 }
 
 func (e *StreamEncoder) stopFunctionCallBlock() ([]*StreamEvent, []ir.Loss, error) {

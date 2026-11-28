@@ -383,8 +383,8 @@ Each rule has a stable ID usable as a streaming vector tag.
 | unknown native stop value | face → IR | mapping-document `unmapped-value` loss and IR `other`, where the face status policy permits it |
 | IR `stop_sequence` for CC or RE | IR → face | native completed/stop form plus `unmapped-value` loss for matched-sequence identity |
 | malformed lifecycle or IR grammar | both | structural error, never a loss |
-| IR `text` or `tool_use` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal |
-| `signature_delta` on an open `text` or `tool_use` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
+| IR `text`, `tool_use`, or `thinking` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal |
+| `signature_delta` on an open `text`, `tool_use`, or `thinking` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
 
 ## 10. M7 tool-argument profile — N-S-10
 
@@ -451,13 +451,24 @@ delta correspondence of [01, §5.2](01-intermediate-representation.md#52-delta):
 a `ThinkingBlock` admits zero or more `ThinkingDelta`s followed by at most
 one `SignatureDelta`, closed by `ContentBlockStop`.
 
+A `ThinkingBlock` signature follows the part-level rule of §9: a signature on
+`content_block_start` records one `unmapped-field` loss at `events[e].block`,
+field `signature`; otherwise the first `SignatureDelta` records one at
+`events[e].delta`, field `signature`; `e` is the 0-based event ordinal, a block
+reports at most once, and the signature never appears in the loss detail. This
+applies to CC and RE; AN carries both carriers natively (N-AN-11).
+
 Face-specific stream behaviors:
 
 - **CC (N-CC-12)**: chunks with `delta.reasoning_content` emit `ThinkingDelta`s
   under an open `ThinkingBlock`. When a stream transitions from reasoning to text,
   the `ThinkingBlock` closes and the `TextBlock` opens. The encoder emits
-  `delta.reasoning_content` for `ThinkingDelta`s. Any `SignatureDelta` on encode
-  records an `unmapped-field` loss.
+  `delta.reasoning_content` for `ThinkingDelta`s. A `ThinkingBlock` signature is
+  handled under N-S-11.1: a signature on `content_block_start` records one
+  `unmapped-field` loss at `events[e].block`, field `signature`; otherwise the
+  first `SignatureDelta` records one at `events[e].delta`, field `signature`;
+  `e` is the 0-based event ordinal and the signature never appears in the
+  detail.
 - **RE (N-R-13)**: `response.reasoning_summary_part.added` emits
   `ContentBlockStart` with `ThinkingBlock{Thinking: ""}`;
   `response.reasoning_summary_text.delta` emits `ThinkingDelta`;
