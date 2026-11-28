@@ -1,0 +1,20 @@
+{
+  "name": "cross.nonstream.anthropic-to-gemini-text-request",
+  "description": "An Anthropic Messages user text request and output budget cross into Gemini.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "anthropic" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "gemini-2.5-flash",
+    "max_tokens": 1024,
+    "messages": [{ "role": "user", "content": "Hello" }]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Hello" }] }],
+    "generationConfig": { "maxOutputTokens": 1024 }
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "text", "n-gm-29"]
+}

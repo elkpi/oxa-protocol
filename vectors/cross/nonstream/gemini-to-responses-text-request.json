@@ -1,0 +1,21 @@
+{
+  "name": "cross.nonstream.gemini-to-responses-text-request",
+  "description": "A Gemini user text request and output budget cross into OpenAI Responses.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "responses" },
+  "input": {
+    "model": "gemini-2.5-flash",
+    "contents": [{ "role": "user", "parts": [{ "text": "Hello" }] }],
+    "generationConfig": { "maxOutputTokens": 1024 }
+  },
+  "expected_output": {
+    "model": "gemini-2.5-flash",
+    "input": "Hello",
+    "max_output_tokens": 1024
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "text", "n-gm-14"]
+}

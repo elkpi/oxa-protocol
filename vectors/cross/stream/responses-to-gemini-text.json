@@ -1,0 +1,27 @@
+{
+  "name": "cross.stream.responses-to-gemini-text",
+  "description": "Responses output text deltas and terminal usage cross into Gemini response chunks.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"gemini"},
+  "input": {"events": [
+    {"type":"response.created","response":{"id":"resp_stream_text","object":"response","status":"in_progress","model":"gpt-5-mini","output":[]}},
+    {"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","id":"msg_0","content":[]}},
+    {"type":"response.content_part.added","item_id":"msg_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}},
+    {"type":"response.output_text.delta","item_id":"msg_0","output_index":0,"content_index":0,"delta":"Verdict: "},
+    {"type":"response.output_text.delta","item_id":"msg_0","output_index":0,"content_index":0,"delta":"allow"},
+    {"type":"response.output_text.done","item_id":"msg_0","output_index":0,"content_index":0,"text":"Verdict: allow"},
+    {"type":"response.content_part.done","item_id":"msg_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Verdict: allow"}},
+    {"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","id":"msg_0","content":[{"type":"output_text","text":"Verdict: allow"}]}},
+    {"type":"response.completed","response":{"id":"resp_stream_text","object":"response","status":"completed","model":"gpt-5-mini","output":[{"type":"message","role":"assistant","id":"msg_0","content":[{"type":"output_text","text":"Verdict: allow"}]}],"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}
+  ]},
+  "expected_output": {"events": [
+    {"responseId":"resp_stream_text","modelVersion":"gpt-5-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Verdict: "}]}}]},
+    {"responseId":"resp_stream_text","modelVersion":"gpt-5-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"allow"}]}}]},
+    {"responseId":"resp_stream_text","modelVersion":"gpt-5-mini","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}
+  ]},
+  "expected_losses": [],
+  "tags": ["cross", "stream", "response", "text"]
+}

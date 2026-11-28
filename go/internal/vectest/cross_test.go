@@ -381,8 +381,13 @@ func TestCrossVectors(t *testing.T) {
 		{"jev", "responses"},
 		{"jev", "anthropic"},
 		{"gemini", "chatcompletions"},
+		{"gemini", "responses"},
+		{"gemini", "anthropic"},
+		{"gemini", "jev"},
+		{"jev", "gemini"},
 		{"chatcompletions", "gemini"},
 		{"responses", "gemini"},
+		{"anthropic", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCross(t, faces[pair[0]], faces[pair[1]])
@@ -520,6 +525,11 @@ func TestCrossVectorsStream(t *testing.T) {
 		{"anthropic", "responses"},
 		{"anthropic", "anthropic"},
 		{"gemini", "chatcompletions"},
+		{"gemini", "anthropic"},
+		{"gemini", "responses"},
+		{"anthropic", "gemini"},
+		{"chatcompletions", "gemini"},
+		{"responses", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCrossStream(t, faces[pair[0]], faces[pair[1]])

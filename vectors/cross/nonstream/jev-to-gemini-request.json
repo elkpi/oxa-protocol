@@ -1,0 +1,21 @@
+{
+  "name": "cross.nonstream.jev-to-gemini-request",
+  "description": "A Jev evaluation request crosses to Gemini with the generated JSON Schema; Gemini cannot represent the schema name.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"jev"},
+  "target": {"protocol":"gemini"},
+  "input": {
+    "model":"jev-latest",
+    "state":"The customer said the delivery was late but the product quality was excellent.",
+    "questions":{"sentiment":{"type":"choice","instructions":"What is the overall sentiment of this feedback?","criteria":{"positive":"Customer is happy overall","negative":"Customer is unhappy overall","mixed":"Customer has both good and bad things to say"}}}
+  },
+  "expected_output": {
+    "systemInstruction":{"parts":[{"text":"The customer said the delivery was late but the product quality was excellent.\n\nAnswer the structured questions that follow as a single JSON object. Keys MUST be exactly the question IDs given in the user message; values MUST match each question's type: noul answers are numbers in [0,1], choice answers are one of the listed option names, score answers are one of the listed level numbers. Output raw JSON only: no prose, no markdown fences."}]},
+    "contents":[{"role":"user","parts":[{"text":"question sentiment (choice): What is the overall sentiment of this feedback?\ncriteria:\n- mixed: Customer has both good and bad things to say\n- negative: Customer is unhappy overall\n- positive: Customer is happy overall"}]}],
+    "generationConfig":{"responseMimeType":"application/json","responseJsonSchema":{"type":"object","properties":{"sentiment":{"description":"What is the overall sentiment of this feedback?","enum":["mixed","negative","positive"],"type":"string"}},"required":["sentiment"],"additionalProperties":false}}
+  },
+  "expected_losses":[{"path":"params.response_format.name","field":"name","reason":"unmapped-field","detail":"Gemini has no response format name field"}],
+  "tags":["cross","request","response-format"]
+}

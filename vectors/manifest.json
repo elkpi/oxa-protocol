@@ -3079,6 +3079,17 @@
       "sha256": "71d2afe66153de35b04042166c96edb0f1c835eeb755f41972ae81f2cd94029d"
     },
     {
+      "name": "cross.nonstream.anthropic-to-gemini-text-request",
+      "file": "cross/nonstream/anthropic-to-gemini-text-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "text",
+        "n-gm-29"
+      ],
+      "sha256": "61ae3e2494b714a6e2c9c963b97d14f141600721f517926a3e0aacbcf128a92d"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-responses-budget-request",
       "file": "cross/nonstream/anthropic-to-responses-budget-request.json",
       "tags": [
@@ -3682,6 +3693,17 @@
       "sha256": "e3e68092c28816f33e71cbf12caa05187d2510fa54cb74bcab1f7ec63e9f336b"
     },
     {
+      "name": "cross.nonstream.gemini-to-anthropic-text-request",
+      "file": "cross/nonstream/gemini-to-anthropic-text-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "text",
+        "n-gm-14"
+      ],
+      "sha256": "7c3e3d707baf52439bd60ae0e8f2b06f7cd63a4e537279fc8bd3c4b9b187e441"
+    },
+    {
       "name": "cross.nonstream.gemini-to-chatcompletions-tool-loop-request",
       "file": "cross/nonstream/gemini-to-chatcompletions-tool-loop-request.json",
       "tags": [
@@ -3693,6 +3715,27 @@
         "inv-1"
       ],
       "sha256": "766355d759004b6a056143290bddc97b1433e7cf9f6c5c9ab71fb90bd98caf54"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-jev-response",
+      "file": "cross/nonstream/gemini-to-jev-response.json",
+      "tags": [
+        "cross",
+        "response",
+        "inference"
+      ],
+      "sha256": "4b1bb235383349f128bd3dd7e1da9eb60fc3f1a6632d183c0ed1b9ef284e57cf"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-responses-text-request",
+      "file": "cross/nonstream/gemini-to-responses-text-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "text",
+        "n-gm-14"
+      ],
+      "sha256": "97fc6987713c1ed6c5737630aaf782130b1b97d80eb6dc4a8a3e6a53ff9c78b4"
     },
     {
       "name": "cross.nonstream.jev-to-anthropic-request",
@@ -3713,6 +3756,16 @@
         "cross"
       ],
       "sha256": "bbd423de915da38d961eaddf9cbcfd3eb12e26b74ad775728fbcd7f3960bd650"
+    },
+    {
+      "name": "cross.nonstream.jev-to-gemini-request",
+      "file": "cross/nonstream/jev-to-gemini-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "response-format"
+      ],
+      "sha256": "7eb601d7aa9a833ac1b7dcb9acc84d4ff2c789c46f30222413c0ac00271ce544"
     },
     {
       "name": "cross.nonstream.jev-to-responses-request",
@@ -4336,6 +4389,17 @@
       "sha256": "be56490e455e07c109e597790c16bae0e3311ad3d487eadd8bab56288a93d217"
     },
     {
+      "name": "cross.nonstream.responses-to-gemini-text-request",
+      "file": "cross/nonstream/responses-to-gemini-text-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "text",
+        "n-gm-29"
+      ],
+      "sha256": "74d562028c86370025e1b463391dc678e940eb21514309ce4c9c99f11da6f47e"
+    },
+    {
       "name": "cross.nonstream.responses-to-gemini-tool-response",
       "file": "cross/nonstream/responses-to-gemini-tool-response.json",
       "tags": [
@@ -4380,6 +4444,17 @@
         "control-plane"
       ],
       "sha256": "350a9a73d44b45222c11173e6bb691fc6a9c2fac698d2d285f888ace3e83dc17"
+    },
+    {
+      "name": "cross.stream.anthropic-to-gemini-text",
+      "file": "cross/stream/anthropic-to-gemini-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "response",
+        "text"
+      ],
+      "sha256": "762b21c2aa7ada14d3f32f340d89ddba6de5e5b15f37c4699d509fe7fbc3cb2d"
     },
     {
       "name": "cross.stream.anthropic-to-responses-multi-delta-text",
@@ -4428,6 +4503,17 @@
       "sha256": "9e4e2db26968e841cbfe8f144c86134b26a7b7ab34f586c7e97f39e123a6181f"
     },
     {
+      "name": "cross.stream.chatcompletions-to-gemini-text",
+      "file": "cross/stream/chatcompletions-to-gemini-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "response",
+        "text"
+      ],
+      "sha256": "1976b7d5bc645305846baa9f810eb9d25ecbe9068922759429c3848d61684815"
+    },
+    {
       "name": "cross.stream.chatcompletions-to-responses-multi-delta-text",
       "file": "cross/stream/chatcompletions-to-responses-multi-delta-text.json",
       "tags": [
@@ -4439,6 +4525,18 @@
       "sha256": "aaf248150e7c7f6d484033b771f35cd4259720a7185438dfdf55cfd9ea222ece"
     },
     {
+      "name": "cross.stream.gemini-to-anthropic-text",
+      "file": "cross/stream/gemini-to-anthropic-text.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "text",
+        "signature"
+      ],
+      "sha256": "53493515318c5dc247d87ef7d94b4621072a3d81b4e51a94a641e85f947d2eec"
+    },
+    {
       "name": "cross.stream.gemini-to-chatcompletions-text",
       "file": "cross/stream/gemini-to-chatcompletions-text.json",
       "tags": [
@@ -4448,6 +4546,18 @@
         "n-gm-55"
       ],
       "sha256": "48ba82b68534a7a7bb4ccffea25fdb6db736d86f7d22d91be1186d9889c11472"
+    },
+    {
+      "name": "cross.stream.gemini-to-responses-text",
+      "file": "cross/stream/gemini-to-responses-text.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "text",
+        "signature"
+      ],
+      "sha256": "f3a41f7ffef1e44b227664a445dda7928b2bb978650a008e8ef168b13526c5e3"
     },
     {
       "name": "cross.stream.responses-to-anthropic-compaction-item",
@@ -4492,6 +4602,17 @@
         "control-plane"
       ],
       "sha256": "6f952f3914f3b8078e1a9d12df9e199cc8e0811c45e8b71f12c9c15ab205e23a"
+    },
+    {
+      "name": "cross.stream.responses-to-gemini-text",
+      "file": "cross/stream/responses-to-gemini-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "response",
+        "text"
+      ],
+      "sha256": "7d23549cac3e3f15229f1b74be7af1564b4af076f77d276ddb379d09733673d1"
     },
     {
       "name": "cross.stream.responses-to-responses-multi-delta-text",

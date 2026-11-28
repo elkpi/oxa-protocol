@@ -1,0 +1,25 @@
+{
+  "name": "cross.stream.gemini-to-responses-text",
+  "description": "A signed Gemini text stream maps to Responses output text events with one signature loss.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "responses"},
+  "input": {"events": [
+    {"responseId":"resp_x","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Checking."}]}}]},
+    {"responseId":"resp_x","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"","thoughtSignature":"SIG_X"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":3}}
+  ]},
+  "expected_output": {"events": [
+    {"type":"response.created","response":{"id":"resp_x","object":"response","status":"in_progress","model":"gemini-3-pro","output":[]}},
+    {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_abc123","status":"in_progress","role":"assistant"}},
+    {"type":"response.content_part.added","item_id":"msg_abc123","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_text.delta","item_id":"msg_abc123","output_index":0,"content_index":0,"delta":"Checking."},
+    {"type":"response.output_text.done","item_id":"msg_abc123","output_index":0,"content_index":0,"text":"Checking."},
+    {"type":"response.content_part.done","item_id":"msg_abc123","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Checking.","annotations":[]}},
+    {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Checking.","annotations":[]}]}},
+    {"type":"response.completed","response":{"id":"resp_x","object":"response","status":"completed","model":"gemini-3-pro","output":[{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Checking.","annotations":[]}]}],"usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}}
+  ]},
+  "expected_losses": [{"path":"events[3].delta","field":"signature","reason":"unmapped-field"}],
+  "tags": ["stream", "cross", "response", "text", "signature"]
+}
