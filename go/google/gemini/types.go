@@ -4,6 +4,7 @@
 package gemini
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -84,6 +85,7 @@ type Part struct {
 type Tool struct {
 	FunctionDeclarations []FunctionDeclaration      `json:"functionDeclarations,omitempty"`
 	Extra                map[string]json.RawMessage `json:"-"`
+	memberOrder          []string
 }
 
 // FunctionDeclaration is a function tool declaration.
@@ -307,7 +309,35 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*t = Tool(v)
-	return captureExtra(data, &t.Extra, "functionDeclarations")
+	if err := captureExtra(data, &t.Extra, "functionDeclarations"); err != nil {
+		return err
+	}
+	// Keep source order separately from the lookup map: a wire Tool can
+	// contain several built-ins and their order must survive normalization.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("gemini: tool member key must be a string")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if key != "functionDeclarations" && !seen[key] {
+			t.memberOrder = append(t.memberOrder, key)
+			seen[key] = true
+		}
+	}
+	return nil
 }
 
 func (f *FunctionDeclaration) UnmarshalJSON(data []byte) error {

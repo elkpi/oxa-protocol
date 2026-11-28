@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -90,6 +91,10 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 		return nil, nil, err
 	}
 	raw, err := json.Marshal(wire)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err = preserveRawFields(raw, requestRawFields(wire))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -378,16 +383,26 @@ func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
 					fmt.Sprintf("native tool %q from %q cannot be represented by the target protocol", tool.Name, tool.Source)))
 				continue
 			}
+			if err := ir.ValidateNativeTool(*tool); err != nil {
+				return nil, nil, fmt.Errorf("gemini: %s: %w", path, err)
+			}
 			definition := json.RawMessage(tool.Definition)
 			var members map[string]json.RawMessage
 			if err := json.Unmarshal(definition, &members); err != nil || len(members) != 1 {
 				return nil, nil, fmt.Errorf("gemini: %s google definition is not a one-member object", path)
 			}
-			if pendingNative == nil {
-				pendingNative = &Tool{Extra: map[string]json.RawMessage{}}
-			}
 			for key, value := range members {
+				if pendingNative != nil {
+					if _, exists := pendingNative.Extra[key]; exists {
+						// A JSON object cannot represent two occurrences without loss.
+						flush()
+					}
+				}
+				if pendingNative == nil {
+					pendingNative = &Tool{Extra: map[string]json.RawMessage{}}
+				}
 				pendingNative.Extra[key] = value
+				pendingNative.memberOrder = append(pendingNative.memberOrder, key)
 			}
 		case ir.ToolTypeCustom:
 			flush()
@@ -401,20 +416,61 @@ func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
 	return out, losses, nil
 }
 
-// MarshalJSON writes functionDeclarations first, then every native member.
+// MarshalJSON writes functionDeclarations first, then native members in the
+// captured source order; keys of caller-built maps have deterministic order.
 func (t Tool) MarshalJSON() ([]byte, error) {
-	obj := map[string]json.RawMessage{}
+	var out bytes.Buffer
+	out.WriteByte('{')
+	first := true
+	writeMember := func(key string, value json.RawMessage) error {
+		name, err := json.Marshal(key)
+		if err != nil {
+			return err
+		}
+		if !json.Valid(value) {
+			return fmt.Errorf("gemini: tool member %q is not valid JSON", key)
+		}
+		if !first {
+			out.WriteByte(',')
+		}
+		first = false
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(value)
+		return nil
+	}
 	if len(t.FunctionDeclarations) > 0 {
 		raw, err := json.Marshal(t.FunctionDeclarations)
 		if err != nil {
 			return nil, err
 		}
-		obj["functionDeclarations"] = raw
+		if err := writeMember("functionDeclarations", raw); err != nil {
+			return nil, err
+		}
 	}
-	for key, value := range t.Extra {
-		obj[key] = value
+	seen := make(map[string]bool, len(t.memberOrder))
+	for _, key := range t.memberOrder {
+		if value, ok := t.Extra[key]; ok && !seen[key] {
+			if err := writeMember(key, value); err != nil {
+				return nil, err
+			}
+			seen[key] = true
+		}
 	}
-	return json.Marshal(obj)
+	var remaining []string
+	for key := range t.Extra {
+		if !seen[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	sort.Strings(remaining)
+	for _, key := range remaining {
+		if err := writeMember(key, t.Extra[key]); err != nil {
+			return nil, err
+		}
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
 }
 
 func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, []ir.Loss, error) {
@@ -665,6 +721,10 @@ func EncodeResponseJSON(resp *ir.Response, opts ...Option) ([]byte, []ir.Loss, e
 		return nil, nil, err
 	}
 	raw, err := json.Marshal(wire)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err = preserveRawFields(raw, responseRawFields(wire))
 	if err != nil {
 		return nil, nil, err
 	}

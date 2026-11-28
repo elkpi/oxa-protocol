@@ -2,10 +2,59 @@ package gemini
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
+
+func TestDecodeNativeToolsPreservesMemberOrder(t *testing.T) {
+	const raw = `{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"urlContext":{},"googleSearch":{},"codeExecution":{}}]}`
+	for attempt := 0; attempt < 100; attempt++ {
+		req, _, err := DecodeRequestJSON([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(req.Tools) != 3 || req.Tools[0].Name != "urlContext" || req.Tools[1].Name != "googleSearch" || req.Tools[2].Name != "codeExecution" {
+			t.Fatalf("native tools out of source order on attempt %d: %+v", attempt, req.Tools)
+		}
+	}
+}
+
+func TestGoogleNativeToolDefinitionRetainsRawValue(t *testing.T) {
+	const rawValue = `{ "ttl" : 1e+02 }`
+	const request = `{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"googleSearch":` + rawValue + `}]}`
+	req, _, err := DecodeRequestJSON([]byte(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Tools[0].Definition; got != `{"googleSearch":`+rawValue+`}` {
+		t.Fatalf("definition lost raw value: %s", got)
+	}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), rawValue) {
+		t.Fatalf("wire lost raw value: %s", wire)
+	}
+}
+
+func TestEncodeNativeToolsPreservesOrderAndDuplicates(t *testing.T) {
+	const raw = `{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"urlContext":{},"googleSearch":{}},{"googleSearch":{"other":true}}]}`
+	req, _, err := DecodeRequestJSON([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(wire)
+	if strings.Index(text, `"urlContext"`) > strings.Index(text, `"googleSearch"`) || strings.Count(text, `"googleSearch"`) != 2 {
+		t.Fatalf("native tools reordered or dropped: %s", wire)
+	}
+}
 
 func TestToolInputUsesIRStringToken(t *testing.T) {
 	req, _, err := DecodeRequestJSON([]byte(`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":{"x":1}},"thoughtSignature":"sig"}]}]}`))
@@ -39,6 +88,22 @@ func TestToolInputUsesIRStringToken(t *testing.T) {
 	}
 	if got := string(wire.Contents[0].Parts[0].FunctionCall.Args); got != input {
 		t.Fatalf("args = %q", got)
+	}
+}
+
+func TestRequestJSONRetainsRawFunctionArguments(t *testing.T) {
+	const args = `{ "city" : "P\\u0041ris", "n" : 1e+02 }`
+	const raw = `{"model":"m","contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":` + args + `},"thoughtSignature":"sig"}]}]}`
+	req, _, err := DecodeRequestJSON([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), args) {
+		t.Fatalf("function args were rewritten: %s", encoded)
 	}
 }
 

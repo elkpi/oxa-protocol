@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -662,13 +663,40 @@ func decodeTools(tools []Tool) ([]ir.Tool, []ir.Loss, error) {
 		if len(item.FunctionDeclarations) == 0 && len(item.Extra) == 0 {
 			return nil, nil, fmt.Errorf("gemini: tools[%d] carries no member", i)
 		}
-		for key, value := range item.Extra {
-			definition, err := json.Marshal(map[string]json.RawMessage{key: value})
+		keys := append([]string(nil), item.memberOrder...)
+		seen := make(map[string]bool, len(keys))
+		for _, key := range keys {
+			seen[key] = true
+		}
+		// Typed in-memory tools have no source order. Process any such keys
+		// deterministically, after keys captured from a JSON source.
+		var remaining []string
+		for key := range item.Extra {
+			if !seen[key] {
+				remaining = append(remaining, key)
+			}
+		}
+		sort.Strings(remaining)
+		keys = append(keys, remaining...)
+		for _, key := range keys {
+			value, ok := item.Extra[key]
+			if !ok {
+				continue
+			}
+			// Build the one-member definition by hand: json.Marshal would
+			// compact the raw value and lose the source number/escape spelling.
+			var definition bytes.Buffer
+			definition.WriteByte('{')
+			keyJSON, err := json.Marshal(key)
 			if err != nil {
 				return nil, nil, err
 			}
+			definition.Write(keyJSON)
+			definition.WriteByte(':')
+			definition.Write(bytes.TrimSpace(value))
+			definition.WriteByte('}')
 			out = append(out, ir.Tool{
-				Type: ir.ToolTypeNative, Name: key, Source: "google", Definition: string(definition),
+				Type: ir.ToolTypeNative, Name: key, Source: "google", Definition: definition.String(),
 			})
 		}
 	}
