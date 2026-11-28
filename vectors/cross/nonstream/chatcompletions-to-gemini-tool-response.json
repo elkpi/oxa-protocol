@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-tool-response",
+  "description": "A Chat Completions tool-call response crosses to Gemini: the functionCall keeps its native id and reports the degraded signature loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"id": "chatcmpl_tool", "object": "chat.completion", "created": 0, "model": "gemini-3-pro", "choices": [{"index": 0, "message": {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Paris\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}},
+  "expected_output": {"responseId":"chatcmpl_tool","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"weather","args":{"city":"Paris"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":10}},
+  "expected_losses": [{"path": "content[1]", "field": "signature", "reason": "degraded", "detail": "function call history carries no thought signature"}],
+  "tags": ["cross", "tools", "response", "signature", "n-gm-27"]
+}

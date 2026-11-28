@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.anthropic-to-gemini-tool-loop-request",
+  "description": "An unsigned Anthropic tool loop crosses to Gemini: the call reports the degraded signature loss and the tool_use id survives on both functionCall and functionResponse.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "anthropic"},
+  "target": {"protocol": "gemini"},
+  "input": {"model": "gemini-3-pro", "max_tokens": 64, "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {"city": "Paris"}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "18 C"}]}]},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"Weather in Paris?"}]},{"role":"model","parts":[{"functionCall":{"id":"toolu_1","name":"weather","args":{"city": "Paris"}}}]},{"role":"user","parts":[{"functionResponse":{"id":"toolu_1","name":"weather","response":{"output":"18 C"}}}]}],"generationConfig":{"maxOutputTokens":64}},
+  "expected_losses": [{"path": "messages[1].content[0]", "field": "signature", "reason": "degraded", "detail": "function call history carries no thought signature"}],
+  "tags": ["cross", "tools", "request", "signature", "n-gm-27"]
+}

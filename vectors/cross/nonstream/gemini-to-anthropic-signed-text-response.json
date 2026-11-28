@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.gemini-to-anthropic-signed-text-response",
+  "description": "A signed Gemini text response crosses to Anthropic: the text renders normally and the part signature reports one unmapped-field loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "anthropic"},
+  "input": {"responseId": "resp_sig", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Answer.", "thoughtSignature": "SIG_TEXT"}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2, "totalTokenCount": 6}},
+  "expected_output": {"id":"resp_sig","type":"message","role":"assistant","model":"gemini-3-pro","content":[{"type":"text","text":"Answer."}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2}},
+  "expected_losses": [{"path": "content[0].signature", "field": "signature", "reason": "unmapped-field", "detail": "Anthropic carries no signature field on text or tool_use blocks"}],
+  "tags": ["cross", "response", "text", "signature", "n-gm-15"]
+}

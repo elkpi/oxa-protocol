@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.gemini-to-anthropic-tool-loop-request",
+  "description": "A signed Gemini tool loop crosses to Anthropic content blocks: both part signatures report one unmapped-field loss each, the synthetic ids travel as tool_use ids, and max_tokens defaults with one degraded loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "anthropic"},
+  "input": {"model": "gemini-3-pro", "contents": [{"role": "user", "parts": [{"text": "Weather in Paris?"}]}, {"role": "model", "parts": [{"text": "Checking.", "thoughtSignature": "SIG_TEXT"}, {"functionCall": {"name": "weather", "args": {"city": "Paris"}}, "thoughtSignature": "SIG_CALL"}]}, {"role": "user", "parts": [{"functionResponse": {"name": "weather", "response": {"output": "18 C"}}}]}]},
+  "expected_output": {"model":"gemini-3-pro","messages":[{"role":"user","content":[{"type":"text","text":"Weather in Paris?"}]},{"role":"assistant","content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"gemini_call_1_1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_1_1","content":[{"type":"text","text":"18 C"}]}]}],"max_tokens":4096},
+  "expected_losses": [{"path": "messages[1].content[0].signature", "field": "signature", "reason": "unmapped-field", "detail": "Anthropic carries no signature field on text or tool_use blocks"}, {"path": "messages[1].content[1].signature", "field": "signature", "reason": "unmapped-field", "detail": "Anthropic carries no signature field on text or tool_use blocks"}, {"path": "params", "field": "max_tokens", "reason": "degraded", "detail": "Anthropic Messages requires max_tokens; defaulting to 4096"}],
+  "tags": ["cross", "tools", "request", "signature", "n-gm-9"]
+}
