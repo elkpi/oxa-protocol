@@ -7,17 +7,34 @@ import { jsonText, stringifyJson } from "../src/json/index.js";
 
 test("Gemini stream suppresses unsupported call continuations", () => {
   const d = new GeminiStreamDecoder();
-  d.feedJSON('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}');
-  const events = d.feedJSON('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}');
-  assert.equal(events.some((e) => e.type === "content_block_start" && e.block.type === "tool_use"), false);
+  d.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}',
+  );
+  const events = d.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}',
+  );
+  assert.equal(
+    events.some(
+      (e) => e.type === "content_block_start" && e.block.type === "tool_use",
+    ),
+    false,
+  );
   assert.equal(d.Losses().length, 1);
 });
 
 test("Gemini stream assigns distinct synthetic call IDs across chunks", () => {
   const d = new GeminiStreamDecoder();
-  d.feedJSON('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}');
-  const events = d.feedJSON('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}');
-  const ids = events.flatMap((e) => e.type === "content_block_start" && e.block.type === "tool_use" ? [e.block.id] : []);
+  d.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}',
+  );
+  const events = d.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}',
+  );
+  const ids = events.flatMap((e) =>
+    e.type === "content_block_start" && e.block.type === "tool_use"
+      ? [e.block.id]
+      : [],
+  );
   assert.equal(ids.length, 2);
   assert.equal(new Set(ids).size, 2);
 });
