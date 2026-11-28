@@ -40,13 +40,13 @@ type streamOutputItem struct {
 }
 
 type streamEncodeBlock struct {
-	index         int
-	kind          streamOutputItemKind
-	contentIndex  int
-	text          string
-	toolInput     string
-	fragments     []string
-	signature     string
+	index        int
+	kind         streamOutputItemKind
+	contentIndex int
+	text         string
+	toolInput    string
+	fragments    []string
+	signature    string
 	// partSignatureLossSeen reports a part-level signature once per block;
 	// later carriers in the same block are absorbed.
 	partSignatureLossSeen bool
