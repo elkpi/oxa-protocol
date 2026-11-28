@@ -2159,10 +2159,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
-        if (std::holds_alternative<ir::ThinkingBlock>(cbs->block)) {
+        if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::Thinking;
             act.index = cbs->index;
+            if (thinking->signature && !thinking->signature->empty()) {
+                act.part_signature_reported = true;
+                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block",
+                                              "signature", ir::LOSS_UNMAPPED_FIELD,
+                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+            }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
@@ -2237,7 +2243,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (!active_.has_value() || cbd->index != active_->index) {
             return invalid_argument("chatcompletions: ContentBlockDelta out of grammar order");
         }
-        if (active_->kind == ActiveBlock::Kind::Text || active_->kind == ActiveBlock::Kind::Tool) {
+        if (active_->kind == ActiveBlock::Kind::Text || active_->kind == ActiveBlock::Kind::Tool ||
+            active_->kind == ActiveBlock::Kind::Thinking) {
             if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
                 if (active_->part_signature_delta_seen) {
                     return invalid_argument("chatcompletions: duplicate signature_delta");
@@ -2308,13 +2315,6 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 json::Value delta = json::Value::object();
                 delta.set("reasoning_content", json::Value::string(td->text));
                 chunks.push_back(make_base_chunk(std::move(delta)));
-                return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
-            }
-            if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
-                losses.push_back(make_cc_loss(
-                    "events[" + std::to_string(ordinal) + "].delta.signature",
-                    "signature", ir::LOSS_UNMAPPED_FIELD,
-                    "Chat Completions carries no signature delta"));
                 return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
             }
             return invalid_argument("chatcompletions: ThinkingBlock received non-thinking delta");

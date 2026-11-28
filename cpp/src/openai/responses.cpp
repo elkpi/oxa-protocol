@@ -4068,7 +4068,15 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     part_added.set("content_index", json::Value::integer(content_index));
     part_added.set("part", std::move(part));
     out.push_back(std::move(part_added));
-    return std::make_pair(std::move(out), std::vector<ir::Loss>{});
+    std::vector<ir::Loss> losses;
+    if (block.signature && !block.signature->empty()) {
+        active_block_->part_signature_reported = true;
+        losses.push_back(make_resp_loss(
+            "events[" + std::to_string(ordinal) + "].block", "signature",
+            ir::LOSS_UNMAPPED_FIELD,
+            "Responses carries no signature on message content parts or function_call items"));
+    }
+    return std::make_pair(std::move(out), std::move(losses));
 }
 
 // Encrypted thinking replay state has no Responses output item: the block is
@@ -4186,12 +4194,6 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     part_done.set("part", active_item_->content[content_index]);
 
     std::vector<ir::Loss> losses;
-    if (!block.signature.empty() && !block.signature_seen) {
-        losses.push_back(make_resp_loss(
-            "events[" + std::to_string(block.ordinal) + "].block.signature", "signature",
-            ir::LOSS_UNMAPPED_FIELD,
-            "Responses carries no signature in reasoning summary"));
-    }
     return std::make_pair(std::vector<json::Value>{std::move(part_done)}, std::move(losses));
 }
 
@@ -4639,9 +4641,17 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return Conversion<std::vector<json::Value>>{{std::move(chunk)}, {}};
             }
             if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
+                if (active_block_->part_signature_delta_seen) {
+                    return invalid_argument("responses: duplicate signature_delta");
+                }
+                active_block_->part_signature_delta_seen = true;
                 active_block_->signature_seen = true;
+                if (active_block_->part_signature_reported) {
+                    return Conversion<std::vector<json::Value>>{{}, {}};
+                }
+                active_block_->part_signature_reported = true;
                 return Conversion<std::vector<json::Value>>{{}, {make_resp_loss(
-                    "events[" + std::to_string(ordinal) + "].delta.signature", "signature",
+                    "events[" + std::to_string(ordinal) + "].delta", "signature",
                     ir::LOSS_UNMAPPED_FIELD,
                     "Responses carries no signature delta in streaming reasoning")}};
             }
