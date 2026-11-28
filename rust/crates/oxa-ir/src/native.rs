@@ -1069,6 +1069,64 @@ fn append_omission_loss(
             }
         }
     }
+    if ann.source == "google" {
+        match ann.kind.as_str() {
+            "function_response"
+            | "function_parameters"
+            | "response_schema"
+            | "response_json_schema"
+            | "response_mime_type"
+            | "text_enum_mime"
+            | "thinking_level" => {}
+            "safety_settings" => losses.push(Loss {
+                path: path.into(),
+                field: "safety_settings".into(),
+                reason: LossReason::UnsupportedSemantic,
+                detail: "Gemini safety settings have no target equivalent".into(),
+            }),
+            "thinking_include_thoughts" => losses.push(Loss {
+                path: path.into(),
+                field: "thinking_include_thoughts".into(),
+                reason: LossReason::UnmappedField,
+                detail: "Gemini thinking includeThoughts has no target equivalent".into(),
+            }),
+            "top_k" => {
+                if target != "anthropic" {
+                    losses.push(Loss {
+                        path: path.into(),
+                        field: "top_k".into(),
+                        reason: LossReason::UnmappedField,
+                        detail: "Gemini topK has no target equivalent".into(),
+                    });
+                }
+            }
+            "thinking_budget" => {
+                let (reason, detail) = if ann
+                    .projection
+                    .as_ref()
+                    .is_some_and(|p| p.origin == "budget")
+                {
+                    (
+                        LossReason::Degraded,
+                        "thinking budget was projected to a reasoning effort".to_string(),
+                    )
+                } else {
+                    (
+                        LossReason::UnmappedField,
+                        "thinking budget has no field when a thinking level is set".to_string(),
+                    )
+                };
+                losses.push(Loss {
+                    path: path.into(),
+                    field: "thinking_budget".into(),
+                    reason,
+                    detail,
+                });
+            }
+            _ => {}
+        }
+        return;
+    }
     if ann.source != NATIVE_SOURCE_ANTHROPIC {
         losses.push(Loss {
             path: path.into(),

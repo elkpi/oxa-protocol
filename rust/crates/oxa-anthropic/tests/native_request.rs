@@ -547,3 +547,63 @@ fn test_eager_input_streaming_32_tools_and_validation() {
     assert!(enc_foreign.context_management.is_none());
     assert_eq!(losses_foreign.len(), 2);
 }
+
+fn bare_request_with_native(native: Vec<oxa_ir::NativeAnnotation>) -> oxa_ir::Request {
+    oxa_ir::Request {
+        model: "m".into(),
+        system: vec![],
+        messages: vec![oxa_ir::Message {
+            role: oxa_ir::Role::User,
+            content: vec![oxa_ir::Block::Text {
+                text: "hi".into(),
+                citations: None,
+                logprobs: None,
+                signature: None,
+                native: vec![],
+            }],
+        }],
+        tools: None,
+        tool_choice: None,
+        params: Some(oxa_ir::Params {
+            max_tokens: Some(64),
+            ..oxa_ir::Params::default()
+        }),
+        metadata: None,
+        native,
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    }
+}
+
+#[test]
+fn google_top_k_writes_back_and_other_google_kinds_report() {
+    let config = Config::default();
+    let req = bare_request_with_native(vec![
+        oxa_ir::NativeAnnotation {
+            source: "google".into(),
+            kind: "top_k".into(),
+            value: "40".into(),
+            omission: None,
+            projection: None,
+        },
+        oxa_ir::NativeAnnotation {
+            source: "google".into(),
+            kind: "safety_settings".into(),
+            value: "[]".into(),
+            omission: None,
+            projection: None,
+        },
+        oxa_ir::NativeAnnotation {
+            source: "google".into(),
+            kind: "thinking_include_thoughts".into(),
+            value: "true".into(),
+            omission: None,
+            projection: None,
+        },
+    ]);
+    let (wire, losses) = encode_request(&req, &config).expect("encode");
+    assert_eq!(wire.top_k, Some(40));
+    assert_eq!(losses.len(), 2);
+    assert_eq!(losses[0].field, "safety_settings");
+    assert_eq!(losses[1].field, "thinking_include_thoughts");
+}
