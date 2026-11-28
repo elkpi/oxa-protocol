@@ -1,0 +1,1062 @@
+//! IR → Gemini encode (spec/18 §4, §6).
+
+use oxa_ir::{
+    Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role, StopReason,
+    ToolChoiceMode, ToolType,
+};
+use serde_json::{Map, Value, value::RawValue};
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::types::{
+    Blob, Candidate, Content, FileData, FunctionCall, FunctionCallingConfig, FunctionDeclaration,
+    FunctionResponse, GenerationConfig, Part, Request as WireRequest, Response as WireResponse,
+    ThinkingConfig, Tool as WireTool, ToolConfig, UsageMetadata,
+};
+
+fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
+    Loss {
+        path: path.to_string(),
+        field: field.to_string(),
+        reason,
+        detail: detail.to_string(),
+    }
+}
+
+fn unmapped(path: &str, field: &str) -> Loss {
+    loss(
+        path,
+        field,
+        LossReason::UnmappedField,
+        &format!("Gemini {field} has no IR equivalent"),
+    )
+}
+
+struct EncodedCall {
+    name: String,
+    native: bool,
+}
+
+fn index_calls(
+    config: &Config,
+    request: &oxa_ir::Request,
+) -> Result<Vec<(String, EncodedCall)>, Error> {
+    let mut out: Vec<(String, EncodedCall)> = Vec::new();
+    for message in &request.messages {
+        for block in &message.content {
+            if let Block::ToolUse { id, name, .. } = block {
+                if out.iter().any(|(existing, _)| existing == id) {
+                    return Err(Error::new(format!("gemini: duplicate tool-use id {id:?}")));
+                }
+                out.push((
+                    id.clone(),
+                    EncodedCall {
+                        name: name.clone(),
+                        native: !config.is_synthetic_id(id),
+                    },
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn call_of<'a>(calls: &'a [(String, EncodedCall)], id: &str) -> Result<&'a EncodedCall, Error> {
+    calls
+        .iter()
+        .find(|(existing, _)| existing == id)
+        .map(|(_, call)| call)
+        .ok_or_else(|| {
+            Error::new(format!(
+                "gemini: tool result id {id:?} has no matching call"
+            ))
+        })
+}
+
+fn has_tool_result(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| matches!(b, Block::ToolResult { .. }))
+}
+
+fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<oxa_ir::Message> {
+    let mut out: Vec<oxa_ir::Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let merge = match out.last() {
+            Some(last) => {
+                last.role == message.role
+                    && !(last.role == Role::User && has_tool_result(&last.content))
+            }
+            None => false,
+        };
+        if merge {
+            let last = out.last_mut().expect("checked");
+            last.content.extend(message.content.clone());
+        } else {
+            out.push(message.clone());
+        }
+    }
+    out
+}
+
+fn raw_object(token: &str, what: &str) -> Result<Box<RawValue>, Error> {
+    let trimmed = token.trim();
+    let value: Value = serde_json::from_str(trimmed)
+        .map_err(|err| Error::new(format!("gemini: {what}: {err}")))?;
+    if !value.is_object() {
+        return Err(Error::new(format!("gemini: {what} must be a JSON object")));
+    }
+    RawValue::from_string(trimmed.to_string()).map_err(|err| Error::new(err.to_string()))
+}
+
+fn encode_parts(
+    config: &Config,
+    blocks: &[Block],
+    path: &str,
+    calls: &[(String, EncodedCall)],
+    saw_call: &mut bool,
+    losses: &mut Vec<Loss>,
+) -> Result<Vec<Part>, Error> {
+    let mut parts = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        let loc = format!("{path}[{i}]");
+        match block {
+            Block::Text {
+                text,
+                citations,
+                signature,
+                native,
+                ..
+            } => {
+                if text.is_empty()
+                    && signature.as_deref().is_none_or(str::is_empty)
+                    && citations.as_ref().is_none_or(|list| list.is_empty())
+                    && native.is_empty()
+                {
+                    continue;
+                }
+                if citations.as_ref().is_some_and(|c| !c.is_empty()) {
+                    losses.push(loss(
+                        &format!("{loc}.citations"),
+                        "citations",
+                        LossReason::UnsupportedSemantic,
+                        "Gemini has no text citations field",
+                    ));
+                }
+                for ann in native {
+                    losses.push(unmapped(&format!("{loc}.native.{}", ann.kind), &ann.kind));
+                }
+                parts.push(Part {
+                    text: Some(text.clone()),
+                    thought_signature: signature.clone(),
+                    ..Part::default()
+                });
+            }
+            Block::Thinking {
+                thinking,
+                signature,
+                ..
+            } => {
+                parts.push(Part {
+                    text: Some(thinking.clone()),
+                    thought: Some(true),
+                    thought_signature: signature.clone(),
+                    ..Part::default()
+                });
+            }
+            Block::Image {
+                media_type,
+                data,
+                url,
+                ..
+            } => {
+                if let Some(data) = data {
+                    parts.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: media_type.clone().unwrap_or_default(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else if let Some(url) = url {
+                    parts.push(Part {
+                        file_data: Some(FileData {
+                            mime_type: media_type.clone().unwrap_or_default(),
+                            file_uri: url.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else {
+                    return Err(Error::new(format!(
+                        "gemini: {loc} image carries neither data nor url"
+                    )));
+                }
+            }
+            Block::Document {
+                media_type,
+                data,
+                url,
+                file_id,
+                ..
+            } => {
+                if file_id.is_some()
+                    || media_type
+                        .as_deref()
+                        .is_some_and(|media| media != "application/pdf")
+                {
+                    return Err(Error::new(format!(
+                        "gemini: {loc} document must be an inline or URL PDF"
+                    )));
+                }
+                if let Some(data) = data {
+                    parts.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: "application/pdf".into(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else if let Some(url) = url {
+                    parts.push(Part {
+                        file_data: Some(FileData {
+                            mime_type: "application/pdf".into(),
+                            file_uri: url.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else {
+                    return Err(Error::new(format!(
+                        "gemini: {loc} document carries neither data nor url"
+                    )));
+                }
+            }
+            Block::ToolUse {
+                id,
+                name,
+                input,
+                signature,
+                ..
+            } => {
+                if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
+                    losses.push(loss(
+                        &loc,
+                        "signature",
+                        LossReason::Degraded,
+                        "function call history carries no thought signature",
+                    ));
+                }
+                *saw_call = true;
+                let args = raw_object(input, "functionCall args")?;
+                parts.push(Part {
+                    function_call: Some(FunctionCall {
+                        id: if config.is_synthetic_id(id) {
+                            String::new()
+                        } else {
+                            id.clone()
+                        },
+                        name: name.clone(),
+                        args: Some(args),
+                        extra: Vec::new(),
+                    }),
+                    thought_signature: signature.clone(),
+                    ..Part::default()
+                });
+            }
+            Block::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                native,
+                ..
+            } => {
+                let call = call_of(calls, tool_use_id)?;
+                let (response, parts_children, native_text) = encode_function_response(
+                    content,
+                    is_error.is_some(),
+                    native,
+                    &loc,
+                    calls,
+                    losses,
+                )?;
+                let _ = native_text;
+                parts.push(Part {
+                    function_response: Some(FunctionResponse {
+                        id: if call.native {
+                            tool_use_id.clone()
+                        } else {
+                            String::new()
+                        },
+                        name: call.name.clone(),
+                        response: Some(response),
+                        parts: parts_children,
+                        extra: Vec::new(),
+                    }),
+                    ..Part::default()
+                });
+            }
+            Block::Refusal { refusal, .. } => {
+                losses.push(loss(
+                    &loc,
+                    "type",
+                    LossReason::Degraded,
+                    "refusal content is rendered as text",
+                ));
+                parts.push(Part {
+                    text: Some(refusal.clone()),
+                    ..Part::default()
+                });
+            }
+            Block::CustomToolUse { .. } | Block::CustomToolResult { .. } => {
+                losses.push(loss(
+                    &loc,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Gemini has no custom tool representation",
+                ));
+            }
+            _ => {
+                losses.push(loss(
+                    &loc,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Gemini has no equivalent for this block",
+                ));
+            }
+        }
+    }
+    Ok(parts)
+}
+
+fn encode_function_response(
+    content: &[Block],
+    is_error: bool,
+    native: &[NativeAnnotation],
+    path: &str,
+    _calls: &[(String, EncodedCall)],
+    _losses: &mut Vec<Loss>,
+) -> Result<(Box<RawValue>, Vec<Part>, String), Error> {
+    let key = if is_error { "error" } else { "output" };
+    let mut raw_annotation = String::new();
+    for ann in native {
+        if ann.source == "google" && ann.kind == "function_response" {
+            raw_annotation = ann.value.clone();
+            break;
+        }
+    }
+    if !raw_annotation.is_empty()
+        && content.len() == 1
+        && let Block::Text {
+            text,
+            signature: None,
+            ..
+        } = &content[0]
+        && let Ok(parsed) = serde_json::from_str::<Value>(&raw_annotation)
+        && let Some(projected) = projection_of(&parsed, key)
+        && projected == *text
+    {
+        return Ok((
+            RawValue::from_string(raw_annotation).expect("raw"),
+            Vec::new(),
+            projected,
+        ));
+    }
+    let mut text = String::new();
+    let mut all_text = true;
+    let mut children: Vec<Part> = Vec::with_capacity(content.len());
+    for (i, inner) in content.iter().enumerate() {
+        let inner_path = format!("{path}.content[{i}]");
+        match inner {
+            Block::Text {
+                text: inner_text, ..
+            } => {
+                text.push_str(inner_text);
+                children.push(Part {
+                    text: Some(inner_text.clone()),
+                    ..Part::default()
+                });
+            }
+            Block::Image {
+                media_type,
+                data,
+                url,
+                ..
+            } => {
+                all_text = false;
+                if let Some(data) = data {
+                    children.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: media_type.clone().unwrap_or_default(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else if let Some(url) = url {
+                    children.push(Part {
+                        file_data: Some(FileData {
+                            mime_type: media_type.clone().unwrap_or_default(),
+                            file_uri: url.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else {
+                    return Err(Error::new(format!(
+                        "gemini: {inner_path} image carries neither data nor url"
+                    )));
+                }
+            }
+            Block::Document {
+                media_type,
+                data,
+                url,
+                file_id,
+                ..
+            } => {
+                all_text = false;
+                if file_id.is_some()
+                    || media_type
+                        .as_deref()
+                        .is_some_and(|media| media != "application/pdf")
+                {
+                    return Err(Error::new(format!(
+                        "gemini: {inner_path} document must be an inline or URL PDF"
+                    )));
+                }
+                if let Some(data) = data {
+                    children.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: "application/pdf".into(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else if let Some(url) = url {
+                    children.push(Part {
+                        file_data: Some(FileData {
+                            mime_type: "application/pdf".into(),
+                            file_uri: url.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    });
+                } else {
+                    return Err(Error::new(format!(
+                        "gemini: {inner_path} document carries neither data nor url"
+                    )));
+                }
+            }
+            _ => {
+                return Err(Error::new(format!(
+                    "gemini: {inner_path} non-text tool result content is not implemented"
+                )));
+            }
+        }
+    }
+    let payload = if children.len() <= 1 && all_text {
+        serde_json::to_string(&Map::from_iter([(
+            key.to_string(),
+            Value::String(text.clone()),
+        )]))
+        .map_err(|err| Error::new(err.to_string()))?
+    } else {
+        serde_json::to_string(&Map::from_iter([(
+            key.to_string(),
+            Value::String(String::new()),
+        )]))
+        .map_err(|err| Error::new(err.to_string()))?
+    };
+    Ok((
+        RawValue::from_string(payload).map_err(|err| Error::new(err.to_string()))?,
+        if children.len() <= 1 && all_text {
+            Vec::new()
+        } else {
+            children
+        },
+        text,
+    ))
+}
+
+fn projection_of(parsed: &Value, key: &str) -> Option<String> {
+    let Value::Object(map) = parsed else {
+        return None;
+    };
+    let inner = map.get(key)?;
+    if let Some(text) = inner.as_str() {
+        return Some(text.to_string());
+    }
+    Some(compact_text(&inner.to_string()))
+}
+
+fn compact_text(raw: &str) -> String {
+    serde_json::from_str::<Value>(raw)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| raw.trim().to_string())
+}
+
+/// Renders an IR request as a Gemini body (spec/18 §4).
+pub fn encode_request(
+    request: &oxa_ir::Request,
+    config: &Config,
+) -> Result<(WireRequest, Vec<Loss>), Error> {
+    let mut losses = Vec::new();
+    let mut out = WireRequest::default();
+
+    for (i, block) in request.system.iter().enumerate() {
+        let SystemBlock::Text { text, native, role } = block;
+        let _ = role;
+        let instruction = out.system_instruction.get_or_insert_with(Content::default);
+        instruction.parts.push(Part {
+            text: Some(text.clone()),
+            ..Part::default()
+        });
+        if !role.is_empty() && role != "user" {
+            losses.push(loss(
+                &format!("system[{i}]"),
+                "role",
+                LossReason::Degraded,
+                "Gemini has no developer system tier",
+            ));
+        }
+        for ann in native {
+            if ann.source != "google" {
+                losses.push(unmapped(
+                    &format!("system[{i}].native.{}", ann.kind),
+                    &ann.kind,
+                ));
+            }
+        }
+    }
+
+    let calls = index_calls(config, request)?;
+    for (i, message) in merge_same_role(&request.messages).iter().enumerate() {
+        let role = if message.role == Role::Assistant {
+            "model"
+        } else {
+            "user"
+        };
+        let mut content = Content {
+            role: role.to_string(),
+            parts: Vec::new(),
+            extra: Vec::new(),
+        };
+        let mut saw_call = false;
+        let parts = encode_parts(
+            config,
+            &message.content,
+            &format!("messages[{i}].content"),
+            &calls,
+            &mut saw_call,
+            &mut losses,
+        )?;
+        content.parts.extend(parts);
+        out.contents.push(content);
+    }
+
+    for (i, tool) in request.tools.iter().flatten().enumerate() {
+        let path = format!("tools[{i}]");
+        match tool.tool_type {
+            None | Some(ToolType::Function) => {
+                let schema_key = tool
+                    .native
+                    .iter()
+                    .find(|ann| ann.source == "google" && ann.kind == "function_parameters")
+                    .map(|ann| serde_json::from_str::<String>(&ann.value))
+                    .transpose()
+                    .map_err(|err| Error::new(err.to_string()))?
+                    .unwrap_or_else(|| "parameters".to_string());
+                if schema_key != "parameters" && schema_key != "parametersJsonSchema" {
+                    return Err(Error::new(format!(
+                        "gemini: {path} invalid function parameters annotation"
+                    )));
+                }
+                let Some(schema) = &tool.input_schema else {
+                    return Err(Error::new(format!(
+                        "gemini: {path} function tool requires input_schema"
+                    )));
+                };
+                let mut declaration = FunctionDeclaration {
+                    name: tool.name.clone(),
+                    description: tool.description.clone(),
+                    ..FunctionDeclaration::default()
+                };
+                if schema_key == "parameters" {
+                    declaration.parameters = Some(schema.clone());
+                } else {
+                    declaration.parameters_json_schema = Some(schema.clone());
+                }
+                if let Some(response_schema) = tool
+                    .native
+                    .iter()
+                    .find(|ann| ann.source == "google" && ann.kind == "response_schema")
+                {
+                    declaration.response = serde_json::from_str(&response_schema.value).ok();
+                }
+                if let Some(schema) = tool
+                    .native
+                    .iter()
+                    .find(|ann| ann.source == "google" && ann.kind == "response_json_schema")
+                {
+                    declaration.response_json_schema = serde_json::from_str(&schema.value).ok();
+                }
+                if tool.strict.is_some() {
+                    losses.push(loss(
+                        &format!("{path}.strict"),
+                        "strict",
+                        LossReason::UnmappedField,
+                        "Gemini has no strict field",
+                    ));
+                }
+                out.tools.push(WireTool {
+                    function_declarations: vec![declaration],
+                    members: Vec::new(),
+                });
+            }
+            Some(ToolType::Native) => {
+                let source = tool.source.as_deref().unwrap_or_default();
+                if source != "google" {
+                    losses.push(loss(
+                        &path,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        &format!(
+                            "native tool {:?} from {:?} cannot be represented by the target protocol",
+                            tool.name, source
+                        ),
+                    ));
+                    continue;
+                }
+                let definition = tool.definition.clone().unwrap_or_default();
+                let parsed: Value = serde_json::from_str(&definition).map_err(|err| {
+                    Error::new(format!("gemini: {path} google definition: {err}"))
+                })?;
+                let Value::Object(map) = parsed else {
+                    return Err(Error::new(format!(
+                        "gemini: {path} google definition is not a one-member object"
+                    )));
+                };
+                if map.len() != 1 || !map.contains_key(&tool.name) {
+                    return Err(Error::new(format!(
+                        "gemini: {path} google definition is not a one-member object"
+                    )));
+                }
+                let member = serde_json::to_string(&map[&tool.name])
+                    .map_err(|err| Error::new(err.to_string()))?;
+                let raw =
+                    RawValue::from_string(member).map_err(|err| Error::new(err.to_string()))?;
+                // One wire item per adjacent Google native tool, merged back
+                // when the previous item also carries the same member name.
+                if let Some(previous) = out.tools.last_mut()
+                    && previous.function_declarations.is_empty()
+                    && !previous.members.iter().any(|(key, _)| key == &tool.name)
+                {
+                    previous.members.push((tool.name.clone(), raw));
+                } else {
+                    out.tools.push(WireTool {
+                        function_declarations: Vec::new(),
+                        members: vec![(tool.name.clone(), raw)],
+                    });
+                }
+            }
+            Some(ToolType::Custom) | Some(ToolType::ApplyPatch) => {
+                losses.push(loss(
+                    &path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Gemini has no custom tool representation",
+                ));
+            }
+        }
+    }
+
+    if let Some(choice) = &request.tool_choice {
+        if choice.disable_parallel.is_some() {
+            losses.push(loss(
+                "tool_choice.disable_parallel",
+                "disable_parallel",
+                LossReason::UnmappedField,
+                "Gemini has no parallel tool switch",
+            ));
+        }
+        let mode = match choice.mode {
+            ToolChoiceMode::Auto => "AUTO",
+            ToolChoiceMode::None => "NONE",
+            ToolChoiceMode::Any => "ANY",
+            ToolChoiceMode::Tool => "ANY",
+        };
+        let mut fc = FunctionCallingConfig {
+            mode: mode.to_string(),
+            allowed_function_names: Vec::new(),
+            extra: Vec::new(),
+        };
+        if choice.mode == ToolChoiceMode::Tool {
+            let Some(name) = &choice.name else {
+                return Err(Error::new("gemini: tool choice requires a function name"));
+            };
+            if tool_was_dropped(request, name) {
+                losses.push(loss(
+                    "tool_choice",
+                    "tool_choice",
+                    LossReason::UnsupportedSemantic,
+                    "tool choice names a tool the target face dropped",
+                ));
+            } else {
+                fc.allowed_function_names.push(name.clone());
+            }
+        }
+        out.tool_config = Some(ToolConfig {
+            function_calling_config: Some(fc),
+            extra: Vec::new(),
+        });
+    }
+
+    let (generation, pl) = encode_params(request)?;
+    losses.extend(pl);
+    out.generation_config = generation;
+
+    for (i, ann) in request.native.iter().enumerate() {
+        if ann.source != "google" {
+            losses.push(loss(
+                &format!("native[{i}]"),
+                "source",
+                LossReason::UnsupportedSemantic,
+                &format!("unsupported native option source {:?}", ann.source),
+            ));
+            continue;
+        }
+        if ann.kind == "safety_settings" {
+            out.safety_settings = Some(
+                RawValue::from_string(ann.value.trim().to_string())
+                    .map_err(|err| Error::new(err.to_string()))?,
+            );
+        }
+    }
+    Ok((out, losses))
+}
+
+fn tool_was_dropped(request: &oxa_ir::Request, name: &str) -> bool {
+    !request.tools.iter().flatten().any(|tool| {
+        tool.name == name
+            && matches!(
+                tool.tool_type,
+                None | Some(ToolType::Function) | Some(ToolType::Native)
+            )
+    })
+}
+
+fn encode_params(
+    request: &oxa_ir::Request,
+) -> Result<(Option<GenerationConfig>, Vec<Loss>), Error> {
+    let Some(params) = &request.params else {
+        return Ok((None, Vec::new()));
+    };
+    let mut losses = Vec::new();
+    if params.stop_sequences.as_ref().is_some_and(|s| s.len() > 5) {
+        return Err(Error::new(
+            "gemini: at most five stop sequences are supported",
+        ));
+    }
+    let mut wire = GenerationConfig {
+        temperature: params.temperature,
+        top_p: params.top_p,
+        max_output_tokens: params.max_tokens,
+        stop_sequences: params.stop_sequences.clone().unwrap_or_default(),
+        response_logprobs: params.logprobs,
+        logprobs: params.top_logprobs,
+        ..GenerationConfig::default()
+    };
+    if params.verbosity.is_some() {
+        losses.push(loss(
+            "params.verbosity",
+            "verbosity",
+            LossReason::UnmappedField,
+            "Gemini has no verbosity field",
+        ));
+    }
+    if request.metadata.as_ref().is_some_and(|m| !m.is_empty()) {
+        losses.push(loss(
+            "metadata",
+            "metadata",
+            LossReason::UnmappedField,
+            "Gemini has no metadata field",
+        ));
+    }
+    match params.reasoning_effort {
+        None => {}
+        Some(ReasoningEffort::Minimal) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "MINIMAL".into(),
+                ..ThinkingConfig::default()
+            });
+        }
+        Some(ReasoningEffort::Low) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "LOW".into(),
+                ..ThinkingConfig::default()
+            });
+        }
+        Some(ReasoningEffort::Medium) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "MEDIUM".into(),
+                ..ThinkingConfig::default()
+            });
+        }
+        Some(ReasoningEffort::High) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "HIGH".into(),
+                ..ThinkingConfig::default()
+            });
+        }
+        Some(ReasoningEffort::XHigh) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "XHIGH".into(),
+                ..ThinkingConfig::default()
+            });
+        }
+        Some(ReasoningEffort::Max) => {
+            wire.thinking_config = Some(ThinkingConfig {
+                thinking_level: "XHIGH".into(),
+                ..ThinkingConfig::default()
+            });
+            losses.push(loss(
+                "params.reasoning_effort",
+                "reasoning_effort",
+                LossReason::Degraded,
+                "IR max reasoning effort degrades to XHIGH",
+            ));
+        }
+    }
+    match &params.response_format {
+        None => {}
+        Some(ResponseFormat::Text) => wire.response_mime_type = "text/plain".into(),
+        Some(ResponseFormat::JsonObject) => wire.response_mime_type = "application/json".into(),
+        Some(ResponseFormat::JsonSchema {
+            name,
+            description,
+            schema,
+            schema_raw,
+            strict,
+        }) => {
+            wire.response_mime_type = "application/json".into();
+            let schema_text = schema_raw
+                .clone()
+                .unwrap_or_else(|| serde_json::to_string(schema).expect("schema"));
+            if schema_text.trim().is_empty() {
+                return Err(Error::new("gemini: json_schema requires a schema"));
+            }
+            wire.response_json_schema = Some(
+                serde_json::from_str(schema_text.trim())
+                    .map_err(|err| Error::new(err.to_string()))?,
+            );
+            if !name.is_empty() {
+                losses.push(loss(
+                    "params.response_format.name",
+                    "name",
+                    LossReason::UnmappedField,
+                    "Gemini has no response format name field",
+                ));
+            }
+            if description.is_some() {
+                losses.push(loss(
+                    "params.response_format.description",
+                    "description",
+                    LossReason::UnmappedField,
+                    "Gemini has no response format description field",
+                ));
+            }
+            if strict.is_some() {
+                losses.push(loss(
+                    "params.response_format.strict",
+                    "strict",
+                    LossReason::UnmappedField,
+                    "Gemini has no strict field",
+                ));
+            }
+        }
+    }
+    let mut thinking_budget = false;
+    for ann in &request.native {
+        if ann.source != "google" {
+            continue;
+        }
+        match ann.kind.as_str() {
+            "top_k" => {
+                let value: i64 = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!("gemini: invalid top_k {:?}: {err}", ann.value))
+                })?;
+                wire.top_k = Some(value);
+            }
+            "thinking_include_thoughts" => {
+                let value: bool = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid thinking_include_thoughts {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
+                wire.thinking_config
+                    .get_or_insert_with(ThinkingConfig::default)
+                    .include_thoughts = Some(value);
+            }
+            "thinking_budget" => {
+                let value: i64 = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid thinking_budget {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
+                let level_set = wire
+                    .thinking_config
+                    .as_ref()
+                    .is_some_and(|t| !t.thinking_level.is_empty());
+                if level_set {
+                    losses.push(loss(
+                        "params.reasoning_effort",
+                        "thinking_budget",
+                        LossReason::UnmappedField,
+                        "thinking budget has no field when a thinking level is set",
+                    ));
+                    continue;
+                }
+                wire.thinking_config
+                    .get_or_insert_with(ThinkingConfig::default)
+                    .thinking_budget = Some(value);
+                thinking_budget = true;
+            }
+            "safety_settings"
+            | "thinking_level"
+            | "response_mime_type"
+            | "text_enum_mime"
+            | "response_schema"
+            | "response_json_schema" => {}
+            other => {
+                losses.push(unmapped(&format!("native.{other}"), other));
+            }
+        }
+    }
+    let _ = thinking_budget;
+    if generation_config_empty(&wire) {
+        return Ok((None, losses));
+    }
+    Ok((Some(wire), losses))
+}
+
+fn generation_config_empty(wire: &GenerationConfig) -> bool {
+    wire.temperature.is_none()
+        && wire.top_p.is_none()
+        && wire.top_k.is_none()
+        && wire.max_output_tokens.is_none()
+        && wire.stop_sequences.is_empty()
+        && wire.candidate_count.is_none()
+        && wire.seed.is_none()
+        && wire.presence_penalty.is_none()
+        && wire.frequency_penalty.is_none()
+        && wire.response_mime_type.is_empty()
+        && wire.response_schema.is_none()
+        && wire.response_json_schema.is_none()
+        && wire.response_logprobs.is_none()
+        && wire.logprobs.is_none()
+        && wire.thinking_config.is_none()
+}
+
+/// Renders an IR response as a Gemini document (spec/18 §6).
+pub fn encode_response(
+    response: &oxa_ir::Response,
+    config: &Config,
+) -> Result<(WireResponse, Vec<Loss>), Error> {
+    let mut losses = Vec::new();
+    let mut parts = Vec::new();
+    let empty_calls: Vec<(String, EncodedCall)> = Vec::new();
+    let mut saw_call = false;
+    parts.extend(encode_parts(
+        config,
+        &response.content,
+        "content",
+        &empty_calls,
+        &mut saw_call,
+        &mut losses,
+    )?);
+    let finish_reason = match response.stop_reason {
+        StopReason::EndTurn | StopReason::ToolUse => "STOP",
+        StopReason::MaxTokens => "MAX_TOKENS",
+        StopReason::Refusal => "SAFETY",
+        StopReason::StopSequence => {
+            losses.push(loss(
+                "stop_reason",
+                "stop_reason",
+                LossReason::UnmappedValue,
+                "Gemini has no stop sequence name",
+            ));
+            "STOP"
+        }
+        StopReason::Other => {
+            return Err(Error::new(
+                "gemini: IR stop_reason other has no Gemini equivalent",
+            ));
+        }
+    };
+    let reasoning = response
+        .usage
+        .output_tokens_details
+        .map(|details| details.reasoning_tokens)
+        .unwrap_or(0);
+    if reasoning > response.usage.output_tokens {
+        return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
+    }
+    let usage = UsageMetadata {
+        prompt_token_count: Some(response.usage.input_tokens),
+        candidates_token_count: Some(response.usage.output_tokens - reasoning),
+        total_token_count: Some(response.usage.input_tokens + response.usage.output_tokens),
+        thoughts_token_count: if response.usage.output_tokens_details.is_some() {
+            Some(reasoning)
+        } else {
+            None
+        },
+        cached_content_token_count: response
+            .usage
+            .input_tokens_details
+            .map(|details| details.cached_tokens),
+        ..UsageMetadata::default()
+    };
+    Ok((
+        WireResponse {
+            response_id: response.id.clone(),
+            model_version: config.map_model(&response.model),
+            candidates: vec![Candidate {
+                index: 0,
+                content: Some(Content {
+                    role: "model".into(),
+                    parts,
+                    extra: Vec::new(),
+                }),
+                finish_reason: finish_reason.to_string(),
+                ..Candidate::default()
+            }],
+            usage_metadata: Some(usage),
+            ..WireResponse::default()
+        },
+        losses,
+    ))
+}
+
+pub fn encode_request_json(
+    request: &oxa_ir::Request,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request(request, config)?;
+    let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    Ok((raw, losses))
+}
+
+pub fn encode_response_json(
+    response: &oxa_ir::Response,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = encode_response(response, config)?;
+    let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    Ok((raw, losses))
+}
+
+use oxa_ir::SystemBlock;

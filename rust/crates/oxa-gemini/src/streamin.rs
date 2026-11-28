@@ -1,0 +1,494 @@
+//! Gemini stream chunks → IR events (N-S-12, spec/18 §7).
+
+use oxa_ir::{
+    Block, Delta, Event, InputTokensDetails, Loss, LossReason, OutputTokensDetails, StopReason,
+    Usage,
+};
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::types::{Part, Response as Chunk, UsageMetadata};
+
+fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
+    Loss {
+        path: path.to_string(),
+        field: field.to_string(),
+        reason,
+        detail: detail.to_string(),
+    }
+}
+
+struct BufferedCall {
+    id: String,
+    name: String,
+    input: String,
+    signature: String,
+}
+
+/// Incrementally converts Gemini response chunks into ordered IR events.
+pub struct StreamDecoder {
+    config: Config,
+    id: String,
+    model: String,
+    started: bool,
+    done: bool,
+    flushed: bool,
+    next_index: i64,
+    open_index: i64,
+    open_kind: &'static str, // "" | text | thinking
+    buffered_calls: Vec<BufferedCall>,
+    usage: Usage,
+    losses: Vec<Loss>,
+    loss_seen: Vec<String>,
+}
+
+impl StreamDecoder {
+    pub fn new(config: &Config) -> Self {
+        StreamDecoder {
+            config: config.clone(),
+            id: String::new(),
+            model: String::new(),
+            started: false,
+            done: false,
+            flushed: false,
+            next_index: 0,
+            open_index: -1,
+            open_kind: "",
+            buffered_calls: Vec::new(),
+            usage: Usage::default(),
+            losses: Vec::new(),
+            loss_seen: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, item: Loss) {
+        let key = format!("{}|{}", dedupe_path(&item.path), item.reason.as_str());
+        if self.loss_seen.contains(&key) {
+            return;
+        }
+        self.loss_seen.push(key);
+        self.losses.push(item);
+    }
+
+    fn add_loss(&mut self, path: &str, field: &str, reason: LossReason, detail: &str) {
+        self.add(loss(path, field, reason, detail));
+    }
+
+    /// Pushes one parsed chunk.
+    pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+        if self.done {
+            return Err(Error::new("gemini: chunk after message_done"));
+        }
+        if self.flushed {
+            return Err(Error::new("gemini: chunk after flush"));
+        }
+        if !self.started {
+            self.started = true;
+            self.id = chunk.response_id.clone();
+            self.model = self.config.map_model(&chunk.model_version);
+            let mut events = vec![Event::MessageStart {
+                id: self.id.clone(),
+                model: self.model.clone(),
+            }];
+            events.extend(self.process(chunk)?);
+            return Ok(events);
+        }
+        if chunk.response_id != self.id || self.config.map_model(&chunk.model_version) != self.model
+        {
+            return Err(Error::new("gemini: chunk identity changed"));
+        }
+        self.process(chunk)
+    }
+
+    /// Parses one chunk and feeds it.
+    pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
+        let chunk: Chunk =
+            serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: chunk: {err}")))?;
+        self.feed(&chunk)
+    }
+
+    fn process(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+        let mut events = Vec::new();
+        let blocked = chunk
+            .prompt_feedback
+            .as_ref()
+            .is_some_and(|feedback| !feedback.block_reason.is_empty());
+        if blocked && chunk.candidates.is_empty() {
+            self.add_loss(
+                "promptFeedback.blockReason",
+                "blockReason",
+                LossReason::Degraded,
+                "promptFeedback block reason degrades to refusal",
+            );
+            if let Some(feedback) = &chunk.prompt_feedback {
+                decode_safety_ratings(
+                    "promptFeedback.safetyRatings",
+                    &feedback.safety_ratings,
+                    &mut self.losses,
+                );
+            }
+            events.extend(self.close_open());
+            events.push(Event::MessageDelta {
+                stop_reason: StopReason::Refusal,
+                stop_sequence: None,
+                usage: self.usage,
+            });
+            events.push(Event::MessageDone {});
+            self.done = true;
+            return Ok(events);
+        }
+        if let Some(meta) = &chunk.usage_metadata {
+            let mut losses = Vec::new();
+            self.usage = usage_of(Some(meta), &mut losses);
+            for item in losses {
+                self.add(item);
+            }
+        }
+        if chunk.candidates.is_empty() {
+            return Ok(events);
+        }
+        for i in 1..chunk.candidates.len() {
+            self.add_loss(
+                &format!("candidates[{i}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                "additional candidates are not represented",
+            );
+        }
+        let candidate = &chunk.candidates[0];
+        if let Some(content) = &candidate.content {
+            for (j, part) in content.parts.iter().enumerate() {
+                let path = format!("candidates[0].content.parts[{j}]");
+                self.part(part, &path, &mut events)?;
+            }
+        }
+        if !candidate.finish_reason.is_empty() {
+            let stop = match candidate.finish_reason.as_str() {
+                "STOP" if !self.buffered_calls.is_empty() => StopReason::ToolUse,
+                "STOP" => StopReason::EndTurn,
+                "MAX_TOKENS" => StopReason::MaxTokens,
+                reason if is_filter_reason(reason) => {
+                    self.add_loss(
+                        "candidates[0].finishReason",
+                        "finishReason",
+                        LossReason::Degraded,
+                        &format!("filtered finish reason {reason} has no IR equivalent"),
+                    );
+                    StopReason::Refusal
+                }
+                reason => {
+                    self.add_loss(
+                        "candidates[0].finishReason",
+                        "finishReason",
+                        LossReason::UnmappedValue,
+                        &format!("unmapped finish reason {reason}"),
+                    );
+                    StopReason::Other
+                }
+            };
+            events.extend(self.close_open());
+            events.extend(self.replay_calls());
+            events.push(Event::MessageDelta {
+                stop_reason: stop,
+                stop_sequence: None,
+                usage: self.usage,
+            });
+            events.push(Event::MessageDone {});
+            self.done = true;
+        }
+        Ok(events)
+    }
+
+    fn part(&mut self, part: &Part, path: &str, events: &mut Vec<Event>) -> Result<(), Error> {
+        if let Some(call) = &part.function_call {
+            if call
+                .extra
+                .iter()
+                .any(|(key, _)| key == "partialArgs" || key == "willContinue")
+            {
+                self.add_loss(
+                    path,
+                    "functionCall",
+                    LossReason::UnsupportedSemantic,
+                    "streamed function call arguments are not supported",
+                );
+                return Ok(());
+            }
+            if call.name.is_empty() {
+                return Err(Error::new(format!(
+                    "gemini: {path} functionCall requires a name"
+                )));
+            }
+            let input = match &call.args {
+                Some(raw) => {
+                    let trimmed = raw.get().trim();
+                    if !trimmed.starts_with('{') {
+                        return Err(Error::new(format!(
+                            "gemini: {path} functionCall args must be a JSON object"
+                        )));
+                    }
+                    trimmed.to_string()
+                }
+                None => "{}".to_string(),
+            };
+            let id = if call.id.is_empty() {
+                format!(
+                    "{}0_{path_part}",
+                    self.config.prefix(),
+                    path_part = path.rsplit('[').next().unwrap_or("0").trim_end_matches(']'),
+                )
+            } else {
+                call.id.clone()
+            };
+            self.buffered_calls.push(BufferedCall {
+                id,
+                name: call.name.clone(),
+                input,
+                signature: part.thought_signature.clone().unwrap_or_default(),
+            });
+            return Ok(());
+        }
+        if part.inline_data.is_some() || part.file_data.is_some() {
+            self.add_loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Gemini part has no supported IR representation",
+            );
+            return Ok(());
+        }
+        if part.tool_call.is_some()
+            || part.tool_response.is_some()
+            || part.executable_code.is_some()
+            || part.code_execution_result.is_some()
+        {
+            self.add_loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Gemini server tool history has no IR equivalent",
+            );
+            return Ok(());
+        }
+        let Some(text_value) = &part.text else {
+            return Err(Error::new(format!("gemini: {path} carries no content")));
+        };
+        let thought = part.thought.unwrap_or(false);
+        let signature = part.thought_signature.clone().unwrap_or_default();
+        if text_value.is_empty() && signature.is_empty() {
+            return Ok(());
+        }
+        if thought && self.open_kind != "thinking" {
+            events.extend(self.close_open());
+            events.push(Event::ContentBlockStart {
+                index: self.next_index,
+                block: Block::Thinking {
+                    thinking: String::new(),
+                    signature: None,
+                    native: Vec::new(),
+                },
+            });
+            self.open_kind = "thinking";
+            self.open_index = self.next_index;
+            self.next_index += 1;
+        }
+        if !thought && self.open_kind == "thinking" {
+            events.extend(self.close_open());
+        }
+        if !thought && self.open_kind != "text" && (!text_value.is_empty() || !signature.is_empty())
+        {
+            events.push(Event::ContentBlockStart {
+                index: self.next_index,
+                block: Block::Text {
+                    text: String::new(),
+                    citations: None,
+                    logprobs: None,
+                    signature: None,
+                    native: Vec::new(),
+                },
+            });
+            self.open_kind = "text";
+            self.open_index = self.next_index;
+            self.next_index += 1;
+        }
+        if !text_value.is_empty() {
+            let delta = if thought {
+                Delta::ThinkingDelta {
+                    text: text_value.clone(),
+                }
+            } else {
+                Delta::TextDelta {
+                    text: text_value.clone(),
+                }
+            };
+            events.push(Event::ContentBlockDelta {
+                index: self.open_index,
+                delta,
+            });
+        }
+        if !signature.is_empty() {
+            if self.open_kind.is_empty() {
+                self.add_loss(
+                    path,
+                    "thoughtSignature",
+                    LossReason::UnsupportedSemantic,
+                    "stream part signature has no open block",
+                );
+                return Ok(());
+            }
+            events.push(Event::ContentBlockDelta {
+                index: self.open_index,
+                delta: Delta::SignatureDelta {
+                    signature: signature.clone(),
+                },
+            });
+            events.extend(self.close_open());
+        }
+        Ok(())
+    }
+
+    fn close_open(&mut self) -> Vec<Event> {
+        if self.open_kind.is_empty() {
+            return Vec::new();
+        }
+        let events = vec![Event::ContentBlockStop {
+            index: self.open_index,
+        }];
+        self.open_kind = "";
+        events
+    }
+
+    fn replay_calls(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        for call in self.buffered_calls.drain(..) {
+            let block = Block::ToolUse {
+                id: call.id,
+                name: call.name,
+                input: call.input.clone(),
+                signature: if call.signature.is_empty() {
+                    None
+                } else {
+                    Some(call.signature)
+                },
+                native: Vec::new(),
+            };
+            events.push(Event::ContentBlockStart {
+                index: self.next_index,
+                block,
+            });
+            if !call.input.is_empty() && call.input != "{}" {
+                events.push(Event::ContentBlockDelta {
+                    index: self.next_index,
+                    delta: Delta::InputJsonDelta {
+                        partial_json: call.input,
+                    },
+                });
+            }
+            events.push(Event::ContentBlockStop {
+                index: self.next_index,
+            });
+            self.next_index += 1;
+        }
+        events
+    }
+
+    /// Confirms the stream reached a terminal condition.
+    pub fn flush(&mut self) -> Result<Vec<Event>, Error> {
+        if self.flushed {
+            return Err(Error::new("gemini: flush called twice"));
+        }
+        self.flushed = true;
+        if !self.done {
+            return Err(Error::new(
+                "gemini: stream ended without a terminal finishReason",
+            ));
+        }
+        Ok(Vec::new())
+    }
+
+    /// Returns the losses recorded so far.
+    pub fn losses(&self) -> &[Loss] {
+        &self.losses
+    }
+}
+
+fn is_filter_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "SAFETY"
+            | "RECITATION"
+            | "LANGUAGE"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "SPII"
+            | "ESCALATION"
+            | "PUP_LIMITED_DISABLED"
+    ) || reason.starts_with("IMAGE_")
+}
+
+fn dedupe_path(path: &str) -> String {
+    // Strip array indexes so repeated per-index losses report once per field.
+    path.split(['[', ']'])
+        .filter(|segment| segment.parse::<i64>().is_err())
+        .collect::<Vec<_>>()
+        .join("[]")
+}
+
+fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>) {
+    let Some(Value::Array(ratings)) = raw else {
+        return;
+    };
+    for (i, rating) in ratings.iter().enumerate() {
+        if let Value::Object(map) = rating {
+            for key in map.keys() {
+                losses.push(loss(
+                    &format!("{path}[{i}].{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini safety rating field {key} has no IR equivalent"),
+                ));
+            }
+        }
+    }
+}
+
+fn usage_of(meta: Option<&UsageMetadata>, losses: &mut Vec<Loss>) -> Usage {
+    let Some(meta) = meta else {
+        return Usage::default();
+    };
+    let known: [&str; 5] = [
+        "promptTokenCount",
+        "candidatesTokenCount",
+        "thoughtsTokenCount",
+        "cachedContentTokenCount",
+        "totalTokenCount",
+    ];
+    for (key, _) in &meta.extra {
+        if !known.contains(&key.as_str()) {
+            losses.push(loss(
+                &format!("usageMetadata.{key}"),
+                key,
+                LossReason::UnmappedField,
+                &format!("Gemini usage field {key} has no IR equivalent"),
+            ));
+        }
+    }
+    Usage {
+        input_tokens: meta.prompt_token_count.unwrap_or(0),
+        output_tokens: meta.candidates_token_count.unwrap_or(0)
+            + meta.thoughts_token_count.unwrap_or(0),
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        input_tokens_details: meta
+            .cached_content_token_count
+            .map(|cached| InputTokensDetails {
+                cached_tokens: cached,
+            }),
+        output_tokens_details: meta
+            .thoughts_token_count
+            .map(|thoughts| OutputTokensDetails {
+                reasoning_tokens: thoughts,
+            }),
+    }
+}

@@ -65,6 +65,7 @@ macro_rules! stream_converter {
 
 stream_converter!(Anthropic, "anthropic", oxa_anthropic);
 stream_converter!(ChatCompletions, "chatcompletions", oxa_chatcompletions);
+stream_converter!(Gemini, "gemini", oxa_gemini);
 stream_converter!(Responses, "responses", oxa_responses);
 
 fn assert_cross_stream(
@@ -145,6 +146,31 @@ fn cross_stream_vectors() {
     let mut source = Responses::new();
     let mut target = Responses::new();
     assert_cross_stream(manifest_dir, &mut source, &mut target, 1);
+
+    // Gemini cross-stream coverage: text, tool arguments, and thinking in
+    // both directions of each face pair.
+    for (source, target) in [
+        ("gemini", "chatcompletions"),
+        ("chatcompletions", "gemini"),
+        ("gemini", "responses"),
+        ("responses", "gemini"),
+        ("gemini", "anthropic"),
+        ("anthropic", "gemini"),
+    ] {
+        let mut left: Box<dyn oxa_vectest::StreamConverter> = match source {
+            "gemini" => Box::new(Gemini::new()),
+            "chatcompletions" => Box::new(ChatCompletions::new()),
+            "responses" => Box::new(Responses::new()),
+            _ => Box::new(Anthropic::new()),
+        };
+        let mut right: Box<dyn oxa_vectest::StreamConverter> = match target {
+            "gemini" => Box::new(Gemini::new()),
+            "chatcompletions" => Box::new(ChatCompletions::new()),
+            "responses" => Box::new(Responses::new()),
+            _ => Box::new(Anthropic::new()),
+        };
+        assert_cross_stream(manifest_dir, left.as_mut(), right.as_mut(), 3);
+    }
 }
 
 /// Regression: the target encoder must not mask an illegal decoder stream.

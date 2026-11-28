@@ -17,6 +17,7 @@ oxa-chatcompletions = { workspace = true }
 oxa-anthropic = { workspace = true }
 oxa-jev = { workspace = true }
 oxa-responses = { workspace = true }
+oxa-gemini = { workspace = true }
 oxa-sse = { workspace = true }
 
 [dev-dependencies]

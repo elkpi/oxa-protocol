@@ -23,8 +23,14 @@ pub mod systemone {
     pub use oxa_jev as jev;
 }
 
+/// The Google Gemini face.
+pub mod google {
+    pub use oxa_gemini as gemini;
+}
+
 // Flat re-exports
 pub use oxa_anthropic as messages;
 pub use oxa_chatcompletions as chatcompletions;
+pub use oxa_gemini as gemini;
 pub use oxa_jev as jev;
 pub use oxa_responses as responses;

@@ -20,6 +20,7 @@ version = "3.3.0"
 dependencies = [
  "oxa-anthropic",
  "oxa-chatcompletions",
+ "oxa-gemini",
  "oxa-ir",
  "oxa-jev",
  "oxa-modelmap",
@@ -109,6 +110,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxa-gemini"
+version = "3.3.0"
+dependencies = [
+ "oxa-chatcompletions",
+ "oxa-ir",
+ "oxa-modelmap",
+ "oxa-vectest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxa-ir"
 version = "3.3.0"
 dependencies = [
@@ -152,6 +165,7 @@ version = "3.3.0"
 dependencies = [
  "oxa-anthropic",
  "oxa-chatcompletions",
+ "oxa-gemini",
  "oxa-ir",
  "oxa-jev",
  "oxa-responses",

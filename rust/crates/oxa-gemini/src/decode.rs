@@ -1,0 +1,1042 @@
+//! Gemini → IR decode (spec/18 §3, §5).
+
+use oxa_ir::{
+    Block, InputTokensDetails, Loss, LossReason, Message, NativeAnnotation, OutputTokensDetails,
+    ReasoningEffort, Role, StopReason, SystemBlock, Tool, ToolChoice, ToolChoiceMode, ToolType,
+    Usage,
+};
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::types::{
+    Content, FunctionResponse, GenerationConfig, Part, Request, Response, Tool as WireTool,
+    ToolConfig, UsageMetadata,
+};
+
+fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
+    Loss {
+        path: path.to_string(),
+        field: field.to_string(),
+        reason,
+        detail: detail.to_string(),
+    }
+}
+
+fn unmapped_field(path: &str, field: &str) -> Loss {
+    loss(
+        path,
+        field,
+        LossReason::UnmappedField,
+        &format!("Gemini {field} has no IR equivalent"),
+    )
+}
+
+struct CallRegistry {
+    calls: Vec<(String, String, bool)>, // (id, name, matched)
+}
+
+impl CallRegistry {
+    fn add(&mut self, id: &str, name: &str) {
+        self.calls.push((id.to_string(), name.to_string(), false));
+    }
+
+    fn resolve(&mut self, id: &str, name: &str) -> Result<String, Error> {
+        if !id.is_empty() {
+            for (call_id, call_name, matched) in &mut self.calls {
+                if call_id != id {
+                    continue;
+                }
+                if call_name != name {
+                    return Err(Error::new(format!(
+                        "gemini: functionResponse name {name:?} conflicts with call {id:?}"
+                    )));
+                }
+                *matched = true;
+                return Ok(call_id.clone());
+            }
+            return Err(Error::new(format!(
+                "gemini: functionResponse id {id:?} has no matching call"
+            )));
+        }
+        for (call_id, call_name, matched) in &mut self.calls {
+            if call_name == name && !*matched {
+                *matched = true;
+                return Ok(call_id.clone());
+            }
+        }
+        Err(Error::new(format!(
+            "gemini: functionResponse name {name:?} has no matching call"
+        )))
+    }
+}
+
+/// Converts a Gemini request body into the IR (spec/18 §3).
+pub fn decode_request(
+    wire: &Request,
+    config: &Config,
+) -> Result<(oxa_ir::Request, Vec<Loss>), Error> {
+    let mut losses = Vec::new();
+    let model = if wire.model.is_empty() {
+        config.map_model(&config.request_model)
+    } else {
+        config.map_model(&wire.model)
+    };
+
+    let mut system = Vec::new();
+    if let Some(instruction) = &wire.system_instruction {
+        if !instruction.role.is_empty() && instruction.role != "user" {
+            return Err(Error::new("gemini: systemInstruction role must be user"));
+        }
+        for (i, part) in instruction.parts.iter().enumerate() {
+            let Some(part_text) = &part.text else {
+                return Err(Error::new("gemini: systemInstruction requires text parts"));
+            };
+            system.push(SystemBlock::Text {
+                text: part_text.clone(),
+                native: Vec::new(),
+                role: String::new(),
+            });
+            for (key, _) in &part.extra {
+                losses.push(unmapped_field(
+                    &format!("systemInstruction.parts[{i}].{key}"),
+                    key,
+                ));
+            }
+        }
+        for (key, _) in &instruction.extra {
+            losses.push(unmapped_field(&format!("systemInstruction.{key}"), key));
+        }
+    }
+
+    let mut calls = CallRegistry { calls: Vec::new() };
+    let mut messages = Vec::new();
+    for (i, content) in wire.contents.iter().enumerate() {
+        messages.push(decode_content(content, i, &mut calls, &mut losses)?);
+    }
+    merge_scattered_tool_results(&mut messages);
+
+    let mut tools = Vec::new();
+    for (i, item) in wire.tools.iter().enumerate() {
+        decode_tool(item, i, &mut tools, &mut losses)?;
+    }
+
+    let mut tool_choice = None;
+    if let Some(tool_config) = &wire.tool_config {
+        tool_choice = decode_tool_choice(tool_config, &mut losses)?;
+    }
+
+    let (params, native, pl) = decode_params(wire.generation_config.as_ref())?;
+    losses.extend(pl);
+
+    let mut native = native;
+    if let Some(settings) = &wire.safety_settings {
+        native.push(NativeAnnotation {
+            source: "google".into(),
+            kind: "safety_settings".into(),
+            value: settings.get().trim().to_string(),
+            omission: None,
+            projection: None,
+        });
+    }
+    for (key, _) in &wire.extra {
+        losses.push(unmapped_field(key, key));
+    }
+
+    let params = if params == oxa_ir::Params::default() {
+        None
+    } else {
+        Some(params)
+    };
+    Ok((
+        oxa_ir::Request {
+            model,
+            system,
+            messages,
+            tools: if tools.is_empty() { None } else { Some(tools) },
+            tool_choice,
+            params,
+            metadata: None,
+            native,
+            tool_change_groups: Vec::new(),
+            compaction_items: Vec::new(),
+        },
+        losses,
+    ))
+}
+
+/// Converts one GenerateContentResponse into the IR (spec/18 §5).
+pub fn decode_response(
+    wire: &Response,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
+    let mut losses = Vec::new();
+    let usage = decode_usage(wire.usage_metadata.as_ref(), &mut losses);
+    if wire.candidates.is_empty() {
+        if let Some(feedback) = &wire.prompt_feedback
+            && !feedback.block_reason.is_empty()
+        {
+            losses.push(loss(
+                "promptFeedback.blockReason",
+                "blockReason",
+                LossReason::Degraded,
+                "promptFeedback block reason degrades to refusal",
+            ));
+            decode_safety_ratings(
+                "promptFeedback.safetyRatings",
+                &feedback.safety_ratings,
+                &mut losses,
+            );
+            for (key, _) in &feedback.extra {
+                losses.push(unmapped_field(&format!("promptFeedback.{key}"), key));
+            }
+            for (key, _) in &wire.extra {
+                losses.push(unmapped_field(key, key));
+            }
+            return Ok((
+                oxa_ir::Response {
+                    id: wire.response_id.clone(),
+                    model: config.map_model(&wire.model_version),
+                    content: Vec::new(),
+                    stop_reason: StopReason::Refusal,
+                    stop_sequence: None,
+                    usage,
+                },
+                losses,
+            ));
+        }
+        return Err(Error::new("gemini: response carries no candidates"));
+    }
+    for i in 1..wire.candidates.len() {
+        losses.push(loss(
+            &format!("candidates[{i}]"),
+            "type",
+            LossReason::UnsupportedSemantic,
+            "additional candidates are not represented",
+        ));
+    }
+    let candidate = &wire.candidates[0];
+    let mut content = Vec::new();
+    let mut calls = CallRegistry { calls: Vec::new() };
+    if let Some(candidate_content) = &candidate.content {
+        for (j, part) in candidate_content.parts.iter().enumerate() {
+            if let Some(block) = decode_part(part, 0, j, &mut calls, &mut losses)? {
+                content.push(block);
+            }
+        }
+        coalesce_signed_empty_text(&mut content);
+        for (key, _) in &candidate_content.extra {
+            losses.push(unmapped_field(&format!("candidates[0].content.{key}"), key));
+        }
+    }
+    let stop = decode_finish_reason(&candidate.finish_reason, &content, &mut losses)?;
+    for (key, _) in &candidate.extra {
+        losses.push(loss(
+            &format!("candidates[0].{key}"),
+            key,
+            LossReason::UnmappedField,
+            &format!("Gemini candidate field {key} has no IR equivalent"),
+        ));
+    }
+    for (key, _) in &wire.extra {
+        losses.push(unmapped_field(key, key));
+    }
+    Ok((
+        oxa_ir::Response {
+            id: wire.response_id.clone(),
+            model: config.map_model(&wire.model_version),
+            content,
+            stop_reason: stop,
+            stop_sequence: None,
+            usage,
+        },
+        losses,
+    ))
+}
+
+pub fn decode_request_json(
+    raw: &str,
+    config: &Config,
+) -> Result<(oxa_ir::Request, Vec<Loss>), Error> {
+    let wire: Request =
+        serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
+    decode_request(&wire, config)
+}
+
+pub fn decode_response_json(
+    raw: &str,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
+    let wire: Response =
+        serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: response: {err}")))?;
+    decode_response(&wire, config)
+}
+
+fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>) {
+    let Some(Value::Array(ratings)) = raw else {
+        return;
+    };
+    for (i, rating) in ratings.iter().enumerate() {
+        if let Value::Object(map) = rating {
+            for key in map.keys() {
+                losses.push(loss(
+                    &format!("{path}[{i}].{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini safety rating field {key} has no IR equivalent"),
+                ));
+            }
+        }
+    }
+}
+
+const FILTER_FINISH_REASONS: [&str; 8] = [
+    "SAFETY",
+    "RECITATION",
+    "LANGUAGE",
+    "BLOCKLIST",
+    "PROHIBITED_CONTENT",
+    "SPII",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
+];
+
+fn decode_finish_reason(
+    reason: &str,
+    content: &[Block],
+    losses: &mut Vec<Loss>,
+) -> Result<StopReason, Error> {
+    if reason.is_empty() {
+        return Err(Error::new("gemini: response candidate has no finishReason"));
+    }
+    let has_call = content
+        .iter()
+        .any(|block| matches!(block, Block::ToolUse { .. }));
+    if reason == "STOP" {
+        return Ok(if has_call {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        });
+    }
+    if reason == "MAX_TOKENS" {
+        return Ok(StopReason::MaxTokens);
+    }
+    if FILTER_FINISH_REASONS.contains(&reason) || reason.starts_with("IMAGE_") {
+        losses.push(loss(
+            "candidates[0].finishReason",
+            "finishReason",
+            LossReason::Degraded,
+            &format!("filtered finish reason {reason} has no IR equivalent"),
+        ));
+        return Ok(StopReason::Refusal);
+    }
+    losses.push(loss(
+        "candidates[0].finishReason",
+        "finishReason",
+        LossReason::UnmappedValue,
+        &format!("unmapped finish reason {reason}"),
+    ));
+    Ok(StopReason::Other)
+}
+
+fn decode_usage(meta: Option<&UsageMetadata>, losses: &mut Vec<Loss>) -> Usage {
+    let Some(meta) = meta else {
+        return Usage::default();
+    };
+    let known: [&str; 5] = [
+        "promptTokenCount",
+        "candidatesTokenCount",
+        "thoughtsTokenCount",
+        "cachedContentTokenCount",
+        "totalTokenCount",
+    ];
+    for (key, _) in &meta.extra {
+        if !known.contains(&key.as_str()) {
+            losses.push(loss(
+                &format!("usageMetadata.{key}"),
+                key,
+                LossReason::UnmappedField,
+                &format!("Gemini usage field {key} has no IR equivalent"),
+            ));
+        }
+    }
+    Usage {
+        input_tokens: meta.prompt_token_count.unwrap_or(0),
+        output_tokens: meta.candidates_token_count.unwrap_or(0)
+            + meta.thoughts_token_count.unwrap_or(0),
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        input_tokens_details: meta
+            .cached_content_token_count
+            .map(|cached| InputTokensDetails {
+                cached_tokens: cached,
+            }),
+        output_tokens_details: meta
+            .thoughts_token_count
+            .map(|thoughts| OutputTokensDetails {
+                reasoning_tokens: thoughts,
+            }),
+    }
+}
+
+fn decode_content(
+    content: &Content,
+    index: usize,
+    calls: &mut CallRegistry,
+    losses: &mut Vec<Loss>,
+) -> Result<Message, Error> {
+    let role = if content.role.is_empty() {
+        if index != 0 {
+            return Err(Error::new(format!("gemini: contents[{index}] has no role")));
+        }
+        "user"
+    } else {
+        content.role.as_str()
+    };
+    let ir_role = match role {
+        "user" => Role::User,
+        "model" => Role::Assistant,
+        other => {
+            return Err(Error::new(format!(
+                "gemini: contents[{index}] has unsupported role {other:?}"
+            )));
+        }
+    };
+    let mut blocks = Vec::new();
+    for (j, part) in content.parts.iter().enumerate() {
+        if let Some(block) = decode_part(part, index, j, calls, losses)? {
+            blocks.push(block);
+        }
+    }
+    Ok(Message {
+        role: ir_role,
+        content: blocks,
+    })
+}
+
+fn decode_part(
+    part: &Part,
+    content_index: usize,
+    part_index: usize,
+    calls: &mut CallRegistry,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<Block>, Error> {
+    let path = format!("contents[{content_index}].parts[{part_index}]");
+    for (key, _) in &part.extra {
+        losses.push(unmapped_field(&format!("{path}.{key}"), key));
+    }
+    if part.tool_call.is_some()
+        || part.tool_response.is_some()
+        || part.executable_code.is_some()
+        || part.code_execution_result.is_some()
+    {
+        losses.push(loss(
+            &path,
+            "type",
+            LossReason::UnsupportedSemantic,
+            "Gemini server tool history has no IR equivalent",
+        ));
+        return Ok(None);
+    }
+    if let Some(call) = &part.function_call {
+        if call.name.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} functionCall requires a name"
+            )));
+        }
+        let input = match &call.args {
+            Some(raw) => {
+                let trimmed = raw.get().trim();
+                if !trimmed.starts_with('{') {
+                    return Err(Error::new(format!(
+                        "gemini: {path} functionCall args must be a JSON object"
+                    )));
+                }
+                trimmed.to_string()
+            }
+            None => "{}".to_string(),
+        };
+        let id = if call.id.is_empty() {
+            format!(
+                "{}{content_index}_{part_index}",
+                crate::config::DEFAULT_TOOL_ID_PREFIX
+            )
+        } else {
+            call.id.clone()
+        };
+        calls.add(&id, &call.name);
+        return Ok(Some(Block::ToolUse {
+            id,
+            name: call.name.clone(),
+            input,
+            signature: part.thought_signature.clone(),
+            native: Vec::new(),
+        }));
+    }
+    if let Some(response) = &part.function_response {
+        return decode_function_response(response, &path, calls, losses).map(Some);
+    }
+    if let Some(inline) = &part.inline_data {
+        if part.thought_signature.is_some() {
+            return Err(Error::new(format!(
+                "gemini: {path} media part must not carry a signature"
+            )));
+        }
+        return media_block(
+            &inline.mime_type,
+            Some(inline.data.clone()),
+            None,
+            &path,
+            losses,
+        );
+    }
+    if let Some(file) = &part.file_data {
+        if part.thought_signature.is_some() {
+            return Err(Error::new(format!(
+                "gemini: {path} media part must not carry a signature"
+            )));
+        }
+        if file.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} fileData requires mimeType"
+            )));
+        }
+        return media_block(
+            &file.mime_type,
+            None,
+            Some(file.file_uri.clone()),
+            &path,
+            losses,
+        );
+    }
+    if let Some(text_value) = &part.text {
+        let thought = part.thought.unwrap_or(false);
+        let signature = part.thought_signature.clone();
+        if text_value.is_empty() && signature.as_deref().is_none_or(str::is_empty) {
+            return Ok(None);
+        }
+        let block = if thought {
+            Block::Thinking {
+                thinking: text_value.clone(),
+                signature,
+                native: Vec::new(),
+            }
+        } else {
+            Block::Text {
+                text: text_value.clone(),
+                citations: None,
+                logprobs: None,
+                signature,
+                native: Vec::new(),
+            }
+        };
+        return Ok(Some(block));
+    }
+    Err(Error::new(format!("gemini: {path} carries no content")))
+}
+
+fn media_block(
+    mime_type: &str,
+    data: Option<String>,
+    url: Option<String>,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<Block>, Error> {
+    if mime_type.starts_with("image/") {
+        return Ok(Some(Block::Image {
+            media_type: Some(mime_type.to_string()),
+            data,
+            url,
+            native: Vec::new(),
+        }));
+    }
+    if mime_type == "application/pdf" {
+        return Ok(Some(Block::Document {
+            media_type: Some(mime_type.to_string()),
+            data,
+            url,
+            file_id: None,
+            native: Vec::new(),
+        }));
+    }
+    losses.push(loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "Gemini part has no supported IR representation",
+    ));
+    Ok(None)
+}
+
+fn decode_function_response(
+    response: &FunctionResponse,
+    path: &str,
+    calls: &mut CallRegistry,
+    losses: &mut Vec<Loss>,
+) -> Result<Block, Error> {
+    if response.name.is_empty() {
+        return Err(Error::new(format!(
+            "gemini: {path} functionResponse requires a name"
+        )));
+    }
+    let Some(raw) = &response.response else {
+        return Err(Error::new(format!(
+            "gemini: {path} functionResponse requires response"
+        )));
+    };
+    let trimmed = raw.get().trim();
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|err| Error::new(format!("gemini: {path} functionResponse.response: {err}")))?;
+    if !parsed.is_object() {
+        return Err(Error::new(format!(
+            "gemini: {path} functionResponse.response must be a JSON object"
+        )));
+    }
+    let call_id = calls.resolve(&response.id, &response.name)?;
+    let (text, is_error) = function_response_text(&parsed, trimmed);
+    // An empty response projection is dropped when nested parts carry the
+    // content, mirroring N-GM-9 on encode.
+    let mut content = Vec::new();
+    if !text.is_empty() || response.parts.is_empty() || is_error {
+        content.push(text_block(text));
+    }
+    for (k, part) in response.parts.iter().enumerate() {
+        let part_path = format!("{path}.functionResponse.parts[{k}]");
+        if let Some(block) = decode_tool_result_part(part, &part_path, losses)? {
+            content.push(block);
+        }
+    }
+    Ok(Block::ToolResult {
+        tool_use_id: call_id,
+        content,
+        is_error: if is_error { Some(true) } else { None },
+        native: vec![NativeAnnotation {
+            source: "google".into(),
+            kind: "function_response".into(),
+            value: trimmed.to_string(),
+            omission: None,
+            projection: None,
+        }],
+    })
+}
+
+fn decode_tool_result_part(
+    part: &Part,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<Block>, Error> {
+    for (key, _) in &part.extra {
+        losses.push(loss(
+            &format!("{path}.{key}"),
+            key,
+            LossReason::UnmappedField,
+            &format!("Gemini {key} has no IR equivalent"),
+        ));
+    }
+    if let Some(text_value) = &part.text {
+        return Ok(Some(text_block(text_value.clone())));
+    }
+    if let Some(inline) = &part.inline_data
+        && (inline.mime_type.starts_with("image/") || inline.mime_type == "application/pdf")
+    {
+        return media_block(
+            &inline.mime_type,
+            Some(inline.data.clone()),
+            None,
+            path,
+            losses,
+        );
+    }
+    if let Some(file) = &part.file_data {
+        if file.mime_type.starts_with("image/") || file.mime_type == "application/pdf" {
+            return media_block(
+                &file.mime_type,
+                None,
+                Some(file.file_uri.clone()),
+                path,
+                losses,
+            );
+        }
+        if file.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} fileData requires mimeType"
+            )));
+        }
+    }
+    losses.push(loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "Gemini part has no supported IR representation",
+    ));
+    Ok(None)
+}
+
+fn text_block(text: String) -> Block {
+    Block::Text {
+        text,
+        citations: None,
+        logprobs: None,
+        signature: None,
+        native: Vec::new(),
+    }
+}
+
+fn function_response_text(parsed: &Value, raw: &str) -> (String, bool) {
+    let Value::Object(map) = parsed else {
+        return (compact(raw), false);
+    };
+    for (key, is_error) in [("output", false), ("error", true)] {
+        if let Some(inner) = map.get(key) {
+            if let Some(text) = inner.as_str() {
+                return (text.to_string(), is_error);
+            }
+            return (compact(&inner.to_string()), is_error);
+        }
+    }
+    (compact(raw), false)
+}
+
+fn compact(raw: &str) -> String {
+    serde_json::from_str::<Value>(raw)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| raw.trim().to_string())
+}
+
+fn coalesce_signed_empty_text(blocks: &mut Vec<Block>) {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for block in blocks.drain(..) {
+        if let Block::Text {
+            text,
+            signature: Some(signature),
+            ..
+        } = &block
+            && text.is_empty()
+            && let Some(Block::Text {
+                signature: prev_signature,
+                ..
+            }) = out.last_mut()
+            && prev_signature.is_none()
+        {
+            *prev_signature = Some(signature.clone());
+            continue;
+        }
+        out.push(block);
+    }
+    *blocks = out;
+}
+
+fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
+    let mut first: Option<usize> = None;
+    let mut i = 0;
+    while i < messages.len() {
+        let only_results = messages[i].role == Role::User
+            && !messages[i].content.is_empty()
+            && messages[i]
+                .content
+                .iter()
+                .all(|b| matches!(b, Block::ToolResult { .. }));
+        if only_results {
+            match first {
+                None => first = Some(i),
+                Some(base) => {
+                    let blocks = std::mem::take(&mut messages[i].content);
+                    messages[base].content.extend(blocks);
+                    messages.remove(i);
+                    continue;
+                }
+            }
+        } else {
+            first = None;
+        }
+        i += 1;
+    }
+}
+
+fn decode_tool(
+    item: &WireTool,
+    index: usize,
+    out: &mut Vec<Tool>,
+    losses: &mut Vec<Loss>,
+) -> Result<(), Error> {
+    for (j, declaration) in item.function_declarations.iter().enumerate() {
+        let path = format!("tools[{index}].functionDeclarations[{j}]");
+        if declaration.name.is_empty() {
+            return Err(Error::new(format!("gemini: {path} requires a name")));
+        }
+        if declaration.parameters.is_some() && declaration.parameters_json_schema.is_some() {
+            return Err(Error::new(format!(
+                "gemini: {path} carries both parameters and parametersJsonSchema"
+            )));
+        }
+        if declaration.response.is_some() && declaration.response_json_schema.is_some() {
+            return Err(Error::new(format!(
+                "gemini: {path} carries both response and responseJsonSchema"
+            )));
+        }
+        let mut native = Vec::new();
+        let mut input_schema = None;
+        if let Some(schema) = &declaration.parameters {
+            input_schema = Some(schema.clone());
+            native.push(annotation("function_parameters", "\"parameters\""));
+        } else if let Some(schema) = &declaration.parameters_json_schema {
+            input_schema = Some(schema.clone());
+            native.push(annotation(
+                "function_parameters",
+                "\"parametersJsonSchema\"",
+            ));
+        }
+        if let Some(schema) = &declaration.response {
+            native.push(annotation("response_schema", &schema.to_string()));
+        }
+        if let Some(schema) = &declaration.response_json_schema {
+            native.push(annotation("response_json_schema", &schema.to_string()));
+        }
+        for (key, _) in &declaration.extra {
+            losses.push(unmapped_field(&format!("{path}.{key}"), key));
+        }
+        out.push(Tool {
+            tool_type: None,
+            name: declaration.name.clone(),
+            description: declaration.description.clone(),
+            input_schema,
+            strict: None,
+            format: None,
+            native,
+            source: None,
+            definition: None,
+        });
+    }
+    if item.function_declarations.is_empty() && item.members.is_empty() {
+        return Err(Error::new(format!(
+            "gemini: tools[{index}] carries no member"
+        )));
+    }
+    for (key, raw) in &item.members {
+        let trimmed = raw.get().trim();
+        let definition = format!("{{{}:{trimmed}}}", serde_json::to_string(key).expect("key"));
+        out.push(Tool {
+            tool_type: Some(ToolType::Native),
+            name: key.clone(),
+            description: None,
+            input_schema: None,
+            strict: None,
+            format: None,
+            native: Vec::new(),
+            source: Some("google".into()),
+            definition: Some(definition),
+        });
+    }
+    Ok(())
+}
+
+fn annotation(kind: &str, value: &str) -> NativeAnnotation {
+    NativeAnnotation {
+        source: "google".into(),
+        kind: kind.to_string(),
+        value: value.to_string(),
+        omission: None,
+        projection: None,
+    }
+}
+
+fn decode_tool_choice(
+    config: &ToolConfig,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<ToolChoice>, Error> {
+    for (key, _) in &config.extra {
+        losses.push(unmapped_field(&format!("toolConfig.{key}"), key));
+    }
+    let Some(fc) = &config.function_calling_config else {
+        return Ok(None);
+    };
+    for (key, _) in &fc.extra {
+        losses.push(unmapped_field(
+            &format!("toolConfig.functionCallingConfig.{key}"),
+            key,
+        ));
+    }
+    match fc.mode.as_str() {
+        "" | "AUTO" | "MODE_UNSPECIFIED" => Ok(Some(ToolChoice {
+            mode: ToolChoiceMode::Auto,
+            name: None,
+            tool_type: None,
+            disable_parallel: None,
+        })),
+        "NONE" => Ok(Some(ToolChoice {
+            mode: ToolChoiceMode::None,
+            name: None,
+            tool_type: None,
+            disable_parallel: None,
+        })),
+        "ANY" => {
+            if fc.allowed_function_names.len() == 1 {
+                return Ok(Some(ToolChoice {
+                    mode: ToolChoiceMode::Tool,
+                    name: Some(fc.allowed_function_names[0].clone()),
+                    tool_type: Some(ToolType::Function),
+                    disable_parallel: None,
+                }));
+            }
+            if fc.allowed_function_names.len() > 1 {
+                losses.push(loss(
+                    "toolConfig.functionCallingConfig.allowedFunctionNames",
+                    "allowedFunctionNames",
+                    LossReason::Degraded,
+                    "multiple allowed function names degrade to any",
+                ));
+            }
+            Ok(Some(ToolChoice {
+                mode: ToolChoiceMode::Any,
+                name: None,
+                tool_type: None,
+                disable_parallel: None,
+            }))
+        }
+        "VALIDATED" => {
+            losses.push(loss(
+                "toolConfig.functionCallingConfig.mode",
+                "mode",
+                LossReason::Degraded,
+                "VALIDATED tool mode degrades to auto",
+            ));
+            Ok(Some(ToolChoice {
+                mode: ToolChoiceMode::Auto,
+                name: None,
+                tool_type: None,
+                disable_parallel: None,
+            }))
+        }
+        other => Err(Error::new(format!(
+            "gemini: unknown toolConfig mode {other:?}"
+        ))),
+    }
+}
+
+fn effort_of(level: &str) -> Option<ReasoningEffort> {
+    match level {
+        "minimal" => Some(ReasoningEffort::Minimal),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" => Some(ReasoningEffort::XHigh),
+        _ => None,
+    }
+}
+
+fn decode_params(
+    config: Option<&GenerationConfig>,
+) -> Result<(oxa_ir::Params, Vec<NativeAnnotation>, Vec<Loss>), Error> {
+    let Some(config) = config else {
+        return Ok((oxa_ir::Params::default(), Vec::new(), Vec::new()));
+    };
+    let mut losses = Vec::new();
+    let mut params = oxa_ir::Params {
+        temperature: config.temperature,
+        top_p: config.top_p,
+        max_tokens: config.max_output_tokens,
+        stop_sequences: if config.stop_sequences.is_empty() {
+            None
+        } else {
+            Some(config.stop_sequences.clone())
+        },
+        logprobs: config.response_logprobs,
+        top_logprobs: config.logprobs,
+        ..oxa_ir::Params::default()
+    };
+    let mut native = Vec::new();
+    if let Some(top_k) = config.top_k {
+        native.push(annotation("top_k", &top_k.to_string()));
+    }
+    if let Some(thinking) = &config.thinking_config {
+        if !thinking.thinking_level.is_empty() {
+            let level = thinking.thinking_level.to_lowercase();
+            let effort = effort_of(&level).ok_or_else(|| {
+                Error::new(format!(
+                    "gemini: unknown thinkingLevel {:?}",
+                    thinking.thinking_level
+                ))
+            })?;
+            params.reasoning_effort = Some(effort);
+            native.push(annotation(
+                "thinking_level",
+                &serde_json::to_string(&thinking.thinking_level).expect("level"),
+            ));
+        }
+        if let Some(budget) = thinking.thinking_budget {
+            native.push(annotation("thinking_budget", &budget.to_string()));
+        }
+        if let Some(include) = thinking.include_thoughts {
+            native.push(annotation(
+                "thinking_include_thoughts",
+                &include.to_string(),
+            ));
+        }
+        for (key, _) in &thinking.extra {
+            losses.push(unmapped_field(
+                &format!("generationConfig.thinkingConfig.{key}"),
+                key,
+            ));
+        }
+    }
+    if config.response_schema.is_some() && config.response_json_schema.is_some() {
+        return Err(Error::new(
+            "gemini: generationConfig carries both responseSchema and responseJsonSchema",
+        ));
+    }
+    let schema = config
+        .response_schema
+        .as_ref()
+        .map(|s| ("response_schema", s))
+        .or_else(|| {
+            config
+                .response_json_schema
+                .as_ref()
+                .map(|s| ("response_json_schema", s))
+        });
+    if let Some((kind, schema)) = schema {
+        let Value::Object(map) = schema else {
+            return Err(Error::new("gemini: response schema must be a JSON object"));
+        };
+        params.response_format = Some(oxa_ir::ResponseFormat::JsonSchema {
+            name: String::new(),
+            description: None,
+            schema: map.clone(),
+            schema_raw: Some(schema.to_string()),
+            strict: None,
+        });
+        native.push(annotation(kind, &schema.to_string()));
+    }
+    match config.response_mime_type.as_str() {
+        "" => {}
+        "application/json" => {
+            if params.response_format.is_none() {
+                params.response_format = Some(oxa_ir::ResponseFormat::JsonObject);
+            }
+        }
+        "text/plain" => params.response_format = Some(oxa_ir::ResponseFormat::Text),
+        "text/x.enum" => native.push(annotation(
+            "text_enum_mime",
+            &serde_json::to_string("text/x.enum").expect("mime"),
+        )),
+        _ => losses.push(unmapped_field(
+            "generationConfig.responseMimeType",
+            "responseMimeType",
+        )),
+    }
+    for (field, present) in [
+        ("candidateCount", config.candidate_count.is_some()),
+        ("seed", config.seed.is_some()),
+        ("presencePenalty", config.presence_penalty.is_some()),
+        ("frequencyPenalty", config.frequency_penalty.is_some()),
+    ] {
+        if present {
+            losses.push(unmapped_field(&format!("generationConfig.{field}"), field));
+        }
+    }
+    for (key, _) in &config.extra {
+        losses.push(unmapped_field(&format!("generationConfig.{key}"), key));
+    }
+    Ok((params, native, losses))
+}
