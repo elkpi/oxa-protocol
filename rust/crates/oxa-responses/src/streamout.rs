@@ -331,6 +331,11 @@ impl StreamEncoder {
                     },
                     StreamOutputItemKind::Reasoning => match delta {
                         Delta::ThinkingDelta { text } => {
+                            if self.part_signature_delta_seen {
+                                return Err(Error::new(
+                                    "responses: content delta after signature_delta",
+                                ));
+                            }
                             active_block.text.push_str(text);
                             Ok((
                                 vec![StreamEvent {
@@ -345,15 +350,24 @@ impl StreamEncoder {
                                 Vec::new(),
                             ))
                         }
-                        Delta::SignatureDelta { .. } => Ok((
-                            Vec::new(),
-                            vec![loss(
-                                format!("events[{ordinal}].delta.signature"),
-                                "signature",
-                                LossReason::UnmappedField,
-                                "Responses carries no signature delta in streaming reasoning",
-                            )],
-                        )),
+                        Delta::SignatureDelta { .. } => {
+                            if self.part_signature_delta_seen {
+                                return Err(Error::new("responses: duplicate signature_delta"));
+                            }
+                            self.part_signature_delta_seen = true;
+                            let losses = if self.part_signature_reported {
+                                Vec::new()
+                            } else {
+                                self.part_signature_reported = true;
+                                vec![loss(
+                                    format!("events[{ordinal}].delta"),
+                                    "signature",
+                                    LossReason::UnmappedField,
+                                    "Responses carries no signature delta in streaming reasoning",
+                                )]
+                            };
+                            Ok((Vec::new(), losses))
+                        }
                         _ => Err(Error::new(
                             "responses: ThinkingBlock received non-thinking delta",
                         )),
@@ -599,17 +613,17 @@ impl StreamEncoder {
             part: Some(part),
             ..Default::default()
         });
-        let losses = signature
-            .filter(|signature| !signature.is_empty())
-            .map(|_| {
-                vec![loss(
-                    format!("events[{ordinal}].block.signature"),
-                    "signature",
-                    LossReason::UnmappedField,
-                    "Responses carries no signature in reasoning summary",
-                )]
-            })
-            .unwrap_or_default();
+        let losses = if signature.is_some_and(|signature| !signature.is_empty()) {
+            self.part_signature_reported = true;
+            vec![loss(
+                format!("events[{ordinal}].block"),
+                "signature",
+                LossReason::UnmappedField,
+                "Responses carries no signature on message content parts or function_call items",
+            )]
+        } else {
+            Vec::new()
+        };
         Ok((out, losses))
     }
 

@@ -192,6 +192,8 @@ fn stream_encoder_maps_thinking_and_usage_details() {
         .unwrap();
     assert!(started.is_empty());
     assert_eq!(start_losses.len(), 1);
+    assert_eq!(start_losses[0].path, "events[1].block");
+    assert_eq!(start_losses[0].field, "signature");
     let (thinking, losses) = encoder
         .apply(&Event::ContentBlockDelta {
             index: 0,
@@ -214,7 +216,7 @@ fn stream_encoder_maps_thinking_and_usage_details() {
         })
         .unwrap();
     assert!(signature.is_empty());
-    assert_eq!(losses.len(), 1);
+    assert!(losses.is_empty(), "start-carried signature absorbs the delta");
     encoder
         .apply(&Event::ContentBlockStop { index: 0 })
         .unwrap();
@@ -247,6 +249,47 @@ fn stream_encoder_maps_thinking_and_usage_details() {
             .reasoning_tokens,
         2
     );
+}
+
+#[test]
+fn stream_encoder_reports_thinking_signature_delta_at_its_event_ordinal() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    encoder
+        .apply(&Event::MessageStart {
+            id: "chatcmpl-sig".to_string(),
+            model: "o3-mini".to_string(),
+        })
+        .unwrap();
+    encoder
+        .apply(&Event::ContentBlockStart {
+            index: 0,
+            block: Block::Thinking {
+                thinking: String::new(),
+                signature: None,
+                native: Vec::new(),
+            },
+        })
+        .unwrap();
+    encoder
+        .apply(&Event::ContentBlockDelta {
+            index: 0,
+            delta: Delta::ThinkingDelta {
+                text: "Plan.".to_string(),
+            },
+        })
+        .unwrap();
+    let (_, losses) = encoder
+        .apply(&Event::ContentBlockDelta {
+            index: 0,
+            delta: Delta::SignatureDelta {
+                signature: "sig".to_string(),
+            },
+        })
+        .unwrap();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "events[3].delta");
+    assert_eq!(losses[0].field, "signature");
+    assert_eq!(losses[0].reason, LossReason::UnmappedField);
 }
 
 #[test]
@@ -287,7 +330,7 @@ fn stream_encoder_rejects_thinking_after_signature_delta() {
         .expect_err("thinking cannot follow a signature");
     assert!(
         err.to_string()
-            .contains("thinking delta after signature_delta")
+            .contains("content delta after signature_delta")
     );
 }
 
