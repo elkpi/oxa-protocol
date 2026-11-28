@@ -96,6 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 text: "hi".to_string(),
                 citations: None,
                 logprobs: None,
+                signature: None,
                 native: Vec::new(),
             }],
         }],
