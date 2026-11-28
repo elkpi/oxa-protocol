@@ -17,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Google native tool identity: a `source: "google"` definition is a one-member
   JSON object whose key is the tool name (spec/16 N-NT-1). It is not
   recoverable by the current faces.
-- Add the Google Gemini face (spec/18): native `generateContent` request,
-  response, and streaming conversion with part signatures, function-call
-  history, and Google native tool declarations.
+- Add the Google Gemini face (spec/18) in Go, TypeScript, Rust, Python, and
+  C++: native `generateContent` request, response, and streaming conversion
+  with part signatures, function-call history, and Google native tool
+  declarations.
 - Map Gemini `functionResponse.parts[]` for multi-block and media tool
   results; the encoder writes those blocks to `parts[]` with an empty
   `response` projection.

@@ -8,7 +8,8 @@ in-process libraries.
 
 **Latest coordinated release: v3.3.0.** The source tree targets Spec 3.3.0 across Go,
 TypeScript, Rust, Python, and C++, using 713 shared golden vectors. The unreleased
-Google Gemini face ships in Go first; see [spec/18](spec/18-mapping-google-gemini.md).
+Google Gemini face ships in all five implementations (unreleased); see
+[spec/18](spec/18-mapping-google-gemini.md).
 
 ## What is oxa?
 
@@ -89,7 +90,7 @@ the Python package, and the C++ library.
 | Responses ↔ IR          | requests and responses (reasoning, usage, structured output formats)       | text + thinking/signature events + function-call aggregation |
 | Anthropic Messages ↔ IR | requests and responses (thinking, usage, JSON Schema structured output) | text + thinking/signature events + `input_json_delta` aggregation |
 | SystemOne Jev ↔ IR      | evaluation requests and typed answers (all five languages; nonstream by protocol) | none (Jev has no streaming mode)             |
-| Google Gemini ↔ IR      | Go only (unreleased); requests and responses with thought signatures and native tool declarations | Go only; text, `functionCall`/`functionResponse` aggregation, and thinking/signature events |
+| Google Gemini ↔ IR      | all five languages (unreleased); requests and responses with thought signatures and native tool declarations | all five languages; text, `functionCall`/`functionResponse` aggregation, and thinking/signature events |
 | Any face → any face     | two-step composition (below); locked by cross vectors | caller-composed via IR events (`Feed` → `Apply`)            |
 
 Semantic gaps are never silent: every conversion also returns an ordered

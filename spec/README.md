@@ -16,10 +16,8 @@ The golden suite currently contains **713 vectors**, covering reasoning,
 usage granularity, structured-output format mapping, Responses developer
 instructions, Custom Tools, Apply Patch, Native Request Options, Native Tool
 Declarations, the SystemOne Jev face, and the in-progress Google Gemini face.
-The Go implementation executes Gemini vectors; the other language waves do not
-implement Gemini yet. The five implementations execute the twelve pre-Gemini
-`cross/stream` vectors through their cross-stream composition runners
-(spec/21 §9).
+All five implementations execute the Gemini face and cross vectors through
+their nonstream and cross-stream composition runners (spec/21 §9).
 The 22 Jev vectors are covered by all five implementations (Go, TypeScript,
 Rust, Python, and C++; spec/17). The
 SystemOne Jev face
