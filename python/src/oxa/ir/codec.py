@@ -404,7 +404,11 @@ def dump_block(block: Block) -> dict[str, Any]:
                 "media_type": block.media_type,
                 "data": block.data,
             }
-        return {"type": BLOCK_TYPE_IMAGE, "url": block.url}
+        return {
+            "type": BLOCK_TYPE_IMAGE,
+            "url": block.url,
+            **({"media_type": block.media_type} if block.media_type else {}),
+        }
     if isinstance(block, ToolUseBlock):
         if not block.id:
             raise CodecError("tool_use block requires non-empty id")
@@ -554,7 +558,11 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 "data": block.data,
             }
         else:
-            out = {"type": BLOCK_TYPE_IMAGE, "url": block.url}
+            out = {
+                "type": BLOCK_TYPE_IMAGE,
+                "url": block.url,
+                **({"media_type": block.media_type} if block.media_type else {}),
+            }
     elif isinstance(block, DocumentBlock):
         has_data = bool(block.data)
         has_url = bool(block.url)
@@ -570,9 +578,11 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 "data": block.data,
             }
         elif has_url:
-            if block.media_type:
-                raise CodecError("document block with url must not carry media_type")
-            out = {"type": BLOCK_TYPE_DOCUMENT, "url": block.url}
+            out = {
+                "type": BLOCK_TYPE_DOCUMENT,
+                "url": block.url,
+                **({"media_type": block.media_type} if block.media_type else {}),
+            }
         else:
             if block.media_type:
                 raise CodecError("document block with file_id must not carry media_type")
