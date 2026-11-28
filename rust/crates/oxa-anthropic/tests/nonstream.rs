@@ -921,3 +921,19 @@ fn ir_response_rejects_document_blocks() {
     let err = oxa_ir::to_json(&response).expect_err("document is request-side only");
     assert!(err.to_string().contains("request-side only"));
 }
+#[test]
+fn stop_sequence_null_and_empty_are_accepted_on_decode() {
+    let config = oxa_anthropic::Config::default();
+    for value in ["null", "\"\""] {
+        let raw = format!(
+            r#"{{"id":"msg","type":"message","role":"assistant","model":"m","content":[{{"type":"text","text":"hi"}}],"stop_reason":"end_turn","stop_sequence":{value},"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
+        );
+        let (response, losses) =
+            oxa_anthropic::decode_response_json(&raw, &config).expect("decode");
+        assert!(losses.is_empty());
+        assert_eq!(response.stop_sequence, None);
+    }
+    let raw = r#"{"id":"msg","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"stop_sequence","stop_sequence":"END","usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let (response, _) = oxa_anthropic::decode_response_json(raw, &config).expect("decode");
+    assert_eq!(response.stop_sequence.as_deref(), Some("END"));
+}

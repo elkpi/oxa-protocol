@@ -825,8 +825,8 @@ pub struct Response {
     pub content: Vec<BlockWire>,
     #[serde(rename = "stop_reason")]
     pub stop_reason: String,
-    #[serde(rename = "stop_sequence", skip_serializing_if = "String::is_empty")]
-    pub stop_sequence: String,
+    #[serde(rename = "stop_sequence", skip_serializing_if = "Option::is_none")]
+    pub stop_sequence: Option<String>,
     #[serde(rename = "stop_details", skip_serializing_if = "Option::is_none")]
     pub stop_details: Option<StopDetailsWire>,
     #[serde(rename = "usage")]

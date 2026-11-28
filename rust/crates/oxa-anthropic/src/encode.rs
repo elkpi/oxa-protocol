@@ -1631,9 +1631,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
     };
     let (reason, seq) = encode_stop_reason(effective_stop, resp.stop_sequence.as_deref())?;
     out.stop_reason = reason.to_string();
-    if let Some(s) = seq {
-        out.stop_sequence = s;
-    }
+    out.stop_sequence = seq;
     if effective_stop == StopReason::Refusal {
         out.stop_details = Some(crate::types::StopDetailsWire {
             kind: "refusal".to_string(),
