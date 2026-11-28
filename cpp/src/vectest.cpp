@@ -408,8 +408,8 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             auto it = conv_map.find("anthropic");
             return it != conv_map.end() ? it->second : nullptr;
         }
-        if (proto == "jev") {
-            auto it = conv_map.find("jev");
+        if (proto == "jev" || proto == "gemini") {
+            auto it = conv_map.find(proto);
             return it != conv_map.end() ? it->second : nullptr;
         }
         return nullptr;
@@ -420,15 +420,16 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
             continue;
         }
-        // The Gemini face is Go-only until its C++ wave lands (spec/18);
-        // its cross vectors are skipped here rather than counted as failures.
-        if (vec.source_protocol == "gemini" || vec.target_protocol == "gemini") {
+        const Converter* src = find_conv(vec.source_protocol);
+        const Converter* tgt = find_conv(vec.target_protocol);
+        // Gemini vectors are skipped only while the C++ converter is absent.
+        // Once registered, they must be executed like every other face.
+        if ((vec.source_protocol == "gemini" && !src) ||
+            (vec.target_protocol == "gemini" && !tgt)) {
             report.skipped += 1;
             report.executed -= 1;
             continue;
         }
-        const Converter* src = find_conv(vec.source_protocol);
-        const Converter* tgt = find_conv(vec.target_protocol);
         if (!src) {
             report.failures.push_back({vec.name, "missing source converter for: " + vec.source_protocol});
             continue;

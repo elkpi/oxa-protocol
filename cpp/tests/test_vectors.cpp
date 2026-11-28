@@ -22,6 +22,26 @@ public:
     }
 };
 
+// A registered Gemini converter must be invoked even before its real C++
+// implementation exists. Delegating to CC is sufficient to detect dispatch.
+class ProbeGeminiConverter : public ChatCompletionsConverter {
+public:
+    mutable std::size_t calls = 0;
+    std::string_view face() const override { return "gemini"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        ++calls;
+        return ChatCompletionsConverter::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        ++calls;
+        return ChatCompletionsConverter::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        ++calls;
+        return ChatCompletionsConverter::encode_response(resp);
+    }
+};
+
 class AnthropicConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "anthropic"; }
@@ -89,6 +109,14 @@ int main() {
     AnthropicConverter ant;
     ResponsesConverter resp;
     JevConverter jev;
+
+    {
+        ProbeGeminiConverter gemini;
+        auto result = oxa::vectest::run_cross({&cc, &ant, &resp, &jev, &gemini});
+        CHECK(result.ok());
+        CHECK(result->skipped == 0);
+        CHECK(gemini.calls > 0);
+    }
 
     {
         oxa::ir::Request req;
