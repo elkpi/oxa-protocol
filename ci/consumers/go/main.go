@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/elkpi/oxa-protocol/go/v3/google/gemini"
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
 )
@@ -20,6 +21,17 @@ func main() {
 	decoded, _, err := chatcompletions.DecodeRequest(req)
 	if err != nil || len(decoded.Messages) != 1 {
 		fmt.Fprintf(os.Stderr, "request conversion failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	geminiWire, geminiLosses, err := gemini.EncodeRequestJSON(decoded)
+	if err != nil || len(geminiLosses) != 0 {
+		fmt.Fprintf(os.Stderr, "Gemini request conversion failed: %v, losses: %v\n", err, geminiLosses)
+		os.Exit(1)
+	}
+	geminiDecoded, geminiLosses, err := gemini.DecodeRequestJSON(geminiWire, gemini.WithRequestModel(decoded.Model))
+	if err != nil || len(geminiLosses) != 0 || len(geminiDecoded.Messages) != 1 {
+		fmt.Fprintf(os.Stderr, "Gemini request round trip failed: %v, losses: %v\n", err, geminiLosses)
 		os.Exit(1)
 	}
 

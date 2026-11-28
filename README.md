@@ -88,6 +88,7 @@ the Python package, and the C++ library.
 | Responses ↔ IR          | requests and responses (reasoning, usage, structured output formats)       | text + thinking/signature events + function-call aggregation |
 | Anthropic Messages ↔ IR | requests and responses (thinking, usage, JSON Schema structured output) | text + thinking/signature events + `input_json_delta` aggregation |
 | SystemOne Jev ↔ IR      | evaluation requests and typed answers (all five languages; nonstream by protocol) | none (Jev has no streaming mode)             |
+| Google Gemini ↔ IR      | in progress, Go only; see [spec/18](spec/18-mapping-google-gemini.md) | in progress, Go only; cross-face coverage is incomplete |
 | Any face → any face     | two-step composition (below); locked by cross vectors | caller-composed via IR events (`Feed` → `Apply`)            |
 
 Semantic gaps are never silent: every conversion also returns an ordered
