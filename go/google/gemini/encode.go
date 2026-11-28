@@ -259,18 +259,13 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		if !ok {
 			return nil, nil, fmt.Errorf("gemini: %s tool result id %q has no matching call", path, b.ToolUseID)
 		}
-		response, nativeText, err := encodeFunctionResponse(b, call, path)
+		response, resultParts, _, err := encodeFunctionResponse(b, call, path)
 		if err != nil {
 			return nil, nil, err
 		}
-		fr := &FunctionResponse{Name: call.name, Response: response}
+		fr := &FunctionResponse{Name: call.name, Response: response, Parts: resultParts}
 		if call.native {
 			fr.ID = b.ToolUseID
-		}
-		if len(b.Content) == 1 {
-			if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" && text.Text == nativeText {
-				// unchanged original response text
-			}
 		}
 		parts = append(parts, Part{FunctionResponse: fr})
 	case ir.RefusalBlock:
@@ -315,7 +310,7 @@ func optString(s string) *string {
 // encodeFunctionResponse writes the original response verbatim when the block
 // still carries the decoded function_response annotation and the text is only
 // the projected payload; otherwise it uses output/error (spec/18 N-GM-9).
-func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string) (json.RawMessage, string, error) {
+func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string) (json.RawMessage, []Part, string, error) {
 	var raw string
 	for _, ann := range b.Native {
 		if ann.Source == "google" && ann.Kind == "function_response" {
@@ -327,31 +322,63 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" {
 			if projected, isErr, err := decodeFunctionResponseText([]byte(raw)); err == nil &&
 				projected == text.Text && isErr == b.IsError {
-				return json.RawMessage(raw), projected, nil
+				return json.RawMessage(raw), nil, projected, nil
 			}
 		}
 	}
+	parts := make([]Part, 0, len(b.Content))
+	allText := true
 	var text bytes.Buffer
 	for i, inner := range b.Content {
-		if i > 0 {
-			return nil, "", fmt.Errorf("gemini: %s multi-block tool results are not implemented", path)
-		}
+		innerPath := fmt.Sprintf("%s.content[%d]", path, i)
 		switch v := inner.(type) {
 		case ir.TextBlock:
 			text.WriteString(v.Text)
+			parts = append(parts, Part{Text: stringPtr(v.Text)})
+		case ir.ImageBlock:
+			allText = false
+			switch {
+			case v.Data != "":
+				parts = append(parts, Part{InlineData: &Blob{MimeType: v.MediaType, Data: v.Data}})
+			case v.URL != "":
+				parts = append(parts, Part{FileData: &FileData{MimeType: v.MediaType, FileURI: v.URL}})
+			default:
+				return nil, nil, "", fmt.Errorf("gemini: %s image carries neither data nor url", innerPath)
+			}
+		case ir.DocumentBlock:
+			allText = false
+			switch {
+			case v.FileID != "" || (v.MediaType != "" && v.MediaType != "application/pdf"):
+				return nil, nil, "", fmt.Errorf("gemini: %s document must be an inline or URL PDF", innerPath)
+			case v.Data != "":
+				parts = append(parts, Part{InlineData: &Blob{MimeType: "application/pdf", Data: v.Data}})
+			case v.URL != "":
+				parts = append(parts, Part{FileData: &FileData{MimeType: "application/pdf", FileURI: v.URL}})
+			default:
+				return nil, nil, "", fmt.Errorf("gemini: %s document carries neither data nor url", innerPath)
+			}
 		default:
-			return nil, "", fmt.Errorf("gemini: %s non-text tool result content is not implemented", path)
+			return nil, nil, "", fmt.Errorf("gemini: %s non-text tool result content is not implemented", innerPath)
 		}
 	}
 	key := "output"
 	if b.IsError {
 		key = "error"
 	}
-	payload, err := json.Marshal(map[string]string{key: text.String()})
-	if err != nil {
-		return nil, "", err
+	if len(parts) <= 1 && allText {
+		payload, err := json.Marshal(map[string]string{key: text.String()})
+		if err != nil {
+			return nil, nil, "", err
+		}
+		return payload, nil, text.String(), nil
 	}
-	return payload, text.String(), nil
+	// Multiple blocks or any non-text block travel in functionResponse.parts[];
+	// the required response object carries an empty projection.
+	payload, err := json.Marshal(map[string]string{key: ""})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return payload, parts, text.String(), nil
 }
 
 func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {

@@ -42,6 +42,8 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - `{"error": X}` becomes the same text with `IsError: true`.
 - Any other object becomes one `TextBlock` holding its canonical compact JSON.
 - The original `response` text is stored in a `function_response` native annotation on the block.
+- `parts[]`, when present, maps each text, `inlineData`, or `fileData` part to an additional block after the response-derived block. An empty response-derived text block is dropped when `parts[]` is present. An unsupported part kind reports one `unsupported-semantic` loss at `contents[i].parts[j].functionResponse.parts[k]` and does not enter the IR.
+- Encoding is the inverse: one text block uses `response` `{"output": X}` or `{"error": X}`; multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`.
 - The `tool_use_id` pairs to a preceding call: by `id` when both sides carry one, otherwise by `name` plus encounter order. A missing match or a `name` conflict is a structural error.
 
 **N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4.

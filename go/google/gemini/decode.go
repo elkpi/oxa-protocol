@@ -563,15 +563,61 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("gemini: %s functionResponse.response: %w", path, err)
 	}
+	var content []ir.Block
+	if text != "" || isErr || len(fr.Parts) == 0 {
+		content = append(content, ir.TextBlock{Text: text})
+	}
+	for k := range fr.Parts {
+		partPath := fmt.Sprintf("%s.functionResponse.parts[%d]", path, k)
+		block, partLosses, err := decodeToolResultPart(&fr.Parts[k], partPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		if block != nil {
+			content = append(content, block)
+		}
+		losses = append(losses, partLosses...)
+	}
 	b := ir.ToolResultBlock{
 		ToolUseID: callID,
-		Content:   []ir.Block{ir.TextBlock{Text: text}},
+		Content:   content,
 		IsError:   isErr,
 		Native: []ir.NativeAnnotation{{
 			Source: "google", Kind: "function_response", Value: string(trimmed),
 		}},
 	}
 	return b, losses, nil
+}
+
+// decodeToolResultPart maps one functionResponse.parts[] item. Only text and
+// media map to IR; everything else is an unsupported-semantic loss.
+func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
+	losses := partFieldLosses(path, p)
+	if p.Text != nil {
+		return ir.TextBlock{Text: *p.Text}, losses, nil
+	}
+	if p.InlineData != nil {
+		media := p.InlineData.MimeType
+		switch {
+		case strings.HasPrefix(media, "image/"):
+			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
+		case media == "application/pdf":
+			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
+		}
+	}
+	if p.FileData != nil {
+		media := p.FileData.MimeType
+		switch {
+		case strings.HasPrefix(media, "image/"):
+			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+		case media == "application/pdf":
+			return ir.DocumentBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+		case media == "":
+			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
+		}
+	}
+	return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+		"Gemini part has no supported IR representation")), nil
 }
 
 func decodeFunctionResponseText(raw []byte) (string, bool, error) {
