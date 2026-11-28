@@ -517,6 +517,45 @@ def encode_request_native(req: Request, wire: dict[str, Any]) -> list[Loss]:
             else:
                 losses.append(Loss(path=f"native[{i}]", field="kind", reason=LOSS_UNSUPPORTED_SEMANTIC, detail=f'unsupported native option kind "{n.kind}"'))
             continue
+        elif n.source == "google":
+            if n.kind == NATIVE_KIND_TOP_K:
+                try:
+                    wire["top_k"] = int(json.loads(n.value))
+                except Exception:
+                    pass
+            elif n.kind == "safety_settings":
+                losses.append(
+                    Loss(
+                        path=f"native[{i}]",
+                        field="safety_settings",
+                        reason=LOSS_UNSUPPORTED_SEMANTIC,
+                        detail="Gemini safety settings have no target equivalent",
+                    )
+                )
+            elif n.kind == "thinking_include_thoughts":
+                losses.append(
+                    Loss(
+                        path=f"native[{i}]",
+                        field="thinking_include_thoughts",
+                        reason=LOSS_UNMAPPED_FIELD,
+                        detail="Gemini thinking includeThoughts has no target equivalent",
+                    )
+                )
+            elif n.kind == "thinking_budget":
+                projected = n.projection is not None and n.projection.origin == "budget"
+                losses.append(
+                    Loss(
+                        path=f"native[{i}]",
+                        field="thinking_budget",
+                        reason=LOSS_DEGRADED if projected else LOSS_UNMAPPED_FIELD,
+                        detail=(
+                            "thinking budget was projected to a reasoning effort"
+                            if projected
+                            else "thinking budget has no field when a thinking level is set"
+                        ),
+                    )
+                )
+            continue
         elif n.source != NATIVE_SOURCE_ANTHROPIC:
             losses.append(
                 Loss(
