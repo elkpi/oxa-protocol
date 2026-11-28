@@ -8,8 +8,8 @@ import (
 )
 
 // rawReplacement identifies a value in already-encoded wire JSON and its
-// original opaque token. Replacements are applied backwards so offsets remain
-// stable. encoding/json otherwise compacts json.RawMessage values.
+// original opaque token. Replacements are spliced in one ascending pass so
+// preserved bytes stay verbatim without quadratic reallocation.
 type rawReplacement struct {
 	start int
 	end   int
@@ -81,14 +81,20 @@ func preserveRawFields(encoded []byte, fields map[string]json.RawMessage) ([]byt
 	if len(fields) != 0 {
 		return nil, fmt.Errorf("gemini: an encoded raw JSON field was not found")
 	}
-	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start > replacements[j].start })
+	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start < replacements[j].start })
+	size := len(encoded)
 	for _, r := range replacements {
-		out := make([]byte, 0, len(encoded)-(r.end-r.start)+len(r.raw))
-		out = append(out, encoded[:r.start]...)
-		out = append(out, r.raw...)
-		encoded = append(out, encoded[r.end:]...)
+		size += len(r.raw) - (r.end - r.start)
 	}
-	return encoded, nil
+	out := make([]byte, 0, size)
+	pos := 0
+	for _, r := range replacements {
+		out = append(out, encoded[pos:r.start]...)
+		out = append(out, r.raw...)
+		pos = r.end
+	}
+	out = append(out, encoded[pos:]...)
+	return out, nil
 }
 
 func requestRawFields(wire *Request) map[string]json.RawMessage {
