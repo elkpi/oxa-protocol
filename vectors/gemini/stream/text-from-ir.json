@@ -1,0 +1,76 @@
+{
+  "name": "gemini.stream.text-from-ir",
+  "description": "An IR text stream renders Gemini chunks: each text delta becomes a part chunk, the signature delta closes with an empty signed part, and the terminal chunk carries the finish reason and derived usage.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_stream", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "text", "text": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": "Checking." }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "signature_delta", "signature": "SIG_TEXT" }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 4, "output_tokens": 5 }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": { "role": "model", "parts": [{ "text": "Checking." }] }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "", "thoughtSignature": "SIG_TEXT" }]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [{ "index": 0, "finishReason": "STOP" }],
+        "usageMetadata": {
+          "promptTokenCount": 4,
+          "candidatesTokenCount": 5,
+          "totalTokenCount": 9
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "text", "signature", "n-gm-61", "n-gm-62"]
+}

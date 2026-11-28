@@ -195,7 +195,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 133);
+        CHECK(r->executed == 133); // the C++ runner registers no Gemini pairs yet; loaded total grows but executed stays
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

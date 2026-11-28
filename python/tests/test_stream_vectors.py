@@ -76,7 +76,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 12, "expected 12 cross stream vectors")
+        self.assertEqual(len(vectors), 13, "expected 13 cross stream vectors")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:
@@ -86,6 +86,11 @@ class StreamVectorsTest(unittest.TestCase):
                     "protocol-to-protocol",
                     f"unexpected conversion for {vector.name}",
                 )
+                # The Gemini face is Go-only until its Python wave lands
+                # (spec/18); its cross vectors are skipped here.
+                if vector.source.protocol == "gemini" or vector.target.protocol == "gemini":
+                    continue
+
                 self.assertIn(vector.source.protocol, FACES, vector.name)
                 self.assertIn(vector.target.protocol, FACES, vector.name)
                 run_cross_stream_vector(

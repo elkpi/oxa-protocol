@@ -62,7 +62,9 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	out.GenerationConfig = gen
+	if gen != nil {
+		out.GenerationConfig = gen
+	}
 	losses = append(losses, pl...)
 
 	for i := range req.Native {
@@ -195,6 +197,12 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 	var losses []ir.Loss
 	switch b := block.(type) {
 	case ir.TextBlock:
+		// An empty unsigned text part carries nothing Gemini can use; the
+		// face decoder treats such parts as no-ops, so encoding skips them
+		// instead of emitting inert wire noise (N-GM-26).
+		if b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
+			return nil, nil, nil
+		}
 		if len(b.Citations) > 0 {
 			losses = append(losses, loss(path+".citations", "citations",
 				ir.LossUnsupportedSemantic, "Gemini has no text citations field"))
@@ -596,7 +604,25 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 			losses = append(losses, unmappedField("native."+ann.Kind, ann.Kind))
 		}
 	}
+	// An all-empty generationConfig is omitted from the wire entirely.
+	if generationConfigEmpty(gen) {
+		return nil, losses, nil
+	}
 	return gen, losses, nil
+}
+
+// generationConfigEmpty reports whether gen carries no member at all.
+func generationConfigEmpty(gen *GenerationConfig) bool {
+	if gen == nil {
+		return true
+	}
+	return gen.Temperature == nil && gen.TopP == nil && gen.TopK == nil &&
+		gen.MaxOutputTokens == nil && len(gen.StopSequences) == 0 &&
+		gen.CandidateCount == nil && gen.Seed == nil &&
+		gen.PresencePenalty == nil && gen.FrequencyPenalty == nil &&
+		gen.ResponseMimeType == "" && len(gen.ResponseSchema) == 0 &&
+		len(gen.ResponseJSONSchema) == 0 && gen.ResponseLogprobs == nil &&
+		gen.Logprobs == nil && gen.ThinkingConfig == nil
 }
 
 // EncodeResponse renders an IR response as one Gemini candidate (spec/18 §6).

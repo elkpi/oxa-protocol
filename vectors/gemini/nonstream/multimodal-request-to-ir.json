@@ -1,0 +1,102 @@
+{
+  "name": "gemini.nonstream.multimodal-request-to-ir",
+  "description": "Image and PDF parts map to ImageBlock/DocumentBlock; an unsupported audio part and its nested metadata report one whole-part loss; part-level metadata audits per field.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "AAA"
+            }
+          },
+          {
+            "inlineData": {
+              "mimeType": "application/pdf",
+              "data": "BBB"
+            }
+          },
+          {
+            "fileData": {
+              "mimeType": "image/png",
+              "fileUri": "https://example.com/cat.png"
+            }
+          },
+          {
+            "inlineData": {
+              "mimeType": "audio/wav",
+              "data": "CCC",
+              "displayName": "clip"
+            }
+          },
+          {
+            "text": "Describe",
+            "videoMetadata": {
+              "fps": 30
+            }
+          }
+        ]
+      }
+    ],
+    "model": "gemini-2.5-flash"
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "image",
+            "media_type": "image/png",
+            "data": "AAA"
+          },
+          {
+            "type": "document",
+            "media_type": "application/pdf",
+            "data": "BBB"
+          },
+          {
+            "type": "image",
+            "media_type": "image/png",
+            "url": "https://example.com/cat.png"
+          },
+          {
+            "type": "text",
+            "text": "Describe"
+          }
+        ]
+      }
+    ],
+    "model": "gemini-2.5-flash"
+  },
+  "expected_losses": [
+    {
+      "path": "contents[0].parts[3]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini part has no supported IR representation"
+    },
+    {
+      "path": "contents[0].parts[4].videoMetadata",
+      "field": "videoMetadata",
+      "reason": "unmapped-field",
+      "detail": "Gemini videoMetadata has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "media",
+    "request",
+    "n-gm-6",
+    "n-gm-7",
+    "n-gm-18"
+  ]
+}

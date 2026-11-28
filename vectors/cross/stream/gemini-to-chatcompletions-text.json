@@ -1,0 +1,122 @@
+{
+  "name": "cross.stream.gemini-to-chatcompletions-text",
+  "description": "A Gemini text stream with a trailing signature composes into a Chat Completions stream: text becomes content deltas and the signature reports one unmapped-field loss at the delta.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_x",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Checking."
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_x",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "",
+                  "thoughtSignature": "SIG_X"
+                }
+              ]
+            },
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 4,
+          "candidatesTokenCount": 3
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "id": "resp_x",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gemini-3-pro",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_x",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gemini-3-pro",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "Checking."
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_x",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gemini-3-pro",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 4,
+          "completion_tokens": 3,
+          "total_tokens": 7
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[3].delta",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "cross",
+    "signature",
+    "n-gm-55"
+  ]
+}

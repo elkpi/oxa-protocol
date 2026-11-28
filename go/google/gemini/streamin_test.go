@@ -79,7 +79,7 @@ func TestStreamDecodeToolCallSignature(t *testing.T) {
 	if len(d.Losses()) != 0 {
 		t.Fatalf("losses = %+v", d.Losses())
 	}
-	if len(events) != 5 {
+	if len(events) != 6 {
 		t.Fatalf("events = %#v", events)
 	}
 	start, ok := events[1].(ir.ContentBlockStart)
@@ -90,9 +90,16 @@ func TestStreamDecodeToolCallSignature(t *testing.T) {
 	if !ok || call.Signature != "SIG_CALL" || call.ID != "gemini_call_0_0" {
 		t.Fatalf("call = %+v", start.Block)
 	}
-	delta, ok := events[3].(ir.MessageDelta)
+	frag, ok := events[2].(ir.ContentBlockDelta)
+	if !ok {
+		t.Fatalf("event[2] = %#v", events[2])
+	}
+	if _, ok := frag.Delta.(ir.InputJSONDelta); !ok {
+		t.Fatalf("event[2] delta = %#v", frag.Delta)
+	}
+	delta, ok := events[4].(ir.MessageDelta)
 	if !ok || delta.StopReason != ir.StopToolUse {
-		t.Fatalf("event[3] = %#v", events[3])
+		t.Fatalf("event[4] = %#v", events[4])
 	}
 }
 

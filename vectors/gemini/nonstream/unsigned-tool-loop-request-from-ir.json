@@ -1,0 +1,46 @@
+{
+  "name": "gemini.nonstream.unsigned-tool-loop-request-from-ir",
+  "description": "Encoding a Gemini-decoded loop whose signature was stripped reports one degraded loss on the first unsigned call and still renders the parts; per N-GM-27 oxa never synthesizes a placeholder signature; raw object spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Weather in Paris?" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "gemini_call_1_1", "name": "weather", "input": "{\"city\":\"Paris\"}" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "gemini_call_1_1", "content": [
+          { "type": "text", "text": "18 C" }
+        ], "native": [
+          { "source": "google", "kind": "function_response", "value": "{\"output\":\"18 C\"}" }
+        ] }
+      ] }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Weather in Paris?" }] },
+      { "role": "model", "parts": [
+        { "functionCall": {"name":"weather","args":{"city":"Paris"}} }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": {"name":"weather","response":{"output":"18 C"}} }
+      ] }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[0]",
+      "field": "signature",
+      "reason": "degraded",
+      "detail": "function call history carries no thought signature"
+    }
+  ],
+  "tags": ["tools", "request", "signature", "n-gm-27", "inv-1"]
+}

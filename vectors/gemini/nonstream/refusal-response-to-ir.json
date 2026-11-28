@@ -1,0 +1,59 @@
+{
+  "name": "gemini.nonstream.refusal-response-to-ir",
+  "description": "A blocked prompt (promptFeedback without candidates) becomes a refusal stop reason with one degraded loss; safety rating fields audit individually.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "promptFeedback": {
+      "blockReason": "SAFETY",
+      "safetyRatings": [
+        {
+          "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+          "probability": "HIGH"
+        }
+      ]
+    },
+    "responseId": "resp_blk",
+    "modelVersion": "gemini-3-pro"
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "content": [],
+    "stop_reason": "refusal",
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    },
+    "id": "resp_blk",
+    "model": "gemini-3-pro"
+  },
+  "expected_losses": [
+    {
+      "path": "promptFeedback.blockReason",
+      "field": "blockReason",
+      "reason": "degraded",
+      "detail": "promptFeedback block reason degrades to refusal"
+    },
+    {
+      "path": "promptFeedback.safetyRatings[0].category",
+      "field": "category",
+      "reason": "unmapped-field",
+      "detail": "Gemini safety rating field category has no IR equivalent"
+    },
+    {
+      "path": "promptFeedback.safetyRatings[0].probability",
+      "field": "probability",
+      "reason": "unmapped-field",
+      "detail": "Gemini safety rating field probability has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "refusal",
+    "response",
+    "n-gm-33"
+  ]
+}

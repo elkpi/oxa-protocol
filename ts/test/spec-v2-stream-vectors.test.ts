@@ -201,6 +201,15 @@ test("runs every stream golden vector through the public converters", () => {
 
   for (const vector of vectors) {
     withVectorName(vector.name, () => {
+      // The Gemini face is Go-only until its TypeScript wave lands (spec/18);
+      // its vectors are skipped here.
+      const sourceEndpoint = vector.document.source as JsonObject | undefined;
+      const targetEndpoint = vector.document.target as JsonObject | undefined;
+      const sourceProtocol = (sourceEndpoint?.protocol ?? "") as string;
+      const targetProtocol = (targetEndpoint?.protocol ?? "") as string;
+      if (sourceProtocol === "gemini" || targetProtocol === "gemini") {
+        return;
+      }
       const input = vector.document.input as JsonObject;
       const expectedLosses = vector.document
         .expected_losses as unknown as Loss[];
@@ -214,6 +223,11 @@ test("runs every stream golden vector through the public converters", () => {
           .protocol as string;
         const targetFace = (vector.document.target as JsonObject)
           .protocol as string;
+        // The Gemini face is Go-only until its TypeScript wave lands
+        // (spec/18); its cross vectors are skipped here.
+        if (sourceFace === "gemini" || targetFace === "gemini") {
+          return;
+        }
         assert.ok(sourceFace in harnesses, vector.name);
         assert.ok(targetFace in harnesses, vector.name);
         const source = harnesses[sourceFace]!();

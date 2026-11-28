@@ -91,12 +91,17 @@ class CrossVectorsTest(unittest.TestCase):
             return
 
         vectors = load_cross_vectors(root)
-        self.assertEqual(len(vectors), 133, "expected 133 cross nonstream vectors")
+        self.assertEqual(len(vectors), 136, "expected 136 cross nonstream vectors")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 src_proto = vector.source.protocol
                 tgt_proto = vector.target.protocol
+
+                # The Gemini face is Go-only until its Python wave lands
+                # (spec/18); its cross vectors are skipped here.
+                if src_proto == "gemini" or tgt_proto == "gemini":
+                    continue
 
                 self.assertIn(src_proto, DECODERS, f"unknown source protocol {src_proto}")
                 self.assertIn(tgt_proto, ENCODERS, f"unknown target protocol {tgt_proto}")

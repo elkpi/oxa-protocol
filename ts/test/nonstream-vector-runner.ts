@@ -99,11 +99,21 @@ export function runCrossRequestVectors(
       document.mode === "nonstream" &&
       document.conversion === "protocol-to-protocol" &&
       object(document.source, "source").protocol === sourceFace &&
+      object(document.source, "source").protocol !== "gemini" &&
+      object(document.target, "target").protocol !== "gemini" &&
       !strings(document.tags, "tags").includes("response"),
   );
   assert.ok(vectors.length > 0);
   for (const vector of vectors) {
     const document = vector.document;
+    // The Gemini face is Go-only until its TypeScript wave lands (spec/18);
+    // its cross vectors are skipped here.
+    if (
+      object(document.source, "source").protocol === "gemini" ||
+      object(document.target, "target").protocol === "gemini"
+    ) {
+      continue;
+    }
     const target =
       targets[
         string(object(document.target, "target").protocol, "target.protocol")
@@ -143,11 +153,21 @@ export function runCrossResponseVectors(
       document.mode === "nonstream" &&
       document.conversion === "protocol-to-protocol" &&
       object(document.source, "source").protocol === sourceFace &&
+      object(document.source, "source").protocol !== "gemini" &&
+      object(document.target, "target").protocol !== "gemini" &&
       strings(document.tags, "tags").includes("response"),
   );
   assert.ok(vectors.length > 0);
   for (const vector of vectors) {
     const document = vector.document;
+    // The Gemini face is Go-only until its TypeScript wave lands (spec/18);
+    // its cross vectors are skipped here.
+    if (
+      object(document.source, "source").protocol === "gemini" ||
+      object(document.target, "target").protocol === "gemini"
+    ) {
+      continue;
+    }
     const target =
       targets[
         string(object(document.target, "target").protocol, "target.protocol")

@@ -34,7 +34,7 @@ func TestVectorRequestText(t *testing.T) {
 		"model":       "gemini-2.5-flash",
 		"system":      []any{map[string]any{"type": "text", "text": "Be brief."}},
 		"messages": []any{map[string]any{
-			"role":   "user",
+			"role":    "user",
 			"content": []any{map[string]any{"type": "text", "text": "Hello"}},
 		}},
 		"params": map[string]any{

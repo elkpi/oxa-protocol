@@ -1,0 +1,32 @@
+{
+  "name": "gemini.nonstream.tool-response-to-ir",
+  "description": "Two parallel function calls map onto ToolUseBlocks with synthetic ids; only the first call carries the signature; stop reason becomes tool_use; raw args spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "responseId": "resp_2",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      { "index": 0, "content": { "role": "model", "parts": [
+        { "functionCall": {"name":"weather","args":{"city":"Paris"}}, "thoughtSignature": "SIG_FIRST" },
+        { "functionCall": {"name":"clock","args":{"tz":"UTC"}} }
+      ] }, "finishReason": "STOP" }
+    ],
+    "usageMetadata": { "promptTokenCount": 8, "candidatesTokenCount": 3 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "resp_2",
+    "model": "gemini-3-pro",
+    "content": [
+      { "type": "tool_use", "id": "gemini_call_0_0", "name": "weather", "input": "{\"city\":\"Paris\"}", "signature": "SIG_FIRST" },
+      { "type": "tool_use", "id": "gemini_call_0_1", "name": "clock", "input": "{\"tz\":\"UTC\"}" }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 8, "output_tokens": 3 }
+  },
+  "expected_losses": [],
+  "tags": ["tools", "response", "signature", "n-gm-8", "n-gm-32", "inv-1"]
+}

@@ -1,0 +1,53 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-tool-loop-request",
+  "description": "A Chat Completions tool loop crosses to Gemini: the unsigned call history reports the degraded signature loss, native ids travel verbatim, and the tool result pairs by id; raw object spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "chatcompletions" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "gemini-3-pro",
+    "messages": [
+      { "role": "user", "content": "Weather in Paris?" },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": { "name": "weather", "arguments": "{\"city\":\"Paris\"}" }
+          }
+        ]
+      },
+      { "role": "tool", "content": "18 C", "tool_call_id": "call_1" }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Weather in Paris?" }] },
+      {
+        "role": "model",
+        "parts": [
+          { "functionCall": {"id":"call_1","name":"weather","args":{"city":"Paris"}} }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          { "functionResponse": {"id":"call_1","name":"weather","response":{"output":"18 C"}} }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[1]",
+      "field": "signature",
+      "reason": "degraded",
+      "detail": "function call history carries no thought signature"
+    }
+  ],
+  "tags": ["cross", "tools", "request", "signature", "n-gm-27", "inv-1"]
+}

@@ -276,6 +276,7 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     for (const auto& vec : vectors) {
         if (vec.conversion == "to-ir") {
@@ -392,6 +393,7 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     auto find_conv = [&](const std::string& proto) -> const Converter* {
         if (proto == "openai/chatcompletions" || proto == "chatcompletions") {
@@ -416,6 +418,13 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
     for (const auto& vec : vectors) {
         if (!vec.expected_output.has_value()) {
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
+            continue;
+        }
+        // The Gemini face is Go-only until its C++ wave lands (spec/18);
+        // its cross vectors are skipped here rather than counted as failures.
+        if (vec.source_protocol == "gemini" || vec.target_protocol == "gemini") {
+            report.skipped += 1;
+            report.executed -= 1;
             continue;
         }
         const Converter* src = find_conv(vec.source_protocol);
@@ -526,6 +535,7 @@ StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& 
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     for (const auto& vec : vectors) {
         conv.reset_stream_vector();

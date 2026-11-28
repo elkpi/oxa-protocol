@@ -80,7 +80,11 @@ struct Failure {
 };
 
 struct Report {
+    // executed counts vectors this runner actually attempted; skipped counts
+    // vectors whose face is not registered here (for example Gemini before
+    // its C++ wave, spec/18). Skipped vectors neither pass nor fail a run.
     std::size_t executed = 0;
+    std::size_t skipped = 0;
     std::vector<Failure> failures;
 
     bool ok() const noexcept { return failures.empty() && executed > 0; }

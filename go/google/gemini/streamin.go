@@ -255,6 +255,12 @@ func (d *StreamDecoder) replayCalls() []ir.Event {
 	var events []ir.Event
 	for _, buffered := range d.bufferedCalls {
 		events = append(events, ir.ContentBlockStart{Index: d.nextIndex, Block: buffered.call})
+		// INV-5: a buffered classic call replays its full args as one input
+		// fragment so the IR block input equals the fragment concatenation.
+		if len(buffered.call.Input) > 0 && string(buffered.call.Input) != "{}" {
+			events = append(events, ir.ContentBlockDelta{Index: d.nextIndex,
+				Delta: ir.InputJSONDelta{PartialJSON: buffered.call.Input}})
+		}
 		events = append(events, ir.ContentBlockStop{Index: d.nextIndex})
 		d.nextIndex++
 	}

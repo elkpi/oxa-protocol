@@ -1,0 +1,66 @@
+{
+  "name": "gemini.stream.tools-to-ir",
+  "description": "A classic Gemini function-call chunk buffers until the finish reason, then replays as one tool_use block; the part signature rides on the start block and the synthetic id follows the chunk position.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {"name":"weather","args":{"city":"Paris"}},
+                  "thoughtSignature": "SIG_CALL"
+                }
+              ]
+            },
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 2 }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_stream", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "gemini_call_0_0",
+          "name": "weather",
+          "input": "{\"city\":\"Paris\"}",
+          "signature": "SIG_CALL"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"city\":\"Paris\"}"
+        }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": { "input_tokens": 4, "output_tokens": 2 }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "tools", "signature", "n-gm-56", "inv-1", "inv-5"]
+}

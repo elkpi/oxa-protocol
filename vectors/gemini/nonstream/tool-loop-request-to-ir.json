@@ -1,0 +1,41 @@
+{
+  "name": "gemini.nonstream.tool-loop-request-to-ir",
+  "description": "A signed function-call loop maps call and result parts onto ToolUseBlock/ToolResultBlock; the response id pairs by name when the wire has no id, missing args become the empty object, and raw object spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "model": "gemini-2.5-flash",
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Weather in Paris?" }] },
+      { "role": "model", "parts": [
+        { "text": "Checking.", "thoughtSignature": "SIG_TEXT" },
+        { "functionCall": {"name":"weather","args":{"city":"Paris"}}, "thoughtSignature": "SIG_CALL" }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": {"name":"weather","response":{"output":"18 C"}} }
+      ] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Weather in Paris?" }] },
+      { "role": "assistant", "content": [
+        { "type": "text", "text": "Checking.", "signature": "SIG_TEXT" },
+        { "type": "tool_use", "id": "gemini_call_1_1", "name": "weather", "input": "{\"city\":\"Paris\"}", "signature": "SIG_CALL" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "gemini_call_1_1", "content": [
+          { "type": "text", "text": "18 C" }
+        ], "native": [
+          { "source": "google", "kind": "function_response", "value": "{\"output\":\"18 C\"}" }
+        ] }
+      ] }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "signature", "n-gm-8", "n-gm-9", "n-gm-11", "inv-1"]
+}
