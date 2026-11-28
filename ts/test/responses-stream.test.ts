@@ -1034,10 +1034,7 @@ test("reports each stream signature source exactly once for reasoning blocks", (
     delta: { type: "signature_delta", signature: "delta-sig" },
   });
   assert.deepEqual(signed.value, []);
-  assert.deepEqual(
-    signed.losses.map(({ field, reason }) => ({ field, reason })),
-    [{ field: "signature", reason: "unmapped-field" }],
-  );
+  assert.deepEqual(signed.losses, []);
   const stopped = encoder.Apply({ type: "content_block_stop", index: 0 });
   assert.deepEqual(
     stopped.losses.map(({ field, reason }) => ({ field, reason })),

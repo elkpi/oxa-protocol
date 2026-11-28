@@ -9,6 +9,61 @@ import {
   type Event,
 } from "../src/ir/index.js";
 import { parseJson } from "../src/json/index.js";
+import { ChatCompletionsStreamEncoder } from "../src/openai/chatcompletions/index.js";
+import { ResponsesStreamEncoder } from "../src/openai/responses/index.js";
+
+for (const [name, Encoder] of [
+  ["Chat Completions", ChatCompletionsStreamEncoder],
+  ["Responses", ResponsesStreamEncoder],
+] as const) {
+  for (const startSigned of [false, true]) {
+    test(`${name} reports a thinking signature at the first carrier's event ordinal (start signed: ${startSigned})`, () => {
+      const encoder = new Encoder();
+      const events: Event[] = [
+        { type: "message_start", id: "r", model: "m" },
+        {
+          type: "content_block_start",
+          index: 0,
+          block: {
+            type: "thinking",
+            thinking: "",
+            ...(startSigned ? { signature: "start" } : {}),
+          },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", text: "think" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "signature_delta", signature: "end" },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          stop_reason: "end_turn",
+          usage: { input_tokens: 0n, output_tokens: 0n },
+        },
+        { type: "message_done" },
+      ];
+      const losses = events.flatMap((event) => encoder.Apply(event).losses);
+      assert.equal(losses.length, 1);
+      assert.equal(
+        losses[0]?.path,
+        startSigned ? "events[1].block" : "events[3].delta",
+      );
+      assert.equal(losses[0]?.field, "signature");
+      assert.equal(losses[0]?.reason, "unmapped-field");
+      if (name === "Responses" && !startSigned)
+        assert.equal(
+          losses[0]?.detail,
+          "Responses carries no signature delta in streaming reasoning",
+        );
+    });
+  }
+}
 
 test("rejects an empty part-level signature", () => {
   const source = parseJson(

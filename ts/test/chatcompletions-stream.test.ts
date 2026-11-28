@@ -347,10 +347,7 @@ test("reports each stream signature source exactly once without native chunks", 
     delta: { type: "signature_delta", signature: "delta-sig" },
   });
   assert.deepEqual(signed.value, []);
-  assert.deepEqual(
-    signed.losses.map(({ field, reason }) => ({ field, reason })),
-    [{ field: "signature", reason: "unmapped-field" }],
-  );
+  assert.deepEqual(signed.losses, []);
   const ended = encoder.Apply({ type: "content_block_stop", index: 0 });
   assert.deepEqual(ended.value, []);
   assert.deepEqual(ended.losses, []);
