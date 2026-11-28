@@ -159,3 +159,21 @@ func TestStreamEncoderAcceptsStartSignatureAndDelta(t *testing.T) {
 		t.Fatal("accepted text after signature delta")
 	}
 }
+
+// TestStreamChunkJSONRetainsRawFunctionArguments pins INV-1 for the streaming
+// encoder: callers marshal the returned Response chunks with encoding/json, so
+// the chunk type itself must restore the opaque argument token.
+func TestStreamChunkJSONRetainsRawFunctionArguments(t *testing.T) {
+	const args = `{ "city" : "P\\u0041ris", "n" : 1e+02 }`
+	chunk := &Response{Candidates: []Candidate{{Index: 0, Content: &Content{
+		Role:  "model",
+		Parts: []Part{{FunctionCall: &FunctionCall{Name: "f", Args: json.RawMessage(args)}}},
+	}}}}
+	encoded, err := EncodeStreamChunkJSON(chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), args) {
+		t.Fatalf("stream chunk rewrote function args: %s", encoded)
+	}
+}

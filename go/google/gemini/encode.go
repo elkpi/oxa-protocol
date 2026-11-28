@@ -731,6 +731,19 @@ func EncodeResponseJSON(resp *ir.Response, opts ...Option) ([]byte, []ir.Loss, e
 	return raw, losses, nil
 }
 
+// EncodeStreamChunkJSON marshals one streaming chunk and restores opaque
+// function-call argument tokens that encoding/json would compact (INV-1).
+// encoding/json compacts the output of a Marshaler, so the preservation has
+// to be applied after marshaling; callers must use this helper instead of
+// json.Marshal for chunks that carry function calls.
+func EncodeStreamChunkJSON(chunk *Response) ([]byte, error) {
+	raw, err := json.Marshal(chunk)
+	if err != nil {
+		return nil, err
+	}
+	return preserveRawFields(raw, responseRawFields(chunk))
+}
+
 func encodeFinishReason(stop ir.StopReason, sequence string) (string, []ir.Loss, error) {
 	switch stop {
 	case ir.StopEndTurn, ir.StopToolUse:

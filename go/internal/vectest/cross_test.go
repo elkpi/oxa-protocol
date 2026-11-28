@@ -554,8 +554,17 @@ func newCrossStreamAdapterGM() *crossStreamAdapter {
 			if err != nil {
 				return nil, nil, err
 			}
-			out, err := marshalNativeEvents(chunks)
-			return out, losses, err
+			// Use the package helper: json.Marshal would compact the opaque
+			// function-call argument tokens (INV-1).
+			out := make([]json.RawMessage, 0, len(chunks))
+			for _, chunk := range chunks {
+				raw, err := gemini.EncodeStreamChunkJSON(chunk)
+				if err != nil {
+					return nil, nil, err
+				}
+				out = append(out, raw)
+			}
+			return out, losses, nil
 		},
 	}
 }

@@ -83,3 +83,9 @@ Apply the resulting ordered IR events to the target face's stream encoder;
 collect decoder and encoder losses separately. After the terminal chunk, call
 `Flush` on the decoder to confirm completion. oxa does not parse the alternative
 JSON-array transport framing.
+
+When writing Gemini stream chunks back out, marshal them with
+`gemini.EncodeStreamChunkJSON(chunk)` rather than `json.Marshal`: the helper
+restores the exact `functionCall.args` token, which `encoding/json` would
+otherwise compact (INV-1). The same rule applies to the non-streaming
+`EncodeRequestJSON`/`EncodeResponseJSON` helpers, which already do it.
