@@ -4877,6 +4877,39 @@
       "sha256": "0224b623042c1144026643be6a2133b4c657075aaaf7e8a899f5f8eb3c1ae455"
     },
     {
+      "name": "gemini.nonstream.dropped-tool-choice-from-ir",
+      "file": "gemini/nonstream/dropped-tool-choice-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-22",
+        "n-gm-24"
+      ],
+      "sha256": "6919a90e71a8ddb0c8d8089248c55d98221c77cf78eca0ed3829de6369fddb26"
+    },
+    {
+      "name": "gemini.nonstream.enum-schema-request-from-ir",
+      "file": "gemini/nonstream/enum-schema-request-from-ir.json",
+      "tags": [
+        "params",
+        "request",
+        "response-format",
+        "n-gm-29"
+      ],
+      "sha256": "de2cd278408fe28d226a3ca57843284d2fd362ead6f8cec7a89e31bd75133781"
+    },
+    {
+      "name": "gemini.nonstream.enum-schema-request-to-ir",
+      "file": "gemini/nonstream/enum-schema-request-to-ir.json",
+      "tags": [
+        "params",
+        "request",
+        "response-format",
+        "n-gm-14"
+      ],
+      "sha256": "431d6638d55c3677da055719e66441fa50212426d5fa0518c5d93f35fa940f56"
+    },
+    {
       "name": "gemini.nonstream.multimodal-request-from-ir",
       "file": "gemini/nonstream/multimodal-request-from-ir.json",
       "tags": [
@@ -4994,6 +5027,30 @@
         "n-gm-34"
       ],
       "sha256": "86744c46b0a88a82e43fbb2d7eed1a58617cf2e3acf0e0ed2c60ab76c7290e42"
+    },
+    {
+      "name": "gemini.nonstream.thinking-budget-request-from-ir",
+      "file": "gemini/nonstream/thinking-budget-request-from-ir.json",
+      "tags": [
+        "params",
+        "request",
+        "thinking",
+        "n-gm-14",
+        "n-nat-3"
+      ],
+      "sha256": "0854de99dd7a1a1e0f0c5b3cff0e06bb82a8d4598d8fe1748150d30ac3e3da65"
+    },
+    {
+      "name": "gemini.nonstream.thinking-budget-request-to-ir",
+      "file": "gemini/nonstream/thinking-budget-request-to-ir.json",
+      "tags": [
+        "params",
+        "request",
+        "thinking",
+        "n-gm-14",
+        "n-nat-3"
+      ],
+      "sha256": "4dc508fd541f12a74cba9f5fa8ae0fb86930a869d59ee15be7f364f39e7b70b4"
     },
     {
       "name": "gemini.nonstream.tool-loop-request-from-ir",

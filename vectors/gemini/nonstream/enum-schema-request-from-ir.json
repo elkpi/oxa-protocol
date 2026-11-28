@@ -1,0 +1,39 @@
+{
+  "name": "gemini.nonstream.enum-schema-request-from-ir",
+  "description": "The response_schema and text_enum_mime native kinds restore the original responseSchema dialect and the text/x.enum MIME on the Gemini face (N-GM-29, spec/15 §5).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Pick" }] }
+    ],
+    "params": {
+      "response_format": {
+        "type": "json_schema",
+        "schema": { "enum": ["A", "B"], "type": "STRING" }
+      }
+    },
+    "native": [
+      {
+        "source": "google",
+        "kind": "response_schema",
+        "value": "{\"enum\":[\"A\",\"B\"],\"type\":\"STRING\"}"
+      },
+      { "source": "google", "kind": "text_enum_mime", "value": "\"text/x.enum\"" }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Pick" }] }],
+    "generationConfig": {
+      "responseMimeType": "text/x.enum",
+      "responseSchema": { "enum": ["A", "B"], "type": "STRING" }
+    }
+  },
+  "expected_losses": [],
+  "tags": ["params", "request", "response-format", "n-gm-29"]
+}
