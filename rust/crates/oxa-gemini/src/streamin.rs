@@ -38,6 +38,8 @@ pub struct StreamDecoder {
     open_index: i64,
     open_kind: &'static str, // "" | text | thinking
     buffered_calls: Vec<BufferedCall>,
+    skipped_calls: std::collections::HashSet<String>,
+    used_call_ids: std::collections::HashSet<String>,
     usage: Usage,
     losses: Vec<Loss>,
     loss_seen: Vec<String>,
@@ -56,6 +58,8 @@ impl StreamDecoder {
             open_index: -1,
             open_kind: "",
             buffered_calls: Vec::new(),
+            skipped_calls: std::collections::HashSet::new(),
+            used_call_ids: std::collections::HashSet::new(),
             usage: Usage::default(),
             losses: Vec::new(),
             loss_seen: Vec::new(),
@@ -202,17 +206,24 @@ impl StreamDecoder {
 
     fn part(&mut self, part: &Part, path: &str, events: &mut Vec<Event>) -> Result<(), Error> {
         if let Some(call) = &part.function_call {
-            if call
+            let key = if call.id.is_empty() {
+                format!("name:{}", call.name)
+            } else {
+                format!("id:{}", call.id)
+            };
+            let preview = call
                 .extra
                 .iter()
-                .any(|(key, _)| key == "partialArgs" || key == "willContinue")
-            {
-                self.add_loss(
-                    path,
-                    "functionCall",
-                    LossReason::UnsupportedSemantic,
-                    "streamed function call arguments are not supported",
-                );
+                .any(|(key, _)| key == "partialArgs" || key == "willContinue");
+            if self.skipped_calls.contains(&key) || preview {
+                if self.skipped_calls.insert(key) {
+                    self.add_loss(
+                        path,
+                        "functionCall",
+                        LossReason::UnsupportedSemantic,
+                        "streamed function call arguments are not supported",
+                    );
+                }
                 return Ok(());
             }
             if call.name.is_empty() {
@@ -232,15 +243,26 @@ impl StreamDecoder {
                 }
                 None => "{}".to_string(),
             };
-            let id = if call.id.is_empty() {
+            let mut id = if call.id.is_empty() {
                 format!(
-                    "{}0_{path_part}",
+                    "{}0_{}",
                     self.config.prefix(),
-                    path_part = path.rsplit('[').next().unwrap_or("0").trim_end_matches(']'),
+                    path.rsplit('[').next().unwrap_or("0").trim_end_matches(']')
                 )
             } else {
                 call.id.clone()
             };
+            if call.id.is_empty() {
+                let part_index = path.rsplit('[').next().unwrap_or("0").trim_end_matches(']');
+                let mut suffix = 1;
+                while self.used_call_ids.contains(&id) {
+                    id = format!("{}{suffix}_{part_index}", self.config.prefix());
+                    suffix += 1;
+                }
+            } else if self.used_call_ids.contains(&id) {
+                return Err(Error::new("gemini: duplicate function call id"));
+            }
+            self.used_call_ids.insert(id.clone());
             self.buffered_calls.push(BufferedCall {
                 id,
                 name: call.name.clone(),

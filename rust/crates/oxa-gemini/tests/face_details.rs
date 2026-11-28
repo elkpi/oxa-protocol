@@ -7,6 +7,40 @@ fn config() -> Config {
 }
 
 #[test]
+fn unsupported_preview_continuation_is_not_replayed() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}"#).unwrap();
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        oxa_ir::Event::ContentBlockStart {
+            block: oxa_ir::Block::ToolUse { .. },
+            ..
+        }
+    )));
+    assert_eq!(decoder.losses().len(), 1);
+}
+
+#[test]
+fn synthetic_call_ids_are_unique_across_chunks() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}"#).unwrap();
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}"#).unwrap();
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            oxa_ir::Event::ContentBlockStart {
+                block: oxa_ir::Block::ToolUse { id, .. },
+                ..
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
 fn function_response_parts_decode_to_additional_blocks() {
     let raw = r#"{"contents":[
         {"role":"model","parts":[{"functionCall":{"id":"c1","name":"weather","args":{}},"thoughtSignature":"SIG"}]},
@@ -28,6 +62,61 @@ fn function_response_parts_decode_to_additional_blocks() {
     assert_eq!(result.len(), 2);
     assert!(matches!(&result[0], oxa_ir::Block::Text { text, .. } if text == "detail"));
     assert!(matches!(&result[1], oxa_ir::Block::Image { data: Some(data), .. } if data == "QQ=="));
+}
+
+#[test]
+fn pdf_url_decodes_to_a_schema_valid_document() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.com/a.pdf"}}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(
+        matches!(
+            &request.messages[0].content[0],
+            oxa_ir::Block::Document { media_type: None, url: Some(url), .. }
+                if url == "https://example.com/a.pdf"
+        ),
+        "{:?}",
+        request.messages[0].content[0]
+    );
+}
+
+#[test]
+fn thinking_budget_projects_effort_and_round_trips() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    assert_eq!(
+        request.params.as_ref().and_then(|p| p.reasoning_effort),
+        Some(oxa_ir::ReasoningEffort::Medium)
+    );
+    assert_eq!(request.native.len(), 1);
+    assert_eq!(request.native[0].kind, "thinking_budget");
+    assert_eq!(request.native[0].value, "8192");
+    let projection = request.native[0].projection.as_ref().expect("projection");
+    assert_eq!(projection.origin, "budget");
+    assert_eq!(projection.effort, oxa_ir::ReasoningEffort::Medium);
+    let (wire, encode_losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
+    assert!(encode_losses.is_empty(), "{encode_losses:?}");
+    let value = serde_json::to_value(&wire).expect("wire");
+    let thinking = &value["generationConfig"]["thinkingConfig"];
+    assert_eq!(thinking["thinkingBudget"], 8192);
+    assert!(thinking.get("thinkingLevel").is_none());
+}
+
+#[test]
+fn encode_keeps_number_lexeme_in_function_arguments() {
+    // INV-1 lexeme fidelity: the wire Value reparse keeps the literal number
+    // spelling (whitespace normalization is the documented Value limitation).
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    let (wire, encode_losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
+    assert!(encode_losses.is_empty(), "{encode_losses:?}");
+    let text = serde_json::to_string(&wire).expect("wire");
+    assert!(
+        text.contains(r#""args":{"x":1e+02}"#),
+        "number lexeme was rewritten: {text}"
+    );
 }
 
 #[test]

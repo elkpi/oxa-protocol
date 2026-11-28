@@ -552,8 +552,15 @@ fn media_block(
         }));
     }
     if mime_type == "application/pdf" {
+        // The IR schema forbids media_type on URL documents; the encoder
+        // restores application/pdf for a URL document without one.
+        let media_type = if url.is_some() {
+            None
+        } else {
+            Some(mime_type.to_string())
+        };
         return Ok(Some(Block::Document {
-            media_type: Some(mime_type.to_string()),
+            media_type,
             data,
             url,
             file_id: None,
@@ -925,6 +932,19 @@ fn effort_of(level: &str) -> Option<ReasoningEffort> {
     }
 }
 
+/// N-NAT-3 §3.1 budget table: a thinking budget approximates a discrete effort.
+fn budget_effort(budget: i64) -> ReasoningEffort {
+    if budget <= 1024 {
+        ReasoningEffort::Minimal
+    } else if budget <= 2048 {
+        ReasoningEffort::Low
+    } else if budget <= 8192 {
+        ReasoningEffort::Medium
+    } else {
+        ReasoningEffort::High
+    }
+}
+
 fn decode_params(
     config: Option<&GenerationConfig>,
 ) -> Result<(oxa_ir::Params, Vec<NativeAnnotation>, Vec<Loss>), Error> {
@@ -965,7 +985,18 @@ fn decode_params(
             ));
         }
         if let Some(budget) = thinking.thinking_budget {
-            native.push(annotation("thinking_budget", &budget.to_string()));
+            let mut ann = annotation("thinking_budget", &budget.to_string());
+            // N-NAT-3 §3.1: a budget without an explicit level approximates
+            // the IR effort and records the projection for exact restore.
+            if thinking.thinking_level.is_empty() {
+                let mapped = budget_effort(budget);
+                params.reasoning_effort = Some(mapped);
+                ann.projection = Some(oxa_ir::NativeProjection {
+                    origin: "budget".into(),
+                    effort: mapped,
+                });
+            }
+            native.push(ann);
         }
         if let Some(include) = thinking.include_thoughts {
             native.push(annotation(

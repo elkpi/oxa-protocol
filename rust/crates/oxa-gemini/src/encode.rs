@@ -681,36 +681,44 @@ pub fn encode_request(
                 "Gemini has no parallel tool switch",
             ));
         }
-        let mode = match choice.mode {
-            ToolChoiceMode::Auto => "AUTO",
-            ToolChoiceMode::None => "NONE",
-            ToolChoiceMode::Any => "ANY",
-            ToolChoiceMode::Tool => "ANY",
-        };
-        let mut fc = FunctionCallingConfig {
-            mode: mode.to_string(),
-            allowed_function_names: Vec::new(),
-            extra: Vec::new(),
-        };
+        let mut emit = true;
         if choice.mode == ToolChoiceMode::Tool {
-            let Some(name) = &choice.name else {
+            if choice.name.is_none() {
                 return Err(Error::new("gemini: tool choice requires a function name"));
-            };
-            if tool_was_dropped(request, name) {
+            }
+            if tool_choice_dropped(request) {
+                // N-GM-24: the whole choice is omitted rather than widened.
+                emit = false;
                 losses.push(loss(
                     "tool_choice",
                     "tool_choice",
                     LossReason::UnsupportedSemantic,
-                    "tool choice names a tool the target face dropped",
+                    "Gemini tool choice names a dropped tool",
                 ));
-            } else {
-                fc.allowed_function_names.push(name.clone());
             }
         }
-        out.tool_config = Some(ToolConfig {
-            function_calling_config: Some(fc),
-            extra: Vec::new(),
-        });
+        if emit {
+            let mode = match choice.mode {
+                ToolChoiceMode::Auto => "AUTO",
+                ToolChoiceMode::None => "NONE",
+                ToolChoiceMode::Any => "ANY",
+                ToolChoiceMode::Tool => "ANY",
+            };
+            let mut fc = FunctionCallingConfig {
+                mode: mode.to_string(),
+                allowed_function_names: Vec::new(),
+                extra: Vec::new(),
+            };
+            if choice.mode == ToolChoiceMode::Tool
+                && let Some(name) = &choice.name
+            {
+                fc.allowed_function_names.push(name.clone());
+            }
+            out.tool_config = Some(ToolConfig {
+                function_calling_config: Some(fc),
+                extra: Vec::new(),
+            });
+        }
     }
 
     let (generation, pl) = encode_params(request)?;
@@ -737,13 +745,24 @@ pub fn encode_request(
     Ok((out, losses))
 }
 
-fn tool_was_dropped(request: &oxa_ir::Request, name: &str) -> bool {
+/// N-GM-24: whether a named `tool_choice` references a tool Gemini drops.
+fn tool_choice_dropped(request: &oxa_ir::Request) -> bool {
+    let Some(choice) = &request.tool_choice else {
+        return false;
+    };
+    let kind = choice.tool_type.unwrap_or(ToolType::Function);
     !request.tools.iter().flatten().any(|tool| {
-        tool.name == name
-            && matches!(
-                tool.tool_type,
-                None | Some(ToolType::Function) | Some(ToolType::Native)
-            )
+        tool.name == choice.name.as_deref().unwrap_or_default()
+            && match kind {
+                ToolType::Function => {
+                    matches!(tool.tool_type, None | Some(ToolType::Function))
+                }
+                ToolType::Native => {
+                    tool.tool_type == Some(ToolType::Native)
+                        && tool.source.as_deref() == Some("google")
+                }
+                _ => false,
+            }
     })
 }
 
@@ -784,49 +803,61 @@ fn encode_params(
             "Gemini has no metadata field",
         ));
     }
-    match params.reasoning_effort {
-        None => {}
-        Some(ReasoningEffort::Minimal) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "MINIMAL".into(),
-                ..ThinkingConfig::default()
-            });
-        }
-        Some(ReasoningEffort::Low) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "LOW".into(),
-                ..ThinkingConfig::default()
-            });
-        }
-        Some(ReasoningEffort::Medium) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "MEDIUM".into(),
-                ..ThinkingConfig::default()
-            });
-        }
-        Some(ReasoningEffort::High) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "HIGH".into(),
-                ..ThinkingConfig::default()
-            });
-        }
-        Some(ReasoningEffort::XHigh) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "XHIGH".into(),
-                ..ThinkingConfig::default()
-            });
-        }
-        Some(ReasoningEffort::Max) => {
-            wire.thinking_config = Some(ThinkingConfig {
-                thinking_level: "XHIGH".into(),
-                ..ThinkingConfig::default()
-            });
-            losses.push(loss(
-                "params.reasoning_effort",
-                "reasoning_effort",
-                LossReason::Degraded,
-                "IR max reasoning effort degrades to XHIGH",
-            ));
+    // A reasoning effort a thinking budget projected is restored as that budget
+    // below, not as a thinkingLevel (N-NAT-3 §3.1).
+    let effort_from_budget = request.native.iter().any(|ann| {
+        ann.source == "google"
+            && ann.kind == "thinking_budget"
+            && ann
+                .projection
+                .as_ref()
+                .is_some_and(|p| p.origin == "budget" && Some(p.effort) == params.reasoning_effort)
+    });
+    if !effort_from_budget {
+        match params.reasoning_effort {
+            None => {}
+            Some(ReasoningEffort::Minimal) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "MINIMAL".into(),
+                    ..ThinkingConfig::default()
+                });
+            }
+            Some(ReasoningEffort::Low) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "LOW".into(),
+                    ..ThinkingConfig::default()
+                });
+            }
+            Some(ReasoningEffort::Medium) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "MEDIUM".into(),
+                    ..ThinkingConfig::default()
+                });
+            }
+            Some(ReasoningEffort::High) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "HIGH".into(),
+                    ..ThinkingConfig::default()
+                });
+            }
+            Some(ReasoningEffort::XHigh) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "XHIGH".into(),
+                    ..ThinkingConfig::default()
+                });
+            }
+            Some(ReasoningEffort::Max) => {
+                wire.thinking_config = Some(ThinkingConfig {
+                    thinking_level: "XHIGH".into(),
+                    ..ThinkingConfig::default()
+                });
+                losses.push(loss(
+                    "params.reasoning_effort",
+                    "reasoning_effort",
+                    LossReason::Degraded,
+                    "IR max reasoning effort degrades to XHIGH",
+                ));
+            }
         }
     }
     match &params.response_format {
@@ -925,12 +956,36 @@ fn encode_params(
                     .thinking_budget = Some(value);
                 thinking_budget = true;
             }
-            "safety_settings"
-            | "thinking_level"
-            | "response_mime_type"
-            | "text_enum_mime"
-            | "response_schema"
-            | "response_json_schema" => {}
+            "response_schema" => {
+                let value: Value = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid response_schema {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
+                // The source dialect wins over the generic JSON-schema field.
+                wire.response_schema = Some(value);
+                wire.response_json_schema = None;
+            }
+            "response_json_schema" => {
+                let value: Value = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid response_json_schema {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
+                wire.response_schema = None;
+                wire.response_json_schema = Some(value);
+            }
+            "text_enum_mime" => {
+                wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid text_enum_mime {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
+            }
+            "safety_settings" | "thinking_level" | "response_mime_type" => {}
             other => {
                 losses.push(unmapped(&format!("native.{other}"), other));
             }
