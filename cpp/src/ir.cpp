@@ -300,6 +300,9 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
             }
             out.set("data", json::Value::string(*img->data));
         } else if (img->url.has_value()) {
+            if (img->media_type.has_value()) {
+                out.set("media_type", json::Value::string(*img->media_type));
+            }
             out.set("url", json::Value::string(*img->url));
         }
         return out;
@@ -315,6 +318,9 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
             }
             out.set("data", json::Value::string(*doc->data));
         } else if (has_url) {
+            if (doc->media_type.has_value()) {
+                out.set("media_type", json::Value::string(*doc->media_type));
+            }
             out.set("url", json::Value::string(*doc->url));
         } else if (has_file) {
             out.set("file_id", json::Value::string(*doc->file_id));
@@ -616,8 +622,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         if (has_data && !doc.media_type.has_value()) {
             return invalid_argument("document block with data requires media_type");
         }
-        if (!has_data && doc.media_type.has_value()) {
-            return invalid_argument("document block without data must not have media_type");
+        if (has_file && doc.media_type.has_value()) {
+            return invalid_argument("document block with file_id must not have media_type");
         }
         return Block(std::move(doc));
     }
