@@ -422,7 +422,13 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             } else if (format.type == "json_schema") {
                 generation.set("responseMimeType", json::Value::string("application/json"));
                 json::Value schema = format.schema.value_or(json::Value::object());
-                generation.set("responseJsonSchema", std::move(schema));
+                // N-GM-29: the dialect annotation selects the wire member; the
+                // value always comes from the IR.
+                if (dialect.has_value() && *dialect == "response_schema") {
+                    generation.set("responseSchema", std::move(schema));
+                } else {
+                    generation.set("responseJsonSchema", std::move(schema));
+                }
                 if (!format.name.empty()) {
                     losses->push_back(make_loss("params.response_format.name", "name",
                                                 std::string(ir::LOSS_UNMAPPED_FIELD),
@@ -468,7 +474,7 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
                 has_thinking = true;
             }
         } else if (ann.kind == "response_schema" || ann.kind == "response_json_schema") {
-            // The single dialect annotation is applied once after this loop.
+            // The dialect selected the member when the schema was written.
             continue;
         } else if (ann.kind == "text_enum_mime") {
             // The MIME only restores a json_schema projection; orphan otherwise.
@@ -483,15 +489,6 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             continue;
         } else {
             losses->push_back(unmapped("native." + ann.kind, ann.kind));
-        }
-    }
-    // N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
-    // member. Orphan annotations are ignored because no schema was written.
-    if (dialect.has_value() && *dialect == "response_schema") {
-        if (json::Value* schema = generation.find("responseJsonSchema")) {
-            json::Value moved = *schema;
-            generation.as_object().erase("responseJsonSchema");
-            generation.set("responseSchema", std::move(moved));
         }
     }
     if (has_thinking) generation.set("thinkingConfig", std::move(thinking));
