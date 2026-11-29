@@ -4979,6 +4979,18 @@
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
     },
     {
+      "name": "gemini.nonstream.scattered-tool-results-request-to-ir",
+      "file": "gemini/nonstream/scattered-tool-results-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-10",
+        "inv-3",
+        "inv-4"
+      ],
+      "sha256": "b17878153daee2cb67507fddf6126f54ca33643194f8b44b3a61ec41afd4daa5"
+    },
+    {
       "name": "gemini.nonstream.text-request-from-ir",
       "file": "gemini/nonstream/text-request-from-ir.json",
       "tags": [
