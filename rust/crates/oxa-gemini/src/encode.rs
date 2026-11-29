@@ -872,16 +872,11 @@ fn encode_params(
             schema_raw,
             strict,
         }) => {
-            for text in schema_raw.iter().chain(
-                request
-                    .native
-                    .iter()
-                    .filter(|ann| {
-                        ann.source == "google"
-                            && (ann.kind == "response_schema" || ann.kind == "response_json_schema")
-                    })
-                    .map(|ann| &ann.value),
-            ) {
+            // The raw-text sidecar is authoritative: a schema value edited without
+            // refreshing its raw text is a structural error (spec/01 §3.7.1).
+            // Native annotations only name the source dialect and never
+            // override the value.
+            for text in schema_raw.iter() {
                 let original: Value = serde_json::from_str(text)
                     .map_err(|err| Error::new(format!("gemini: invalid response schema: {err}")))?;
                 if original != Value::Object(schema.clone()) {
@@ -993,15 +988,12 @@ fn encode_params(
                     })?;
                     continue;
                 }
-                let raw = RawValue::from_string(ann.value.trim().to_string())
-                    .map_err(|err| Error::new(err.to_string()))?;
-                // The source dialect wins over the generic JSON-schema field.
-                if ann.kind == "response_json_schema" {
-                    wire.response_schema = None;
-                    wire.response_json_schema = Some(raw);
-                } else {
+                // The annotation names the dialect; the value was set from the
+                // IR above, so only move it between the two members.
+                if ann.kind == "response_schema"
+                    && let Some(raw) = wire.response_json_schema.take()
+                {
                     wire.response_schema = Some(raw);
-                    wire.response_json_schema = None;
                 }
             }
             "safety_settings" | "thinking_level" | "response_mime_type" => {}

@@ -7,7 +7,7 @@ fn config() -> Config {
 }
 
 #[test]
-fn changed_response_schema_rejects_stale_annotation() {
+fn response_schema_sidecar_mismatch_is_rejected() {
     let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
     let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
     let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) =
@@ -17,6 +17,27 @@ fn changed_response_schema_rejects_stale_annotation() {
     };
     schema.insert("enum".into(), serde_json::json!(["B"]));
     assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
+fn in_memory_schema_uses_current_value_not_stale_annotation() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = request.params.as_mut().unwrap().response_format.as_mut()
+    else {
+        panic!("schema missing")
+    };
+    schema.insert("enum".into(), serde_json::json!(["B"]));
+    *schema_raw = None;
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(!text.contains(r#""A""#), "{text}");
+    assert!(
+        text.contains(r#""responseSchema":{"enum":["B"],"type":"STRING"}"#),
+        "{text}"
+    );
 }
 
 #[test]

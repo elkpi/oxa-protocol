@@ -1272,6 +1272,11 @@ impl FromText for UsageMetadata {
 
 // Serialize nested wire values directly so opaque RawValue fields never pass
 // through serde_json::Value on their way to a JSON serializer.
+//
+// Use this macro, not `wire_type!`, for every type that owns a RawValue field
+// (directly or through a nested type): each listed key is serialized from the
+// typed field, and only unlisted keys fall back to `to_value()`, which parses
+// RawValues and would normalize their bytes.
 macro_rules! wire_type_raw {
     ($name:ident, { $($key:literal => $field:ident),+ $(,)? }) => {
         impl<'de> Deserialize<'de> for $name {
