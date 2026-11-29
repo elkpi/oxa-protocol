@@ -430,8 +430,8 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       detail: `Gemini ${ann.kind} has no IR equivalent`,
     });
   }
-  // N-GM-29: the two dialect annotations are mutually exclusive, matching the
-  // decoder's rejection of a body carrying both members (N-GM-14).
+  // N-GM-29: at most one of response_schema/response_json_schema may name the
+  // dialect; both together are a structural error regardless of order.
   const dialectKinds = (req.native ?? []).filter(
     (ann) =>
       ann.source === "google" &&
@@ -439,6 +439,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   );
   if (dialectKinds.length > 1)
     fail("responseSchema and responseJsonSchema are mutually exclusive");
+  const dialect = dialectKinds[0]?.kind;
   const format = p?.response_format;
   if (format?.type === "json_schema") {
     // The schema value carries its own source text; a mutated value with a
@@ -476,7 +477,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
           ? { responseMimeType: "application/json" }
           : {
               responseMimeType: "application/json",
-              ...(nativeMap.has("response_schema")
+              ...(dialect === "response_schema"
                 ? {}
                 : { responseJsonSchema: format.schema }),
             }),
@@ -502,9 +503,9 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
     // IR. Without the projection the kinds are orphans and are ignored.
     ...(format?.type !== "json_schema"
       ? {}
-      : nativeMap.has("response_schema")
+      : dialect === "response_schema"
         ? { responseSchema: format.schema }
-        : nativeMap.has("response_json_schema")
+        : dialect === "response_json_schema"
           ? { responseJsonSchema: format.schema }
           : {}),
     ...(format?.type !== "json_schema"

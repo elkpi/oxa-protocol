@@ -47,6 +47,23 @@ test("Gemini rejects both response schema dialects", () => {
       /mutually exclusive/,
     );
   }
+  // The rule does not depend on params being present.
+  const { params: _params, ...noParams } = decoded;
+  assert.throws(
+    () =>
+      encodeRequest({
+        ...noParams,
+        native: [
+          ...decoded.native!,
+          {
+            source: "google",
+            kind: "response_json_schema",
+            value: '{"type":"STRING"}',
+          },
+        ],
+      } as Parameters<typeof encodeRequest>[0]),
+    /mutually exclusive/,
+  );
 });
 
 test("Gemini drops an orphan response schema annotation", () => {
