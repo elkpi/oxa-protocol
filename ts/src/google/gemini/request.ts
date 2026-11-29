@@ -407,6 +407,7 @@ export function decodeRequest(
       });
     }
   }
+  orderToolResults(messages);
   if (wire.safetySettings !== undefined) {
     if (!isJsonArray(wire.safetySettings))
       throw new OxaError(
@@ -456,4 +457,39 @@ export function decodeRequest(
     },
     losses,
   };
+}
+
+/**
+ * Restores call order inside an answering user message (INV-3): wire
+ * responses may arrive in any order, but IR tool results must follow the
+ * preceding assistant's tool_use order.
+ */
+function orderToolResults(messages: Message[]): void {
+  for (let i = 1; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (message.role !== "user") continue;
+    const order = (messages[i - 1]!.content as readonly Block[])
+      .filter(
+        (block): block is Extract<Block, { type: "tool_use" }> =>
+          block.type === "tool_use",
+      )
+      .map((block) => block.id);
+    if (order.length === 0) continue;
+    const byId = new Map<string, Block>();
+    const slots: number[] = [];
+    message.content.forEach((block, index) => {
+      if (block.type === "tool_result") {
+        byId.set(block.tool_use_id, block);
+        slots.push(index);
+      }
+    });
+    if (slots.length !== order.length) continue;
+    const ordered = order.map((id) => byId.get(id));
+    if (ordered.some((block) => block === undefined)) continue;
+    const content = [...message.content];
+    slots.forEach((slot, index) => {
+      content[slot] = ordered[index]!;
+    });
+    messages[i] = { ...message, content };
+  }
 }

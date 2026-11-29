@@ -6,6 +6,7 @@ import {
   isJsonArray,
   isJsonNumber,
   parseJson,
+  stringifyJson,
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
@@ -155,10 +156,16 @@ function encodeParts(
               value !== null &&
               typeof value === "object" &&
               !isJsonArray(value) &&
-              !isJsonNumber(value) &&
-              value[key] === text
-            )
-              restored = value;
+              !isJsonNumber(value)
+            ) {
+              const projected = value[key];
+              if (
+                typeof projected === "string"
+                  ? projected === text
+                  : projected !== undefined && stringifyJson(projected) === text
+              )
+                restored = value;
+            }
           }
           response = restored ?? { [key]: text };
         } else {
@@ -319,6 +326,12 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
           : parseJson(keyAnnotation.value);
       if (schemaKey !== "parameters" && schemaKey !== "parametersJsonSchema")
         fail(`tools[${i}] invalid function parameters annotation`);
+      const responseSchema = tool.native?.find(
+        (ann) => ann.source === "google" && ann.kind === "response_schema",
+      );
+      const responseJsonSchema = tool.native?.find(
+        (ann) => ann.source === "google" && ann.kind === "response_json_schema",
+      );
       tools.push({
         functionDeclarations: [
           {
@@ -327,6 +340,11 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
               ? {}
               : { description: tool.description }),
             [schemaKey]: tool.input_schema,
+            ...(responseSchema !== undefined
+              ? { response: parseJson(responseSchema.value) }
+              : responseJsonSchema !== undefined
+                ? { responseJsonSchema: parseJson(responseJsonSchema.value) }
+                : {}),
           },
         ],
       });
