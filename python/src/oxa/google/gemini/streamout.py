@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
+from oxa.google.gemini.encode import _dump_wire, _RawObject
 from oxa.ir import (
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
@@ -66,6 +67,11 @@ class StreamEncoder:
                 {"index": 0, "content": {"role": "model", "parts": [part]}}
             ],
         }
+
+    def apply_json(self, ev: Event) -> tuple[list[str], list[Loss]]:
+        """Render chunks as JSON while preserving opaque payload text."""
+        chunks, losses = self.apply(ev)
+        return [_dump_wire(chunk) for chunk in chunks], losses
 
     def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
         ordinal = self._ordinal
@@ -141,7 +147,7 @@ class StreamEncoder:
                 args = _parse_object(block.input, "functionCall args")
                 if self._fragment_seen and "".join(self._fragments) != block.input:
                     self._error("tool input does not match delta fragments")
-                call: dict[str, Any] = {"name": block.name, "args": args}
+                call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
                 if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
                     call["id"] = block.id
                 part = {"functionCall": call}

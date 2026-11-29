@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from dataclasses import replace
 
 from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
 from oxa.ir import (
@@ -91,6 +92,98 @@ class GeminiFaceDetailsTest(unittest.TestCase):
                     "Gemini tool choice names a dropped tool",
                 ),
             ],
+        )
+
+    def test_empty_text_survives_nonstream_round_trip(self) -> None:
+        request, losses = decode_request({"contents": [{"parts": [{"text": ""}]}]})
+        self.assertEqual(losses, [])
+        self.assertEqual(len(request.messages[0].content), 1)
+        wire, _ = encode_request(request)
+        self.assertEqual(wire["contents"][0]["parts"], [{"text": ""}])
+
+    def test_changed_response_schema_rejects_stale_annotation(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING", "enum": ["A"]}},
+            }
+        )
+        fmt = request.params.response_format
+        edited = replace(
+            request,
+            params=replace(
+                request.params,
+                response_format=replace(fmt, schema={"type": "STRING", "enum": ["B"]}),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            encode_request(edited)
+
+    def test_orphan_response_schema_is_not_written(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING"}},
+            }
+        )
+        orphan = replace(request, params=replace(request.params, response_format=None))
+        wire, losses = encode_request(orphan)
+        self.assertEqual(losses, [])
+        self.assertNotIn("generationConfig", wire)
+
+    def test_stream_unowned_signature_is_reported(self) -> None:
+        decoder = StreamDecoder()
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}'
+        )
+        self.assertFalse(any(isinstance(event, ContentBlockStart) for event in events))
+        self.assertEqual(
+            [(loss.field, loss.reason) for loss in decoder.losses()],
+            [("thoughtSignature", "unsupported-semantic")],
+        )
+
+    def test_each_preview_call_reports_a_loss(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},'
+            '{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}'
+        )
+        self.assertEqual(len(decoder.losses()), 2)
+
+    def test_function_call_argument_bytes_survive_json_output(self) -> None:
+        from oxa.google.gemini import decode_request_json, encode_request_json
+
+        raw = (
+            '{"contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"name":"f",'
+            '"args":{ "z" : 1.234567890123456789e+02 }},"thoughtSignature":"s"}]},'
+            '{"role":"user","parts":[{"functionResponse":{"name":"f",'
+            '"response":{"output":"ok"}}}]}]}'
+        )
+        request, _ = decode_request_json(raw)
+        output, _ = encode_request_json(request)
+        self.assertIn('"args":{ "z" : 1.234567890123456789e+02 }', output)
+
+    def test_stream_function_call_bytes_survive_json_output(self) -> None:
+        encoder = StreamEncoder()
+        events = [
+            MessageStart(id="r", model="m"),
+            ContentBlockStart(
+                index=0,
+                block=ToolUseBlock(id="c", name="f", input='{ "z" : 1.234567890123456789e+02 }'),
+            ),
+            ContentBlockStop(index=0),
+        ]
+        chunks = []
+        for event in events:
+            output, _ = encoder.apply_json(event)
+            chunks.extend(output)
+        self.assertTrue(
+            any('"args":{ "z" : 1.234567890123456789e+02 }' in chunk for chunk in chunks)
         )
 
     def test_preview_continuation_is_never_replayed(self) -> None:

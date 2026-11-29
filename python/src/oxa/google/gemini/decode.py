@@ -255,8 +255,6 @@ def _decode_part(
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
         thought = part.get("thought") is True
-        if text == "" and not signature:
-            return None
         if thought:
             return ThinkingBlock(thinking=text, signature=signature)
         return TextBlock(text=text, signature=signature)
@@ -560,6 +558,9 @@ def _decode_params(
     )
     if schema_key is not None:
         schema = _object(config[schema_key], f"generationConfig.{schema_key}")
+        raw_schema = _raw(
+            document, ("generationConfig", schema_key), config[schema_key]
+        )
         from oxa.ir import ResponseFormatJsonSchema
 
         params = Params(
@@ -568,7 +569,9 @@ def _decode_params(
             max_tokens=params.max_tokens,
             stop_sequences=params.stop_sequences,
             reasoning_effort=params.reasoning_effort,
-            response_format=ResponseFormatJsonSchema(schema=schema),
+            response_format=ResponseFormatJsonSchema(
+                schema=schema, schema_raw=raw_schema
+            ),
             logprobs=params.logprobs,
             top_logprobs=params.top_logprobs,
         )
@@ -580,7 +583,7 @@ def _decode_params(
                     if schema_key == "responseSchema"
                     else "response_json_schema"
                 ),
-                value=_compact(schema),
+                value=raw_schema,
             )
         )
     mime = config.get("responseMimeType", "")
@@ -730,7 +733,17 @@ def decode_request(
         for key in content:
             if key not in {"role", "parts"}:
                 losses.append(_unmapped(f"contents[{i}].{key}", key))
-        messages.append(Message(role="assistant" if role == "model" else "user", content=blocks))
+        if (
+            role == "user"
+            and messages
+            and messages[-1].role == "user"
+            and any(isinstance(block, ToolResultBlock) for block in blocks)
+        ):
+            previous = messages[-1]
+            messages[-1] = Message(role="user", content=[*previous.content, *blocks])
+        else:
+            role_name = "assistant" if role == "model" else "user"
+            messages.append(Message(role=role_name, content=blocks))
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
     tool_choice = _decode_tool_choice(wire["toolConfig"], losses) if "toolConfig" in wire else None

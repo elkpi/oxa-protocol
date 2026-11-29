@@ -24,6 +24,7 @@ from oxa.ir import (
     RefusalBlock,
     Request,
     Response,
+    ResponseFormatJsonSchema,
     TextBlock,
     ThinkingBlock,
     Tool,
@@ -54,6 +55,32 @@ def _unmapped(path: str, field: str) -> Any:
     return _loss(path, field, LOSS_UNMAPPED_FIELD, f"Gemini {field} has no IR equivalent")
 
 
+class _RawObject(dict[str, Any]):
+    """An ordinary object that carries its original JSON token for the JSON encoder."""
+
+    def __init__(self, value: dict[str, Any], raw: str) -> None:
+        super().__init__(value)
+        self.raw = raw
+
+
+def _dump_wire(value: Any) -> str:
+    if isinstance(value, _RawObject):
+        if json.loads(value.raw) != value:
+            _fail("raw JSON object no longer matches its value")
+        return value.raw
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                json.dumps(k, ensure_ascii=False) + ":" + _dump_wire(v) for k, v in value.items()
+            )
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ",".join(_dump_wire(v) for v in value) + "]"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
 def _parse_object(text: str, what: str) -> dict[str, Any]:
     try:
         value = json.loads(text)
@@ -76,7 +103,8 @@ def _encode_parts(
         loc = f"{path}[{i}]"
         if isinstance(block, TextBlock):
             if (
-                block.text == ""
+                len(blocks) > 1
+                and block.text == ""
                 and not block.signature
                 and not block.citations
                 and not block.native
@@ -141,8 +169,8 @@ def _encode_parts(
                     )
                 )
             saw_call[0] = True
-            args = _parse_object(block.input, "{loc} functionCall args")
-            call: dict[str, Any] = {"name": block.name, "args": args}
+            args = _parse_object(block.input, f"{loc} functionCall args")
+            call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
             if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
                 call["id"] = block.id
             part = {"functionCall": call}
@@ -384,13 +412,22 @@ def _encode_params(
                 generation["responseMimeType"] = "text/plain"
             elif format.type == "json_object":
                 generation["responseMimeType"] = "application/json"
-            elif format.type == "json_schema":
+            elif isinstance(format, ResponseFormatJsonSchema):
                 generation["responseMimeType"] = "application/json"
                 schema_text = getattr(format, "schema_raw", None)
+                if schema_text is not None and json.loads(schema_text) != format.schema:
+                    _fail("response schema source no longer matches its value")
+                for ann in req.native:
+                    if ann.source == "google" and ann.kind in (
+                        "response_schema",
+                        "response_json_schema",
+                    ):
+                        if json.loads(ann.value) != format.schema:
+                            _fail("response schema source no longer matches its value")
                 schema = (
-                    json.loads(schema_text)
+                    _RawObject(json.loads(schema_text), schema_text)
                     if schema_text is not None
-                    else getattr(format, "schema", {})
+                    else format.schema
                 )
                 generation["responseJsonSchema"] = schema
                 if getattr(format, "name", ""):
@@ -434,14 +471,20 @@ def _encode_params(
             continue
         if ann.kind == "top_k":
             generation["topK"] = json.loads(ann.value)
-        elif ann.kind == "response_schema":
-            # The source dialect wins over the generic JSON-schema field.
-            generation.pop("responseJsonSchema", None)
-            generation["responseSchema"] = json.loads(ann.value)
-        elif ann.kind == "response_json_schema":
-            generation["responseJsonSchema"] = json.loads(ann.value)
-        elif ann.kind == "text_enum_mime":
-            generation["responseMimeType"] = json.loads(ann.value)
+        elif ann.kind in {"response_schema", "response_json_schema", "text_enum_mime"}:
+            # These only restore the dialect and MIME of a json_schema
+            # projection; without it they are orphan carriers.
+            current = req.params.response_format if req.params is not None else None
+            if not isinstance(current, ResponseFormatJsonSchema):
+                continue
+            if ann.kind == "response_schema":
+                # The source dialect wins over the generic JSON-schema field.
+                generation.pop("responseJsonSchema", None)
+                generation["responseSchema"] = _RawObject(json.loads(ann.value), ann.value)
+            elif ann.kind == "response_json_schema":
+                generation["responseJsonSchema"] = _RawObject(json.loads(ann.value), ann.value)
+            else:
+                generation["responseMimeType"] = json.loads(ann.value)
         elif ann.kind in {
             "safety_settings",
             "thinking_level",
@@ -536,6 +579,18 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
     if "safety_settings" in native:
         out["safetySettings"] = json.loads(native["safety_settings"])
     return out, losses
+
+
+def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Any]]:
+    """Render a request as JSON while preserving opaque payload text."""
+    wire, losses = encode_request(req, table)
+    return _dump_wire(wire), losses
+
+
+def encode_response_json(resp: Response, table: Table | None = None) -> tuple[str, list[Any]]:
+    """Render a response as JSON while preserving opaque payload text."""
+    wire, losses = encode_response(resp, table)
+    return _dump_wire(wire), losses
 
 
 def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:

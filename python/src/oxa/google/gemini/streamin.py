@@ -195,7 +195,7 @@ class StreamDecoder:
             if key in self._skipped_calls or extra & {"partialArgs", "willContinue"}:
                 if key not in self._skipped_calls:
                     self._skipped_calls.add(key)
-                    self._add(
+                    self._losses.append(
                         Loss(
                             path=path,
                             field="functionCall",
@@ -275,6 +275,17 @@ class StreamDecoder:
             raise GeminiStreamError("gemini: invalid thoughtSignature")
         signature = signature or ""
         if text == "" and not signature:
+            return
+        kind = "thinking" if thought else "text"
+        if text == "" and signature and self._open_kind != kind:
+            self._add(
+                Loss(
+                    path=path,
+                    field="thoughtSignature",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail="stream part signature has no open block",
+                )
+            )
             return
         if thought and self._open_kind != "thinking":
             events.extend(self._close_open())
