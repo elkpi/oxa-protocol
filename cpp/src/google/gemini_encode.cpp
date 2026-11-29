@@ -1,4 +1,5 @@
 #include "oxa/google/gemini.hpp"
+#include "gemini_json.hpp"
 
 #include <algorithm>
 #include <map>
@@ -225,23 +226,21 @@ StatusOr<std::vector<json::Value>> encode_parts(
                     bool restored = false;
                     for (const auto& ann : result->native) {
                         if (ann.source != "google" || ann.kind != "function_response") continue;
-                        auto parsed = json::parse(ann.value);
+                        auto parsed = json::parse_lossless(ann.value);
                         if (!parsed.ok() || !parsed->is_object()) break;
-                        const json::Value* projected = member(*parsed, key);
-                        const bool has_key = member(*parsed, "output") != nullptr ||
-                            member(*parsed, "error") != nullptr;
-                        const auto expected = json::parse(text->text);
-                        bool matches = false;
-                        if (projected != nullptr) {
-                            matches = projected->is_string()
-                                ? projected->as_string() == text->text
-                                : expected.ok() &&
-                                      json::structurally_equal(*projected, *expected);
-                        } else if (!has_key) {
-                            matches = expected.ok() &&
-                                json::structurally_equal(*parsed, *expected);
+                        const json::Value* projected = member(*parsed, "output");
+                        bool projected_error = false;
+                        if (projected == nullptr) {
+                            projected = member(*parsed, "error");
+                            projected_error = projected != nullptr;
                         }
-                        if (matches) {
+                        const json::Value& projected_value = projected != nullptr ? *projected : *parsed;
+                        const auto raw = projected_value.raw_slice();
+                        const std::string projected_text = projected_value.is_string()
+                            ? projected_value.as_string()
+                            : detail::compact_json_text(raw.empty() ? json::serialize(projected_value)
+                                                                    : std::string(raw));
+                        if (projected_text == text->text && projected_error == result->is_error) {
                             // INV-1: restore the original response text verbatim.
                             function_response.set("response", json::Value::raw(ann.value));
                             restored = true;

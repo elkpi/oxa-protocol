@@ -1,4 +1,5 @@
 #include "oxa/google/gemini.hpp"
+#include "gemini_json.hpp"
 
 #include <algorithm>
 #include <map>
@@ -35,32 +36,7 @@ std::string raw_text(const Value& value) {
     return json::serialize(value);
 }
 
-// Removes insignificant whitespace while preserving member order, string
-// escapes, and number tokens (canonical compact text, N-GM-9).
-std::string compact_json_text(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size());
-    bool in_string = false;
-    bool escaped = false;
-    for (char ch : raw) {
-        if (in_string) {
-            out.push_back(ch);
-            if (escaped) {
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                in_string = false;
-            }
-        } else if (ch == '"') {
-            in_string = true;
-            out.push_back(ch);
-        } else if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
+using detail::compact_json_text;
 
 Status string_field(const Value& object, std::string_view key, std::string* out,
                     std::string* present = nullptr) {
@@ -1001,7 +977,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
 }
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json, const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(auto wire, json::parse(wire_json));
+    OXA_ASSIGN_OR_RETURN(auto wire, json::parse_lossless(wire_json));
     return decode_request(wire, opts);
 }
 
