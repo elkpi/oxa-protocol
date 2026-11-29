@@ -50,6 +50,7 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		losses = append(losses, l...)
 	}
 	out.Messages = mergeScatteredToolResults(out.Messages)
+	orderToolResults(out.Messages)
 
 	tools, tl, err := decodeTools(wire.Tools)
 	if err != nil {
@@ -690,6 +691,52 @@ func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
 		out = append(out, msg)
 	}
 	return out
+}
+
+// orderToolResults restores call order inside an answering user message
+// (INV-3): wire responses may arrive in any order, but IR tool results must
+// follow the preceding assistant's tool_use order.
+func orderToolResults(messages []ir.Message) {
+	for i := 1; i < len(messages); i++ {
+		if messages[i].Role != ir.RoleUser {
+			continue
+		}
+		var order []string
+		for _, block := range messages[i-1].Content {
+			if call, ok := block.(ir.ToolUseBlock); ok {
+				order = append(order, call.ID)
+			}
+		}
+		if len(order) == 0 {
+			continue
+		}
+		byID := make(map[string]ir.ToolResultBlock, len(messages[i].Content))
+		var slots []int
+		for j, block := range messages[i].Content {
+			if result, ok := block.(ir.ToolResultBlock); ok {
+				byID[result.ToolUseID] = result
+				slots = append(slots, j)
+			}
+		}
+		if len(slots) != len(order) {
+			continue
+		}
+		ordered := make([]ir.ToolResultBlock, 0, len(order))
+		for _, id := range order {
+			result, ok := byID[id]
+			if !ok {
+				ordered = nil
+				break
+			}
+			ordered = append(ordered, result)
+		}
+		if ordered == nil {
+			continue
+		}
+		for k, slot := range slots {
+			messages[i].Content[slot] = ordered[k]
+		}
+	}
 }
 
 func decodeTools(tools []Tool) ([]ir.Tool, []ir.Loss, error) {
