@@ -527,6 +527,7 @@ func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, [
 		losses = append(losses, loss(path+".strict", "strict", ir.LossUnmappedField,
 			"Gemini has no strict field"))
 	}
+	var hasResponseSchema, hasResponseJSONSchema bool
 	for _, ann := range tool.Native {
 		if ann.Source != "google" {
 			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
@@ -535,12 +536,17 @@ func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, [
 		switch ann.Kind {
 		case "function_parameters":
 		case "response_schema":
+			hasResponseSchema = true
 			decl.Response = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
 		case "response_json_schema":
+			hasResponseJSONSchema = true
 			decl.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
 		default:
 			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
 		}
+	}
+	if hasResponseSchema && hasResponseJSONSchema {
+		return decl, losses, fmt.Errorf("gemini: %s has both response_schema and response_json_schema annotations", path)
 	}
 	return decl, losses, nil
 }

@@ -81,6 +81,24 @@ func TestEncodeRejectsBothResponseSchemaDialects(t *testing.T) {
 	}
 }
 
+func TestEncodeRejectsBothToolResponseSchemaDialects(t *testing.T) {
+	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","response":{"type":"STRING"}}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := ir.NativeAnnotation{Source: "google", Kind: "response_json_schema", Value: `{"type":"STRING"}`}
+	original := request.Tools[0].Native[0]
+	for _, native := range [][]ir.NativeAnnotation{
+		{original, other},
+		{other, original},
+	} {
+		request.Tools[0].Native = native
+		if _, _, err := EncodeRequestJSON(request); err == nil {
+			t.Fatal("expected both tool response schema annotations to be rejected")
+		}
+	}
+}
+
 func TestEncodeUsesCurrentSchemaNotStaleAnnotation(t *testing.T) {
 	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}}`))
 	if err != nil {
