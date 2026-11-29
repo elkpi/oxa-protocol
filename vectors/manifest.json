@@ -4958,6 +4958,28 @@
       "sha256": "bf819ddc24cd48326b78ade5328d4dc3a066ca81500b700aad11dfabd1a609bf"
     },
     {
+      "name": "gemini.nonstream.object-response-from-ir",
+      "file": "gemini/nonstream/object-response-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "da1e5b996fec8bd031db572d431b8df6675647c4455abc1aaf97a7b602fff256"
+    },
+    {
+      "name": "gemini.nonstream.object-response-to-ir",
+      "file": "gemini/nonstream/object-response-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "314c29d88209b1261c231ead8695ba351919859708e1cc3d239d8740fa8df260"
+    },
+    {
       "name": "gemini.nonstream.orphan-schema-annotation-from-ir",
       "file": "gemini/nonstream/orphan-schema-annotation-from-ir.json",
       "tags": [
@@ -4988,6 +5010,17 @@
         "n-gm-33"
       ],
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
+    },
+    {
+      "name": "gemini.nonstream.reversed-tool-results-request-to-ir",
+      "file": "gemini/nonstream/reversed-tool-results-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-10",
+        "inv-3"
+      ],
+      "sha256": "23e31362f132fbc73869e7c8d0ff1b9fd7b1d953d49cf3bd32757b4422832b4b"
     },
     {
       "name": "gemini.nonstream.scattered-tool-results-request-to-ir",
@@ -5116,6 +5149,16 @@
         "n-gm-37"
       ],
       "sha256": "5f4673e83be9c534685bd37da9fbc533a6e754cbed9f60568334d509c55bcfde"
+    },
+    {
+      "name": "gemini.nonstream.tool-response-schema-request-from-ir",
+      "file": "gemini/nonstream/tool-response-schema-request-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-11"
+      ],
+      "sha256": "f89d1b32c365b513ba5ec0ad001fd751ca72db2d5355cf150eb7f77fa816be14"
     },
     {
       "name": "gemini.nonstream.tool-response-to-ir",

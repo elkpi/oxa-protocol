@@ -1,0 +1,42 @@
+{
+  "name": "gemini.nonstream.reversed-tool-results-request-to-ir",
+  "description": "Function responses arriving in reverse call order are restored to the assistant's tool_use order (INV-3, N-GM-10).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "m",
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Go" }] },
+      { "role": "model", "parts": [
+        { "functionCall": { "id": "a", "name": "first", "args": {} }, "thoughtSignature": "s1" },
+        { "functionCall": { "id": "b", "name": "second", "args": {} }, "thoughtSignature": "s2" }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "b", "name": "second", "response": {"output":"B"} } }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "a", "name": "first", "response": {"output":"A"} } }
+      ] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "a", "name": "first", "input": "{}", "signature": "s1" },
+        { "type": "tool_use", "id": "b", "name": "second", "input": "{}", "signature": "s2" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "A" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"A\"}" }] },
+        { "type": "tool_result", "tool_use_id": "b", "content": [{ "type": "text", "text": "B" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"B\"}" }] }
+      ] }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "n-gm-10", "inv-3"]
+}
