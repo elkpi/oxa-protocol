@@ -30,6 +30,8 @@ export function stringifyJson(value: JsonValue): string {
  * number tokens preserved, and source spans ignored (unlike `stringifyJson`).
  */
 export function canonicalJson(value: JsonValue): string {
+  const source = sourceTextOf(value);
+  if (source !== undefined) return compactSource(source);
   if (value === null) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "string") return quoteString(value);
@@ -38,6 +40,26 @@ export function canonicalJson(value: JsonValue): string {
   return `{${Object.keys(value)
     .map((key) => `${quoteString(key)}:${canonicalJson(value[key]!)}`)
     .join(",")}}`;
+}
+
+function compactSource(source: string): string {
+  let output = "";
+  let inString = false;
+  let escaped = false;
+  for (const character of source) {
+    if (inString) {
+      output += character;
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+    } else if (character === '"') {
+      inString = true;
+      output += character;
+    } else if (!" \t\r\n".includes(character)) {
+      output += character;
+    }
+  }
+  return output;
 }
 
 function stringifyNumber(value: JsonNumber): string {
