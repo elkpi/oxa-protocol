@@ -35,6 +35,33 @@ std::string raw_text(const Value& value) {
     return json::serialize(value);
 }
 
+// Removes insignificant whitespace while preserving member order, string
+// escapes, and number tokens (canonical compact text, N-GM-9).
+std::string compact_json_text(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    bool in_string = false;
+    bool escaped = false;
+    for (char ch : raw) {
+        if (in_string) {
+            out.push_back(ch);
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                in_string = false;
+            }
+        } else if (ch == '"') {
+            in_string = true;
+            out.push_back(ch);
+        } else if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
 Status string_field(const Value& object, std::string_view key, std::string* out,
                     std::string* present = nullptr) {
     const Value* value = member(object, key);
@@ -167,12 +194,12 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         std::string text;
         bool is_error = false;
         if (const Value* output = member(*body, "output")) {
-            text = output->is_string() ? output->as_string() : json::serialize(*output);
+            text = output->is_string() ? output->as_string() : compact_json_text(raw_text(*output));
         } else if (const Value* error = member(*body, "error")) {
             is_error = true;
-            text = error->is_string() ? error->as_string() : json::serialize(*error);
+            text = error->is_string() ? error->as_string() : compact_json_text(raw_text(*error));
         } else {
-            text = json::serialize(*body);
+            text = compact_json_text(raw_text(*body));
         }
         std::string id;
         OXA_RETURN_IF_ERROR(string_field(*response_value, "id", &id));
@@ -504,7 +531,24 @@ void merge_scattered_tool_results(std::vector<ir::Message>& messages) {
             std::any_of(messages[i].content.begin(), messages[i].content.end(), [](const auto& block) {
                 return std::holds_alternative<ir::ToolResultBlock>(block);
             });
-        if (has_results) {
+        // A text-only user message between two result-bearing contents belongs
+        // to the same answering turn (N-GM-10).
+        bool sandwiched = false;
+        if (messages[i].role == "user" && !messages[i].content.empty() && first.has_value() &&
+            std::all_of(messages[i].content.begin(), messages[i].content.end(),
+                        [](const auto& block) { return std::holds_alternative<ir::TextBlock>(block); })) {
+            for (std::size_t k = i + 1; k < messages.size(); ++k) {
+                if (messages[k].role != "user") break;
+                if (std::any_of(messages[k].content.begin(), messages[k].content.end(),
+                                [](const auto& block) {
+                                    return std::holds_alternative<ir::ToolResultBlock>(block);
+                                })) {
+                    sandwiched = true;
+                    break;
+                }
+            }
+        }
+        if (has_results || sandwiched) {
             if (!first.has_value()) {
                 first = i;
             } else {
