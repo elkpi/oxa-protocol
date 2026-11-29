@@ -4910,6 +4910,18 @@
       "sha256": "81c708de2891d84466f3f9e8e5c67ad1a866430393a06bb1bebeb4a5b9a6a27a"
     },
     {
+      "name": "gemini.nonstream.interleaved-tool-results-request-to-ir",
+      "file": "gemini/nonstream/interleaved-tool-results-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-10",
+        "inv-3",
+        "inv-4"
+      ],
+      "sha256": "ef262468fceb85836472740ff634d98ef24cac49857e43e21cc752ecfa9036e9"
+    },
+    {
       "name": "gemini.nonstream.multimodal-request-from-ir",
       "file": "gemini/nonstream/multimodal-request-from-ir.json",
       "tags": [
@@ -4956,6 +4968,27 @@
         "inv-1"
       ],
       "sha256": "bf819ddc24cd48326b78ade5328d4dc3a066ca81500b700aad11dfabd1a609bf"
+    },
+    {
+      "name": "gemini.nonstream.null-output-tool-result-from-ir",
+      "file": "gemini/nonstream/null-output-tool-result-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "fc4664da0a077ad6229802d9e96f07a548c26d5650c7986f7a7385c5cdad92d4"
+    },
+    {
+      "name": "gemini.nonstream.null-output-tool-result-to-ir",
+      "file": "gemini/nonstream/null-output-tool-result-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9"
+      ],
+      "sha256": "5bfc2491da6f629ee0b2d0818c80291f81bf3e8e5e7180477879bd426a11eee2"
     },
     {
       "name": "gemini.nonstream.object-response-from-ir",
@@ -5184,6 +5217,27 @@
         "inv-1"
       ],
       "sha256": "c23e432e9108d24d7d0e2446f161852066f84f96d2dc29e38f63f58995bc831b"
+    },
+    {
+      "name": "gemini.nonstream.unwrapped-tool-result-from-ir",
+      "file": "gemini/nonstream/unwrapped-tool-result-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "e2971906df81eca1110091005d42edc0b96089d5b8e1ba803f802f5b880cfe3e"
+    },
+    {
+      "name": "gemini.nonstream.unwrapped-tool-result-to-ir",
+      "file": "gemini/nonstream/unwrapped-tool-result-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9"
+      ],
+      "sha256": "55504afb8d113aa771b4ccc26462dfb943cb7c1c8eace4adcceea7d79ab15194"
     },
     {
       "name": "gemini.stream.refusal-to-ir",

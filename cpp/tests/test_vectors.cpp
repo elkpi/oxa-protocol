@@ -397,7 +397,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 26);
+        CHECK(r->executed == 31);
     }
 
     // 5. Cross-protocol nonstream

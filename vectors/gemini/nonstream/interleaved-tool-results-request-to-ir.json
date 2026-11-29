@@ -1,0 +1,44 @@
+{
+  "name": "gemini.nonstream.interleaved-tool-results-request-to-ir",
+  "description": "A text-only user content between result-bearing contents stays in the merged tool-answer message and results are reordered by call order (N-GM-10, INV-3 and INV-4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "m",
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Go" }] },
+      { "role": "model", "parts": [
+        { "functionCall": { "id": "a", "name": "first", "args": {} } },
+        { "functionCall": { "id": "b", "name": "second", "args": {} } }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "b", "name": "second", "response": {"output":"B"} } }
+      ] },
+      { "role": "user", "parts": [{ "text": "More context" }] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "a", "name": "first", "response": {"output":"A"} } }
+      ] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "a", "name": "first", "input": "{}" },
+        { "type": "tool_use", "id": "b", "name": "second", "input": "{}" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "A" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"A\"}" }] },
+        { "type": "text", "text": "More context" },
+        { "type": "tool_result", "tool_use_id": "b", "content": [{ "type": "text", "text": "B" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"B\"}" }] }
+      ] }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "n-gm-10", "inv-3", "inv-4"]
+}

@@ -1,0 +1,35 @@
+{
+  "name": "gemini.nonstream.unwrapped-tool-result-from-ir",
+  "description": "An unchanged body with neither output nor error restores verbatim instead of being wrapped into output (N-GM-9, spec/15 §5).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "a", "name": "f", "input": "{}", "signature": "s" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "{\"status\":\"ok\",\"count\":2}" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"status\":\"ok\",\"count\":2}" }] }
+      ] }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Go" }] },
+      { "role": "model", "parts": [
+        { "functionCall": { "id": "a", "name": "f", "args": {} }, "thoughtSignature": "s" }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "a", "name": "f", "response": {"status":"ok","count":2} } }
+      ] }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "n-gm-9", "inv-1"]
+}
