@@ -4888,6 +4888,28 @@
       "sha256": "6919a90e71a8ddb0c8d8089248c55d98221c77cf78eca0ed3829de6369fddb26"
     },
     {
+      "name": "gemini.nonstream.edited-error-dual-payload-from-ir",
+      "file": "gemini/nonstream/edited-error-dual-payload-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "e50b7dfbb2257a83af88e6d1d5f9b9e72d2d9f50d9331553d656e12a87eb1f95"
+    },
+    {
+      "name": "gemini.nonstream.edited-error-tool-result-from-ir",
+      "file": "gemini/nonstream/edited-error-tool-result-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9",
+        "inv-1"
+      ],
+      "sha256": "3e84feff63a1963ccf6bb2633485672bcea675542fc82bba7c4e25e87b8f5e58"
+    },
+    {
       "name": "gemini.nonstream.enum-schema-request-from-ir",
       "file": "gemini/nonstream/enum-schema-request-from-ir.json",
       "tags": [
@@ -4908,6 +4930,18 @@
         "n-gm-14"
       ],
       "sha256": "81c708de2891d84466f3f9e8e5c67ad1a866430393a06bb1bebeb4a5b9a6a27a"
+    },
+    {
+      "name": "gemini.nonstream.interleaved-media-tool-results-request-to-ir",
+      "file": "gemini/nonstream/interleaved-media-tool-results-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-10",
+        "inv-3",
+        "inv-4"
+      ],
+      "sha256": "bb2b725b51fa512d32390b5df31623e10980ce1ddddb3808bbe68633d005ce26"
     },
     {
       "name": "gemini.nonstream.interleaved-tool-results-request-to-ir",
