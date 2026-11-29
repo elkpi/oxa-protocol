@@ -4896,7 +4896,7 @@
         "response-format",
         "n-gm-29"
       ],
-      "sha256": "de2cd278408fe28d226a3ca57843284d2fd362ead6f8cec7a89e31bd75133781"
+      "sha256": "550a2e66f16fc66bef445d1e4c5f9784c83012cd7356f4a2b7b29d71a4581c0c"
     },
     {
       "name": "gemini.nonstream.enum-schema-request-to-ir",
@@ -4907,7 +4907,7 @@
         "response-format",
         "n-gm-14"
       ],
-      "sha256": "431d6638d55c3677da055719e66441fa50212426d5fa0518c5d93f35fa940f56"
+      "sha256": "81c708de2891d84466f3f9e8e5c67ad1a866430393a06bb1bebeb4a5b9a6a27a"
     },
     {
       "name": "gemini.nonstream.multimodal-request-from-ir",
@@ -4956,6 +4956,17 @@
         "inv-1"
       ],
       "sha256": "bf819ddc24cd48326b78ade5328d4dc3a066ca81500b700aad11dfabd1a609bf"
+    },
+    {
+      "name": "gemini.nonstream.orphan-schema-annotation-from-ir",
+      "file": "gemini/nonstream/orphan-schema-annotation-from-ir.json",
+      "tags": [
+        "params",
+        "request",
+        "response-format",
+        "n-gm-26"
+      ],
+      "sha256": "de5ad13a9a33868f056afb87cd455ef80ec9ef727b85849be7f9696da1d10a26"
     },
     {
       "name": "gemini.nonstream.refusal-response-from-ir",

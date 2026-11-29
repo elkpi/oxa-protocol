@@ -1,0 +1,24 @@
+{
+  "name": "gemini.nonstream.orphan-schema-annotation-from-ir",
+  "description": "A response_schema native annotation without a json_schema response_format is an orphan carrier and is not written back (spec/18 N-GM-26, spec/15 §5).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "hi" }] }
+    ],
+    "native": [
+      { "source": "google", "kind": "response_schema", "value": "{\"type\":\"STRING\"}" }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+  },
+  "expected_losses": [],
+  "tags": ["params", "request", "response-format", "n-gm-26"]
+}

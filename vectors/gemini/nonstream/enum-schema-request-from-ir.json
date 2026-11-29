@@ -15,14 +15,14 @@
     "params": {
       "response_format": {
         "type": "json_schema",
-        "schema": { "enum": ["A", "B"], "type": "STRING" }
+        "schema": { "type": "STRING", "enum": ["A", "B"] }
       }
     },
     "native": [
       {
         "source": "google",
         "kind": "response_schema",
-        "value": "{\"enum\":[\"A\",\"B\"],\"type\":\"STRING\"}"
+        "value": "{\"type\":\"STRING\",\"enum\":[\"A\",\"B\"]}"
       },
       { "source": "google", "kind": "text_enum_mime", "value": "\"text/x.enum\"" }
     ]
@@ -31,7 +31,7 @@
     "contents": [{ "role": "user", "parts": [{ "text": "Pick" }] }],
     "generationConfig": {
       "responseMimeType": "text/x.enum",
-      "responseSchema": { "enum": ["A", "B"], "type": "STRING" }
+      "responseSchema": { "type": "STRING", "enum": ["A", "B"] }
     }
   },
   "expected_losses": [],
