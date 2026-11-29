@@ -365,33 +365,8 @@ export function decodeRequest(
     }
   }
   const calls = new CallRegistry();
-  const messages: Message[] = [];
+  let messages: Message[] = [];
   const contents = array(wire.contents, "contents");
-  const contentRole = (index: number): JsonValue | undefined => {
-    const role = object(contents[index], `contents[${index}]`).role;
-    return role === undefined && index === 0 ? "user" : role;
-  };
-  const carriesResults = (index: number): boolean => {
-    if (contentRole(index) !== "user") return false;
-    const parts = array(
-      object(contents[index], `contents[${index}]`).parts,
-      `contents[${index}].parts`,
-    );
-    return parts.some(
-      (item, j) =>
-        object(item, `contents[${index}].parts[${j}]`).functionResponse !==
-        undefined,
-    );
-  };
-  // Text-only user contents between two result-bearing contents belong to the
-  // same tool-answer turn (N-GM-10); merge them so IR keeps one results message.
-  const laterUserCarriesResults = (start: number): boolean => {
-    for (let k = start; k < contents.length; k++) {
-      if (contentRole(k) !== "user") return false;
-      if (carriesResults(k)) return true;
-    }
-    return false;
-  };
   for (const [i, value] of contents.entries()) {
     const content = object(value, `contents[${i}]`);
     const role = content.role === undefined && i === 0 ? "user" : content.role;
@@ -415,31 +390,12 @@ export function decodeRequest(
       losses.push(...result.losses);
     }
     audit(content, `contents[${i}]`, ["role", "parts"]);
-    const previous = messages[messages.length - 1];
-    const hasResults = blocks.some((block) => block.type === "tool_result");
-    const sandwichedText =
-      blocks.length > 0 &&
-      blocks.every((block) => block.type === "text") &&
-      previous?.role === "user" &&
-      previous.content.some((block) => block.type === "tool_result") &&
-      laterUserCarriesResults(i + 1);
-    if (
-      role === "user" &&
-      previous?.role === "user" &&
-      blocks.length > 0 &&
-      (hasResults || sandwichedText)
-    ) {
-      messages[messages.length - 1] = {
-        ...previous,
-        content: [...previous.content, ...blocks],
-      };
-    } else {
-      messages.push({
-        role: role === "model" ? "assistant" : "user",
-        content: blocks,
-      });
-    }
+    messages.push({
+      role: role === "model" ? "assistant" : "user",
+      content: blocks,
+    });
   }
+  messages = mergeToolResultContents(messages);
   orderToolResults(messages);
   if (wire.safetySettings !== undefined) {
     if (!isJsonArray(wire.safetySettings))
@@ -497,6 +453,42 @@ export function decodeRequest(
  * responses may arrive in any order, but IR tool results must follow the
  * preceding assistant's tool_use order.
  */
+function mergeToolResultContents(messages: Message[]): Message[] {
+  const out: Message[] = [];
+  for (let start = 0; start < messages.length; ) {
+    if (messages[start]!.role !== "user") {
+      out.push(messages[start++]!);
+      continue;
+    }
+    let end = start;
+    let first = -1;
+    let last = -1;
+    while (end < messages.length && messages[end]!.role === "user") {
+      if (
+        messages[end]!.content.some((block) => block.type === "tool_result")
+      ) {
+        if (first < 0) first = end;
+        last = end;
+      }
+      end++;
+    }
+    if (first < 0) {
+      for (let i = start; i < end; i++) out.push(messages[i]!);
+    } else {
+      const mergeStart = Math.max(start, first - 1);
+      for (let i = start; i < mergeStart; i++) out.push(messages[i]!);
+      const content: Block[] = [];
+      for (let i = mergeStart; i <= last; i++) {
+        for (const block of messages[i]!.content) content.push(block);
+      }
+      out.push({ role: "user", content });
+      for (let i = last + 1; i < end; i++) out.push(messages[i]!);
+    }
+    start = end;
+  }
+  return out;
+}
+
 function orderToolResults(messages: Message[]): void {
   for (let i = 1; i < messages.length; i++) {
     const message = messages[i]!;
@@ -507,7 +499,6 @@ function orderToolResults(messages: Message[]): void {
           block.type === "tool_use",
       )
       .map((block) => block.id);
-    if (order.length === 0) continue;
     const byId = new Map<string, Block>();
     const slots: number[] = [];
     message.content.forEach((block, index) => {
@@ -516,9 +507,19 @@ function orderToolResults(messages: Message[]): void {
         slots.push(index);
       }
     });
-    if (slots.length !== order.length) continue;
+    if (slots.length === 0) continue;
     const ordered = order.map((id) => byId.get(id));
-    if (ordered.some((block) => block === undefined)) continue;
+    if (
+      messages[i - 1]!.role !== "assistant" ||
+      slots.length !== order.length ||
+      byId.size !== order.length ||
+      new Set(order).size !== order.length ||
+      ordered.some((block) => block === undefined)
+    )
+      throw new OxaError(
+        "invalid-input",
+        "gemini: function responses do not match the preceding assistant calls",
+      );
     const content = [...message.content];
     slots.forEach((slot, index) => {
       content[slot] = ordered[index]!;
