@@ -313,6 +313,34 @@ def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, 
     return _compact(json.loads(body_text) if body_text else body), False
 
 
+def _order_tool_results(messages: list[Message]) -> None:
+    """Restore call order inside an answering user message (INV-3)."""
+    for i in range(1, len(messages)):
+        message = messages[i]
+        if message.role != "user":
+            continue
+        order = [block.id for block in messages[i - 1].content if isinstance(block, ToolUseBlock)]
+        if not order:
+            continue
+        by_id = {
+            block.tool_use_id: block
+            for block in message.content
+            if isinstance(block, ToolResultBlock)
+        }
+        if len(by_id) != len(order) or any(result_id not in by_id for result_id in order):
+            continue
+        slots = [
+            index
+            for index, block in enumerate(message.content)
+            if isinstance(block, ToolResultBlock)
+        ]
+        ordered = [by_id[result_id] for result_id in order]
+        content = list(message.content)
+        for slot, block in zip(slots, ordered, strict=True):
+            content[slot] = block
+        messages[i] = Message(role="user", content=content)
+
+
 def _decode_tools(
     tools: list[Any], document: RawDocument | None, losses: list[Loss]
 ) -> list[Tool]:
@@ -744,6 +772,7 @@ def decode_request(
         else:
             role_name = "assistant" if role == "model" else "user"
             messages.append(Message(role=role_name, content=blocks))
+    _order_tool_results(messages)
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
     tool_choice = _decode_tool_choice(wire["toolConfig"], losses) if "toolConfig" in wire else None
