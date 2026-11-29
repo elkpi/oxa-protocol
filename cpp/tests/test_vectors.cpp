@@ -233,6 +233,24 @@ int main() {
         CHECK(text.find(R"("enum":["B"])") != std::string::npos);
     }
 
+    // Both response schema dialects are mutually exclusive regardless of order.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK(decoded.ok());
+        const oxa::ir::NativeAnnotation other{"google", "response_json_schema",
+                                               R"json({"type":"STRING"})json",
+                                               std::nullopt, std::nullopt};
+        for (const auto& native : std::vector<std::vector<oxa::ir::NativeAnnotation>>{
+                 {decoded->value.native[0], other}, {other, decoded->value.native[0]}}) {
+            auto request = decoded->value;
+            request.native = native;
+            CHECK(!oxa::google::gemini::encode_request(request).ok());
+        }
+    }
+
     // An orphan response schema annotation is not synthesized onto the wire.
     {
         auto decoded = oxa::google::gemini::decode_request(std::string_view(

@@ -349,6 +349,18 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
     json::Value generation = json::Value::object();
     json::Value thinking = json::Value::object();
     bool has_thinking = false;
+    // N-GM-29: the two dialect annotations are mutually exclusive, matching the
+    // decoder's rejection of a body carrying both members (N-GM-14).
+    std::size_t schema_dialects = 0;
+    for (const auto& ann : req.native) {
+        if (ann.source == "google" &&
+            (ann.kind == "response_schema" || ann.kind == "response_json_schema")) {
+            ++schema_dialects;
+        }
+    }
+    if (schema_dialects > 1) {
+        return oxa::invalid_argument("gemini: responseSchema and responseJsonSchema are mutually exclusive");
+    }
     if (req.params.has_value()) {
         const ir::Params& params = *req.params;
         if (params.stop_sequences.has_value() && params.stop_sequences->size() > 5) {
