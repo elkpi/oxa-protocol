@@ -405,14 +405,6 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             } else if (format.type == "json_schema") {
                 generation.set("responseMimeType", json::Value::string("application/json"));
                 json::Value schema = format.schema.value_or(json::Value::object());
-                for (const auto& ann : native) {
-                    if (ann.source != "google" ||
-                        (ann.kind != "response_schema" && ann.kind != "response_json_schema")) continue;
-                    OXA_ASSIGN_OR_RETURN(auto original, json::parse(ann.value));
-                    if (!json::structurally_equal(original, schema)) {
-                        return oxa::invalid_argument("gemini: response schema source no longer matches its value");
-                    }
-                }
                 generation.set("responseJsonSchema", std::move(schema));
                 if (!format.name.empty()) {
                     losses->push_back(make_loss("params.response_format.name", "name",
@@ -460,23 +452,22 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             }
         } else if (ann.kind == "response_schema" || ann.kind == "response_json_schema" ||
                    ann.kind == "text_enum_mime") {
-            // These annotations only restore the dialect and MIME of a
-            // json_schema projection; without it they are orphans.
+            // These annotations only name the source dialect and MIME of a
+            // json_schema projection; the schema value always comes from the IR.
             const bool projected = req.params.has_value() &&
                 req.params->response_format.has_value() &&
                 req.params->response_format->type == "json_schema";
             if (!projected) continue;
-            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
             if (ann.kind == "text_enum_mime") {
+                OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
                 generation.set("responseMimeType", std::move(value));
-            } else if (ann.kind == "response_json_schema") {
-                generation.as_object().erase("responseSchema");
-                generation.set("responseJsonSchema", std::move(value));
-            } else {
-                // The source dialect wins over the generic JSON-schema member.
-                generation.as_object().erase("responseJsonSchema");
-                generation.set("responseSchema", std::move(value));
+                continue;
             }
+            json::Value schema = req.params->response_format->schema.value_or(json::Value::object());
+            const bool json_schema_member = ann.kind == "response_json_schema";
+            generation.as_object().erase(json_schema_member ? "responseSchema" : "responseJsonSchema");
+            generation.set(json_schema_member ? "responseJsonSchema" : "responseSchema",
+                           std::move(schema));
         } else if (ann.kind == "safety_settings" || ann.kind == "thinking_level" ||
                    ann.kind == "response_mime_type") {
             continue;

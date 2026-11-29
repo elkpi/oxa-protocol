@@ -218,7 +218,7 @@ int main() {
         CHECK(oxa::json::serialize(encoded->value).find("\"text\":\"\"") != std::string::npos);
     }
 
-    // A changed IR schema must not be replaced by stale Gemini native text.
+    // A changed IR schema is emitted; stale native annotation text never wins.
     {
         auto decoded = oxa::google::gemini::decode_request(std::string_view(
             R"json({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}})json"));
@@ -226,7 +226,11 @@ int main() {
         auto replacement = oxa::json::parse(R"json({"enum":["B"],"type":"STRING"})json");
         CHECK(replacement.ok());
         decoded->value.params->response_format->schema = *replacement;
-        CHECK(!oxa::google::gemini::encode_request(decoded->value).ok());
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find(R"("enum":["A"])") == std::string::npos);
+        CHECK(text.find(R"("enum":["B"])") != std::string::npos);
     }
 
     // An orphan response schema annotation is not synthesized onto the wire.
