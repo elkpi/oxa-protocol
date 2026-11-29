@@ -40,16 +40,17 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - `response` is required and must be a JSON object.
 - `{"output": X}` becomes one `TextBlock`; X is used as-is when it is a string, otherwise as canonical compact JSON text.
 - `{"error": X}` becomes the same text with `IsError: true`.
+- `{"output": null}` and `{"error": null}` are present keys and project to `null` (not an empty string).
 - Any other object becomes one `TextBlock` holding its canonical compact JSON.
 - The original `response` text is stored in a `function_response` native annotation on the block.
 - `parts[]`, when present, maps each text, `inlineData`, or `fileData` part to an additional block after the response-derived block. An empty response-derived text block is dropped when `parts[]` is present. An unsupported part kind reports one `unsupported-semantic` loss at `contents[i].parts[j].functionResponse.parts[k]` and does not enter the IR.
-- Encoding is the inverse: one text block uses `response` `{"output": X}` or `{"error": X}`; multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`.
+- Encoding is the inverse: one text block whose annotation still projects to its text restores the original `response` object verbatim, including an explicit `null` payload or a body with neither `output` nor `error`; otherwise it writes `{"output": X}` or `{"error": X}`. Multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`.
 - The `tool_use_id` pairs to a preceding call: by `id` when both sides carry one, otherwise by `name` plus encounter order. A missing match or a `name` conflict is a structural error.
 
-**N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4. The merged message lists `ToolResultBlock`s in the order of the preceding assistant's `ToolUseBlock`s, regardless of the order the wire presents them (INV-3).
+**N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4. A text-only user content between two result-bearing user contents belongs to the same answering turn and merges into that message as well; text after the last result-bearing content stays a separate user message. The merged message lists `ToolResultBlock`s in the order of the preceding assistant's `ToolUseBlock`s, regardless of the order the wire presents them (INV-3).
 
 **N-GM-11.** `tools[]` items:
-- `functionDeclarations[]` map to function `Tool`s. `name` is required. `description` is optional. `parameters` and `parametersJsonSchema` are mutually exclusive; the chosen field is stored verbatim as the tool's `input_schema` and remembered with a `function_parameters` native annotation. `response` and `responseJsonSchema` are likewise mutually exclusive and preserved with a `response_schema` annotation.
+- `functionDeclarations[]` map to function `Tool`s. `name` is required. `description` is optional. `parameters` and `parametersJsonSchema` are mutually exclusive; the chosen field is stored verbatim as the tool's `input_schema` and remembered with a `function_parameters` native annotation. `response` and `responseJsonSchema` are likewise mutually exclusive and preserved with a `response_schema` or `response_json_schema` annotation; an IR tool carrying both annotations is a structural error on encode.
 - Any other single member (`googleSearch`, `googleSearchRetrieval`, `codeExecution`, `urlContext`, `fileSearch`, `googleMaps`, `mcpServers`, `computerUse`, and unknown built-ins) becomes one native `Tool` with `source: "google"`, `name` equal to the member key, and `definition` the one-member object text with the member value preserved verbatim ([16](16-native-tool-declarations.md), N-NT-1).
 - One item with `functionDeclarations` plus other members yields the function tools first, then one native tool per other member in source order.
 
