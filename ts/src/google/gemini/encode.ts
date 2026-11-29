@@ -158,13 +158,20 @@ function encodeParts(
               !isJsonArray(value) &&
               !isJsonNumber(value)
             ) {
+              const projectedKey =
+                "output" in value
+                  ? "output"
+                  : "error" in value
+                    ? "error"
+                    : undefined;
+              const projected =
+                projectedKey === undefined ? value : value[projectedKey]!;
               const matches =
-                key in value
-                  ? typeof value[key] === "string"
-                    ? value[key] === text
-                    : canonicalJson(value[key]!) === text
-                  : canonicalJson(value) === text;
-              if (matches) restored = value;
+                typeof projected === "string"
+                  ? projected === text
+                  : canonicalJson(projected) === text;
+              if (matches && (projectedKey === "error") === !!block.is_error)
+                restored = value;
             }
           }
           response = restored ?? { [key]: text };

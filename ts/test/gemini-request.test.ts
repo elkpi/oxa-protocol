@@ -1,11 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  parseJson,
+  stringifyJson,
+  type JsonObject,
+} from "../src/json/index.js";
 import { decodeRequest } from "../src/google/gemini/request.js";
 import { encodeRequest } from "../src/google/gemini/encode.js";
 import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/index.js";
 import { encodeRequest as encodeChat } from "../src/openai/chatcompletions/index.js";
 import * as api from "../src/index.js";
+
+test("Gemini rejects responses assigned to a prior assistant turn", () => {
+  const wire =
+    '{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}';
+  assert.throws(
+    () => decodeRequest(parseJson(wire) as JsonObject),
+    /preceding assistant calls/,
+  );
+});
+
+test("Gemini preserves compact function response source tokens", () => {
+  const body = String.raw`{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}`;
+  const wire = `{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":${body}}}]}]}`;
+  const result = decodeRequest(parseJson(wire) as JsonObject).value;
+  const block = result.messages[2]!.content[0]!;
+  assert.equal(block.type, "tool_result");
+  if (block.type !== "tool_result") throw new Error("expected result");
+  assert.deepEqual(block.content, [
+    { type: "text", text: String.raw`{"2":1.00,"1":[1e400,{"z":"\u0061"}]}` },
+  ]);
+  assert.ok(stringifyJson(encodeRequest(result).value).includes(body));
+});
 
 test("Gemini preserves empty text in non-stream requests", () => {
   const decoded = decodeRequest(
