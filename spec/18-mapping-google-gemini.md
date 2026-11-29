@@ -46,7 +46,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - Encoding is the inverse: one text block uses `response` `{"output": X}` or `{"error": X}`; multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`.
 - The `tool_use_id` pairs to a preceding call: by `id` when both sides carry one, otherwise by `name` plus encounter order. A missing match or a `name` conflict is a structural error.
 
-**N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4.
+**N-GM-10.** Scattered `functionResponse` parts across several user contents merge into one IR user message at the first such content per INV-4. The merged message lists `ToolResultBlock`s in the order of the preceding assistant's `ToolUseBlock`s, regardless of the order the wire presents them (INV-3).
 
 **N-GM-11.** `tools[]` items:
 - `functionDeclarations[]` map to function `Tool`s. `name` is required. `description` is optional. `parameters` and `parametersJsonSchema` are mutually exclusive; the chosen field is stored verbatim as the tool's `input_schema` and remembered with a `function_parameters` native annotation. `response` and `responseJsonSchema` are likewise mutually exclusive and preserved with a `response_schema` annotation.
@@ -82,7 +82,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-21.** `SystemBlock`s become `systemInstruction.parts[]`. A developer-tier block reports one `degraded` loss and is written as an ordinary part.
 
-**N-GM-22.** Function tools become `tools[].functionDeclarations[]`: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
+**N-GM-22.** Function tools become `tools[].functionDeclarations[]`: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. A tool-level `response_schema`/`response_json_schema` annotation writes the declaration's `response`/`responseJsonSchema` member from that annotation. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
 
 **N-GM-23.** A `source: "google"` native tool is written as a one-member `tools[]` item whose key is the tool name and whose value is the `definition` member value verbatim. A native tool from any other source reports one `unsupported-semantic` loss with the N-NT-3 detail and is dropped. Adjacent Google native tools that came from one wire item are merged back in their original order.
 
