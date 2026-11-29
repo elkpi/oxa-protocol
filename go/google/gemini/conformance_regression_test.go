@@ -74,6 +74,11 @@ func TestEncodeRejectsBothResponseSchemaDialects(t *testing.T) {
 			t.Fatal("expected both dialect annotations to be rejected")
 		}
 	}
+	// The rule does not depend on params being present.
+	request.Params = ir.Params{}
+	if _, _, err := EncodeRequestJSON(request); err == nil {
+		t.Fatal("expected both dialect annotations to be rejected without params")
+	}
 }
 
 func TestEncodeUsesCurrentSchemaNotStaleAnnotation(t *testing.T) {

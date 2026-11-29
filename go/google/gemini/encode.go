@@ -605,23 +605,33 @@ func toolChoiceDropped(req *ir.Request) bool {
 	return true
 }
 
+// responseSchemaDialect returns the request-level response schema dialect
+// annotation ("response_schema" or "response_json_schema"), or "" when absent.
+// Both annotations together are a structural error (N-GM-29).
+func responseSchemaDialect(req *ir.Request) (string, error) {
+	var dialect string
+	for i := range req.Native {
+		ann := &req.Native[i]
+		if ann.Source != "google" || (ann.Kind != "response_schema" && ann.Kind != "response_json_schema") {
+			continue
+		}
+		if dialect != "" {
+			return "", fmt.Errorf("gemini: responseSchema and responseJsonSchema are mutually exclusive")
+		}
+		dialect = ann.Kind
+	}
+	return dialect, nil
+}
+
 func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 	p := &req.Params
 	var losses []ir.Loss
 	if len(p.StopSequences) > 5 {
 		return nil, nil, fmt.Errorf("gemini: at most five stop sequences are supported")
 	}
-	// N-GM-29: the two dialect annotations are mutually exclusive, matching
-	// the decoder's rejection of a body carrying both members (N-GM-14).
-	schemaDialects := 0
-	for i := range req.Native {
-		ann := &req.Native[i]
-		if ann.Source == "google" && (ann.Kind == "response_schema" || ann.Kind == "response_json_schema") {
-			schemaDialects++
-		}
-	}
-	if schemaDialects > 1 {
-		return nil, nil, fmt.Errorf("gemini: responseSchema and responseJsonSchema are mutually exclusive")
+	dialect, err := responseSchemaDialect(req)
+	if err != nil {
+		return nil, nil, err
 	}
 	gen := &GenerationConfig{
 		Temperature:      p.Temperature,
@@ -738,36 +748,30 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				gen.ThinkingConfig = &ThinkingConfig{}
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
-		case "response_schema", "response_json_schema", "text_enum_mime":
-			// These annotations only name the source dialect and MIME of a
-			// json_schema projection. Without that projection they are orphans
-			// and must not synthesize a schema or MIME. The emitted schema value
-			// always comes from the IR, never from stale annotation text
-			// (spec/01 §3.7.1).
+		case "response_schema", "response_json_schema":
+			// The single dialect annotation is applied once after this loop.
+		case "text_enum_mime":
+			// The MIME only restores a json_schema projection; without it the
+			// annotation is an orphan and must not synthesize a MIME.
 			if p.ResponseFormat == nil || p.ResponseFormat.Type != "json_schema" {
 				continue
 			}
-			switch ann.Kind {
-			case "text_enum_mime":
-				var mime string
-				if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
-					return nil, nil, fmt.Errorf("gemini: invalid text_enum_mime %q", ann.Value)
-				}
-				gen.ResponseMimeType = mime
-			case "response_json_schema":
-				gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
-				gen.ResponseSchema = nil
-			default:
-				// The OpenAPI dialect wins over the generic JSON-schema field so a
-				// Gemini-origin request round-trips to its original member.
-				gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
-				gen.ResponseJSONSchema = nil
+			var mime string
+			if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
+				return nil, nil, fmt.Errorf("gemini: invalid text_enum_mime %q", ann.Value)
 			}
+			gen.ResponseMimeType = mime
 		case "safety_settings", "thinking_level", "response_mime_type":
 			// projected elsewhere
 		default:
 			losses = append(losses, unmappedField("native."+ann.Kind, ann.Kind))
 		}
+	}
+	// N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
+	// member. Orphan annotations are ignored because no schema was written.
+	if dialect == "response_schema" && len(gen.ResponseJSONSchema) > 0 {
+		gen.ResponseSchema = gen.ResponseJSONSchema
+		gen.ResponseJSONSchema = nil
 	}
 	// An all-empty generationConfig is omitted from the wire entirely.
 	if generationConfigEmpty(gen) {
