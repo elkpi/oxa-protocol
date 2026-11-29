@@ -458,18 +458,25 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
                 thinking.set("thinkingBudget", std::move(value));
                 has_thinking = true;
             }
-        } else if (ann.kind == "response_schema") {
+        } else if (ann.kind == "response_schema" || ann.kind == "response_json_schema" ||
+                   ann.kind == "text_enum_mime") {
+            // These annotations only restore the dialect and MIME of a
+            // json_schema projection; without it they are orphans.
+            const bool projected = req.params.has_value() &&
+                req.params->response_format.has_value() &&
+                req.params->response_format->type == "json_schema";
+            if (!projected) continue;
             OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
-            // The source dialect wins over the generic JSON-schema member.
-            generation.as_object().erase("responseJsonSchema");
-            generation.set("responseSchema", std::move(value));
-        } else if (ann.kind == "response_json_schema") {
-            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
-            generation.as_object().erase("responseSchema");
-            generation.set("responseJsonSchema", std::move(value));
-        } else if (ann.kind == "text_enum_mime") {
-            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
-            generation.set("responseMimeType", std::move(value));
+            if (ann.kind == "text_enum_mime") {
+                generation.set("responseMimeType", std::move(value));
+            } else if (ann.kind == "response_json_schema") {
+                generation.as_object().erase("responseSchema");
+                generation.set("responseJsonSchema", std::move(value));
+            } else {
+                // The source dialect wins over the generic JSON-schema member.
+                generation.as_object().erase("responseJsonSchema");
+                generation.set("responseSchema", std::move(value));
+            }
         } else if (ann.kind == "safety_settings" || ann.kind == "thinking_level" ||
                    ann.kind == "response_mime_type") {
             continue;

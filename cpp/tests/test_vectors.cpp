@@ -229,6 +229,20 @@ int main() {
         CHECK(!oxa::google::gemini::encode_request(decoded->value).ok());
     }
 
+    // An orphan response schema annotation is not synthesized onto the wire.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}})json"));
+        CHECK(decoded.ok());
+        decoded->value.params->response_format.reset();
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(encoded->losses.empty());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find("responseSchema") == std::string::npos);
+        CHECK(text.find("generationConfig") == std::string::npos);
+    }
+
     // Gemini topK crosses to the Anthropic face with a 1:1 write-back and no
     // loss (spec/15 §5).
     {
@@ -356,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 21);
+        CHECK(r->executed == 22);
     }
 
     // 5. Cross-protocol nonstream
