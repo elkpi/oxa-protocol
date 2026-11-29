@@ -774,6 +774,21 @@ fn encode_params(
         return Ok((None, Vec::new()));
     };
     let mut losses = Vec::new();
+    // N-GM-29: the two dialect annotations are mutually exclusive, matching
+    // the decoder's rejection of a body carrying both members (N-GM-14).
+    let dialects = request
+        .native
+        .iter()
+        .filter(|ann| {
+            ann.source == "google"
+                && (ann.kind == "response_schema" || ann.kind == "response_json_schema")
+        })
+        .count();
+    if dialects > 1 {
+        return Err(Error::new(
+            "gemini: responseSchema and responseJsonSchema are mutually exclusive",
+        ));
+    }
     if params.stop_sequences.as_ref().is_some_and(|s| s.len() > 5) {
         return Err(Error::new(
             "gemini: at most five stop sequences are supported",

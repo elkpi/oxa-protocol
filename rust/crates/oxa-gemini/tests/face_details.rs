@@ -7,6 +7,26 @@ fn config() -> Config {
 }
 
 #[test]
+fn both_response_schema_dialects_are_rejected() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let other = oxa_ir::NativeAnnotation {
+        source: "google".into(),
+        kind: "response_json_schema".into(),
+        value: "{\"type\":\"STRING\"}".into(),
+        omission: None,
+        projection: None,
+    };
+    for native in [
+        vec![request.native[0].clone(), other.clone()],
+        vec![other.clone(), request.native[0].clone()],
+    ] {
+        request.native = native;
+        assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+    }
+}
+
+#[test]
 fn response_schema_sidecar_mismatch_is_rejected() {
     let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
     let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
