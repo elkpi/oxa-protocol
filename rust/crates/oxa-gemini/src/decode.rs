@@ -1014,26 +1014,28 @@ fn decode_params(
     }
     let schema = config
         .response_schema
-        .as_ref()
+        .as_deref()
         .map(|s| ("response_schema", s))
         .or_else(|| {
             config
                 .response_json_schema
-                .as_ref()
+                .as_deref()
                 .map(|s| ("response_json_schema", s))
         });
-    if let Some((kind, schema)) = schema {
-        let Value::Object(map) = schema else {
+    if let Some((kind, raw)) = schema {
+        let parsed: Value = serde_json::from_str(raw.get())
+            .map_err(|err| Error::new(format!("gemini: response schema: {err}")))?;
+        let Value::Object(map) = parsed else {
             return Err(Error::new("gemini: response schema must be a JSON object"));
         };
         params.response_format = Some(oxa_ir::ResponseFormat::JsonSchema {
             name: String::new(),
             description: None,
-            schema: map.clone(),
-            schema_raw: Some(schema.to_string()),
+            schema: map,
+            schema_raw: Some(raw.get().to_string()),
             strict: None,
         });
-        native.push(annotation(kind, &schema.to_string()));
+        native.push(annotation(kind, raw.get()));
     }
     match config.response_mime_type.as_str() {
         "" => {}

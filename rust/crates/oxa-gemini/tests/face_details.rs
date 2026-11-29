@@ -45,6 +45,29 @@ fn empty_text_survives_nonstream_round_trip() {
 }
 
 #[test]
+fn orphan_response_schema_annotation_is_dropped() {
+    let raw = r#"{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    request.params.as_mut().unwrap().response_format = None;
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(!text.contains("responseSchema"), "{text}");
+    assert!(!text.contains("generationConfig"), "{text}");
+}
+
+#[test]
+fn response_schema_text_is_preserved() {
+    let raw = r#"{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{ "type" : "STRING" }}}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(
+        text.contains(r#""responseSchema":{ "type" : "STRING" }"#),
+        "schema text was rewritten: {text}"
+    );
+}
+
+#[test]
 fn distinct_preview_calls_each_report_a_loss() {
     let mut decoder = StreamDecoder::new(&config());
     decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}"#).unwrap();

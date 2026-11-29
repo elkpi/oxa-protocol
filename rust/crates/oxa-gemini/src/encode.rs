@@ -898,7 +898,7 @@ fn encode_params(
                 return Err(Error::new("gemini: json_schema requires a schema"));
             }
             wire.response_json_schema = Some(
-                serde_json::from_str(schema_text.trim())
+                RawValue::from_string(schema_text.trim().to_string())
                     .map_err(|err| Error::new(err.to_string()))?,
             );
             if !name.is_empty() {
@@ -975,34 +975,34 @@ fn encode_params(
                     .thinking_budget = Some(value);
                 thinking_budget = true;
             }
-            "response_schema" => {
-                let value: Value = serde_json::from_str(&ann.value).map_err(|err| {
-                    Error::new(format!(
-                        "gemini: invalid response_schema {:?}: {err}",
-                        ann.value
-                    ))
-                })?;
+            "response_schema" | "response_json_schema" | "text_enum_mime" => {
+                // These annotations only restore the dialect and MIME of a
+                // json_schema projection; without it they are orphans.
+                if !matches!(
+                    params.response_format,
+                    Some(ResponseFormat::JsonSchema { .. })
+                ) {
+                    continue;
+                }
+                if ann.kind == "text_enum_mime" {
+                    wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {
+                        Error::new(format!(
+                            "gemini: invalid text_enum_mime {:?}: {err}",
+                            ann.value
+                        ))
+                    })?;
+                    continue;
+                }
+                let raw = RawValue::from_string(ann.value.trim().to_string())
+                    .map_err(|err| Error::new(err.to_string()))?;
                 // The source dialect wins over the generic JSON-schema field.
-                wire.response_schema = Some(value);
-                wire.response_json_schema = None;
-            }
-            "response_json_schema" => {
-                let value: Value = serde_json::from_str(&ann.value).map_err(|err| {
-                    Error::new(format!(
-                        "gemini: invalid response_json_schema {:?}: {err}",
-                        ann.value
-                    ))
-                })?;
-                wire.response_schema = None;
-                wire.response_json_schema = Some(value);
-            }
-            "text_enum_mime" => {
-                wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {
-                    Error::new(format!(
-                        "gemini: invalid text_enum_mime {:?}: {err}",
-                        ann.value
-                    ))
-                })?;
+                if ann.kind == "response_json_schema" {
+                    wire.response_schema = None;
+                    wire.response_json_schema = Some(raw);
+                } else {
+                    wire.response_schema = Some(raw);
+                    wire.response_json_schema = None;
+                }
             }
             "safety_settings" | "thinking_level" | "response_mime_type" => {}
             other => {

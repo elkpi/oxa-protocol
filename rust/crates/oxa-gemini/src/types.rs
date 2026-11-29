@@ -734,8 +734,8 @@ pub struct GenerationConfig {
     pub presence_penalty: Option<f64>,
     pub frequency_penalty: Option<f64>,
     pub response_mime_type: String,
-    pub response_schema: Option<Value>,
-    pub response_json_schema: Option<Value>,
+    pub response_schema: Option<Box<RawValue>>,
+    pub response_json_schema: Option<Box<RawValue>>,
     pub response_logprobs: Option<bool>,
     pub logprobs: Option<i64>,
     pub thinking_config: Option<ThinkingConfig>,
@@ -778,8 +778,8 @@ impl GenerationConfig {
             response_mime_type: member(&pairs, "responseMimeType")
                 .map(string_of)
                 .unwrap_or_default(),
-            response_schema: member(&pairs, "responseSchema").map(value_of),
-            response_json_schema: member(&pairs, "responseJsonSchema").map(value_of),
+            response_schema: member(&pairs, "responseSchema").map(raw_of),
+            response_json_schema: member(&pairs, "responseJsonSchema").map(raw_of),
             response_logprobs: member(&pairs, "responseLogprobs").and_then(bool_of),
             logprobs: member(&pairs, "logprobs").and_then(i64_of),
             thinking_config: opt_object(&pairs, "thinkingConfig", "thinkingConfig")?,
@@ -814,7 +814,10 @@ impl GenerationConfig {
             ("responseJsonSchema", &self.response_json_schema),
         ] {
             if let Some(schema) = value {
-                map.insert(key.into(), schema.clone());
+                map.insert(
+                    key.into(),
+                    serde_json::from_str(schema.get()).expect("response schema"),
+                );
             }
         }
         if let Some(logprobs) = self.response_logprobs {
@@ -1295,7 +1298,7 @@ macro_rules! wire_type_raw {
     };
 }
 
-wire_type_raw!(Request, { "contents" => contents, "systemInstruction" => system_instruction, "safetySettings" => safety_settings });
+wire_type_raw!(Request, { "contents" => contents, "systemInstruction" => system_instruction, "safetySettings" => safety_settings, "generationConfig" => generation_config });
 wire_type_raw!(Content, { "parts" => parts });
 wire_type!(Blob);
 wire_type!(FileData);
@@ -1306,7 +1309,7 @@ wire_type!(Tool);
 wire_type!(FunctionDeclaration);
 wire_type!(ToolConfig);
 wire_type!(FunctionCallingConfig);
-wire_type!(GenerationConfig);
+wire_type_raw!(GenerationConfig, { "responseSchema" => response_schema, "responseJsonSchema" => response_json_schema });
 wire_type!(ThinkingConfig);
 wire_type_raw!(Response, { "candidates" => candidates });
 wire_type_raw!(Candidate, { "content" => content });
