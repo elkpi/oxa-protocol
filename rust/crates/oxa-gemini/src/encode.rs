@@ -275,7 +275,7 @@ fn encode_parts(
                 let call = call_of(calls, tool_use_id)?;
                 let (response, parts_children, native_text) = encode_function_response(
                     content,
-                    is_error.is_some(),
+                    is_error.unwrap_or(false),
                     native,
                     &loc,
                     calls,
@@ -792,31 +792,155 @@ fn encode_params(
     request: &oxa_ir::Request,
     dialect: Option<&str>,
 ) -> Result<(Option<GenerationConfig>, Vec<Loss>), Error> {
-    let Some(params) = &request.params else {
-        return Ok((None, Vec::new()));
-    };
+    let params = request.params.as_ref();
     let mut losses = Vec::new();
-    if params.stop_sequences.as_ref().is_some_and(|s| s.len() > 5) {
-        return Err(Error::new(
-            "gemini: at most five stop sequences are supported",
-        ));
-    }
-    let mut wire = GenerationConfig {
-        temperature: params.temperature,
-        top_p: params.top_p,
-        max_output_tokens: params.max_tokens,
-        stop_sequences: params.stop_sequences.clone().unwrap_or_default(),
-        response_logprobs: params.logprobs,
-        logprobs: params.top_logprobs,
-        ..GenerationConfig::default()
-    };
-    if params.verbosity.is_some() {
-        losses.push(loss(
-            "params.verbosity",
-            "verbosity",
-            LossReason::UnmappedField,
-            "Gemini has no verbosity field",
-        ));
+    let mut wire = GenerationConfig::default();
+    if let Some(params) = params {
+        if params.stop_sequences.as_ref().is_some_and(|s| s.len() > 5) {
+            return Err(Error::new(
+                "gemini: at most five stop sequences are supported",
+            ));
+        }
+        wire = GenerationConfig {
+            temperature: params.temperature,
+            top_p: params.top_p,
+            max_output_tokens: params.max_tokens,
+            stop_sequences: params.stop_sequences.clone().unwrap_or_default(),
+            response_logprobs: params.logprobs,
+            logprobs: params.top_logprobs,
+            ..GenerationConfig::default()
+        };
+        if params.verbosity.is_some() {
+            losses.push(loss(
+                "params.verbosity",
+                "verbosity",
+                LossReason::UnmappedField,
+                "Gemini has no verbosity field",
+            ));
+        }
+        // A reasoning effort a thinking budget projected is restored as that budget
+        // below, not as a thinkingLevel (N-NAT-3 §3.1).
+        let effort_from_budget = request.native.iter().any(|ann| {
+            ann.source == "google"
+                && ann.kind == "thinking_budget"
+                && ann.projection.as_ref().is_some_and(|p| {
+                    p.origin == "budget" && Some(p.effort) == params.reasoning_effort
+                })
+        });
+        if !effort_from_budget {
+            match params.reasoning_effort {
+                None => {}
+                Some(ReasoningEffort::Minimal) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "MINIMAL".into(),
+                        ..ThinkingConfig::default()
+                    });
+                }
+                Some(ReasoningEffort::Low) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "LOW".into(),
+                        ..ThinkingConfig::default()
+                    });
+                }
+                Some(ReasoningEffort::Medium) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "MEDIUM".into(),
+                        ..ThinkingConfig::default()
+                    });
+                }
+                Some(ReasoningEffort::High) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "HIGH".into(),
+                        ..ThinkingConfig::default()
+                    });
+                }
+                Some(ReasoningEffort::XHigh) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "XHIGH".into(),
+                        ..ThinkingConfig::default()
+                    });
+                }
+                Some(ReasoningEffort::Max) => {
+                    wire.thinking_config = Some(ThinkingConfig {
+                        thinking_level: "XHIGH".into(),
+                        ..ThinkingConfig::default()
+                    });
+                    losses.push(loss(
+                        "params.reasoning_effort",
+                        "reasoning_effort",
+                        LossReason::Degraded,
+                        "IR max reasoning effort degrades to XHIGH",
+                    ));
+                }
+            }
+        }
+        match &params.response_format {
+            None => {}
+            Some(ResponseFormat::Text) => wire.response_mime_type = "text/plain".into(),
+            Some(ResponseFormat::JsonObject) => wire.response_mime_type = "application/json".into(),
+            Some(ResponseFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                schema_raw,
+                strict,
+            }) => {
+                // The raw-text sidecar is authoritative: a schema value edited without
+                // refreshing its raw text is a structural error (spec/01 §3.7.1).
+                // Native annotations only name the source dialect and never
+                // override the value.
+                for text in schema_raw.iter() {
+                    let original: Value = serde_json::from_str(text).map_err(|err| {
+                        Error::new(format!("gemini: invalid response schema: {err}"))
+                    })?;
+                    if original != Value::Object(schema.clone()) {
+                        return Err(Error::new(
+                            "gemini: response schema source no longer matches its value",
+                        ));
+                    }
+                }
+                wire.response_mime_type = "application/json".into();
+                let schema_text = schema_raw
+                    .clone()
+                    .unwrap_or_else(|| serde_json::to_string(schema).expect("schema"));
+                if schema_text.trim().is_empty() {
+                    return Err(Error::new("gemini: json_schema requires a schema"));
+                }
+                let schema_raw_value = RawValue::from_string(schema_text.trim().to_string())
+                    .map_err(|err| Error::new(err.to_string()))?;
+                // N-GM-29: the dialect annotation selects the wire member; the
+                // value always comes from the IR.
+                if dialect == Some("response_schema") {
+                    wire.response_schema = Some(schema_raw_value);
+                } else {
+                    wire.response_json_schema = Some(schema_raw_value);
+                }
+                if !name.is_empty() {
+                    losses.push(loss(
+                        "params.response_format.name",
+                        "name",
+                        LossReason::UnmappedField,
+                        "Gemini has no response format name field",
+                    ));
+                }
+                if description.is_some() {
+                    losses.push(loss(
+                        "params.response_format.description",
+                        "description",
+                        LossReason::UnmappedField,
+                        "Gemini has no response format description field",
+                    ));
+                }
+                if strict.is_some() {
+                    losses.push(loss(
+                        "params.response_format.strict",
+                        "strict",
+                        LossReason::UnmappedField,
+                        "Gemini has no strict field",
+                    ));
+                }
+            }
+        }
     }
     if request.metadata.as_ref().is_some_and(|m| !m.is_empty()) {
         losses.push(loss(
@@ -826,129 +950,10 @@ fn encode_params(
             "Gemini has no metadata field",
         ));
     }
-    // A reasoning effort a thinking budget projected is restored as that budget
-    // below, not as a thinkingLevel (N-NAT-3 §3.1).
-    let effort_from_budget = request.native.iter().any(|ann| {
-        ann.source == "google"
-            && ann.kind == "thinking_budget"
-            && ann
-                .projection
-                .as_ref()
-                .is_some_and(|p| p.origin == "budget" && Some(p.effort) == params.reasoning_effort)
-    });
-    if !effort_from_budget {
-        match params.reasoning_effort {
-            None => {}
-            Some(ReasoningEffort::Minimal) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "MINIMAL".into(),
-                    ..ThinkingConfig::default()
-                });
-            }
-            Some(ReasoningEffort::Low) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "LOW".into(),
-                    ..ThinkingConfig::default()
-                });
-            }
-            Some(ReasoningEffort::Medium) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "MEDIUM".into(),
-                    ..ThinkingConfig::default()
-                });
-            }
-            Some(ReasoningEffort::High) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "HIGH".into(),
-                    ..ThinkingConfig::default()
-                });
-            }
-            Some(ReasoningEffort::XHigh) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "XHIGH".into(),
-                    ..ThinkingConfig::default()
-                });
-            }
-            Some(ReasoningEffort::Max) => {
-                wire.thinking_config = Some(ThinkingConfig {
-                    thinking_level: "XHIGH".into(),
-                    ..ThinkingConfig::default()
-                });
-                losses.push(loss(
-                    "params.reasoning_effort",
-                    "reasoning_effort",
-                    LossReason::Degraded,
-                    "IR max reasoning effort degrades to XHIGH",
-                ));
-            }
-        }
-    }
-    match &params.response_format {
-        None => {}
-        Some(ResponseFormat::Text) => wire.response_mime_type = "text/plain".into(),
-        Some(ResponseFormat::JsonObject) => wire.response_mime_type = "application/json".into(),
-        Some(ResponseFormat::JsonSchema {
-            name,
-            description,
-            schema,
-            schema_raw,
-            strict,
-        }) => {
-            // The raw-text sidecar is authoritative: a schema value edited without
-            // refreshing its raw text is a structural error (spec/01 §3.7.1).
-            // Native annotations only name the source dialect and never
-            // override the value.
-            for text in schema_raw.iter() {
-                let original: Value = serde_json::from_str(text)
-                    .map_err(|err| Error::new(format!("gemini: invalid response schema: {err}")))?;
-                if original != Value::Object(schema.clone()) {
-                    return Err(Error::new(
-                        "gemini: response schema source no longer matches its value",
-                    ));
-                }
-            }
-            wire.response_mime_type = "application/json".into();
-            let schema_text = schema_raw
-                .clone()
-                .unwrap_or_else(|| serde_json::to_string(schema).expect("schema"));
-            if schema_text.trim().is_empty() {
-                return Err(Error::new("gemini: json_schema requires a schema"));
-            }
-            let schema_raw_value = RawValue::from_string(schema_text.trim().to_string())
-                .map_err(|err| Error::new(err.to_string()))?;
-            // N-GM-29: the dialect annotation selects the wire member; the
-            // value always comes from the IR.
-            if dialect == Some("response_schema") {
-                wire.response_schema = Some(schema_raw_value);
-            } else {
-                wire.response_json_schema = Some(schema_raw_value);
-            }
-            if !name.is_empty() {
-                losses.push(loss(
-                    "params.response_format.name",
-                    "name",
-                    LossReason::UnmappedField,
-                    "Gemini has no response format name field",
-                ));
-            }
-            if description.is_some() {
-                losses.push(loss(
-                    "params.response_format.description",
-                    "description",
-                    LossReason::UnmappedField,
-                    "Gemini has no response format description field",
-                ));
-            }
-            if strict.is_some() {
-                losses.push(loss(
-                    "params.response_format.strict",
-                    "strict",
-                    LossReason::UnmappedField,
-                    "Gemini has no strict field",
-                ));
-            }
-        }
-    }
+    let json_schema = matches!(
+        params.and_then(|p| p.response_format.as_ref()),
+        Some(ResponseFormat::JsonSchema { .. })
+    );
     let mut thinking_budget = false;
     for ann in &request.native {
         if ann.source != "google" {
@@ -1003,10 +1008,7 @@ fn encode_params(
             }
             "text_enum_mime" => {
                 // The MIME only restores a json_schema projection.
-                if !matches!(
-                    params.response_format,
-                    Some(ResponseFormat::JsonSchema { .. })
-                ) {
+                if !json_schema {
                     continue;
                 }
                 wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {

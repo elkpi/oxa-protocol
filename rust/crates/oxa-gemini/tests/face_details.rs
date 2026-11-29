@@ -64,6 +64,31 @@ fn in_memory_schema_uses_current_value_not_stale_annotation() {
 }
 
 #[test]
+fn native_only_params_survive_the_round_trip() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"topK":40,"thinkingConfig":{"includeThoughts":false}}}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    assert!(request.params.is_none());
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(text.contains(r#""topK":40"#), "{text}");
+    assert!(text.contains(r#""includeThoughts":false"#), "{text}");
+}
+
+#[test]
+fn explicit_false_is_error_maps_to_output() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"OK"}}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let oxa_ir::Block::ToolResult { is_error, .. } = &mut request.messages[2].content[0] else {
+        panic!("missing tool result")
+    };
+    *is_error = Some(false);
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(text.contains(r#""output":"OK""#), "{text}");
+    assert!(!text.contains(r#""error""#), "{text}");
+}
+
+#[test]
 fn unowned_stream_signature_is_reported() {
     let mut decoder = StreamDecoder::new(&config());
     let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}"#).unwrap();

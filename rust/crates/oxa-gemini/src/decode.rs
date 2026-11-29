@@ -115,6 +115,7 @@ pub fn decode_request(
         messages.push(decode_content(content, i, &mut calls, &mut losses)?);
     }
     merge_scattered_tool_results(&mut messages);
+    order_tool_results(&mut messages);
 
     let mut tools = Vec::new();
     for (i, item) in wire.tools.iter().enumerate() {
@@ -754,6 +755,55 @@ fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
             first = None;
         }
         i += 1;
+    }
+}
+
+/// Restores call order inside an answering user message (INV-3): wire
+/// responses may arrive in any order, but IR tool results must follow the
+/// preceding assistant's tool_use order.
+fn order_tool_results(messages: &mut [Message]) {
+    for i in 1..messages.len() {
+        if messages[i].role != Role::User {
+            continue;
+        }
+        let order: Vec<String> = messages[i - 1]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Block::ToolUse { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        if order.is_empty() {
+            continue;
+        }
+        let mut slots = Vec::new();
+        for (index, block) in messages[i].content.iter().enumerate() {
+            if matches!(block, Block::ToolResult { .. }) {
+                slots.push(index);
+            }
+        }
+        if slots.len() != order.len() {
+            continue;
+        }
+        let by_id: std::collections::HashMap<String, Block> = messages[i]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Block::ToolResult { tool_use_id, .. } => Some((tool_use_id.clone(), block.clone())),
+                _ => None,
+            })
+            .collect();
+        let Some(ordered) = order
+            .iter()
+            .map(|id| by_id.get(id).cloned())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        for (slot, block) in slots.into_iter().zip(ordered) {
+            messages[i].content[slot] = block;
+        }
     }
 }
 

@@ -1270,32 +1270,56 @@ impl FromText for UsageMetadata {
     }
 }
 
-// Serialize nested wire values directly so opaque RawValue fields never pass
-// through serde_json::Value on their way to a JSON serializer.
-//
-// Use this macro, not `wire_type!`, for every type that owns a RawValue field
-// (directly or through a nested type): each listed key is serialized from the
-// typed field, and only unlisted keys fall back to `to_value()`, which parses
-// RawValues and would normalize their bytes.
-macro_rules! wire_type_raw {
-    ($name:ident, { $($key:literal => $field:ident),+ $(,)? }) => {
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let raw = Box::<RawValue>::deserialize(deserializer)?;
-                let text = object_text(&raw, stringify!($name)).map_err(D::Error::custom)?;
-                $name::from_text(&text).map_err(D::Error::custom)
-            }
-        }
+// Serialize a wire type directly from its typed fields, so that opaque
+// RawValue fields are written verbatim and no intermediate Value tree is
+// built. Every known key names its field and a presence marker: `some` for
+// Option, `nonempty` for strings/vectors, and `always` for mandatory fields.
+// `extra` carries unknown members (already raw) when the type has them. Use
+// this for every type that owns a RawValue field, directly or through a
+// nested type.
+macro_rules! wire_present {
+    (some, $value:expr) => {
+        $value.is_some()
+    };
+    (nonempty, $value:expr) => {
+        !$value.is_empty()
+    };
+    (always, $value:expr) => {{
+        let _ = $value;
+        true
+    }};
+}
+
+macro_rules! wire_serialize_fields {
+    ($name:ident, { $($key:literal => $field:ident : $kind:ident),+ $(,)? }) => {
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 use serde::ser::SerializeMap;
-                let Value::Object(fields) = self.to_value() else { unreachable!() };
-                let mut map = serializer.serialize_map(Some(fields.len()))?;
-                for (key, value) in fields {
-                    match key.as_str() {
-                        $($key => map.serialize_entry(&key, &self.$field)?,)+
-                        _ => map.serialize_entry(&key, &value)?,
+                let count = 0usize $(+ if wire_present!($kind, self.$field) { 1 } else { 0 })+;
+                let mut map = serializer.serialize_map(Some(count))?;
+                $(
+                    if wire_present!($kind, self.$field) {
+                        map.serialize_entry($key, &self.$field)?;
                     }
+                )+
+                map.end()
+            }
+        }
+    };
+    ($name:ident, { $($key:literal => $field:ident : $kind:ident),+ $(,)? }, extra: $extra:ident) => {
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let mut count = 0usize $(+ if wire_present!($kind, self.$field) { 1 } else { 0 })+;
+                count += self.$extra.len();
+                let mut map = serializer.serialize_map(Some(count))?;
+                $(
+                    if wire_present!($kind, self.$field) {
+                        map.serialize_entry($key, &self.$field)?;
+                    }
+                )+
+                for (key, raw) in &self.$extra {
+                    map.serialize_entry(key, raw)?;
                 }
                 map.end()
             }
@@ -1303,21 +1327,121 @@ macro_rules! wire_type_raw {
     };
 }
 
-wire_type_raw!(Request, { "contents" => contents, "systemInstruction" => system_instruction, "safetySettings" => safety_settings, "generationConfig" => generation_config });
-wire_type_raw!(Content, { "parts" => parts });
+macro_rules! wire_deserialize {
+    ($name:ident) => {
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = Box::<RawValue>::deserialize(deserializer)?;
+                let text = object_text(&raw, stringify!($name)).map_err(D::Error::custom)?;
+                $name::from_text(&text).map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+wire_deserialize!(Request);
+wire_serialize_fields!(Request, {
+    "contents" => contents : nonempty,
+    "systemInstruction" => system_instruction : some,
+    "tools" => tools : nonempty,
+    "toolConfig" => tool_config : some,
+    "generationConfig" => generation_config : some,
+    "safetySettings" => safety_settings : some,
+    "model" => model : nonempty,
+});
+
+wire_deserialize!(Content);
+wire_serialize_fields!(Content, {
+    "role" => role : nonempty,
+    "parts" => parts : always,
+}, extra: extra);
+
 wire_type!(Blob);
 wire_type!(FileData);
-wire_type_raw!(FunctionCall, { "args" => args });
-wire_type_raw!(FunctionResponse, { "response" => response, "parts" => parts });
-wire_type_raw!(Part, { "functionCall" => function_call, "functionResponse" => function_response });
+
+wire_deserialize!(FunctionCall);
+wire_serialize_fields!(FunctionCall, {
+    "id" => id : nonempty,
+    "name" => name : always,
+    "args" => args : some,
+}, extra: extra);
+
+wire_deserialize!(FunctionResponse);
+wire_serialize_fields!(FunctionResponse, {
+    "id" => id : nonempty,
+    "name" => name : always,
+    "response" => response : some,
+    "parts" => parts : nonempty,
+}, extra: extra);
+
+wire_deserialize!(Part);
+wire_serialize_fields!(Part, {
+    "text" => text : some,
+    "thought" => thought : some,
+    "thoughtSignature" => thought_signature : some,
+    "inlineData" => inline_data : some,
+    "fileData" => file_data : some,
+    "functionCall" => function_call : some,
+    "functionResponse" => function_response : some,
+    "executableCode" => executable_code : some,
+    "codeExecutionResult" => code_execution_result : some,
+    "toolCall" => tool_call : some,
+    "toolResponse" => tool_response : some,
+}, extra: extra);
+
 wire_type!(Tool);
 wire_type!(FunctionDeclaration);
 wire_type!(ToolConfig);
 wire_type!(FunctionCallingConfig);
-wire_type_raw!(GenerationConfig, { "responseSchema" => response_schema, "responseJsonSchema" => response_json_schema });
+
+wire_deserialize!(GenerationConfig);
+wire_serialize_fields!(GenerationConfig, {
+    "temperature" => temperature : some,
+    "topP" => top_p : some,
+    "topK" => top_k : some,
+    "maxOutputTokens" => max_output_tokens : some,
+    "stopSequences" => stop_sequences : nonempty,
+    "candidateCount" => candidate_count : some,
+    "seed" => seed : some,
+    "presencePenalty" => presence_penalty : some,
+    "frequencyPenalty" => frequency_penalty : some,
+    "responseMimeType" => response_mime_type : nonempty,
+    "responseSchema" => response_schema : some,
+    "responseJsonSchema" => response_json_schema : some,
+    "responseLogprobs" => response_logprobs : some,
+    "logprobs" => logprobs : some,
+    "thinkingConfig" => thinking_config : some,
+}, extra: extra);
+
 wire_type!(ThinkingConfig);
-wire_type_raw!(Response, { "candidates" => candidates });
-wire_type_raw!(Candidate, { "content" => content });
+
+wire_deserialize!(Response);
+wire_serialize_fields!(Response, {
+    "responseId" => response_id : nonempty,
+    "modelVersion" => model_version : nonempty,
+    "candidates" => candidates : nonempty,
+    "promptFeedback" => prompt_feedback : some,
+    "usageMetadata" => usage_metadata : some,
+    "modelStatus" => model_status : nonempty,
+    "serviceTier" => service_tier : some,
+}, extra: extra);
+
+wire_deserialize!(Candidate);
+wire_serialize_fields!(Candidate, {
+    "index" => index : always,
+    "content" => content : some,
+    "finishReason" => finish_reason : nonempty,
+    "finishMessage" => finish_message : nonempty,
+    "safetyRatings" => safety_ratings : some,
+    "citationMetadata" => citation_metadata : some,
+    "groundingMetadata" => grounding_metadata : some,
+    "urlContextMetadata" => url_context_metadata : some,
+    "avgLogprobs" => avg_logprobs : some,
+    "logprobsResult" => logprobs_result : some,
+    "tokenCount" => token_count : some,
+    "continuationToken" => continuation_token : nonempty,
+}, extra: extra);
+
 wire_type!(PromptFeedback);
 wire_type!(UsageMetadata);
 
