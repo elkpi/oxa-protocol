@@ -30,6 +30,29 @@ fn both_response_schema_dialects_are_rejected() {
 }
 
 #[test]
+fn tool_with_both_response_schema_dialects_is_rejected() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","response":{"type":"STRING"}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let other = oxa_ir::NativeAnnotation {
+        source: "google".into(),
+        kind: "response_json_schema".into(),
+        value: "{\"type\":\"STRING\"}".into(),
+        omission: None,
+        projection: None,
+    };
+    {
+        let tools = request.tools.as_mut().expect("tools");
+        tools[0].native = vec![tools[0].native[0].clone(), other.clone()];
+    }
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+    {
+        let tools = request.tools.as_mut().expect("tools");
+        tools[0].native = vec![other, tools[0].native[0].clone()];
+    }
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
 fn response_schema_sidecar_mismatch_is_rejected() {
     let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
     let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
