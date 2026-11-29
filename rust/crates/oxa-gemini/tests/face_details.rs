@@ -7,6 +7,51 @@ fn config() -> Config {
 }
 
 #[test]
+fn changed_response_schema_rejects_stale_annotation() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) =
+        request.params.as_mut().unwrap().response_format.as_mut()
+    else {
+        panic!("schema missing")
+    };
+    schema.insert("enum".into(), serde_json::json!(["B"]));
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
+fn unowned_stream_signature_is_reported() {
+    let mut decoder = StreamDecoder::new(&config());
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, oxa_ir::Event::ContentBlockStart { .. }))
+    );
+    assert_eq!(decoder.losses().len(), 1);
+    assert_eq!(decoder.losses()[0].field, "thoughtSignature");
+}
+
+#[test]
+fn empty_text_survives_nonstream_round_trip() {
+    let raw = r#"{"contents":[{"parts":[{"text":""}]}]}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    assert!(
+        matches!(&request.messages[0].content[..], [oxa_ir::Block::Text { text, .. }] if text.is_empty())
+    );
+    let (wire, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(value["contents"][0]["parts"][0]["text"], "");
+}
+
+#[test]
+fn distinct_preview_calls_each_report_a_loss() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert_eq!(decoder.losses().len(), 2);
+}
+
+#[test]
 fn unsupported_preview_continuation_is_not_replayed() {
     let mut decoder = StreamDecoder::new(&config());
     decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}"#).unwrap();
@@ -104,9 +149,7 @@ fn thinking_budget_projects_effort_and_round_trips() {
 }
 
 #[test]
-fn encode_keeps_number_lexeme_in_function_arguments() {
-    // INV-1 lexeme fidelity: the wire Value reparse keeps the literal number
-    // spelling (whitespace normalization is the documented Value limitation).
+fn encode_preserves_function_argument_bytes() {
     let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]}]}"#;
     let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
     assert!(losses.is_empty(), "{losses:?}");
@@ -114,8 +157,8 @@ fn encode_keeps_number_lexeme_in_function_arguments() {
     assert!(encode_losses.is_empty(), "{encode_losses:?}");
     let text = serde_json::to_string(&wire).expect("wire");
     assert!(
-        text.contains(r#""args":{"x":1e+02}"#),
-        "number lexeme was rewritten: {text}"
+        text.contains(r#""args":{ "x" : 1e+02 }"#),
+        "argument text was rewritten: {text}"
     );
 }
 
@@ -208,6 +251,35 @@ fn stream_encoder_buffers_tool_arguments_and_omits_synthetic_ids() {
         .expect("call");
     assert!(call.id.is_empty(), "synthetic id must be omitted");
     assert_eq!(call.args.as_ref().expect("args").get(), "{\"x\":1e+02}");
+}
+
+#[test]
+fn stream_serialization_preserves_function_argument_bytes() {
+    let mut encoder = StreamEncoder::new(&config());
+    let events = [
+        oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        },
+        oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::ToolUse {
+                id: "call".into(),
+                name: "f".into(),
+                input: "{ \"x\" : 1e+02 }".into(),
+                signature: None,
+                native: Vec::new(),
+            },
+        },
+        oxa_ir::Event::ContentBlockStop { index: 0 },
+    ];
+    let mut chunks = Vec::new();
+    for event in events {
+        chunks.extend(encoder.apply(&event).unwrap().0);
+    }
+    assert_eq!(chunks.len(), 1);
+    let raw = serde_json::to_string(&chunks[0]).unwrap();
+    assert!(raw.contains(r#""args":{ "x" : 1e+02 }"#), "{raw}");
 }
 
 #[test]

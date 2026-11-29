@@ -1267,21 +1267,49 @@ impl FromText for UsageMetadata {
     }
 }
 
-wire_type!(Request);
-wire_type!(Content);
+// Serialize nested wire values directly so opaque RawValue fields never pass
+// through serde_json::Value on their way to a JSON serializer.
+macro_rules! wire_type_raw {
+    ($name:ident, { $($key:literal => $field:ident),+ $(,)? }) => {
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = Box::<RawValue>::deserialize(deserializer)?;
+                let text = object_text(&raw, stringify!($name)).map_err(D::Error::custom)?;
+                $name::from_text(&text).map_err(D::Error::custom)
+            }
+        }
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let Value::Object(fields) = self.to_value() else { unreachable!() };
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (key, value) in fields {
+                    match key.as_str() {
+                        $($key => map.serialize_entry(&key, &self.$field)?,)+
+                        _ => map.serialize_entry(&key, &value)?,
+                    }
+                }
+                map.end()
+            }
+        }
+    };
+}
+
+wire_type_raw!(Request, { "contents" => contents, "systemInstruction" => system_instruction, "safetySettings" => safety_settings });
+wire_type_raw!(Content, { "parts" => parts });
 wire_type!(Blob);
 wire_type!(FileData);
-wire_type!(FunctionCall);
-wire_type!(FunctionResponse);
-wire_type!(Part);
+wire_type_raw!(FunctionCall, { "args" => args });
+wire_type_raw!(FunctionResponse, { "response" => response, "parts" => parts });
+wire_type_raw!(Part, { "functionCall" => function_call, "functionResponse" => function_response });
 wire_type!(Tool);
 wire_type!(FunctionDeclaration);
 wire_type!(ToolConfig);
 wire_type!(FunctionCallingConfig);
 wire_type!(GenerationConfig);
 wire_type!(ThinkingConfig);
-wire_type!(Response);
-wire_type!(Candidate);
+wire_type_raw!(Response, { "candidates" => candidates });
+wire_type_raw!(Candidate, { "content" => content });
 wire_type!(PromptFeedback);
 wire_type!(UsageMetadata);
 

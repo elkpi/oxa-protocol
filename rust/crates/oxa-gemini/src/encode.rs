@@ -126,7 +126,8 @@ fn encode_parts(
                 native,
                 ..
             } => {
-                if text.is_empty()
+                if blocks.len() > 1
+                    && text.is_empty()
                     && signature.as_deref().is_none_or(str::is_empty)
                     && citations.as_ref().is_none_or(|list| list.is_empty())
                     && native.is_empty()
@@ -871,6 +872,24 @@ fn encode_params(
             schema_raw,
             strict,
         }) => {
+            for text in schema_raw.iter().chain(
+                request
+                    .native
+                    .iter()
+                    .filter(|ann| {
+                        ann.source == "google"
+                            && (ann.kind == "response_schema" || ann.kind == "response_json_schema")
+                    })
+                    .map(|ann| &ann.value),
+            ) {
+                let original: Value = serde_json::from_str(text)
+                    .map_err(|err| Error::new(format!("gemini: invalid response schema: {err}")))?;
+                if original != Value::Object(schema.clone()) {
+                    return Err(Error::new(
+                        "gemini: response schema source no longer matches its value",
+                    ));
+                }
+            }
             wire.response_mime_type = "application/json".into();
             let schema_text = schema_raw
                 .clone()

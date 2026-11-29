@@ -217,12 +217,12 @@ impl StreamDecoder {
                 .any(|(key, _)| key == "partialArgs" || key == "willContinue");
             if self.skipped_calls.contains(&key) || preview {
                 if self.skipped_calls.insert(key) {
-                    self.add_loss(
+                    self.losses.push(loss(
                         path,
                         "functionCall",
                         LossReason::UnsupportedSemantic,
                         "streamed function call arguments are not supported",
-                    );
+                    ));
                 }
                 return Ok(());
             }
@@ -299,6 +299,16 @@ impl StreamDecoder {
         let thought = part.thought.unwrap_or(false);
         let signature = part.thought_signature.clone().unwrap_or_default();
         if text_value.is_empty() && signature.is_empty() {
+            return Ok(());
+        }
+        let kind = if thought { "thinking" } else { "text" };
+        if text_value.is_empty() && !signature.is_empty() && self.open_kind != kind {
+            self.add_loss(
+                path,
+                "thoughtSignature",
+                LossReason::UnsupportedSemantic,
+                "stream part signature has no open block",
+            );
             return Ok(());
         }
         if thought && self.open_kind != "thinking" {

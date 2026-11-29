@@ -513,9 +513,6 @@ fn decode_part(
     if let Some(text_value) = &part.text {
         let thought = part.thought.unwrap_or(false);
         let signature = part.thought_signature.clone();
-        if text_value.is_empty() && signature.as_deref().is_none_or(str::is_empty) {
-            return Ok(None);
-        }
         let block = if thought {
             Block::Thinking {
                 thinking: text_value.clone(),
@@ -738,13 +735,12 @@ fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
     let mut first: Option<usize> = None;
     let mut i = 0;
     while i < messages.len() {
-        let only_results = messages[i].role == Role::User
-            && !messages[i].content.is_empty()
+        let has_results = messages[i].role == Role::User
             && messages[i]
                 .content
                 .iter()
-                .all(|b| matches!(b, Block::ToolResult { .. }));
-        if only_results {
+                .any(|b| matches!(b, Block::ToolResult { .. }));
+        if has_results {
             match first {
                 None => first = Some(i),
                 Some(base) => {
