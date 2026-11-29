@@ -8,6 +8,24 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+func TestEncodeDropsOrphanResponseSchema(t *testing.T) {
+	request, _, err := DecodeRequestJSON([]byte(`{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Params.ResponseFormat = nil
+	wire, losses, err := EncodeRequestJSON(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	if strings.Contains(string(wire), "responseSchema") || strings.Contains(string(wire), "generationConfig") {
+		t.Fatalf("orphan schema annotation leaked into the wire: %s", wire)
+	}
+}
+
 func TestDecodeRequestJSONLossSourceOrder(t *testing.T) {
 	const input = `{"zeta":0,"contents":[{"parts":[{"mystery":true,"text":"hi","other":1}]}],"alpha":0}`
 	for i := 0; i < 50; i++ {

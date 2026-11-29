@@ -198,13 +198,13 @@ func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]enco
 	return content, losses, nil
 }
 
-func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role, retainEmpty bool) ([]Part, []ir.Loss, error) {
+func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
 	var parts []Part
 	var losses []ir.Loss
 	switch b := block.(type) {
 	case ir.TextBlock:
 		// Preserve an empty standalone text block; omit placeholders next to other blocks.
-		if !retainEmpty && b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
+		if !keepSoleEmptyText && b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
 			return nil, nil, nil
 		}
 		if len(b.Citations) > 0 {
@@ -727,8 +727,14 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				gen.ThinkingConfig = &ThinkingConfig{}
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
-		case "response_schema", "response_json_schema":
-			if p.ResponseFormat != nil && p.ResponseFormat.Type == "json_schema" {
+		case "response_schema", "response_json_schema", "text_enum_mime":
+			// These annotations only restore the dialect and MIME of a
+			// json_schema projection. Without that projection they are orphans
+			// and must not synthesize a schema or MIME from stale text.
+			if p.ResponseFormat == nil || p.ResponseFormat.Type != "json_schema" {
+				continue
+			}
+			if ann.Kind != "text_enum_mime" {
 				var source, current any
 				parse := func(raw []byte, target *any) error {
 					decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -745,21 +751,22 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 					return nil, nil, fmt.Errorf("gemini: response schema source no longer matches its value")
 				}
 			}
-			if ann.Kind == "response_json_schema" {
+			switch ann.Kind {
+			case "text_enum_mime":
+				var mime string
+				if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
+					return nil, nil, fmt.Errorf("gemini: invalid text_enum_mime %q", ann.Value)
+				}
+				gen.ResponseMimeType = mime
+			case "response_json_schema":
 				gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
 				gen.ResponseSchema = nil
-				continue
+			default:
+				// The OpenAPI dialect wins over the generic JSON-schema field so a
+				// Gemini-origin request round-trips to its original member.
+				gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+				gen.ResponseJSONSchema = nil
 			}
-			// The OpenAPI dialect wins over the generic JSON-schema field so a
-			// Gemini-origin request round-trips to its original member.
-			gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
-			gen.ResponseJSONSchema = nil
-		case "text_enum_mime":
-			var mime string
-			if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
-				return nil, nil, fmt.Errorf("gemini: invalid text_enum_mime %q", ann.Value)
-			}
-			gen.ResponseMimeType = mime
 		case "safety_settings", "thinking_level", "response_mime_type":
 			// projected elsewhere
 		default:

@@ -10,6 +10,9 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+// orderTypedLosses puts typed in-memory losses in a deterministic order
+// (spec/02 §4 requires determinism when no source document order exists):
+// ascending by path, then field, then reason.
 func orderTypedLosses(losses []ir.Loss) {
 	sort.SliceStable(losses, func(i, j int) bool {
 		if losses[i].Path != losses[j].Path {
