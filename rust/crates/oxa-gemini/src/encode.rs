@@ -914,10 +914,15 @@ fn encode_params(
             if schema_text.trim().is_empty() {
                 return Err(Error::new("gemini: json_schema requires a schema"));
             }
-            wire.response_json_schema = Some(
-                RawValue::from_string(schema_text.trim().to_string())
-                    .map_err(|err| Error::new(err.to_string()))?,
-            );
+            let schema_raw_value = RawValue::from_string(schema_text.trim().to_string())
+                .map_err(|err| Error::new(err.to_string()))?;
+            // N-GM-29: the dialect annotation selects the wire member; the
+            // value always comes from the IR.
+            if dialect == Some("response_schema") {
+                wire.response_schema = Some(schema_raw_value);
+            } else {
+                wire.response_json_schema = Some(schema_raw_value);
+            }
             if !name.is_empty() {
                 losses.push(loss(
                     "params.response_format.name",
@@ -1016,17 +1021,6 @@ fn encode_params(
                 losses.push(unmapped(&format!("native.{other}"), other));
             }
         }
-    }
-    // N-GM-29: the single dialect annotation moves the encoded schema value to
-    // the OpenAPI member. Orphan annotations are ignored.
-    if dialect == Some("response_schema")
-        && matches!(
-            params.response_format,
-            Some(ResponseFormat::JsonSchema { .. })
-        )
-        && let Some(raw) = wire.response_json_schema.take()
-    {
-        wire.response_schema = Some(raw);
     }
     let _ = thinking_budget;
     if generation_config_empty(&wire) {
