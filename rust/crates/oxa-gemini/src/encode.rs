@@ -354,7 +354,8 @@ fn encode_function_response(
             ..
         } = &content[0]
         && let Ok(parsed) = serde_json::from_str::<Value>(&raw_annotation)
-        && projection_matches(&parsed, key, text)
+        && crate::decode::function_response_text(&parsed, &raw_annotation)
+            == (text.clone(), is_error)
     {
         return Ok((
             RawValue::from_string(raw_annotation).expect("raw"),
@@ -478,23 +479,6 @@ fn encode_function_response(
         },
         text,
     ))
-}
-
-fn projection_matches(parsed: &Value, key: &str, text: &str) -> bool {
-    let Value::Object(map) = parsed else {
-        return false;
-    };
-    if let Some(inner) = map.get(key) {
-        if let Some(inner_text) = inner.as_str() {
-            return inner_text == text;
-        }
-        return serde_json::from_str::<Value>(text).is_ok_and(|value| value == *inner);
-    }
-    if map.contains_key("output") || map.contains_key("error") {
-        return false;
-    }
-    // Decode projects the whole body when neither key is present (N-GM-9).
-    serde_json::from_str::<Value>(text).is_ok_and(|value| value == *parsed)
 }
 
 /// Renders an IR request as a Gemini body (spec/18 §4).

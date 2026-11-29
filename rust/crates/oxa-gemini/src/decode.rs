@@ -688,16 +688,25 @@ fn text_block(text: String) -> Block {
     }
 }
 
-fn function_response_text(parsed: &Value, raw: &str) -> (String, bool) {
+pub(crate) fn function_response_text(parsed: &Value, raw: &str) -> (String, bool) {
     let Value::Object(map) = parsed else {
         return (compact(raw), false);
     };
+    let raw_members = serde_json::from_str::<
+        std::collections::HashMap<String, Box<serde_json::value::RawValue>>,
+    >(raw)
+    .ok();
     for (key, is_error) in [("output", false), ("error", true)] {
         if let Some(inner) = map.get(key) {
             if let Some(text) = inner.as_str() {
                 return (text.to_string(), is_error);
             }
-            return (compact(&inner.to_string()), is_error);
+            let text = raw_members
+                .as_ref()
+                .and_then(|members| members.get(key))
+                .map(|value| compact(value.get()))
+                .unwrap_or_else(|| compact(&inner.to_string()));
+            return (text, is_error);
         }
     }
     (compact(raw), false)
