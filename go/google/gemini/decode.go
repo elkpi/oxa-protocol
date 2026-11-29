@@ -50,7 +50,9 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		losses = append(losses, l...)
 	}
 	out.Messages = mergeScatteredToolResults(out.Messages)
-	orderToolResults(out.Messages)
+	if err := orderToolResults(out.Messages); err != nil {
+		return nil, nil, err
+	}
 
 	tools, tl, err := decodeTools(wire.Tools)
 	if err != nil {
@@ -676,58 +678,49 @@ func coalesceSignedEmptyText(blocks []ir.Block) []ir.Block {
 	return out
 }
 
-// mergeScatteredToolResults merges a user content holding tool results into
-// the preceding user message (spec/18 N-GM-10, INV-4). A text-only user
-// content between two result-bearing contents belongs to the same answering
-// turn and is merged too.
+// mergeScatteredToolResults groups each consecutive user run in one pass.
 func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
-	if len(messages) == 0 {
-		return messages
-	}
-	out := messages[:1]
-	for i := 1; i < len(messages); i++ {
-		msg := messages[i]
-		last := &out[len(out)-1]
-		sandwiched := isTextOnly(msg.Content) && hasToolResult(last.Content) &&
-			laterUserHasToolResult(messages[i+1:])
-		if msg.Role == ir.RoleUser && last.Role == ir.RoleUser &&
-			(hasToolResult(msg.Content) || sandwiched) {
-			last.Content = append(last.Content, msg.Content...)
+	out := make([]ir.Message, 0, len(messages))
+	for start := 0; start < len(messages); {
+		if messages[start].Role != ir.RoleUser {
+			out = append(out, messages[start])
+			start++
 			continue
 		}
-		out = append(out, msg)
+		end, first, last := start, -1, -1
+		for end < len(messages) && messages[end].Role == ir.RoleUser {
+			if hasToolResult(messages[end].Content) {
+				if first < 0 {
+					first = end
+				}
+				last = end
+			}
+			end++
+		}
+		if first < 0 {
+			out = append(out, messages[start:end]...)
+		} else {
+			mergeStart := first
+			if mergeStart > start {
+				mergeStart--
+			}
+			out = append(out, messages[start:mergeStart]...)
+			merged := ir.Message{Role: ir.RoleUser}
+			for i := mergeStart; i <= last; i++ {
+				merged.Content = append(merged.Content, messages[i].Content...)
+			}
+			out = append(out, merged)
+			out = append(out, messages[last+1:end]...)
+		}
+		start = end
 	}
 	return out
-}
-
-func laterUserHasToolResult(rest []ir.Message) bool {
-	for _, msg := range rest {
-		if msg.Role != ir.RoleUser {
-			return false
-		}
-		if hasToolResult(msg.Content) {
-			return true
-		}
-	}
-	return false
-}
-
-func isTextOnly(content []ir.Block) bool {
-	if len(content) == 0 {
-		return false
-	}
-	for _, block := range content {
-		if _, ok := block.(ir.TextBlock); !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // orderToolResults restores call order inside an answering user message
 // (INV-3): wire responses may arrive in any order, but IR tool results must
 // follow the preceding assistant's tool_use order.
-func orderToolResults(messages []ir.Message) {
+func orderToolResults(messages []ir.Message) error {
 	for i := 1; i < len(messages); i++ {
 		if messages[i].Role != ir.RoleUser {
 			continue
@@ -738,9 +731,6 @@ func orderToolResults(messages []ir.Message) {
 				order = append(order, call.ID)
 			}
 		}
-		if len(order) == 0 {
-			continue
-		}
 		byID := make(map[string]ir.ToolResultBlock, len(messages[i].Content))
 		var slots []int
 		for j, block := range messages[i].Content {
@@ -749,11 +739,19 @@ func orderToolResults(messages []ir.Message) {
 				slots = append(slots, j)
 			}
 		}
-		if len(slots) != len(order) {
+		if len(slots) == 0 {
 			continue
 		}
+		if messages[i-1].Role != ir.RoleAssistant || len(slots) != len(order) || len(byID) != len(order) {
+			return fmt.Errorf("gemini: function responses do not match the preceding assistant calls")
+		}
 		ordered := make([]ir.ToolResultBlock, 0, len(order))
+		seen := make(map[string]bool, len(order))
 		for _, id := range order {
+			if seen[id] {
+				return fmt.Errorf("gemini: duplicate function call IDs")
+			}
+			seen[id] = true
 			result, ok := byID[id]
 			if !ok {
 				ordered = nil
@@ -762,12 +760,13 @@ func orderToolResults(messages []ir.Message) {
 			ordered = append(ordered, result)
 		}
 		if ordered == nil {
-			continue
+			return fmt.Errorf("gemini: function response belongs to another turn")
 		}
 		for k, slot := range slots {
 			messages[i].Content[slot] = ordered[k]
 		}
 	}
+	return nil
 }
 
 func decodeTools(tools []Tool) ([]ir.Tool, []ir.Loss, error) {

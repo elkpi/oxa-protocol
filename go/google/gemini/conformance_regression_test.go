@@ -8,6 +8,30 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+func TestCrossTurnFunctionResponseIsRejected(t *testing.T) {
+	const wire = `{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}`
+	if _, _, err := DecodeRequestJSON([]byte(wire)); err == nil {
+		t.Fatal("expected cross-turn response to be rejected")
+	}
+}
+
+func TestFunctionResponsePreservesCompactSource(t *testing.T) {
+	const body = `{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}`
+	wire := `{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":` + body + `}}]}]}`
+	request, losses, err := DecodeRequestJSON([]byte(wire))
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("decode: %v, %+v", err, losses)
+	}
+	result := request.Messages[2].Content[0].(ir.ToolResultBlock)
+	if got := result.Content[0].(ir.TextBlock).Text; got != `{"2":1.00,"1":[1e400,{"z":"\u0061"}]}` {
+		t.Fatalf("text = %s", got)
+	}
+	encoded, _, err := EncodeRequestJSON(request)
+	if err != nil || !strings.Contains(string(encoded), body) {
+		t.Fatalf("encoded: %s, %v", encoded, err)
+	}
+}
+
 func TestEncodeDropsOrphanResponseSchema(t *testing.T) {
 	request, _, err := DecodeRequestJSON([]byte(`{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}`))
 	if err != nil {
