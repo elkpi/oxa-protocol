@@ -202,8 +202,8 @@ Gemini face 的解码结果使用 `source: "google"` 的注解。完整映射见
 | `thinking_include_thoughts` | `"true"` / `"false"` | `Request` | 写回 `thinkingConfig.includeThoughts` |
 | `thinking_level` | 大写枚举值 | `Request` | 已投影到 `Params.ReasoningEffort`，不单独写回 |
 | `function_parameters` | `"parameters"` 或 `"parametersJsonSchema"` | `Tool` | 写回同名字段 |
-| `response_schema` | 原始 schema JSON 文本（OpenAPI 方言） | `Request` / `Tool` | 请求级写回 `responseSchema`；工具级写回 `response` 字段 |
-| `response_json_schema` | 原始 schema JSON 文本（标准方言） | `Request` / `Tool` | 写回 `responseJsonSchema` 字段 |
+| `response_schema` | schema JSON 文本（OpenAPI 方言；用于标记方言及原文保真，写出的值取自 `Params.ResponseFormat.Schema`） | `Request` / `Tool` | 请求级写回 `responseSchema`；工具级写回 `response` 字段 |
+| `response_json_schema` | schema JSON 文本（标准方言；同上） | `Request` / `Tool` | 写回 `responseJsonSchema` 字段 |
 | `response_mime_type` | MIME 字符串 | `Request` | 已投影到 `Params.ResponseFormat`，不单独写回 |
 | `text_enum_mime` | `"text/x.enum"` | `Request` | 写回 `responseMimeType` |
 | `function_response` | 原始 `functionResponse.response` 对象文本 | `ToolResultBlock` | 内容未修改时原样写回 |
