@@ -998,8 +998,8 @@ fn encode_params(
                 thinking_budget = true;
             }
             "response_schema" | "response_json_schema" => {
-                // The dialect is applied once after this loop; the value comes
-                // from the IR.
+                // The dialect selected the member when the schema was written;
+                // the value always comes from the IR.
             }
             "text_enum_mime" => {
                 // The MIME only restores a json_schema projection.
