@@ -161,6 +161,9 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         for native in ([*request.native, other], [other, *request.native]):
             with self.assertRaises(ValueError):
                 encode_request(replace(request, native=native))
+        # The rule does not depend on params being present.
+        with self.assertRaises(ValueError):
+            encode_request(replace(request, params=None, native=[*request.native, other]))
 
     def test_orphan_response_schema_is_not_written(self) -> None:
         request, _ = decode_request(

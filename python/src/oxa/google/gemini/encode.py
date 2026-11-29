@@ -315,6 +315,21 @@ def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _response_schema_dialect(req: Request) -> str | None:
+    """N-GM-29: the single request-level response schema dialect annotation."""
+    dialect: str | None = None
+    for ann in req.native:
+        if ann.source != "google" or ann.kind not in (
+            "response_schema",
+            "response_json_schema",
+        ):
+            continue
+        if dialect is not None:
+            _fail("responseSchema and responseJsonSchema are mutually exclusive")
+        dialect = ann.kind
+    return dialect
+
+
 def _tool_choice_dropped(req: Request) -> bool:
     """N-GM-24: whether a named tool choice references a tool Gemini drops."""
     choice = req.tool_choice
@@ -342,16 +357,7 @@ def _encode_params(
     params = req.params
     generation: dict[str, Any] = {}
     schema_value: Any = None
-    # N-GM-29: the two dialect annotations are mutually exclusive, matching the
-    # decoder's rejection of a body carrying both members (N-GM-14).
-    dialect_kinds = [
-        ann
-        for ann in req.native
-        if ann.source == "google"
-        and ann.kind in ("response_schema", "response_json_schema")
-    ]
-    if len(dialect_kinds) > 1:
-        _fail("responseSchema and responseJsonSchema are mutually exclusive")
+    dialect = _response_schema_dialect(req)
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
             _fail("at most five stop sequences are supported")
@@ -476,19 +482,14 @@ def _encode_params(
             continue
         if ann.kind == "top_k":
             generation["topK"] = json.loads(ann.value)
-        elif ann.kind in {"response_schema", "response_json_schema", "text_enum_mime"}:
-            # These annotations only name the source dialect and MIME of a
-            # json_schema projection; the schema value always comes from the IR.
+        elif ann.kind in {"response_schema", "response_json_schema"}:
+            # The single dialect annotation is applied once after this loop.
+            continue
+        elif ann.kind == "text_enum_mime":
+            # The MIME only restores a json_schema projection.
             if schema_value is None:
                 continue
-            if ann.kind == "response_schema":
-                generation.pop("responseJsonSchema", None)
-                generation["responseSchema"] = schema_value
-            elif ann.kind == "response_json_schema":
-                generation.pop("responseSchema", None)
-                generation["responseJsonSchema"] = schema_value
-            else:
-                generation["responseMimeType"] = json.loads(ann.value)
+            generation["responseMimeType"] = json.loads(ann.value)
         elif ann.kind in {
             "safety_settings",
             "thinking_level",
@@ -499,6 +500,11 @@ def _encode_params(
             continue
         else:
             losses.append(_unmapped(f"native.{ann.kind}", ann.kind))
+    # N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
+    # member. Orphan annotations are ignored because no schema was written.
+    if dialect == "response_schema" and schema_value is not None:
+        generation.pop("responseJsonSchema", None)
+        generation["responseSchema"] = schema_value
     return generation or None
 
 
