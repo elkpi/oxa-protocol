@@ -303,14 +303,37 @@ def _tp_nested_part(
     return None
 
 
+def _compact_source(raw: str) -> str:
+    result: list[str] = []
+    in_string = False
+    escaped = False
+    for char in raw:
+        if in_string:
+            result.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+            result.append(char)
+        elif char not in " \t\r\n":
+            result.append(char)
+    return "".join(result)
+
+
 def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, bool]:
+    document = RawDocument(body_text) if body_text else None
     for key, is_error in (("output", False), ("error", True)):
         if key in body:
             inner = body[key]
             if isinstance(inner, str):
                 return inner, is_error
-            return _compact(inner), is_error
-    return _compact(json.loads(body_text) if body_text else body), False
+            raw = document.field((key,)) if document else None
+            return _compact_source(raw) if raw is not None else _compact(inner), is_error
+    return _compact_source(body_text) if body_text else _compact(body), False
 
 
 def _order_tool_results(messages: list[Message]) -> None:

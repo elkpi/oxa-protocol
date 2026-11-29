@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
+from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, _function_response_text
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -190,28 +190,8 @@ def _encode_parts(
                 for ann in block.native:
                     if ann.source == "google" and ann.kind == "function_response":
                         parsed = _parse_object(ann.value, "function_response annotation")
-                        if key in parsed:
-                            projected = parsed[key]
-                            matches = (
-                                projected == text
-                                if isinstance(projected, str)
-                                else json.dumps(
-                                    projected,
-                                    ensure_ascii=False,
-                                    separators=(",", ":"),
-                                )
-                                == text
-                            )
-                        else:
-                            # Decode projected the whole body when neither key
-                            # was present (N-GM-9); restore it unwrapped.
-                            matches = (
-                                json.dumps(
-                                    parsed, ensure_ascii=False, separators=(",", ":")
-                                )
-                                == text
-                            )
-                        if matches:
+                        projected, is_error = _function_response_text(parsed, ann.value)
+                        if projected == text and is_error == bool(block.is_error):
                             restored = _RawObject(parsed, ann.value)
                         break
                 response = restored if restored is not None else {key: text}
