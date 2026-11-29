@@ -143,7 +143,7 @@ export class GeminiStreamDecoder {
           ) {
             if (!this.#skippedCalls.has(key)) {
               this.#skippedCalls.add(key);
-              this.#add({
+              this.#losses.push({
                 path: `candidates[0].content.parts[${index}]`,
                 field: "functionCall",
                 reason: "unsupported-semantic",
@@ -184,6 +184,19 @@ export class GeminiStreamDecoder {
           this.#error("invalid text part");
         const kind = part.thought === true ? "thinking" : "text";
         if (part.text === "" && !part.thoughtSignature) return;
+        if (
+          part.text === "" &&
+          part.thoughtSignature &&
+          this.#openKind !== kind
+        ) {
+          this.#add({
+            path: `candidates[0].content.parts[${index}]`,
+            field: "thoughtSignature",
+            reason: "unsupported-semantic",
+            detail: "stream part signature has no open block",
+          });
+          return;
+        }
         if (this.#openKind !== kind) {
           events.push(...this.#close());
           this.#openIndex = this.#nextIndex++;

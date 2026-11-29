@@ -118,6 +118,7 @@ import {
   NATIVE_KIND_THINKING_DISPLAY,
   NATIVE_KIND_THINKING_MODE,
   NATIVE_SOURCE_ANTHROPIC,
+  appendGoogleNativeOmissionLoss,
 } from "../../ir/native.js";
 import {
   integer,
@@ -897,46 +898,12 @@ export function encodeRequestNative(
       continue;
     }
     if (n.source === "google") {
-      // Gemini native kinds keep their own cross-face policy when written to
-      // the Anthropic face (spec/15 §5): top_k is a 1:1 write-back, the rest
-      // report the same losses the shared IR policy names.
-      switch (n.kind) {
-        case NATIVE_KIND_TOP_K:
-          wire.top_k = integer(BigInt(JSON.parse(n.value)));
-          break;
-        case "safety_settings":
-          losses.push({
-            path: `native[${i}]`,
-            field: "safety_settings",
-            reason: "unsupported-semantic",
-            detail: "Gemini safety settings have no target equivalent",
-          });
-          break;
-        case "thinking_include_thoughts":
-          losses.push({
-            path: `native[${i}]`,
-            field: "thinking_include_thoughts",
-            reason: "unmapped-field",
-            detail: "Gemini thinking includeThoughts has no target equivalent",
-          });
-          break;
-        case "thinking_budget":
-          losses.push({
-            path: `native[${i}]`,
-            field: "thinking_budget",
-            reason:
-              n.projection?.origin === "budget" ? "degraded" : "unmapped-field",
-            detail:
-              n.projection?.origin === "budget"
-                ? "thinking budget was projected to a reasoning effort"
-                : "thinking budget has no field when a thinking level is set",
-          });
-          break;
-        default:
-          // function_response, function_parameters, schema/mime kinds, and
-          // thinking_level are Gemini-face-only annotations with no loss here.
-          break;
+      // Only top_k has an Anthropic write-back; every Gemini kind reports the
+      // same losses the shared IR policy names (spec/15 §5).
+      if (n.kind === NATIVE_KIND_TOP_K) {
+        wire.top_k = integer(BigInt(JSON.parse(n.value)));
       }
+      appendGoogleNativeOmissionLoss(losses, n, `native[${i}]`, "anthropic");
       continue;
     }
     if (n.source !== NATIVE_SOURCE_ANTHROPIC) {

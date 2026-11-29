@@ -389,10 +389,23 @@ export function decodeRequest(
       losses.push(...result.losses);
     }
     audit(content, `contents[${i}]`, ["role", "parts"]);
-    messages.push({
-      role: role === "model" ? "assistant" : "user",
-      content: blocks,
-    });
+    const previous = messages[messages.length - 1];
+    if (
+      role === "user" &&
+      previous?.role === "user" &&
+      blocks.length > 0 &&
+      blocks.some((block) => block.type === "tool_result")
+    ) {
+      messages[messages.length - 1] = {
+        ...previous,
+        content: [...previous.content, ...blocks],
+      };
+    } else {
+      messages.push({
+        role: role === "model" ? "assistant" : "user",
+        content: blocks,
+      });
+    }
   }
   if (wire.safetySettings !== undefined) {
     if (!isJsonArray(wire.safetySettings))

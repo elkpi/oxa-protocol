@@ -5,6 +5,32 @@ import { GeminiStreamDecoder } from "../src/google/gemini/streamin.js";
 import { parseJson, type JsonObject } from "../src/json/index.js";
 import { jsonText, stringifyJson } from "../src/json/index.js";
 
+test("Gemini stream reports an unowned signature", () => {
+  const decoder = new GeminiStreamDecoder();
+  const events = decoder.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}',
+  );
+  assert.equal(
+    events.some((event) => event.type === "content_block_start"),
+    false,
+  );
+  assert.deepEqual(
+    decoder.Losses().map((loss) => [loss.field, loss.reason]),
+    [["thoughtSignature", "unsupported-semantic"]],
+  );
+});
+
+test("Gemini stream reports each unsupported preview call once", () => {
+  const decoder = new GeminiStreamDecoder();
+  decoder.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}',
+  );
+  assert.deepEqual(
+    decoder.Losses().map((loss) => loss.path),
+    ["candidates[0].content.parts[0]", "candidates[0].content.parts[1]"],
+  );
+});
+
 test("Gemini stream suppresses unsupported call continuations", () => {
   const d = new GeminiStreamDecoder();
   d.feedJSON(

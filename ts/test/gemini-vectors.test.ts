@@ -185,6 +185,7 @@ for (const [name, mode] of [
 const cases = [
   ["gemini.nonstream.text-request-to-ir", "request"],
   ["gemini.nonstream.tool-loop-request-to-ir", "request"],
+  ["gemini.nonstream.scattered-tool-results-request-to-ir", "request"],
   ["gemini.nonstream.text-response-to-ir", "response"],
   ["gemini.nonstream.tool-response-to-ir", "response"],
   ["gemini.nonstream.multimodal-request-to-ir", "request"],

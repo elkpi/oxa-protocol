@@ -4,7 +4,51 @@ import { parseJson, type JsonObject } from "../src/json/index.js";
 import { decodeRequest } from "../src/google/gemini/request.js";
 import { encodeRequest } from "../src/google/gemini/encode.js";
 import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/index.js";
+import { encodeRequest as encodeChat } from "../src/openai/chatcompletions/index.js";
 import * as api from "../src/index.js";
+
+test("Gemini preserves empty text in non-stream requests", () => {
+  const decoded = decodeRequest(
+    parseJson('{"contents":[{"parts":[{"text":""}]}]}') as JsonObject,
+  );
+  assert.deepEqual(decoded.value.messages[0]?.content, [
+    { type: "text", text: "" },
+  ]);
+  const encoded = encodeRequest(decoded.value).value;
+  assert.deepEqual((encoded.contents as any)[0].parts, [{ text: "" }]);
+});
+
+test("Gemini rejects a response schema changed after decode", () => {
+  const request = decodeRequest(
+    parseJson(
+      '{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"text/x.enum","responseSchema":{"type":"STRING","enum":["A"]}}}',
+    ) as JsonObject,
+  ).value;
+  const edited = {
+    ...request,
+    params: {
+      ...request.params,
+      response_format: {
+        type: "json_schema" as const,
+        schema: { type: "STRING", enum: ["B"] },
+      },
+    },
+  };
+  assert.throws(() => encodeRequest(edited));
+});
+
+test("Gemini budget projection reports degraded when encoded to Chat", () => {
+  const decoded = decodeRequest(
+    parseJson(
+      '{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}',
+    ) as JsonObject,
+  );
+  const losses = encodeChat(decoded.value).losses;
+  assert.deepEqual(
+    losses.map(({ field, reason }) => [field, reason]),
+    [["thinking_budget", "degraded"]],
+  );
+});
 
 test("Gemini topK crosses to Anthropic without loss", () => {
   const decoded = decodeRequest(

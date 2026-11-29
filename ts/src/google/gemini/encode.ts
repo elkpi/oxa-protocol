@@ -9,6 +9,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
+import { sameValue } from "../../json/source-validation.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
@@ -56,6 +57,14 @@ function encodeParts(
     const loc = `${path}[${i}]`;
     switch (block.type) {
       case "text":
+        if (
+          blocks.length > 1 &&
+          block.text === "" &&
+          block.signature === undefined &&
+          !block.citations?.length &&
+          !block.native?.length
+        )
+          break;
         if (block.citations?.length)
           losses.push({
             path: `${loc}.citations`,
@@ -63,13 +72,12 @@ function encodeParts(
             reason: "unsupported-semantic",
             detail: "Gemini has no text citations field",
           });
-        if (block.text !== "" || block.signature !== undefined)
-          parts.push({
-            text: block.text,
-            ...(block.signature === undefined
-              ? {}
-              : { thoughtSignature: block.signature }),
-          });
+        parts.push({
+          text: block.text,
+          ...(block.signature === undefined
+            ? {}
+            : { thoughtSignature: block.signature }),
+        });
         break;
       case "thinking":
         parts.push({
@@ -424,6 +432,11 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   }
   const format = p?.response_format;
   if (format?.type === "json_schema") {
+    for (const kind of ["response_schema", "response_json_schema"]) {
+      const source = nativeMap.get(kind);
+      if (source !== undefined && !sameValue(parseJson(source), format.schema))
+        fail("response schema source no longer matches its value");
+    }
     if (format.name !== undefined)
       losses.push({
         path: "params.response_format.name",
