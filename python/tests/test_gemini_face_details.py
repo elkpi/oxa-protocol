@@ -165,6 +165,24 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_request(replace(request, params=None, native=[*request.native, other]))
 
+    def test_tool_with_both_response_schema_dialects_is_rejected(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "tools": [
+                    {"functionDeclarations": [{"name": "f", "response": {"type": "STRING"}}]}
+                ],
+            }
+        )
+        tool = request.tools[0]
+        other = NativeAnnotation(
+            source="google", kind="response_json_schema", value='{"type":"STRING"}'
+        )
+        for native in ([*tool.native, other], [other, *tool.native]):
+            with self.assertRaises(ValueError):
+                encode_request(replace(request, tools=[replace(tool, native=native)]))
+
     def test_orphan_response_schema_is_not_written(self) -> None:
         request, _ = decode_request(
             {

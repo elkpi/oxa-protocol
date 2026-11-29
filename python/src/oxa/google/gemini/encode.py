@@ -190,18 +190,29 @@ def _encode_parts(
                 for ann in block.native:
                     if ann.source == "google" and ann.kind == "function_response":
                         parsed = _parse_object(ann.value, "function_response annotation")
-                        projected = parsed.get(key)
-                        matches = (
-                            projected == text
-                            if isinstance(projected, str)
-                            else projected is not None
-                            and json.dumps(
-                                projected, ensure_ascii=False, separators=(",", ":")
+                        if key in parsed:
+                            projected = parsed[key]
+                            matches = (
+                                projected == text
+                                if isinstance(projected, str)
+                                else json.dumps(
+                                    projected,
+                                    ensure_ascii=False,
+                                    separators=(",", ":"),
+                                )
+                                == text
                             )
-                            == text
-                        )
+                        else:
+                            # Decode projected the whole body when neither key
+                            # was present (N-GM-9); restore it unwrapped.
+                            matches = (
+                                json.dumps(
+                                    parsed, ensure_ascii=False, separators=(",", ":")
+                                )
+                                == text
+                            )
                         if matches:
-                            restored = parsed
+                            restored = _RawObject(parsed, ann.value)
                         break
                 response = restored if restored is not None else {key: text}
             else:
@@ -302,15 +313,21 @@ def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
             if tool.description is not None:
                 declaration["description"] = tool.description
             declaration[schema_key] = tool.input_schema if tool.input_schema is not None else {}
+            has_response = False
+            has_response_json = False
             for ann in tool.native:
                 if ann.source != "google":
                     continue
                 if ann.kind == "response_schema":
+                    has_response = True
                     declaration["response"] = _RawObject(json.loads(ann.value), ann.value)
                 elif ann.kind == "response_json_schema":
+                    has_response_json = True
                     declaration["responseJsonSchema"] = _RawObject(
                         json.loads(ann.value), ann.value
                     )
+            if has_response and has_response_json:
+                _fail(f"{path} has both response_schema and response_json_schema annotations")
             if tool.strict is not None:
                 losses.append(
                     _loss(
