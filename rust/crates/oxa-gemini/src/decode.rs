@@ -778,32 +778,39 @@ fn order_tool_results(messages: &mut [Message]) {
             continue;
         }
         let mut slots = Vec::new();
+        let mut by_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (index, block) in messages[i].content.iter().enumerate() {
-            if matches!(block, Block::ToolResult { .. }) {
+            if let Block::ToolResult { tool_use_id, .. } = block {
                 slots.push(index);
+                by_id.insert(tool_use_id.as_str(), index);
             }
         }
         if slots.len() != order.len() {
             continue;
         }
-        let by_id: std::collections::HashMap<String, Block> = messages[i]
-            .content
+        let Some(ordered_slots) = order
             .iter()
-            .filter_map(|block| match block {
-                Block::ToolResult { tool_use_id, .. } => Some((tool_use_id.clone(), block.clone())),
-                _ => None,
-            })
-            .collect();
-        let Some(ordered) = order
-            .iter()
-            .map(|id| by_id.get(id).cloned())
+            .map(|id| by_id.get(id.as_str()).copied())
             .collect::<Option<Vec<_>>>()
         else {
             continue;
         };
+        drop(by_id);
+        let mut owned: Vec<Option<Block>> = std::mem::take(&mut messages[i].content)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let ordered: Vec<Block> = ordered_slots
+            .iter()
+            .map(|&source| owned[source].take().expect("tool result slot"))
+            .collect();
         for (slot, block) in slots.into_iter().zip(ordered) {
-            messages[i].content[slot] = block;
+            owned[slot] = Some(block);
         }
+        messages[i].content = owned
+            .into_iter()
+            .map(|block| block.expect("preserved content slot"))
+            .collect();
     }
 }
 
