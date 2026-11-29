@@ -533,16 +533,18 @@ void order_tool_results(std::vector<ir::Message>& messages) {
             }
         }
         if (order.empty()) continue;
-        std::map<std::string, ir::Block> by_id;
+        std::map<std::string, std::size_t> by_id;
         std::vector<std::size_t> slots;
         for (std::size_t j = 0; j < messages[i].content.size(); ++j) {
             if (const auto* result = std::get_if<ir::ToolResultBlock>(&messages[i].content[j])) {
-                by_id[result->tool_use_id] = messages[i].content[j];
+                by_id[result->tool_use_id] = j;
                 slots.push_back(j);
             }
         }
         if (slots.size() != order.size()) continue;
+        auto owned = std::move(messages[i].content);
         std::vector<ir::Block> ordered;
+        ordered.reserve(order.size());
         bool complete = true;
         for (const auto& id : order) {
             auto it = by_id.find(id);
@@ -550,12 +552,16 @@ void order_tool_results(std::vector<ir::Message>& messages) {
                 complete = false;
                 break;
             }
-            ordered.push_back(it->second);
+            ordered.push_back(std::move(owned[it->second]));
         }
-        if (!complete) continue;
+        if (!complete) {
+            messages[i].content = std::move(owned);
+            continue;
+        }
         for (std::size_t k = 0; k < slots.size(); ++k) {
-            messages[i].content[slots[k]] = std::move(ordered[k]);
+            owned[slots[k]] = std::move(ordered[k]);
         }
+        messages[i].content = std::move(owned);
     }
 }
 
