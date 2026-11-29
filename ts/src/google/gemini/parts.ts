@@ -1,6 +1,7 @@
 import { OxaError } from "../../error.js";
 import type { Block } from "../../ir/index.js";
 import {
+  canonicalJson,
   isJsonArray,
   isJsonNumber,
   jsonText,
@@ -135,13 +136,14 @@ export function decodePart(
         ? undefined
         : text(response.id, `${path}.functionResponse.id`);
     const body = object(response.response, `${path}.functionResponse.response`);
-    const payload = body.output ?? body.error;
+    const payload =
+      "output" in body ? body.output : "error" in body ? body.error : undefined;
     const projection =
       payload === undefined
-        ? stringifyJson(body)
+        ? canonicalJson(body)
         : typeof payload === "string"
           ? payload
-          : stringifyJson(payload);
+          : canonicalJson(payload);
     if (response.parts !== undefined && !isJsonArray(response.parts))
       throw new OxaError(
         "type-violation",

@@ -18,6 +18,37 @@ test("Gemini preserves empty text in non-stream requests", () => {
   assert.deepEqual((encoded.contents as any)[0].parts, [{ text: "" }]);
 });
 
+test("Gemini rejects both tool response schema annotations", () => {
+  const decoded = decodeRequest(
+    parseJson(
+      '{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","response":{"type":"STRING"}}]}]}',
+    ) as JsonObject,
+  ).value;
+  const tool = decoded.tools?.[0];
+  if (tool === undefined || tool.type === "native" || tool.type === "custom")
+    throw new Error("expected a function tool");
+  assert.throws(
+    () =>
+      encodeRequest({
+        ...decoded,
+        tools: [
+          {
+            ...tool,
+            native: [
+              ...(tool.native ?? []),
+              {
+                source: "google" as const,
+                kind: "response_json_schema",
+                value: '{"type":"STRING"}',
+              },
+            ],
+          },
+        ],
+      }),
+    /both response_schema and response_json_schema/,
+  );
+});
+
 test("Gemini rejects both response schema dialects", () => {
   const decoded = decodeRequest(
     parseJson(

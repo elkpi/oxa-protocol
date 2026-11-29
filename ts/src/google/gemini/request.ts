@@ -366,7 +366,33 @@ export function decodeRequest(
   }
   const calls = new CallRegistry();
   const messages: Message[] = [];
-  for (const [i, value] of array(wire.contents, "contents").entries()) {
+  const contents = array(wire.contents, "contents");
+  const contentRole = (index: number): JsonValue | undefined => {
+    const role = object(contents[index], `contents[${index}]`).role;
+    return role === undefined && index === 0 ? "user" : role;
+  };
+  const carriesResults = (index: number): boolean => {
+    if (contentRole(index) !== "user") return false;
+    const parts = array(
+      object(contents[index], `contents[${index}]`).parts,
+      `contents[${index}].parts`,
+    );
+    return parts.some(
+      (item, j) =>
+        object(item, `contents[${index}].parts[${j}]`).functionResponse !==
+        undefined,
+    );
+  };
+  // Text-only user contents between two result-bearing contents belong to the
+  // same tool-answer turn (N-GM-10); merge them so IR keeps one results message.
+  const laterUserCarriesResults = (start: number): boolean => {
+    for (let k = start; k < contents.length; k++) {
+      if (contentRole(k) !== "user") return false;
+      if (carriesResults(k)) return true;
+    }
+    return false;
+  };
+  for (const [i, value] of contents.entries()) {
     const content = object(value, `contents[${i}]`);
     const role = content.role === undefined && i === 0 ? "user" : content.role;
     if (role !== "user" && role !== "model")
@@ -390,11 +416,18 @@ export function decodeRequest(
     }
     audit(content, `contents[${i}]`, ["role", "parts"]);
     const previous = messages[messages.length - 1];
+    const hasResults = blocks.some((block) => block.type === "tool_result");
+    const sandwichedText =
+      blocks.length > 0 &&
+      blocks.every((block) => block.type === "text") &&
+      previous?.role === "user" &&
+      previous.content.some((block) => block.type === "tool_result") &&
+      laterUserCarriesResults(i + 1);
     if (
       role === "user" &&
       previous?.role === "user" &&
       blocks.length > 0 &&
-      blocks.some((block) => block.type === "tool_result")
+      (hasResults || sandwichedText)
     ) {
       messages[messages.length - 1] = {
         ...previous,

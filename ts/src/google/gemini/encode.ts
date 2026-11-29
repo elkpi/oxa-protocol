@@ -1,12 +1,12 @@
 import { OxaError } from "../../error.js";
 import type { Block, Request, Response } from "../../ir/index.js";
 import {
+  canonicalJson,
   fromValue,
   integer,
   isJsonArray,
   isJsonNumber,
   parseJson,
-  stringifyJson,
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
@@ -158,13 +158,13 @@ function encodeParts(
               !isJsonArray(value) &&
               !isJsonNumber(value)
             ) {
-              const projected = value[key];
-              if (
-                typeof projected === "string"
-                  ? projected === text
-                  : projected !== undefined && stringifyJson(projected) === text
-              )
-                restored = value;
+              const matches =
+                key in value
+                  ? typeof value[key] === "string"
+                    ? value[key] === text
+                    : canonicalJson(value[key]!) === text
+                  : canonicalJson(value) === text;
+              if (matches) restored = value;
             }
           }
           response = restored ?? { [key]: text };
@@ -332,6 +332,10 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       const responseJsonSchema = tool.native?.find(
         (ann) => ann.source === "google" && ann.kind === "response_json_schema",
       );
+      if (responseSchema !== undefined && responseJsonSchema !== undefined)
+        fail(
+          `tools[${i}] has both response_schema and response_json_schema annotations`,
+        );
       tools.push({
         functionDeclarations: [
           {
