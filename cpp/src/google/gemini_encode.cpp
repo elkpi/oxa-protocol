@@ -228,9 +228,19 @@ StatusOr<std::vector<json::Value>> encode_parts(
                         auto parsed = json::parse(ann.value);
                         if (!parsed.ok() || !parsed->is_object()) break;
                         const json::Value* projected = member(*parsed, key);
-                        const bool matches = projected != nullptr &&
-                            (projected->is_string() ? projected->as_string() == text->text
-                                                    : json::serialize(*projected) == text->text);
+                        const bool has_key = member(*parsed, "output") != nullptr ||
+                            member(*parsed, "error") != nullptr;
+                        const auto expected = json::parse(text->text);
+                        bool matches = false;
+                        if (projected != nullptr) {
+                            matches = projected->is_string()
+                                ? projected->as_string() == text->text
+                                : expected.ok() &&
+                                      json::structurally_equal(*projected, *expected);
+                        } else if (!has_key) {
+                            matches = expected.ok() &&
+                                json::structurally_equal(*parsed, *expected);
+                        }
                         if (matches) {
                             // INV-1: restore the original response text verbatim.
                             function_response.set("response", json::Value::raw(ann.value));
