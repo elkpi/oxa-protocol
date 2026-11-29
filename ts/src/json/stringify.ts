@@ -25,6 +25,21 @@ export function stringifyJson(value: JsonValue): string {
     .join(",")}}`;
 }
 
+/**
+ * Serializes a lossless JSON value to canonical compact text: whitespace-free,
+ * number tokens preserved, and source spans ignored (unlike `stringifyJson`).
+ */
+export function canonicalJson(value: JsonValue): string {
+  if (value === null) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "string") return quoteString(value);
+  if (isJsonNumber(value)) return stringifyNumber(value);
+  if (isJsonArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  return `{${Object.keys(value)
+    .map((key) => `${quoteString(key)}:${canonicalJson(value[key]!)}`)
+    .join(",")}}`;
+}
+
 function stringifyNumber(value: JsonNumber): string {
   if (
     typeof value.token !== "string" ||
