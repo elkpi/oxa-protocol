@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Any
 
 from oxa._wire import RawDocument
 from oxa.ir import (
@@ -119,7 +119,9 @@ class _CallRegistry:
                 if call[2] is None and call[1] == name and not call[3]:
                     call[3] = True
                     return call[0]
-            raise _GeminiError(f"gemini: functionResponse id {call_id!r} has no matching call")
+            raise _GeminiError(
+                f"gemini: functionResponse id {call_id!r} has no matching call"
+            )
         for call in self.calls:
             if call[1] == name and not call[3]:
                 call[3] = True
@@ -154,7 +156,8 @@ def _decode_part(
         if key not in known:
             losses.append(_unmapped(f"{loc}.{key}", key))
     if any(
-        k in part for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+        k in part
+        for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
     ):
         losses.append(
             Loss(
@@ -175,7 +178,9 @@ def _decode_part(
             raise _GeminiError(f"gemini: {loc} functionCall requires a name")
         if "args" in call:
             args = _object(call["args"], f"{loc}.functionCall.args")
-            input_text = _raw(document, path + ("functionCall", "args"), args)
+            input_text = _raw(
+                document, path + ("functionCall", "args"), args
+            )
         else:
             input_text = "{}"
         native_id = call.get("id")
@@ -183,7 +188,9 @@ def _decode_part(
             native_id = _string(native_id, f"{loc}.functionCall.id")
         call_id = native_id or f"{DEFAULT_TOOL_ID_PREFIX}{content_index}_{part_index}"
         calls.add(call_id, name, native_id)
-        return ToolUseBlock(id=call_id, name=name, input=input_text, signature=signature)
+        return ToolUseBlock(
+            id=call_id, name=name, input=input_text, signature=signature
+        )
     if "functionResponse" in part:
         response = _object(part["functionResponse"], f"{loc}.functionResponse")
         name = _string(response.get("name"), f"{loc}.functionResponse.name")
@@ -206,12 +213,18 @@ def _decode_part(
                 content.append(block)
         return ToolResultBlock(
             tool_use_id=calls.resolve(
-                _string(response["id"], f"{loc}.functionResponse.id") if "id" in response else None,
+                _string(response["id"], f"{loc}.functionResponse.id")
+                if "id" in response
+                else None,
                 name,
             ),
             content=content,
             is_error=is_error,
-            native=(NativeAnnotation(source="google", kind="function_response", value=body_text),),
+            native=(
+                NativeAnnotation(
+                    source="google", kind="function_response", value=body_text
+                ),
+            ),
         )
     if "inlineData" in part or "fileData" in part:
         if signature is not None:
@@ -242,13 +255,17 @@ def _decode_part(
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
         thought = part.get("thought") is True
+        if text == "" and not signature:
+            return None
         if thought:
             return ThinkingBlock(thinking=text, signature=signature)
         return TextBlock(text=text, signature=signature)
     raise _GeminiError(f"gemini: {loc} carries no content")
 
 
-def _tp_nested_part(part: dict[str, Any], loc: str, losses: list[Loss]) -> Any | None:
+def _tp_nested_part(
+    part: dict[str, Any], loc: str, losses: list[Loss]
+) -> Any | None:
     for key in part:
         if key not in {"text", "inlineData", "fileData"}:
             losses.append(_unmapped(f"{loc}.{key}", key))
@@ -261,14 +278,20 @@ def _tp_nested_part(part: dict[str, Any], loc: str, losses: list[Loss]) -> Any |
         mime = _string(media.get("mimeType"), f"{loc}.mimeType")
         if mime.startswith("image/"):
             if key == "inlineData":
-                return ImageBlock(media_type=mime, data=_string(media.get("data"), f"{loc}.data"))
-            return ImageBlock(media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri"))
+                return ImageBlock(
+                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+                )
+            return ImageBlock(
+                media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
         if mime == "application/pdf":
             if key == "inlineData":
                 return DocumentBlock(
                     media_type=mime, data=_string(media.get("data"), f"{loc}.data")
                 )
-            return DocumentBlock(url=_string(media.get("fileUri"), f"{loc}.fileUri"))
+            return DocumentBlock(
+                url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
         if key == "fileData" and not mime:
             raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
     losses.append(
@@ -292,7 +315,9 @@ def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, 
     return _compact(json.loads(body_text) if body_text else body), False
 
 
-def _decode_tools(tools: list[Any], document: RawDocument | None, losses: list[Loss]) -> list[Tool]:
+def _decode_tools(
+    tools: list[Any], document: RawDocument | None, losses: list[Loss]
+) -> list[Tool]:
     out: list[Tool] = []
     for i, item in enumerate(tools):
         tool = _object(item, f"tools[{i}]")
@@ -484,7 +509,7 @@ def _decode_params(
             if not thinking.get("thinkingLevel"):
                 # N-NAT-3 §3.1: a budget without an explicit level approximates
                 # the IR effort and records the projection for exact restore.
-                mapped: Literal["minimal", "low", "medium", "high"] = (
+                mapped = (
                     "minimal"
                     if budget <= 1024
                     else "low"
@@ -498,7 +523,7 @@ def _decode_params(
                     top_p=params.top_p,
                     max_tokens=params.max_tokens,
                     stop_sequences=params.stop_sequences,
-                    reasoning_effort=mapped,
+                    reasoning_effort=mapped,  # type: ignore[arg-type]
                     logprobs=params.logprobs,
                     top_logprobs=params.top_logprobs,
                 )
@@ -551,7 +576,9 @@ def _decode_params(
             NativeAnnotation(
                 source="google",
                 kind=(
-                    "response_schema" if schema_key == "responseSchema" else "response_json_schema"
+                    "response_schema"
+                    if schema_key == "responseSchema"
+                    else "response_json_schema"
                 ),
                 value=_compact(schema),
             )
@@ -642,7 +669,9 @@ def _decode_usage(meta: dict[str, Any] | None, losses: list[Loss]) -> Usage:
             else None
         ),
         output_tokens_details=(
-            OutputTokensDetails(reasoning_tokens=thoughts) if "thoughtsTokenCount" in meta else None
+            OutputTokensDetails(reasoning_tokens=thoughts)
+            if "thoughtsTokenCount" in meta
+            else None
         ),
     )
 
@@ -701,19 +730,7 @@ def decode_request(
         for key in content:
             if key not in {"role", "parts"}:
                 losses.append(_unmapped(f"contents[{i}].{key}", key))
-        if (
-            role == "user"
-            and messages
-            and messages[-1].role == "user"
-            and blocks
-            and any(isinstance(block, ToolResultBlock) for block in blocks)
-        ):
-            previous = messages[-1]
-            messages[-1] = Message(role="user", content=[*previous.content, *blocks])
-        else:
-            messages.append(
-                Message(role="assistant" if role == "model" else "user", content=blocks)
-            )
+        messages.append(Message(role="assistant" if role == "model" else "user", content=blocks))
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
     tool_choice = _decode_tool_choice(wire["toolConfig"], losses) if "toolConfig" in wire else None
@@ -764,7 +781,9 @@ def decode_request(
     )
 
 
-def decode_request_json(raw_text: str, table: Table | None = None) -> tuple[Request, list[Loss]]:
+def decode_request_json(
+    raw_text: str, table: Table | None = None
+) -> tuple[Request, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_request(document.data, document.text, table)
 
@@ -933,6 +952,8 @@ def decode_response(
     )
 
 
-def decode_response_json(raw_text: str, table: Table | None = None) -> tuple[Response, list[Loss]]:
+def decode_response_json(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_response(document.data, document.text, table)

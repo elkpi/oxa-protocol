@@ -210,7 +210,7 @@ Gemini face 的解码结果使用 `source: "google"` 的注解。完整映射见
 
 - 同面回转：以上注解在 Gemini 编码器上全部零损写回；`thinking_level`、`response_mime_type` 已投影为通用 IR 字段，不重复输出。
 - `thinking_budget` 解码时若无 `thinkingLevel`，按 N-NAT-3 §3.1 预算表近似投影至 `Params.ReasoningEffort`，并携带 `origin: "budget"` 投影；编码回 Gemini 且该 effort 未被编辑时仅写回 `thinkingConfig.thinkingBudget`，不重复输出 `thinkingLevel`。
-- 同面回转：`response_schema` / `response_json_schema` 依同名 kind 恢复原始方言字段（请求级 `responseSchema` / `responseJsonSchema`），存在 `text_enum_mime` 时 `responseMimeType` 恢复为 `"text/x.enum"`，覆盖通用 `json_schema` 投影写出的 `application/json`。
+- 同面回转：`response_schema` / `response_json_schema` 依同名 kind 恢复原始方言字段（请求级 `responseSchema` / `responseJsonSchema`），存在 `text_enum_mime` 时 `responseMimeType` 恢复为 `"text/x.enum"`，覆盖通用 `json_schema` 投影写出的 `application/json`。三者仅在 `Params.ResponseFormat` 为 `json_schema` 时生效；否则视为孤立载体，静默省略（不报损），不得据其旧文本合成 schema 或 MIME（N-GM-29）。
 - 跨面遗漏：`function_response`、`function_parameters`、`response_schema`、`response_json_schema`、`response_mime_type`、`text_enum_mime`、`thinking_level` 视为已完整投影，静默省略，不报损。
 - 跨面遗漏：`safety_settings` 产生一条 `unsupported-semantic` 损失（`field: "safety_settings"`，`detail: "Gemini safety settings have no target equivalent"`）。
 - 跨面遗漏：`thinking_include_thoughts` 产生一条 `unmapped-field` 损失（`detail: "Gemini thinking includeThoughts has no target equivalent"`）。

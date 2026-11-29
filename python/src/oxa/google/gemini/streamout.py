@@ -6,7 +6,6 @@ import json
 from typing import Any
 
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
-from oxa.google.gemini.encode import _dump_wire, _RawObject
 from oxa.ir import (
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
@@ -63,13 +62,10 @@ class StreamEncoder:
         return {
             "responseId": self._id,
             "modelVersion": self._model,
-            "candidates": [{"index": 0, "content": {"role": "model", "parts": [part]}}],
+            "candidates": [
+                {"index": 0, "content": {"role": "model", "parts": [part]}}
+            ],
         }
-
-    def apply_json(self, ev: Event) -> tuple[list[str], list[Loss]]:
-        """Render chunks as JSON while preserving opaque function arguments."""
-        chunks, losses = self.apply(ev)
-        return [_dump_wire(chunk) for chunk in chunks], losses
 
     def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
         ordinal = self._ordinal
@@ -81,7 +77,9 @@ class StreamEncoder:
                 self._error("duplicate message_start")
             self._started = True
             self._id = ev.id
-            self._model = self._table.map(ev.model) if self._table is not None else ev.model
+            self._model = (
+                self._table.map(ev.model) if self._table is not None else ev.model
+            )
             return [], []
         if isinstance(ev, ContentBlockStart):
             if not self._started or self._kind is not None or ev.index != self._next_index:
@@ -143,7 +141,7 @@ class StreamEncoder:
                 args = _parse_object(block.input, "functionCall args")
                 if self._fragment_seen and "".join(self._fragments) != block.input:
                     self._error("tool input does not match delta fragments")
-                call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
+                call: dict[str, Any] = {"name": block.name, "args": args}
                 if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
                     call["id"] = block.id
                 part = {"functionCall": call}
@@ -177,7 +175,9 @@ class StreamEncoder:
                 "totalTokenCount": usage.input_tokens + usage.output_tokens,
             }
             if usage.input_tokens_details is not None:
-                usage_metadata["cachedContentTokenCount"] = usage.input_tokens_details.cached_tokens
+                usage_metadata["cachedContentTokenCount"] = (
+                    usage.input_tokens_details.cached_tokens
+                )
             if usage.output_tokens_details is not None:
                 usage_metadata["thoughtsTokenCount"] = reasoning
             self._finished = True
@@ -219,7 +219,9 @@ def _finish_reason(stop: str, losses: list[Loss]) -> str:
         )
         return "STOP"
     if stop == STOP_OTHER:
-        raise GeminiStreamEncodeError("gemini: IR stop_reason other has no Gemini equivalent")
+        raise GeminiStreamEncodeError(
+            "gemini: IR stop_reason other has no Gemini equivalent"
+        )
     raise GeminiStreamEncodeError(f"gemini: unsupported stop reason {stop!r}")
 
 
