@@ -7,6 +7,37 @@ fn config() -> Config {
 }
 
 #[test]
+fn cross_turn_function_response_is_rejected() {
+    let wire = r#"{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}"#;
+    assert!(oxa_gemini::decode_request_json(wire, &config()).is_err());
+}
+
+#[test]
+fn duplicate_call_ids_do_not_panic_when_sorting_results() {
+    let wire = r#"{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"a","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"b","name":"f","response":{"output":"B"}}}]}]}"#;
+    assert!(oxa_gemini::decode_request_json(wire, &config()).is_err());
+}
+
+#[test]
+fn function_response_preserves_compact_source() {
+    let body = r#"{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}"#;
+    let wire = format!(
+        r#"{{"model":"m","contents":[{{"parts":[{{"text":"go"}}]}},{{"role":"model","parts":[{{"functionCall":{{"id":"a","name":"f","args":{{}}}},"thoughtSignature":"s"}}]}},{{"role":"user","parts":[{{"functionResponse":{{"id":"a","name":"f","response":{body}}}}}]}}]}}"#
+    );
+    let (request, losses) = oxa_gemini::decode_request_json(&wire, &config()).unwrap();
+    assert!(losses.is_empty());
+    let oxa_ir::Block::ToolResult { content, .. } = &request.messages[2].content[0] else {
+        panic!("result missing")
+    };
+    let oxa_ir::Block::Text { text, .. } = &content[0] else {
+        panic!("text missing")
+    };
+    assert_eq!(text, r#"{"2":1.00,"1":[1e400,{"z":"\u0061"}]}"#);
+    let (encoded, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(encoded.contains(body));
+}
+
+#[test]
 fn both_response_schema_dialects_are_rejected() {
     let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}"#;
     let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();

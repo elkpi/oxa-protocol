@@ -115,7 +115,7 @@ pub fn decode_request(
         messages.push(decode_content(content, i, &mut calls, &mut losses)?);
     }
     merge_scattered_tool_results(&mut messages);
-    order_tool_results(&mut messages);
+    order_tool_results(&mut messages)?;
 
     let mut tools = Vec::new();
     for (i, item) in wire.tools.iter().enumerate() {
@@ -762,61 +762,56 @@ fn coalesce_signed_empty_text(blocks: &mut Vec<Block>) {
 }
 
 fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
-    let mut first: Option<usize> = None;
-    let mut i = 0;
-    while i < messages.len() {
-        let has_results = messages[i].role == Role::User
-            && messages[i]
-                .content
+    let mut input = std::mem::take(messages).into_iter().peekable();
+    let mut out = Vec::new();
+    while let Some(message) = input.next() {
+        if message.role != Role::User {
+            out.push(message);
+            continue;
+        }
+        let mut run = vec![message];
+        while input.peek().is_some_and(|m| m.role == Role::User) {
+            run.push(input.next().expect("peeked user message"));
+        }
+        let first = run.iter().position(|m| {
+            m.content
                 .iter()
-                .any(|b| matches!(b, Block::ToolResult { .. }));
-        // A text-only user message between two result-bearing contents belongs
-        // to the same answering turn (N-GM-10).
-        let sandwiched = messages[i].role == Role::User
-            && !messages[i].content.is_empty()
-            && messages[i]
-                .content
+                .any(|b| matches!(b, Block::ToolResult { .. }))
+        });
+        let last = run.iter().rposition(|m| {
+            m.content
                 .iter()
-                .all(|b| matches!(b, Block::Text { .. }))
-            && first.is_some()
-            && later_user_has_results(&messages[i + 1..]);
-        if has_results || sandwiched {
-            match first {
-                None => first = Some(i),
-                Some(base) => {
-                    let blocks = std::mem::take(&mut messages[i].content);
-                    messages[base].content.extend(blocks);
-                    messages.remove(i);
-                    continue;
+                .any(|b| matches!(b, Block::ToolResult { .. }))
+        });
+        if let (Some(first), Some(last)) = (first, last) {
+            let merge_start = first.saturating_sub(1);
+            let mut merged: Option<Message> = None;
+            for (i, message) in run.into_iter().enumerate() {
+                if i < merge_start || i > last {
+                    if let Some(result) = merged.take() {
+                        out.push(result);
+                    }
+                    out.push(message);
+                } else if let Some(result) = merged.as_mut() {
+                    result.content.extend(message.content);
+                } else {
+                    merged = Some(message);
                 }
             }
+            if let Some(result) = merged {
+                out.push(result);
+            }
         } else {
-            first = None;
-        }
-        i += 1;
-    }
-}
-
-fn later_user_has_results(rest: &[Message]) -> bool {
-    for message in rest {
-        if message.role != Role::User {
-            return false;
-        }
-        if message
-            .content
-            .iter()
-            .any(|b| matches!(b, Block::ToolResult { .. }))
-        {
-            return true;
+            out.extend(run);
         }
     }
-    false
+    *messages = out;
 }
 
 /// Restores call order inside an answering user message (INV-3): wire
 /// responses may arrive in any order, but IR tool results must follow the
 /// preceding assistant's tool_use order.
-fn order_tool_results(messages: &mut [Message]) {
+fn order_tool_results(messages: &mut [Message]) -> Result<(), Error> {
     for i in 1..messages.len() {
         if messages[i].role != Role::User {
             continue;
@@ -829,9 +824,6 @@ fn order_tool_results(messages: &mut [Message]) {
                 _ => None,
             })
             .collect();
-        if order.is_empty() {
-            continue;
-        }
         let mut slots = Vec::new();
         let mut by_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (index, block) in messages[i].content.iter().enumerate() {
@@ -840,16 +832,35 @@ fn order_tool_results(messages: &mut [Message]) {
                 by_id.insert(tool_use_id.as_str(), index);
             }
         }
-        if slots.len() != order.len() {
+        if slots.is_empty() {
             continue;
+        }
+        if messages[i - 1].role != Role::Assistant
+            || slots.len() != order.len()
+            || by_id.len() != order.len()
+        {
+            return Err(Error::new(
+                "gemini: function responses do not match the preceding assistant calls",
+            ));
         }
         let Some(ordered_slots) = order
             .iter()
             .map(|id| by_id.get(id.as_str()).copied())
             .collect::<Option<Vec<_>>>()
         else {
-            continue;
+            return Err(Error::new(
+                "gemini: function response belongs to another turn",
+            ));
         };
+        if ordered_slots
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != ordered_slots.len()
+        {
+            return Err(Error::new("gemini: duplicate function call IDs"));
+        }
         drop(by_id);
         let mut owned: Vec<Option<Block>> = std::mem::take(&mut messages[i].content)
             .into_iter()
@@ -867,6 +878,7 @@ fn order_tool_results(messages: &mut [Message]) {
             .map(|block| block.expect("preserved content slot"))
             .collect();
     }
+    Ok(())
 }
 
 fn decode_tool(
