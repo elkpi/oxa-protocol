@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strconv"
 
@@ -728,28 +727,13 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
 		case "response_schema", "response_json_schema", "text_enum_mime":
-			// These annotations only restore the dialect and MIME of a
+			// These annotations only name the source dialect and MIME of a
 			// json_schema projection. Without that projection they are orphans
-			// and must not synthesize a schema or MIME from stale text.
+			// and must not synthesize a schema or MIME. The emitted schema value
+			// always comes from the IR, never from stale annotation text
+			// (spec/01 §3.7.1).
 			if p.ResponseFormat == nil || p.ResponseFormat.Type != "json_schema" {
 				continue
-			}
-			if ann.Kind != "text_enum_mime" {
-				var source, current any
-				parse := func(raw []byte, target *any) error {
-					decoder := json.NewDecoder(bytes.NewReader(raw))
-					decoder.UseNumber()
-					return decoder.Decode(target)
-				}
-				if err := parse([]byte(ann.Value), &source); err != nil {
-					return nil, nil, fmt.Errorf("gemini: invalid response schema: %w", err)
-				}
-				if err := parse(p.ResponseFormat.Schema, &current); err != nil {
-					return nil, nil, fmt.Errorf("gemini: invalid response schema: %w", err)
-				}
-				if !reflect.DeepEqual(source, current) {
-					return nil, nil, fmt.Errorf("gemini: response schema source no longer matches its value")
-				}
 			}
 			switch ann.Kind {
 			case "text_enum_mime":
@@ -759,12 +743,12 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				}
 				gen.ResponseMimeType = mime
 			case "response_json_schema":
-				gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+				gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
 				gen.ResponseSchema = nil
 			default:
 				// The OpenAPI dialect wins over the generic JSON-schema field so a
 				// Gemini-origin request round-trips to its original member.
-				gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+				gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
 				gen.ResponseJSONSchema = nil
 			}
 		case "safety_settings", "thinking_level", "response_mime_type":

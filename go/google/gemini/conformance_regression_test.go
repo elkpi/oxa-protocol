@@ -57,14 +57,21 @@ func TestEmptyTextSurvivesNonstreamRoundTrip(t *testing.T) {
 	}
 }
 
-func TestEncodeRejectsStaleResponseSchema(t *testing.T) {
+func TestEncodeUsesCurrentSchemaNotStaleAnnotation(t *testing.T) {
 	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Params.ResponseFormat.Schema = json.RawMessage(`{"enum":["B"],"type":"STRING"}`)
-	if _, _, err := EncodeRequestJSON(request); err == nil {
-		t.Fatal("expected stale schema error")
+	wire, losses, err := EncodeRequestJSON(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	if strings.Contains(string(wire), `"enum":["A"]`) || !strings.Contains(string(wire), `"enum":["B"]`) {
+		t.Fatalf("stale schema text won: %s", wire)
 	}
 }
 
