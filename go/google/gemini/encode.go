@@ -611,6 +611,18 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 	if len(p.StopSequences) > 5 {
 		return nil, nil, fmt.Errorf("gemini: at most five stop sequences are supported")
 	}
+	// N-GM-29: the two dialect annotations are mutually exclusive, matching
+	// the decoder's rejection of a body carrying both members (N-GM-14).
+	schemaDialects := 0
+	for i := range req.Native {
+		ann := &req.Native[i]
+		if ann.Source == "google" && (ann.Kind == "response_schema" || ann.Kind == "response_json_schema") {
+			schemaDialects++
+		}
+	}
+	if schemaDialects > 1 {
+		return nil, nil, fmt.Errorf("gemini: responseSchema and responseJsonSchema are mutually exclusive")
+	}
 	gen := &GenerationConfig{
 		Temperature:      p.Temperature,
 		TopP:             p.TopP,

@@ -57,6 +57,25 @@ func TestEmptyTextSurvivesNonstreamRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEncodeRejectsBothResponseSchemaDialects(t *testing.T) {
+	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Native = append(request.Native, ir.NativeAnnotation{
+		Source: "google", Kind: "response_json_schema", Value: `{"type":"STRING"}`,
+	})
+	for _, order := range [][]ir.NativeAnnotation{
+		request.Native,
+		{request.Native[1], request.Native[0]},
+	} {
+		request.Native = order
+		if _, _, err := EncodeRequestJSON(request); err == nil {
+			t.Fatal("expected both dialect annotations to be rejected")
+		}
+	}
+}
+
 func TestEncodeUsesCurrentSchemaNotStaleAnnotation(t *testing.T) {
 	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}}`))
 	if err != nil {
