@@ -21,6 +21,39 @@ from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
 
 
 class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_cross_turn_function_response_is_rejected(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        wire = (
+            '{"model":"m","contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},'
+            '{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":['
+            '{"functionCall":{"id":"a","name":"f","args":{}}},'
+            '{"functionCall":{"id":"b","name":"f","args":{}}}]},'
+            '{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f",'
+            '"response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f",'
+            '"response":{"output":"C"}}}]}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "preceding assistant calls"):
+            decode_request_json(wire)
+
+    def test_function_response_preserves_compact_source(self) -> None:
+        from oxa.google.gemini import decode_request_json, encode_request_json
+
+        body = r'{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}'
+        wire = (
+            '{"model":"m","contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},'
+            '"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":'
+            '{"id":"a","name":"f","response":' + body + '}}]}]}'
+        )
+        request, losses = decode_request_json(wire)
+        self.assertEqual(losses, [])
+        self.assertEqual(request.messages[2].content[0].content[0].text,
+                         r'{"2":1.00,"1":[1e400,{"z":"\u0061"}]}')
+        encoded, _ = encode_request_json(request)
+        self.assertIn(body, encoded)
+
     def test_pdf_url_uses_schema_valid_ir_shape(self) -> None:
         from oxa.ir import dump_request
         req, _ = decode_request({"model": "m", "contents": [{"role": "user", "parts": [{"fileData": {"mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}}]}]})

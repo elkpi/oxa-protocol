@@ -336,6 +336,36 @@ def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, 
     return _compact_source(body_text) if body_text else _compact(body), False
 
 
+def _merge_tool_result_contents(messages: list[Message]) -> list[Message]:
+    out: list[Message] = []
+    start = 0
+    while start < len(messages):
+        if messages[start].role != "user":
+            out.append(messages[start])
+            start += 1
+            continue
+        end = start
+        first = last = -1
+        while end < len(messages) and messages[end].role == "user":
+            if any(isinstance(block, ToolResultBlock) for block in messages[end].content):
+                if first < 0:
+                    first = end
+                last = end
+            end += 1
+        if first < 0:
+            out.extend(messages[start:end])
+        else:
+            merge_start = max(start, first - 1)
+            out.extend(messages[start:merge_start])
+            content = [
+                block for message in messages[merge_start : last + 1] for block in message.content
+            ]
+            out.append(Message(role="user", content=content))
+            out.extend(messages[last + 1 : end])
+        start = end
+    return out
+
+
 def _order_tool_results(messages: list[Message]) -> None:
     """Restore call order inside an answering user message (INV-3)."""
     for i in range(1, len(messages)):
@@ -343,20 +373,28 @@ def _order_tool_results(messages: list[Message]) -> None:
         if message.role != "user":
             continue
         order = [block.id for block in messages[i - 1].content if isinstance(block, ToolUseBlock)]
-        if not order:
-            continue
         by_id = {
             block.tool_use_id: block
             for block in message.content
             if isinstance(block, ToolResultBlock)
         }
-        if len(by_id) != len(order) or any(result_id not in by_id for result_id in order):
-            continue
         slots = [
             index
             for index, block in enumerate(message.content)
             if isinstance(block, ToolResultBlock)
         ]
+        if not slots:
+            continue
+        if (
+            messages[i - 1].role != "assistant"
+            or len(slots) != len(order)
+            or len(by_id) != len(order)
+            or len(set(order)) != len(order)
+            or any(result_id not in by_id for result_id in order)
+        ):
+            raise _GeminiError(
+                "gemini: function responses do not match the preceding assistant calls"
+            )
         ordered = [by_id[result_id] for result_id in order]
         content = list(message.content)
         for slot, block in zip(slots, ordered, strict=True):
@@ -764,31 +802,6 @@ def decode_request(
     messages: list[Message] = []
     contents = _array(wire.get("contents", []), "contents")
 
-    def content_role(index: int) -> Any:
-        return _object(contents[index], f"contents[{index}]").get(
-            "role", "user" if index == 0 else None
-        )
-
-    def carries_results(index: int) -> bool:
-        if content_role(index) != "user":
-            return False
-        parts = _array(
-            _object(contents[index], f"contents[{index}]").get("parts", []),
-            f"contents[{index}].parts",
-        )
-        return any(
-            isinstance(_object(part, f"contents[{index}].parts").get("functionResponse"), dict)
-            for part in parts
-        )
-
-    def later_user_has_results(start: int) -> bool:
-        for k in range(start, len(contents)):
-            if content_role(k) != "user":
-                return False
-            if carries_results(k):
-                return True
-        return False
-
     for i, item in enumerate(contents):
         content = _object(item, f"contents[{i}]")
         role = content.get("role", "user" if i == 0 else None)
@@ -811,24 +824,9 @@ def decode_request(
         for key in content:
             if key not in {"role", "parts"}:
                 losses.append(_unmapped(f"contents[{i}].{key}", key))
-        has_results = any(isinstance(block, ToolResultBlock) for block in blocks)
-        sandwiched = (
-            role == "user"
-            and messages
-            and messages[-1].role == "user"
-            and blocks
-            and all(isinstance(block, TextBlock) for block in blocks)
-            and any(isinstance(block, ToolResultBlock) for block in messages[-1].content)
-            and later_user_has_results(i + 1)
-        )
-        if role == "user" and messages and messages[-1].role == "user" and (
-            has_results or sandwiched
-        ):
-            previous = messages[-1]
-            messages[-1] = Message(role="user", content=[*previous.content, *blocks])
-        else:
-            role_name = "assistant" if role == "model" else "user"
-            messages.append(Message(role=role_name, content=blocks))
+        role_name = "assistant" if role == "model" else "user"
+        messages.append(Message(role=role_name, content=blocks))
+    messages = _merge_tool_result_contents(messages)
     _order_tool_results(messages)
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
