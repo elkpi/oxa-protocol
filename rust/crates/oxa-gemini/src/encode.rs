@@ -590,18 +590,23 @@ pub fn encode_request(
                 } else {
                     declaration.parameters_json_schema = Some(schema.clone());
                 }
-                if let Some(response_schema) = tool
+                let response_schema = tool
                     .native
                     .iter()
-                    .find(|ann| ann.source == "google" && ann.kind == "response_schema")
-                {
+                    .find(|ann| ann.source == "google" && ann.kind == "response_schema");
+                let response_json_schema = tool
+                    .native
+                    .iter()
+                    .find(|ann| ann.source == "google" && ann.kind == "response_json_schema");
+                if response_schema.is_some() && response_json_schema.is_some() {
+                    return Err(Error::new(format!(
+                        "gemini: {path} has both response_schema and response_json_schema annotations"
+                    )));
+                }
+                if let Some(response_schema) = response_schema {
                     declaration.response = serde_json::from_str(&response_schema.value).ok();
                 }
-                if let Some(schema) = tool
-                    .native
-                    .iter()
-                    .find(|ann| ann.source == "google" && ann.kind == "response_json_schema")
-                {
+                if let Some(schema) = response_json_schema {
                     declaration.response_json_schema = serde_json::from_str(&schema.value).ok();
                 }
                 if tool.strict.is_some() {
