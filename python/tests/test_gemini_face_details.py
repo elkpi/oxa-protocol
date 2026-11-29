@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from dataclasses import replace
 
 from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
 from oxa.ir import (
@@ -19,10 +20,89 @@ from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
 
 
 class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_stream_function_call_bytes_survive_json_output(self) -> None:
+        encoder = StreamEncoder()
+        events = [
+            MessageStart(id="r", model="m"),
+            ContentBlockStart(
+                index=0,
+                block=ToolUseBlock(id="c", name="f", input='{ "z" : 1.234567890123456789e+02 }'),
+            ),
+            ContentBlockStop(index=0),
+        ]
+        chunks = []
+        for event in events:
+            output, _ = encoder.apply_json(event)
+            chunks.extend(output)
+        self.assertTrue(
+            any('"args":{ "z" : 1.234567890123456789e+02 }' in chunk for chunk in chunks)
+        )
+
+    def test_function_call_argument_bytes_survive_json_output(self) -> None:
+        from oxa.google.gemini import decode_request_json, encode_request_json
+
+        raw = (
+            '{"contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"name":"f",'
+            '"args":{ "z" : 1.234567890123456789e+02 }},"thoughtSignature":"s"}]},'
+            '{"role":"user","parts":[{"functionResponse":{"name":"f",'
+            '"response":{"output":"ok"}}}]}]}'
+        )
+        request, _ = decode_request_json(raw)
+        output, _ = encode_request_json(request)
+        self.assertIn('"args":{ "z" : 1.234567890123456789e+02 }', output)
+
+    def test_empty_text_survives_nonstream_round_trip(self) -> None:
+        request, losses = decode_request({"contents": [{"parts": [{"text": ""}]}]})
+        self.assertEqual(losses, [])
+        self.assertEqual(len(request.messages[0].content), 1)
+        wire, _ = encode_request(request)
+        self.assertEqual(wire["contents"][0]["parts"], [{"text": ""}])
+
+    def test_changed_response_schema_rejects_stale_annotation(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"enum": ["A"], "type": "STRING"}},
+            }
+        )
+        fmt = request.params.response_format
+        edited = replace(
+            request,
+            params=replace(
+                request.params,
+                response_format=replace(fmt, schema={"enum": ["B"], "type": "STRING"}),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            encode_request(edited)
+
     def test_pdf_url_uses_schema_valid_ir_shape(self) -> None:
         from oxa.ir import dump_request
-        req, _ = decode_request({"model": "m", "contents": [{"role": "user", "parts": [{"fileData": {"mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}}]}]})
-        self.assertEqual(dump_request(req)["messages"][0]["content"][0], {"type": "document", "url": "https://example.com/a.pdf"})
+
+        req, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "fileData": {
+                                    "mimeType": "application/pdf",
+                                    "fileUri": "https://example.com/a.pdf",
+                                }
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(
+            dump_request(req)["messages"][0]["content"][0],
+            {"type": "document", "url": "https://example.com/a.pdf"},
+        )
 
     def test_thinking_budget_projects_effort_and_round_trips(self) -> None:
         req, losses = decode_request(
@@ -41,23 +121,17 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             ("google", "thinking_budget", "8192"),
         )
         self.assertIsNotNone(ann.projection)
-        self.assertEqual(
-            (ann.projection.origin, ann.projection.effort), ("budget", "medium")
-        )
+        self.assertEqual((ann.projection.origin, ann.projection.effort), ("budget", "medium"))
         wire, encode_losses = encode_request(req)
         self.assertEqual(encode_losses, [])
-        self.assertEqual(
-            wire["generationConfig"], {"thinkingConfig": {"thinkingBudget": 8192}}
-        )
+        self.assertEqual(wire["generationConfig"], {"thinkingConfig": {"thinkingBudget": 8192}})
 
     def test_dropped_tool_choice_is_omitted(self) -> None:
         request = load_request(
             {
                 "specVersion": "0.3.0",
                 "model": "m",
-                "messages": [
-                    {"role": "user", "content": [{"type": "text", "text": "Go"}]}
-                ],
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "Go"}]}],
                 "tools": [
                     {
                         "type": "custom",
@@ -93,18 +167,53 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             ],
         )
 
+    def test_stream_unowned_signature_is_reported(self) -> None:
+        decoder = StreamDecoder()
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}'
+        )
+        self.assertFalse(any(isinstance(event, ContentBlockStart) for event in events))
+        self.assertEqual(
+            [(loss.field, loss.reason) for loss in decoder.losses()],
+            [("thoughtSignature", "unsupported-semantic")],
+        )
+
+    def test_each_preview_call_reports_a_loss(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}'
+        )
+        self.assertEqual(len(decoder.losses()), 2)
+
     def test_preview_continuation_is_never_replayed(self) -> None:
         d = StreamDecoder()
-        d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}')
-        events = d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}')
-        self.assertFalse(any(isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock) for e in events))
+        d.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}'
+        )
+        events = d.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}'
+        )
+        self.assertFalse(
+            any(
+                isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock)
+                for e in events
+            )
+        )
         self.assertEqual(len(d.losses()), 1)
 
     def test_synthetic_ids_differ_across_chunks(self) -> None:
         d = StreamDecoder()
-        d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}')
-        events = d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}')
-        ids = [e.block.id for e in events if isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock)]
+        d.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}'
+        )
+        events = d.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}'
+        )
+        ids = [
+            e.block.id
+            for e in events
+            if isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock)
+        ]
         self.assertEqual(len(ids), 2)
         self.assertEqual(len(set(ids)), 2)
 

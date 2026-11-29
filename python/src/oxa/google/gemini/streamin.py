@@ -85,9 +85,11 @@ class StreamDecoder:
                 self._table.map(model_version) if self._table is not None else model_version
             )
             events.append(MessageStart(id=response_id, model=self._model))
-        elif response_id != self._id or (
-            self._table.map(model_version) if self._table is not None else model_version
-        ) != self._model:
+        elif (
+            response_id != self._id
+            or (self._table.map(model_version) if self._table is not None else model_version)
+            != self._model
+        ):
             raise GeminiStreamError("gemini: chunk identity changed")
         if "usageMetadata" in chunk:
             usage_losses: list[Loss] = []
@@ -109,9 +111,7 @@ class StreamDecoder:
                     )
                 )
                 events.extend(self._close_open())
-                events.append(
-                    MessageDelta(stop_reason=STOP_REFUSAL, usage=self._usage)
-                )
+                events.append(MessageDelta(stop_reason=STOP_REFUSAL, usage=self._usage))
                 events.append(MessageDone())
                 self._done = True
             return events
@@ -191,11 +191,11 @@ class StreamDecoder:
         if status is not None:
             call = _object(status, f"{path}.functionCall")
             extra = set(call) - {"id", "name", "args"}
-            key = f'id:{call["id"]}' if call.get("id") else f'name:{call.get("name", "")}'
+            key = f"id:{call['id']}" if call.get("id") else f"name:{call.get('name', '')}"
             if key in self._skipped_calls or extra & {"partialArgs", "willContinue"}:
                 if key not in self._skipped_calls:
                     self._skipped_calls.add(key)
-                    self._add(
+                    self._losses.append(
                         Loss(
                             path=path,
                             field="functionCall",
@@ -211,8 +211,9 @@ class StreamDecoder:
                 args = _object(call["args"], f"{path}.functionCall.args")
                 input_text = (
                     document.text[
-                        document.tokens[token_path + ("functionCall", "args")][0] :
-                        document.tokens[token_path + ("functionCall", "args")][1]
+                        document.tokens[token_path + ("functionCall", "args")][0] : document.tokens[
+                            token_path + ("functionCall", "args")
+                        ][1]
                     ]
                     if document is not None
                     and token_path + ("functionCall", "args") in document.tokens
@@ -254,8 +255,7 @@ class StreamDecoder:
             )
             return
         if any(
-            k in part
-            for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+            k in part for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
         ):
             self._add(
                 Loss(
@@ -276,6 +276,17 @@ class StreamDecoder:
         signature = signature or ""
         if text == "" and not signature:
             return
+        kind = "thinking" if thought else "text"
+        if text == "" and signature and self._open_kind != kind:
+            self._add(
+                Loss(
+                    path=path,
+                    field="thoughtSignature",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail="stream part signature has no open block",
+                )
+            )
+            return
         if thought and self._open_kind != "thinking":
             events.extend(self._close_open())
             events.append(
@@ -287,16 +298,12 @@ class StreamDecoder:
         if not thought and self._open_kind == "thinking":
             events.extend(self._close_open())
         if not thought and self._open_kind != "text" and (text != "" or signature != ""):
-            events.append(
-                ContentBlockStart(index=self._next_index, block=TextBlock(text=""))
-            )
+            events.append(ContentBlockStart(index=self._next_index, block=TextBlock(text="")))
             self._open_kind = "text"
             self._open_index = self._next_index
             self._next_index += 1
         if text != "":
-            delta: Any = (
-                ThinkingDelta(text=text) if thought else TextDelta(text=text)
-            )
+            delta: Any = ThinkingDelta(text=text) if thought else TextDelta(text=text)
             events.append(ContentBlockDelta(index=self._open_index, delta=delta))
         if signature != "":
             if self._open_kind == "":
@@ -310,9 +317,7 @@ class StreamDecoder:
                 )
                 return
             events.append(
-                ContentBlockDelta(
-                    index=self._open_index, delta=SignatureDelta(signature=signature)
-                )
+                ContentBlockDelta(index=self._open_index, delta=SignatureDelta(signature=signature))
             )
             events.extend(self._close_open())
 

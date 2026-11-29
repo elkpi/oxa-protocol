@@ -24,6 +24,7 @@ from oxa.ir import (
     RefusalBlock,
     Request,
     Response,
+    ResponseFormatJsonSchema,
     TextBlock,
     ThinkingBlock,
     Tool,
@@ -54,6 +55,32 @@ def _unmapped(path: str, field: str) -> Any:
     return _loss(path, field, LOSS_UNMAPPED_FIELD, f"Gemini {field} has no IR equivalent")
 
 
+class _RawObject(dict[str, Any]):
+    """An ordinary object with its original JSON token for the JSON encoder."""
+
+    def __init__(self, value: dict[str, Any], raw: str) -> None:
+        super().__init__(value)
+        self.raw = raw
+
+
+def _dump_wire(value: Any) -> str:
+    if isinstance(value, _RawObject):
+        if json.loads(value.raw) != value:
+            _fail("raw JSON object no longer matches its value")
+        return value.raw
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                json.dumps(k, ensure_ascii=False) + ":" + _dump_wire(v) for k, v in value.items()
+            )
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ",".join(_dump_wire(v) for v in value) + "]"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
 def _parse_object(text: str, what: str) -> dict[str, Any]:
     try:
         value = json.loads(text)
@@ -76,7 +103,8 @@ def _encode_parts(
         loc = f"{path}[{i}]"
         if isinstance(block, TextBlock):
             if (
-                block.text == ""
+                len(blocks) > 1
+                and not block.text
                 and not block.signature
                 and not block.citations
                 and not block.native
@@ -125,9 +153,7 @@ def _encode_parts(
                     }
                 )
             elif block.url is not None:
-                parts.append(
-                    {"fileData": {"mimeType": "application/pdf", "fileUri": block.url}}
-                )
+                parts.append({"fileData": {"mimeType": "application/pdf", "fileUri": block.url}})
             else:
                 _fail(f"{loc} document carries neither data nor url")
         elif isinstance(block, ToolUseBlock):
@@ -141,8 +167,8 @@ def _encode_parts(
                     )
                 )
             saw_call[0] = True
-            args = _parse_object(block.input, "{loc} functionCall args")
-            call: dict[str, Any] = {"name": block.name, "args": args}
+            args = _parse_object(block.input, f"{loc} functionCall args")
+            call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
             if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
                 call["id"] = block.id
             part = {"functionCall": call}
@@ -294,15 +320,10 @@ def _tool_choice_dropped(req: Request) -> bool:
     kind = choice.tool_type or "function"
     tools = req.tools or []
     if kind == "function":
-        return not any(
-            tool.name == choice.name and tool.type in ("", "function")
-            for tool in tools
-        )
+        return not any(tool.name == choice.name and tool.type in ("", "function") for tool in tools)
     if kind == "native":
         return not any(
-            tool.name == choice.name
-            and tool.type == "native"
-            and tool.source == "google"
+            tool.name == choice.name and tool.type == "native" and tool.source == "google"
             for tool in tools
         )
     return True
@@ -384,9 +405,14 @@ def _encode_params(
                 generation["responseMimeType"] = "text/plain"
             elif format.type == "json_object":
                 generation["responseMimeType"] = "application/json"
-            elif format.type == "json_schema":
+            elif isinstance(format, ResponseFormatJsonSchema):
                 generation["responseMimeType"] = "application/json"
+                for kind in ("response_schema", "response_json_schema"):
+                    if kind in native and json.loads(native[kind]) != format.schema:
+                        _fail("response schema source no longer matches its value")
                 schema_text = getattr(format, "schema_raw", None)
+                if schema_text is not None and json.loads(schema_text) != format.schema:
+                    _fail("response schema source no longer matches its value")
                 schema = (
                     json.loads(schema_text)
                     if schema_text is not None
@@ -462,9 +488,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
     contents: list[dict[str, Any]] = []
     for i, message in enumerate(_merge_same_role(req.messages)):
         role = "model" if message.role == "assistant" else "user"
-        parts = _encode_parts(
-            message.content, f"messages[{i}].content", calls, [False], losses
-        )
+        parts = _encode_parts(message.content, f"messages[{i}].content", calls, [False], losses)
         contents.append({"role": role, "parts": parts})
 
     out: dict[str, Any] = {"contents": contents}
@@ -525,17 +549,25 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
                 config["allowedFunctionNames"] = [choice.name]
             out["toolConfig"] = {"functionCallingConfig": config}
 
-    native = {
-        ann.kind: ann.value
-        for ann in req.native
-        if ann.source == "google"
-    }
+    native = {ann.kind: ann.value for ann in req.native if ann.source == "google"}
     generation = _encode_params(req, native, losses)
     if generation is not None:
         out["generationConfig"] = generation
     if "safety_settings" in native:
         out["safetySettings"] = json.loads(native["safety_settings"])
     return out, losses
+
+
+def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Any]]:
+    """Render a request as JSON while preserving opaque function argument text."""
+    wire, losses = encode_request(req, table)
+    return _dump_wire(wire), losses
+
+
+def encode_response_json(resp: Response, table: Table | None = None) -> tuple[str, list[Any]]:
+    """Render a response as JSON while preserving opaque function argument text."""
+    wire, losses = encode_response(resp, table)
+    return _dump_wire(wire), losses
 
 
 def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
@@ -576,9 +608,7 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         "totalTokenCount": usage.input_tokens + usage.output_tokens,
     }
     if usage.input_tokens_details is not None:
-        usage_metadata["cachedContentTokenCount"] = (
-            usage.input_tokens_details.cached_tokens
-        )
+        usage_metadata["cachedContentTokenCount"] = usage.input_tokens_details.cached_tokens
     if usage.output_tokens_details is not None:
         usage_metadata["thoughtsTokenCount"] = reasoning
     return (

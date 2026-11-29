@@ -14,7 +14,9 @@ from oxa.google.gemini.decode import (
 )
 from oxa.google.gemini.encode import (
     encode_request,
+    encode_request_json,
     encode_response,
+    encode_response_json,
 )
 from oxa.google.gemini.streamin import StreamDecoder
 from oxa.google.gemini.streamout import StreamEncoder
@@ -26,7 +28,9 @@ __all__ = [
     "decode_response",
     "decode_response_json",
     "encode_request",
+    "encode_request_json",
     "encode_response",
+    "encode_response_json",
     "StreamDecoder",
     "StreamEncoder",
 ]
