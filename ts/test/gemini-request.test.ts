@@ -18,6 +18,37 @@ test("Gemini preserves empty text in non-stream requests", () => {
   assert.deepEqual((encoded.contents as any)[0].parts, [{ text: "" }]);
 });
 
+test("Gemini rejects both response schema dialects", () => {
+  const decoded = decodeRequest(
+    parseJson(
+      '{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}',
+    ) as JsonObject,
+  ).value;
+  for (const native of [
+    [
+      ...decoded.native!,
+      {
+        source: "google" as const,
+        kind: "response_json_schema",
+        value: '{"type":"STRING"}',
+      },
+    ],
+    [
+      {
+        source: "google" as const,
+        kind: "response_json_schema",
+        value: '{"type":"STRING"}',
+      },
+      ...decoded.native!,
+    ],
+  ]) {
+    assert.throws(
+      () => encodeRequest({ ...decoded, native }),
+      /mutually exclusive/,
+    );
+  }
+});
+
 test("Gemini drops an orphan response schema annotation", () => {
   const decoded = decodeRequest(
     parseJson(

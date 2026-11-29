@@ -430,6 +430,15 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       detail: `Gemini ${ann.kind} has no IR equivalent`,
     });
   }
+  // N-GM-29: the two dialect annotations are mutually exclusive, matching the
+  // decoder's rejection of a body carrying both members (N-GM-14).
+  const dialectKinds = (req.native ?? []).filter(
+    (ann) =>
+      ann.source === "google" &&
+      (ann.kind === "response_schema" || ann.kind === "response_json_schema"),
+  );
+  if (dialectKinds.length > 1)
+    fail("responseSchema and responseJsonSchema are mutually exclusive");
   const format = p?.response_format;
   if (format?.type === "json_schema") {
     // The schema value carries its own source text; a mutated value with a
