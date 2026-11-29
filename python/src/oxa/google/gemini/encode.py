@@ -440,7 +440,10 @@ def _encode_params(
                     else format.schema
                 )
                 schema_value = schema
-                generation["responseJsonSchema"] = schema
+                if dialect == "response_schema":
+                    generation["responseSchema"] = schema
+                else:
+                    generation["responseJsonSchema"] = schema
                 if getattr(format, "name", ""):
                     losses.append(
                         _loss(
@@ -483,7 +486,7 @@ def _encode_params(
         if ann.kind == "top_k":
             generation["topK"] = json.loads(ann.value)
         elif ann.kind in {"response_schema", "response_json_schema"}:
-            # The single dialect annotation is applied once after this loop.
+            # The dialect selected the member when the schema was written.
             continue
         elif ann.kind == "text_enum_mime":
             # The MIME only restores a json_schema projection.
@@ -500,11 +503,6 @@ def _encode_params(
             continue
         else:
             losses.append(_unmapped(f"native.{ann.kind}", ann.kind))
-    # N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
-    # member. Orphan annotations are ignored because no schema was written.
-    if dialect == "response_schema" and schema_value is not None:
-        generation.pop("responseJsonSchema", None)
-        generation["responseSchema"] = schema_value
     return generation or None
 
 
