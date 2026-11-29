@@ -639,8 +639,9 @@ func decodeFunctionResponseText(raw []byte) (string, bool, error) {
 	}
 	for _, key := range []string{"output", "error"} {
 		if inner, ok := obj[key]; ok {
+			trimmed := bytes.TrimSpace(inner)
 			var text string
-			if err := json.Unmarshal(inner, &text); err == nil {
+			if len(trimmed) > 0 && trimmed[0] == '"' && json.Unmarshal(inner, &text) == nil {
 				return text, key == "error", nil
 			}
 			return canonicalText(inner), key == "error", nil
@@ -676,21 +677,51 @@ func coalesceSignedEmptyText(blocks []ir.Block) []ir.Block {
 }
 
 // mergeScatteredToolResults merges a user content holding tool results into
-// the preceding user message (spec/18 N-GM-10, INV-4).
+// the preceding user message (spec/18 N-GM-10, INV-4). A text-only user
+// content between two result-bearing contents belongs to the same answering
+// turn and is merged too.
 func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
 	if len(messages) == 0 {
 		return messages
 	}
 	out := messages[:1]
-	for _, msg := range messages[1:] {
+	for i := 1; i < len(messages); i++ {
+		msg := messages[i]
 		last := &out[len(out)-1]
-		if msg.Role == ir.RoleUser && last.Role == ir.RoleUser && hasToolResult(msg.Content) {
+		sandwiched := isTextOnly(msg.Content) && hasToolResult(last.Content) &&
+			laterUserHasToolResult(messages[i+1:])
+		if msg.Role == ir.RoleUser && last.Role == ir.RoleUser &&
+			(hasToolResult(msg.Content) || sandwiched) {
 			last.Content = append(last.Content, msg.Content...)
 			continue
 		}
 		out = append(out, msg)
 	}
 	return out
+}
+
+func laterUserHasToolResult(rest []ir.Message) bool {
+	for _, msg := range rest {
+		if msg.Role != ir.RoleUser {
+			return false
+		}
+		if hasToolResult(msg.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTextOnly(content []ir.Block) bool {
+	if len(content) == 0 {
+		return false
+	}
+	for _, block := range content {
+		if _, ok := block.(ir.TextBlock); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // orderToolResults restores call order inside an answering user message
