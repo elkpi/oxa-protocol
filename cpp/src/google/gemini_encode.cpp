@@ -343,24 +343,29 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
     return out;
 }
 
+StatusOr<std::optional<std::string>> response_schema_dialect(const ir::Request& req) {
+    std::optional<std::string> dialect;
+    for (const auto& ann : req.native) {
+        if (ann.source != "google" ||
+            (ann.kind != "response_schema" && ann.kind != "response_json_schema")) {
+            continue;
+        }
+        if (dialect.has_value()) {
+            return oxa::invalid_argument(
+                "gemini: responseSchema and responseJsonSchema are mutually exclusive");
+        }
+        dialect = ann.kind;
+    }
+    return dialect;
+}
+
 StatusOr<json::Value> encode_params(const ir::Request& req,
                                     const std::vector<ir::NativeAnnotation>& native,
                                     std::vector<ir::Loss>* losses) {
     json::Value generation = json::Value::object();
     json::Value thinking = json::Value::object();
     bool has_thinking = false;
-    // N-GM-29: the two dialect annotations are mutually exclusive, matching the
-    // decoder's rejection of a body carrying both members (N-GM-14).
-    std::size_t schema_dialects = 0;
-    for (const auto& ann : req.native) {
-        if (ann.source == "google" &&
-            (ann.kind == "response_schema" || ann.kind == "response_json_schema")) {
-            ++schema_dialects;
-        }
-    }
-    if (schema_dialects > 1) {
-        return oxa::invalid_argument("gemini: responseSchema and responseJsonSchema are mutually exclusive");
-    }
+    OXA_ASSIGN_OR_RETURN(auto dialect, response_schema_dialect(req));
     if (req.params.has_value()) {
         const ir::Params& params = *req.params;
         if (params.stop_sequences.has_value() && params.stop_sequences->size() > 5) {
@@ -462,29 +467,31 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
                 thinking.set("thinkingBudget", std::move(value));
                 has_thinking = true;
             }
-        } else if (ann.kind == "response_schema" || ann.kind == "response_json_schema" ||
-                   ann.kind == "text_enum_mime") {
-            // These annotations only name the source dialect and MIME of a
-            // json_schema projection; the schema value always comes from the IR.
+        } else if (ann.kind == "response_schema" || ann.kind == "response_json_schema") {
+            // The single dialect annotation is applied once after this loop.
+            continue;
+        } else if (ann.kind == "text_enum_mime") {
+            // The MIME only restores a json_schema projection; orphan otherwise.
             const bool projected = req.params.has_value() &&
                 req.params->response_format.has_value() &&
                 req.params->response_format->type == "json_schema";
             if (!projected) continue;
-            if (ann.kind == "text_enum_mime") {
-                OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
-                generation.set("responseMimeType", std::move(value));
-                continue;
-            }
-            json::Value schema = req.params->response_format->schema.value_or(json::Value::object());
-            const bool json_schema_member = ann.kind == "response_json_schema";
-            generation.as_object().erase(json_schema_member ? "responseSchema" : "responseJsonSchema");
-            generation.set(json_schema_member ? "responseJsonSchema" : "responseSchema",
-                           std::move(schema));
+            OXA_ASSIGN_OR_RETURN(auto value, json::parse(ann.value));
+            generation.set("responseMimeType", std::move(value));
         } else if (ann.kind == "safety_settings" || ann.kind == "thinking_level" ||
                    ann.kind == "response_mime_type") {
             continue;
         } else {
             losses->push_back(unmapped("native." + ann.kind, ann.kind));
+        }
+    }
+    // N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
+    // member. Orphan annotations are ignored because no schema was written.
+    if (dialect.has_value() && *dialect == "response_schema") {
+        if (json::Value* schema = generation.find("responseJsonSchema")) {
+            json::Value moved = *schema;
+            generation.as_object().erase("responseJsonSchema");
+            generation.set("responseSchema", std::move(moved));
         }
     }
     if (has_thinking) generation.set("thinkingConfig", std::move(thinking));

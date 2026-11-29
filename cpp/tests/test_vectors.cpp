@@ -249,6 +249,11 @@ int main() {
             request.native = native;
             CHECK(!oxa::google::gemini::encode_request(request).ok());
         }
+        // The rule does not depend on params being present.
+        auto request = decoded->value;
+        request.native = {decoded->value.native[0], other};
+        request.params.reset();
+        CHECK(!oxa::google::gemini::encode_request(request).ok());
     }
 
     // An orphan response schema annotation is not synthesized onto the wire.
