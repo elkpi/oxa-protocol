@@ -101,7 +101,33 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         wire, _ = encode_request(request)
         self.assertEqual(wire["contents"][0]["parts"], [{"text": ""}])
 
-    def test_changed_response_schema_rejects_stale_annotation(self) -> None:
+    def test_changed_response_schema_uses_current_value(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING", "enum": ["A"]}},
+            }
+        )
+        fmt = request.params.response_format
+        edited = replace(
+            request,
+            params=replace(
+                request.params,
+                response_format=replace(
+                    fmt,
+                    schema={"type": "STRING", "enum": ["B"]},
+                    schema_raw=None,
+                ),
+            ),
+        )
+        wire, losses = encode_request(edited)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            wire["generationConfig"]["responseSchema"], {"type": "STRING", "enum": ["B"]}
+        )
+
+    def test_response_schema_sidecar_mismatch_is_rejected(self) -> None:
         request, _ = decode_request(
             {
                 "model": "m",

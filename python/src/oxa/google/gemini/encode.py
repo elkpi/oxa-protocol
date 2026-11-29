@@ -341,6 +341,7 @@ def _encode_params(
 ) -> dict[str, Any] | None:
     params = req.params
     generation: dict[str, Any] = {}
+    schema_value: Any = None
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
             _fail("at most five stop sequences are supported")
@@ -414,21 +415,15 @@ def _encode_params(
                 generation["responseMimeType"] = "application/json"
             elif isinstance(format, ResponseFormatJsonSchema):
                 generation["responseMimeType"] = "application/json"
-                schema_text = getattr(format, "schema_raw", None)
+                schema_text = format.schema_raw
                 if schema_text is not None and json.loads(schema_text) != format.schema:
                     _fail("response schema source no longer matches its value")
-                for ann in req.native:
-                    if ann.source == "google" and ann.kind in (
-                        "response_schema",
-                        "response_json_schema",
-                    ):
-                        if json.loads(ann.value) != format.schema:
-                            _fail("response schema source no longer matches its value")
                 schema = (
                     _RawObject(json.loads(schema_text), schema_text)
                     if schema_text is not None
                     else format.schema
                 )
+                schema_value = schema
                 generation["responseJsonSchema"] = schema
                 if getattr(format, "name", ""):
                     losses.append(
@@ -472,17 +467,16 @@ def _encode_params(
         if ann.kind == "top_k":
             generation["topK"] = json.loads(ann.value)
         elif ann.kind in {"response_schema", "response_json_schema", "text_enum_mime"}:
-            # These only restore the dialect and MIME of a json_schema
-            # projection; without it they are orphan carriers.
-            current = req.params.response_format if req.params is not None else None
-            if not isinstance(current, ResponseFormatJsonSchema):
+            # These annotations only name the source dialect and MIME of a
+            # json_schema projection; the schema value always comes from the IR.
+            if schema_value is None:
                 continue
             if ann.kind == "response_schema":
-                # The source dialect wins over the generic JSON-schema field.
                 generation.pop("responseJsonSchema", None)
-                generation["responseSchema"] = _RawObject(json.loads(ann.value), ann.value)
+                generation["responseSchema"] = schema_value
             elif ann.kind == "response_json_schema":
-                generation["responseJsonSchema"] = _RawObject(json.loads(ann.value), ann.value)
+                generation.pop("responseSchema", None)
+                generation["responseJsonSchema"] = schema_value
             else:
                 generation["responseMimeType"] = json.loads(ann.value)
         elif ann.kind in {
