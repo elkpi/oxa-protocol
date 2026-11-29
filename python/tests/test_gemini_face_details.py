@@ -11,6 +11,7 @@ from oxa.ir import (
     ContentBlockStop,
     InputJsonDelta,
     MessageStart,
+    NativeAnnotation,
     SignatureDelta,
     ThinkingBlock,
     ToolUseBlock,
@@ -145,6 +146,21 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             encode_request(edited)
+
+    def test_both_response_schema_dialects_are_rejected(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING"}},
+            }
+        )
+        other = NativeAnnotation(
+            source="google", kind="response_json_schema", value='{"type":"STRING"}'
+        )
+        for native in ([*request.native, other], [other, *request.native]):
+            with self.assertRaises(ValueError):
+                encode_request(replace(request, native=native))
 
     def test_orphan_response_schema_is_not_written(self) -> None:
         request, _ = decode_request(

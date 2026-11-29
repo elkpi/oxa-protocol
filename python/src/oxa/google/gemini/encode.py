@@ -342,6 +342,16 @@ def _encode_params(
     params = req.params
     generation: dict[str, Any] = {}
     schema_value: Any = None
+    # N-GM-29: the two dialect annotations are mutually exclusive, matching the
+    # decoder's rejection of a body carrying both members (N-GM-14).
+    dialect_kinds = [
+        ann
+        for ann in req.native
+        if ann.source == "google"
+        and ann.kind in ("response_schema", "response_json_schema")
+    ]
+    if len(dialect_kinds) > 1:
+        _fail("responseSchema and responseJsonSchema are mutually exclusive")
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
             _fail("at most five stop sequences are supported")
