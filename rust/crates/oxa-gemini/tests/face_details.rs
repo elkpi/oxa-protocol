@@ -24,6 +24,9 @@ fn both_response_schema_dialects_are_rejected() {
         request.native = native;
         assert!(oxa_gemini::encode_request(&request, &config()).is_err());
     }
+    // The rule does not depend on params being present.
+    request.params = None;
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
 }
 
 #[test]

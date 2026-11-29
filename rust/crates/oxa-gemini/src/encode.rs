@@ -505,6 +505,7 @@ pub fn encode_request(
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
     let mut losses = Vec::new();
     let mut out = WireRequest::default();
+    let dialect = response_schema_dialect(request)?;
 
     for (i, block) in request.system.iter().enumerate() {
         let SystemBlock::Text { text, native, role } = block;
@@ -722,7 +723,7 @@ pub fn encode_request(
         }
     }
 
-    let (generation, pl) = encode_params(request)?;
+    let (generation, pl) = encode_params(request, dialect)?;
     losses.extend(pl);
     out.generation_config = generation;
 
@@ -767,28 +768,34 @@ fn tool_choice_dropped(request: &oxa_ir::Request) -> bool {
     })
 }
 
+/// N-GM-29: returns the single `response_schema`/`response_json_schema`
+/// dialect annotation on a request, rejecting both regardless of order.
+fn response_schema_dialect(request: &oxa_ir::Request) -> Result<Option<&str>, Error> {
+    let mut dialect = None;
+    for ann in &request.native {
+        if ann.source != "google"
+            || (ann.kind != "response_schema" && ann.kind != "response_json_schema")
+        {
+            continue;
+        }
+        if dialect.is_some() {
+            return Err(Error::new(
+                "gemini: responseSchema and responseJsonSchema are mutually exclusive",
+            ));
+        }
+        dialect = Some(ann.kind.as_str());
+    }
+    Ok(dialect)
+}
+
 fn encode_params(
     request: &oxa_ir::Request,
+    dialect: Option<&str>,
 ) -> Result<(Option<GenerationConfig>, Vec<Loss>), Error> {
     let Some(params) = &request.params else {
         return Ok((None, Vec::new()));
     };
     let mut losses = Vec::new();
-    // N-GM-29: the two dialect annotations are mutually exclusive, matching
-    // the decoder's rejection of a body carrying both members (N-GM-14).
-    let dialects = request
-        .native
-        .iter()
-        .filter(|ann| {
-            ann.source == "google"
-                && (ann.kind == "response_schema" || ann.kind == "response_json_schema")
-        })
-        .count();
-    if dialects > 1 {
-        return Err(Error::new(
-            "gemini: responseSchema and responseJsonSchema are mutually exclusive",
-        ));
-    }
     if params.stop_sequences.as_ref().is_some_and(|s| s.len() > 5) {
         return Err(Error::new(
             "gemini: at most five stop sequences are supported",
@@ -985,37 +992,41 @@ fn encode_params(
                     .thinking_budget = Some(value);
                 thinking_budget = true;
             }
-            "response_schema" | "response_json_schema" | "text_enum_mime" => {
-                // These annotations only restore the dialect and MIME of a
-                // json_schema projection; without it they are orphans.
+            "response_schema" | "response_json_schema" => {
+                // The dialect is applied once after this loop; the value comes
+                // from the IR.
+            }
+            "text_enum_mime" => {
+                // The MIME only restores a json_schema projection.
                 if !matches!(
                     params.response_format,
                     Some(ResponseFormat::JsonSchema { .. })
                 ) {
                     continue;
                 }
-                if ann.kind == "text_enum_mime" {
-                    wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {
-                        Error::new(format!(
-                            "gemini: invalid text_enum_mime {:?}: {err}",
-                            ann.value
-                        ))
-                    })?;
-                    continue;
-                }
-                // The annotation names the dialect; the value was set from the
-                // IR above, so only move it between the two members.
-                if ann.kind == "response_schema"
-                    && let Some(raw) = wire.response_json_schema.take()
-                {
-                    wire.response_schema = Some(raw);
-                }
+                wire.response_mime_type = serde_json::from_str(&ann.value).map_err(|err| {
+                    Error::new(format!(
+                        "gemini: invalid text_enum_mime {:?}: {err}",
+                        ann.value
+                    ))
+                })?;
             }
             "safety_settings" | "thinking_level" | "response_mime_type" => {}
             other => {
                 losses.push(unmapped(&format!("native.{other}"), other));
             }
         }
+    }
+    // N-GM-29: the single dialect annotation moves the encoded schema value to
+    // the OpenAPI member. Orphan annotations are ignored.
+    if dialect == Some("response_schema")
+        && matches!(
+            params.response_format,
+            Some(ResponseFormat::JsonSchema { .. })
+        )
+        && let Some(raw) = wire.response_json_schema.take()
+    {
+        wire.response_schema = Some(raw);
     }
     let _ = thinking_budget;
     if generation_config_empty(&wire) {
