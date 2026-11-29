@@ -90,6 +90,7 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 	for key := range wire.Extra {
 		losses = append(losses, unmappedField(key, key))
 	}
+	orderTypedLosses(losses)
 	return out, losses, nil
 }
 
@@ -108,6 +109,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			for key := range wire.Extra {
 				losses = append(losses, unmappedField(key, key))
 			}
+			orderTypedLosses(losses)
 			return &ir.Response{
 				ID: wire.ResponseID, Model: o.models.Map(wire.ModelVersion),
 				StopReason: ir.StopRefusal,
@@ -163,6 +165,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	for key := range wire.Extra {
 		losses = append(losses, unmappedField(key, key))
 	}
+	orderTypedLosses(losses)
 	return out, losses, nil
 }
 
@@ -172,7 +175,11 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
-	return DecodeResponse(&wire, opts...)
+	resp, losses, err := DecodeResponse(&wire, opts...)
+	if err == nil {
+		orderJSONLosses(raw, losses)
+	}
+	return resp, losses, err
 }
 
 func candidateFieldPresent(c *Candidate, key string) bool {
@@ -299,7 +306,11 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, nil, fmt.Errorf("gemini: request: %w", err)
 	}
-	return DecodeRequest(&wire, opts...)
+	req, losses, err := DecodeRequest(&wire, opts...)
+	if err == nil {
+		orderJSONLosses(raw, losses)
+	}
+	return req, losses, err
 }
 
 func decodeSystem(o *options, c *Content) ([]ir.SystemBlock, []ir.Loss, error) {
@@ -663,8 +674,8 @@ func coalesceSignedEmptyText(blocks []ir.Block) []ir.Block {
 	return out
 }
 
-// mergeScatteredToolResults merges a user content that holds only tool results
-// into the preceding user message (spec/18 N-GM-10, INV-4).
+// mergeScatteredToolResults merges a user content holding tool results into
+// the preceding user message (spec/18 N-GM-10, INV-4).
 func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
 	if len(messages) == 0 {
 		return messages
@@ -672,25 +683,13 @@ func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
 	out := messages[:1]
 	for _, msg := range messages[1:] {
 		last := &out[len(out)-1]
-		if msg.Role == ir.RoleUser && last.Role == ir.RoleUser && onlyToolResults(msg.Content) {
+		if msg.Role == ir.RoleUser && last.Role == ir.RoleUser && hasToolResult(msg.Content) {
 			last.Content = append(last.Content, msg.Content...)
 			continue
 		}
 		out = append(out, msg)
 	}
 	return out
-}
-
-func onlyToolResults(blocks []ir.Block) bool {
-	if len(blocks) == 0 {
-		return false
-	}
-	for _, b := range blocks {
-		if _, ok := b.(ir.ToolResultBlock); !ok {
-			return false
-		}
-	}
-	return true
 }
 
 func decodeTools(tools []Tool) ([]ir.Tool, []ir.Loss, error) {

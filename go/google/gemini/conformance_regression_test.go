@@ -8,6 +8,48 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+func TestDecodeRequestJSONLossSourceOrder(t *testing.T) {
+	const input = `{"zeta":0,"contents":[{"parts":[{"mystery":true,"text":"hi","other":1}]}],"alpha":0}`
+	for i := 0; i < 50; i++ {
+		_, losses, err := DecodeRequestJSON([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, 0, len(losses))
+		for _, l := range losses {
+			got = append(got, l.Path)
+		}
+		if strings.Join(got, ",") != "zeta,contents[0].parts[0].mystery,contents[0].parts[0].other,alpha" {
+			t.Fatalf("loss order: %v", got)
+		}
+	}
+}
+
+func TestEmptyTextSurvivesNonstreamRoundTrip(t *testing.T) {
+	request, _, err := DecodeRequestJSON([]byte(`{"contents":[{"parts":[{"text":""}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _, err := EncodeRequestJSON(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"text":""`) {
+		t.Fatalf("empty text lost: %s", wire)
+	}
+}
+
+func TestEncodeRejectsStaleResponseSchema(t *testing.T) {
+	request, _, err := DecodeRequestJSON([]byte(`{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Params.ResponseFormat.Schema = json.RawMessage(`{"enum":["B"],"type":"STRING"}`)
+	if _, _, err := EncodeRequestJSON(request); err == nil {
+		t.Fatal("expected stale schema error")
+	}
+}
+
 func TestDecodeNativeToolsPreservesMemberOrder(t *testing.T) {
 	const raw = `{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"urlContext":{},"googleSearch":{},"codeExecution":{}}]}`
 	for attempt := 0; attempt < 100; attempt++ {

@@ -29,6 +29,37 @@ func TestPDFURLMapsToSchemaValidDocument(t *testing.T) {
 	}
 }
 
+func TestStreamUnownedSignature(t *testing.T) {
+	d := NewStreamDecoder()
+	events, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if _, ok := event.(ir.ContentBlockStart); ok {
+			t.Fatal("created a block for unowned signature")
+		}
+	}
+	if len(d.Losses()) != 1 || d.Losses()[0].Field != "thoughtSignature" {
+		t.Fatalf("losses = %+v", d.Losses())
+	}
+}
+
+func TestStreamReportsSeparatePreviewCalls(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}}]}}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(d.Losses()) != 2 {
+		t.Fatalf("losses = %+v", d.Losses())
+	}
+}
+
 func TestStreamSuppressesUnsupportedCallContinuation(t *testing.T) {
 	d := NewStreamDecoder()
 	first := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}`

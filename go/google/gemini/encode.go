@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 
@@ -187,7 +188,7 @@ func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]enco
 	for j := range msg.Content {
 		block := msg.Content[j]
 		path := fmt.Sprintf("messages[%d].content[%d]", index, j)
-		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role)
+		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role, len(msg.Content) == 1)
 		if err != nil {
 			return Content{}, nil, err
 		}
@@ -197,15 +198,13 @@ func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]enco
 	return content, losses, nil
 }
 
-func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role) ([]Part, []ir.Loss, error) {
+func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role, retainEmpty bool) ([]Part, []ir.Loss, error) {
 	var parts []Part
 	var losses []ir.Loss
 	switch b := block.(type) {
 	case ir.TextBlock:
-		// An empty unsigned text part carries nothing Gemini can use; the
-		// face decoder treats such parts as no-ops, so encoding skips them
-		// instead of emitting inert wire noise (N-GM-26).
-		if b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
+		// Preserve an empty standalone text block; omit placeholders next to other blocks.
+		if !retainEmpty && b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
 			return nil, nil, nil
 		}
 		if len(b.Citations) > 0 {
@@ -728,14 +727,33 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				gen.ThinkingConfig = &ThinkingConfig{}
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
-		case "response_schema":
+		case "response_schema", "response_json_schema":
+			if p.ResponseFormat != nil && p.ResponseFormat.Type == "json_schema" {
+				var source, current any
+				parse := func(raw []byte, target *any) error {
+					decoder := json.NewDecoder(bytes.NewReader(raw))
+					decoder.UseNumber()
+					return decoder.Decode(target)
+				}
+				if err := parse([]byte(ann.Value), &source); err != nil {
+					return nil, nil, fmt.Errorf("gemini: invalid response schema: %w", err)
+				}
+				if err := parse(p.ResponseFormat.Schema, &current); err != nil {
+					return nil, nil, fmt.Errorf("gemini: invalid response schema: %w", err)
+				}
+				if !reflect.DeepEqual(source, current) {
+					return nil, nil, fmt.Errorf("gemini: response schema source no longer matches its value")
+				}
+			}
+			if ann.Kind == "response_json_schema" {
+				gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
+				gen.ResponseSchema = nil
+				continue
+			}
 			// The OpenAPI dialect wins over the generic JSON-schema field so a
 			// Gemini-origin request round-trips to its original member.
 			gen.ResponseSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
 			gen.ResponseJSONSchema = nil
-		case "response_json_schema":
-			gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace([]byte(ann.Value))...)
-			gen.ResponseSchema = nil
 		case "text_enum_mime":
 			var mime string
 			if err := json.Unmarshal([]byte(ann.Value), &mime); err != nil {
@@ -779,7 +797,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	for i := range resp.Content {
 		block := resp.Content[i]
 		path := fmt.Sprintf("content[%d]", i)
-		parts, bl, err := encodeBlock(o, block, path, nil, &sawCall, ir.RoleAssistant)
+		parts, bl, err := encodeBlock(o, block, path, nil, &sawCall, ir.RoleAssistant, len(resp.Content) == 1)
 		if err != nil {
 			return nil, nil, err
 		}

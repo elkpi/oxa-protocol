@@ -67,7 +67,12 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err := json.Unmarshal(raw, &chunk); err != nil {
 		return nil, fmt.Errorf("gemini: chunk: %w", err)
 	}
-	return d.Feed(&chunk)
+	before := len(d.losses)
+	events, err := d.Feed(&chunk)
+	if err == nil {
+		orderJSONLosses(raw, d.losses[before:])
+	}
+	return events, err
 }
 
 func (d *StreamDecoder) process(chunk *Response) ([]ir.Event, error) {
@@ -162,8 +167,8 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		if d.skippedCalls[key] || partial || continued {
 			if !d.skippedCalls[key] {
 				d.skippedCalls[key] = true
-				d.addLoss(path, "functionCall", ir.LossUnsupportedSemantic,
-					"streamed function call arguments are not supported")
+				d.losses = append(d.losses, loss(path, "functionCall", ir.LossUnsupportedSemantic,
+					"streamed function call arguments are not supported"))
 			}
 			return nil, nil
 		}
@@ -214,6 +219,14 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 			signature = *part.ThoughtSignature
 		}
 		if text == "" && signature == "" {
+			return nil, nil
+		}
+		kind := "text"
+		if thought {
+			kind = "thinking"
+		}
+		if text == "" && signature != "" && d.openKind != kind {
+			d.addLoss(path, "thoughtSignature", ir.LossUnsupportedSemantic, "stream part signature has no open block")
 			return nil, nil
 		}
 		if thought && d.openKind != "thinking" {
