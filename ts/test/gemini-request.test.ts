@@ -33,7 +33,7 @@ test("Gemini drops an orphan response schema annotation", () => {
   assert.equal(encoded.value.generationConfig, undefined);
 });
 
-test("Gemini rejects a response schema changed after decode", () => {
+test("Gemini emits the current schema instead of stale annotation text", () => {
   const request = decodeRequest(
     parseJson(
       '{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"text/x.enum","responseSchema":{"type":"STRING","enum":["A"]}}}',
@@ -49,7 +49,24 @@ test("Gemini rejects a response schema changed after decode", () => {
       },
     },
   };
-  assert.throws(() => encodeRequest(edited));
+  const encoded = encodeRequest(edited).value;
+  assert.deepEqual((encoded.generationConfig as JsonObject).responseSchema, {
+    type: "STRING",
+    enum: ["B"],
+  });
+});
+
+test("Gemini rejects a schema mutated under its source text", () => {
+  const request = decodeRequest(
+    parseJson(
+      '{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}',
+    ) as JsonObject,
+  ).value;
+  const format = request.params?.response_format as
+    | { type: "json_schema"; schema: Record<string, unknown> }
+    | undefined;
+  format!.schema.enum = ["B"];
+  assert.throws(() => encodeRequest(request), /no longer matches/);
 });
 
 test("Gemini budget projection reports degraded when encoded to Chat", () => {

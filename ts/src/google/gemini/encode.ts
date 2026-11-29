@@ -9,7 +9,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import { sameValue } from "../../json/source-validation.js";
+import { assertSourceMatches } from "../../json/source-validation.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
@@ -432,11 +432,10 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   }
   const format = p?.response_format;
   if (format?.type === "json_schema") {
-    for (const kind of ["response_schema", "response_json_schema"]) {
-      const source = nativeMap.get(kind);
-      if (source !== undefined && !sameValue(parseJson(source), format.schema))
-        fail("response schema source no longer matches its value");
-    }
+    // The schema value carries its own source text; a mutated value with a
+    // stale source is a structural error (spec/01 §3.7.1). Native annotations
+    // only name the source dialect and never override the value.
+    assertSourceMatches(format.schema);
     if (format.name !== undefined)
       losses.push({
         path: "params.response_format.name",
@@ -489,20 +488,15 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
     ...(nativeMap.has("top_k")
       ? { topK: parseJson(nativeMap.get("top_k")!) }
       : {}),
-    // Same-face fidelity: the source schema dialect and MIME come back from
-    // the native kinds instead of the generic json_schema projection. They are
-    // only carriers for that projection; without it they are orphans and must
-    // not synthesize a schema or MIME from stale text.
+    // Same-face fidelity: the native kinds name the source dialect and MIME of
+    // the json_schema projection; the schema value itself always comes from the
+    // IR. Without the projection the kinds are orphans and are ignored.
     ...(format?.type !== "json_schema"
       ? {}
       : nativeMap.has("response_schema")
-        ? { responseSchema: parseJson(nativeMap.get("response_schema")!) }
+        ? { responseSchema: format.schema }
         : nativeMap.has("response_json_schema")
-          ? {
-              responseJsonSchema: parseJson(
-                nativeMap.get("response_json_schema")!,
-              ),
-            }
+          ? { responseJsonSchema: format.schema }
           : {}),
     ...(format?.type !== "json_schema"
       ? {}

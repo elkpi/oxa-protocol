@@ -8,7 +8,7 @@ import {
 } from "./types.js";
 import { sourceTextOf } from "./value.js";
 
-export function sameValue(a: JsonValue, b: JsonValue): boolean {
+function sameValue(a: JsonValue, b: JsonValue): boolean {
   if (
     a === null ||
     b === null ||
