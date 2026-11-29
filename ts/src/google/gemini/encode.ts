@@ -490,19 +490,25 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       ? { topK: parseJson(nativeMap.get("top_k")!) }
       : {}),
     // Same-face fidelity: the source schema dialect and MIME come back from
-    // the native kinds instead of the generic json_schema projection.
-    ...(nativeMap.has("response_schema")
-      ? { responseSchema: parseJson(nativeMap.get("response_schema")!) }
-      : nativeMap.has("response_json_schema")
-        ? {
-            responseJsonSchema: parseJson(
-              nativeMap.get("response_json_schema")!,
-            ),
-          }
+    // the native kinds instead of the generic json_schema projection. They are
+    // only carriers for that projection; without it they are orphans and must
+    // not synthesize a schema or MIME from stale text.
+    ...(format?.type !== "json_schema"
+      ? {}
+      : nativeMap.has("response_schema")
+        ? { responseSchema: parseJson(nativeMap.get("response_schema")!) }
+        : nativeMap.has("response_json_schema")
+          ? {
+              responseJsonSchema: parseJson(
+                nativeMap.get("response_json_schema")!,
+              ),
+            }
+          : {}),
+    ...(format?.type !== "json_schema"
+      ? {}
+      : nativeMap.has("text_enum_mime")
+        ? { responseMimeType: parseJson(nativeMap.get("text_enum_mime")!) }
         : {}),
-    ...(nativeMap.has("text_enum_mime")
-      ? { responseMimeType: parseJson(nativeMap.get("text_enum_mime")!) }
-      : {}),
     ...(Object.keys(thinking).length ? { thinkingConfig: thinking } : {}),
   };
 

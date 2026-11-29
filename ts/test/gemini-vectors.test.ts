@@ -158,6 +158,7 @@ for (const [name, mode] of [
   ["gemini.nonstream.dropped-tool-choice-from-ir", "request"],
   ["gemini.nonstream.thinking-budget-request-from-ir", "request"],
   ["gemini.nonstream.enum-schema-request-from-ir", "request"],
+  ["gemini.nonstream.orphan-schema-annotation-from-ir", "request"],
 ] as const) {
   test(`shared vector ${name}`, () => {
     const root = findRepoRoot(process.cwd());
