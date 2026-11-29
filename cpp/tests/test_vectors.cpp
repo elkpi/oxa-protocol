@@ -207,6 +207,28 @@ int main() {
         CHECK(text.find(R"("args":{ "x" : 1e+02 })") != std::string::npos);
     }
 
+    // Empty text remains a block in non-stream documents.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"contents":[{"parts":[{"text":""}]}]})json"));
+        CHECK(decoded.ok());
+        CHECK(decoded->value.messages[0].content.size() == 1);
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(oxa::json::serialize(encoded->value).find("\"text\":\"\"") != std::string::npos);
+    }
+
+    // A changed IR schema must not be replaced by stale Gemini native text.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}})json"));
+        CHECK(decoded.ok());
+        auto replacement = oxa::json::parse(R"json({"enum":["B"],"type":"STRING"})json");
+        CHECK(replacement.ok());
+        decoded->value.params->response_format->schema = *replacement;
+        CHECK(!oxa::google::gemini::encode_request(decoded->value).ok());
+    }
+
     // Gemini topK crosses to the Anthropic face with a 1:1 write-back and no
     // loss (spec/15 §5).
     {
@@ -220,6 +242,27 @@ int main() {
         CHECK(encoded->losses.empty());
         const auto* tk = encoded->value.find("top_k");
         CHECK(tk != nullptr && tk->is_int() && tk->as_int() == 40);
+    }
+
+    // includeThoughts does not suppress a budget regardless of native annotation order.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192,"includeThoughts":true}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK(decoded.ok());
+        CHECK(decoded->value.native.size() == 2);
+        std::swap(decoded->value.native[0], decoded->value.native[1]);
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(encoded->losses.empty());
+        const auto* gen = encoded->value.find("generationConfig");
+        CHECK(gen != nullptr);
+        const auto* thinking = gen->find("thinkingConfig");
+        CHECK(thinking != nullptr);
+        const auto* budget = thinking->find("thinkingBudget");
+        CHECK(budget != nullptr && budget->is_int() && budget->as_int() == 8192);
+        CHECK(thinking->find("includeThoughts") != nullptr);
     }
 
     // A thinking budget without a thinkingLevel projects an effort and the same
@@ -313,7 +356,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 20);
+        CHECK(r->executed == 21);
     }
 
     // 5. Cross-protocol nonstream

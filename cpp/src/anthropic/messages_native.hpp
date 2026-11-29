@@ -687,38 +687,15 @@ inline Status encode_request_native(
             }
             continue;
         } else if (n.source == "google") {
-            // Gemini native kinds keep their own cross-face policy on the
-            // Anthropic face (spec/15 §5): top_k writes back, the rest report
-            // the losses the shared IR policy names.
+            // Only top_k has an Anthropic write-back; every Gemini kind reports
+            // the same losses the shared IR policy names (spec/15 §5).
             if (n.kind == ir::NATIVE_KIND_TOP_K) {
                 auto parsed = json::parse(n.value);
                 if (parsed.ok() && parsed->is_int()) {
                     wire.set("top_k", json::Value::integer(parsed->as_int()));
                 }
-            } else if (n.kind == "safety_settings") {
-                losses.push_back(ir::Loss{
-                    "native[" + std::to_string(i) + "]",
-                    "safety_settings",
-                    std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                    "Gemini safety settings have no target equivalent",
-                });
-            } else if (n.kind == "thinking_include_thoughts") {
-                losses.push_back(ir::Loss{
-                    "native[" + std::to_string(i) + "]",
-                    "thinking_include_thoughts",
-                    std::string(ir::LOSS_UNMAPPED_FIELD),
-                    "Gemini thinking includeThoughts has no target equivalent",
-                });
-            } else if (n.kind == "thinking_budget") {
-                const bool degraded = n.projection.has_value() && n.projection->origin == "budget";
-                losses.push_back(ir::Loss{
-                    "native[" + std::to_string(i) + "]",
-                    "thinking_budget",
-                    std::string(degraded ? ir::LOSS_DEGRADED : ir::LOSS_UNMAPPED_FIELD),
-                    degraded ? "thinking budget was projected to a reasoning effort"
-                             : "thinking budget has no field when a thinking level is set",
-                });
             }
+            ir::append_google_native_loss(losses, n, "native[" + std::to_string(i) + "]", "anthropic");
             continue;
         } else if (n.source != ir::NATIVE_SOURCE_ANTHROPIC) {
             losses.push_back(ir::Loss{

@@ -242,7 +242,6 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
             if (!flag->is_bool()) return err(loc + " thought must be a boolean");
             thought = flag->as_bool();
         }
-        if (text->as_string().empty() && signature.empty()) return std::optional<ir::Block>{};
         if (thought) {
             ir::ThinkingBlock block{text->as_string(),
                                     signature.empty() ? std::nullopt
@@ -500,16 +499,11 @@ void merge_scattered_tool_results(std::vector<ir::Message>& messages) {
     std::optional<std::size_t> first;
     std::size_t i = 0;
     while (i < messages.size()) {
-        bool only_results = messages[i].role == "user" && !messages[i].content.empty();
-        if (only_results) {
-            for (const auto& block : messages[i].content) {
-                if (!std::holds_alternative<ir::ToolResultBlock>(block)) {
-                    only_results = false;
-                    break;
-                }
-            }
-        }
-        if (only_results) {
+        const bool has_results = messages[i].role == "user" &&
+            std::any_of(messages[i].content.begin(), messages[i].content.end(), [](const auto& block) {
+                return std::holds_alternative<ir::ToolResultBlock>(block);
+            });
+        if (has_results) {
             if (!first.has_value()) {
                 first = i;
             } else {

@@ -660,6 +660,11 @@ inline std::string ir_text_value(const std::string& token) {
 }
 
 StatusOr<std::vector<Loss>> omitted_native_request_losses(const Request& req, std::string_view target);
+// Appends the cross-face losses for one `source: "google"` native annotation
+// (spec/15 §5). `target: "anthropic"` keeps top_k silent because the Anthropic
+// encoder writes it back 1:1; every other Gemini kind reports its shared loss.
+void append_google_native_loss(std::vector<Loss>& losses, const NativeAnnotation& ann,
+                               const std::string& path, std::string_view target);
 Status validate_citation_value(std::string_view val);
 Status validate_citation(std::string_view source, std::string_view val);
 StatusOr<std::vector<Loss>> inspect_web_search_call(const WebSearchCallBlock& block, std::string_view path);

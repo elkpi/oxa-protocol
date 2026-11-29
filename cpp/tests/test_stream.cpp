@@ -133,6 +133,35 @@ static void test_part_signature_stream_lifecycle() {
 
 int main() {
     {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        for (const auto& event : *events) CHECK(!std::holds_alternative<oxa::ir::ContentBlockStart>(event));
+        CHECK(decoder.losses().size() == 1);
+        CHECK(decoder.losses()[0].field == "thoughtSignature");
+    }
+    {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        CHECK(decoder.losses().size() == 2);
+    }
+    {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{ "z" : 1e+02 }}}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        oxa::google::gemini::StreamEncoder encoder;
+        bool found = false;
+        for (const auto& event : *events) {
+            auto result = encoder.apply(event);
+            CHECK(result.ok());
+            for (const auto& chunk : result->value) {
+                if (oxa::json::serialize(chunk).find(R"json("args":{ "z" : 1e+02 })json") != std::string::npos) found = true;
+            }
+        }
+        CHECK(found);
+    }
+    {
         oxa::google::gemini::StreamDecoder d;
         auto first = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]})"));
         CHECK(first.ok());

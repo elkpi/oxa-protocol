@@ -204,8 +204,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 const std::string key = native_id.empty() ? "name:" + name : "id:" + native_id;
                 if (skipped_calls_.count(key) != 0 || member(*call, "partialArgs") != nullptr || member(*call, "willContinue") != nullptr) {
                     if (skipped_calls_.insert(key).second)
-                        add(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                      "streamed function call arguments are not supported"));
+                        losses_.push_back(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                                   "streamed function call arguments are not supported"));
                     continue;
                 }
                 if (name.empty()) return oxa::invalid_argument("gemini: " + path + " functionCall requires a name");
@@ -259,6 +259,12 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 signature = value->as_string();
             }
             if (text.empty() && signature.empty()) continue;
+            const std::string kind = thought ? "thinking" : "text";
+            if (text.empty() && !signature.empty() && open_kind_ != kind) {
+                add(make_loss(path, "thoughtSignature", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                              "stream part signature has no open block"));
+                continue;
+            }
             if (thought && open_kind_ != "thinking") {
                 auto closed = close_open();
                 for (auto& event : closed) events.push_back(std::move(event));
@@ -459,7 +465,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 function_call.set("id", json::Value::string(call->id));
             }
             function_call.set("name", json::Value::string(call->name));
-            function_call.set("args", std::move(args));
+            function_call.set("args", json::Value::raw(call->input));
             part.set("functionCall", std::move(function_call));
             has_part = true;
         } else if (!signature_.empty()) {

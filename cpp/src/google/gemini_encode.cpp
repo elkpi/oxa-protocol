@@ -121,10 +121,8 @@ StatusOr<std::vector<json::Value>> encode_parts(
         const std::string loc = path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
-            const bool empty = text->text.empty() && !text->signature.has_value() &&
-                               (!text->citations.has_value() || text->citations->empty()) &&
-                               text->native.empty();
-            if (empty) continue;
+            if (blocks.size() > 1 && text->text.empty() && !text->signature.has_value() &&
+                (!text->citations.has_value() || text->citations->empty()) && text->native.empty()) continue;
             if (text->citations.has_value() && !text->citations->empty()) {
                 losses->push_back(make_loss(loc + ".citations", "citations",
                                             std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
@@ -407,6 +405,14 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             } else if (format.type == "json_schema") {
                 generation.set("responseMimeType", json::Value::string("application/json"));
                 json::Value schema = format.schema.value_or(json::Value::object());
+                for (const auto& ann : native) {
+                    if (ann.source != "google" ||
+                        (ann.kind != "response_schema" && ann.kind != "response_json_schema")) continue;
+                    OXA_ASSIGN_OR_RETURN(auto original, json::parse(ann.value));
+                    if (!json::structurally_equal(original, schema)) {
+                        return oxa::invalid_argument("gemini: response schema source no longer matches its value");
+                    }
+                }
                 generation.set("responseJsonSchema", std::move(schema));
                 if (!format.name.empty()) {
                     losses->push_back(make_loss("params.response_format.name", "name",
@@ -442,7 +448,7 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
             thinking.set("includeThoughts", std::move(value));
             has_thinking = true;
         } else if (ann.kind == "thinking_budget") {
-            const bool level_set = has_thinking;
+            const bool level_set = thinking.find("thinkingLevel") != nullptr;
             if (level_set) {
                 losses->push_back(make_loss("params.reasoning_effort", "thinking_budget",
                                             std::string(ir::LOSS_UNMAPPED_FIELD),
