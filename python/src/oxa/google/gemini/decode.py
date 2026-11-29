@@ -739,7 +739,34 @@ def decode_request(
 
     calls = _CallRegistry()
     messages: list[Message] = []
-    for i, item in enumerate(_array(wire.get("contents", []), "contents")):
+    contents = _array(wire.get("contents", []), "contents")
+
+    def content_role(index: int) -> Any:
+        return _object(contents[index], f"contents[{index}]").get(
+            "role", "user" if index == 0 else None
+        )
+
+    def carries_results(index: int) -> bool:
+        if content_role(index) != "user":
+            return False
+        parts = _array(
+            _object(contents[index], f"contents[{index}]").get("parts", []),
+            f"contents[{index}].parts",
+        )
+        return any(
+            isinstance(_object(part, f"contents[{index}].parts").get("functionResponse"), dict)
+            for part in parts
+        )
+
+    def later_user_has_results(start: int) -> bool:
+        for k in range(start, len(contents)):
+            if content_role(k) != "user":
+                return False
+            if carries_results(k):
+                return True
+        return False
+
+    for i, item in enumerate(contents):
         content = _object(item, f"contents[{i}]")
         role = content.get("role", "user" if i == 0 else None)
         if role not in ("user", "model"):
@@ -761,11 +788,18 @@ def decode_request(
         for key in content:
             if key not in {"role", "parts"}:
                 losses.append(_unmapped(f"contents[{i}].{key}", key))
-        if (
+        has_results = any(isinstance(block, ToolResultBlock) for block in blocks)
+        sandwiched = (
             role == "user"
             and messages
             and messages[-1].role == "user"
-            and any(isinstance(block, ToolResultBlock) for block in blocks)
+            and blocks
+            and all(isinstance(block, TextBlock) for block in blocks)
+            and any(isinstance(block, ToolResultBlock) for block in messages[-1].content)
+            and later_user_has_results(i + 1)
+        )
+        if role == "user" and messages and messages[-1].role == "user" and (
+            has_results or sandwiched
         ):
             previous = messages[-1]
             messages[-1] = Message(role="user", content=[*previous.content, *blocks])
