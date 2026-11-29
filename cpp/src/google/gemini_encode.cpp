@@ -327,13 +327,22 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
                 declaration.set("description", json::Value::string(tool.description));
             }
             declaration.set(schema_key, tool.input_schema);
+            bool has_response = false;
+            bool has_response_json = false;
             for (const auto& ann : tool.native) {
                 if (ann.source != "google") continue;
                 if (ann.kind == "response_schema") {
+                    has_response = true;
                     declaration.set("response", json::Value::raw(ann.value));
                 } else if (ann.kind == "response_json_schema") {
+                    has_response_json = true;
                     declaration.set("responseJsonSchema", json::Value::raw(ann.value));
                 }
+            }
+            if (has_response && has_response_json) {
+                return oxa::invalid_argument(
+                    "gemini: " + path +
+                    " has both response_schema and response_json_schema annotations");
             }
             if (tool.strict.has_value()) {
                 losses->push_back(make_loss(path + ".strict", "strict",
