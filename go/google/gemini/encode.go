@@ -696,7 +696,12 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 			if len(p.ResponseFormat.Schema) == 0 {
 				return nil, nil, fmt.Errorf("gemini: json_schema requires a schema")
 			}
-			gen.ResponseJSONSchema = append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
+			schema := append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
+			if dialect == "response_schema" {
+				gen.ResponseSchema = schema
+			} else {
+				gen.ResponseJSONSchema = schema
+			}
 			if p.ResponseFormat.Name != "" {
 				losses = append(losses, loss("params.response_format.name", "name",
 					ir.LossUnmappedField, "Gemini has no response format name field"))
@@ -749,7 +754,7 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 			}
 			gen.ThinkingConfig.ThinkingBudget = &value
 		case "response_schema", "response_json_schema":
-			// The single dialect annotation is applied once after this loop.
+			// The dialect selected the member when the schema was written above.
 		case "text_enum_mime":
 			// The MIME only restores a json_schema projection; without it the
 			// annotation is an orphan and must not synthesize a MIME.
@@ -766,12 +771,6 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 		default:
 			losses = append(losses, unmappedField("native."+ann.Kind, ann.Kind))
 		}
-	}
-	// N-GM-29: the dialect annotation moves the IR schema value to the OpenAPI
-	// member. Orphan annotations are ignored because no schema was written.
-	if dialect == "response_schema" && len(gen.ResponseJSONSchema) > 0 {
-		gen.ResponseSchema = gen.ResponseJSONSchema
-		gen.ResponseJSONSchema = nil
 	}
 	// An all-empty generationConfig is omitted from the wire entirely.
 	if generationConfigEmpty(gen) {
