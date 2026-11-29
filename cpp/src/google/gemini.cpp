@@ -500,50 +500,44 @@ StatusOr<ir::Usage> decode_usage(const Value* meta, std::vector<ir::Loss>* losse
 }
 
 void merge_scattered_tool_results(std::vector<ir::Message>& messages) {
-    std::optional<std::size_t> first;
-    std::size_t i = 0;
-    while (i < messages.size()) {
-        const bool has_results = messages[i].role == "user" &&
-            std::any_of(messages[i].content.begin(), messages[i].content.end(), [](const auto& block) {
-                return std::holds_alternative<ir::ToolResultBlock>(block);
-            });
-        // A text-only user message between two result-bearing contents belongs
-        // to the same answering turn (N-GM-10).
-        bool sandwiched = false;
-        if (messages[i].role == "user" && !messages[i].content.empty() && first.has_value() &&
-            std::all_of(messages[i].content.begin(), messages[i].content.end(),
-                        [](const auto& block) { return std::holds_alternative<ir::TextBlock>(block); })) {
-            for (std::size_t k = i + 1; k < messages.size(); ++k) {
-                if (messages[k].role != "user") break;
-                if (std::any_of(messages[k].content.begin(), messages[k].content.end(),
-                                [](const auto& block) {
-                                    return std::holds_alternative<ir::ToolResultBlock>(block);
-                                })) {
-                    sandwiched = true;
-                    break;
-                }
-            }
+    std::vector<ir::Message> out;
+    out.reserve(messages.size());
+    for (std::size_t start = 0; start < messages.size();) {
+        if (messages[start].role != "user") {
+            out.push_back(std::move(messages[start++]));
+            continue;
         }
-        if (has_results || sandwiched) {
-            if (!first.has_value()) {
-                first = i;
-            } else {
-                auto moved = std::move(messages[i].content);
-                for (auto& block : moved) messages[*first].content.push_back(std::move(block));
-                messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(i));
-                continue;
+        std::size_t end = start;
+        std::optional<std::size_t> first, last;
+        while (end < messages.size() && messages[end].role == "user") {
+            if (std::any_of(messages[end].content.begin(), messages[end].content.end(),
+                            [](const auto& b) { return std::holds_alternative<ir::ToolResultBlock>(b); })) {
+                if (!first) first = end;
+                last = end;
             }
+            ++end;
+        }
+        if (!first) {
+            for (auto i = start; i < end; ++i) out.push_back(std::move(messages[i]));
         } else {
-            first.reset();
+            const auto merge_start = *first > start ? *first - 1 : start;
+            for (auto i = start; i < merge_start; ++i) out.push_back(std::move(messages[i]));
+            ir::Message merged = std::move(messages[merge_start]);
+            for (auto i = merge_start + 1; i <= *last; ++i) {
+                for (auto& block : messages[i].content) merged.content.push_back(std::move(block));
+            }
+            out.push_back(std::move(merged));
+            for (auto i = *last + 1; i < end; ++i) out.push_back(std::move(messages[i]));
         }
-        ++i;
+        start = end;
     }
+    messages = std::move(out);
 }
 
 // Restores call order inside an answering user message (INV-3): wire
 // responses may arrive in any order, but IR tool results must follow the
 // preceding assistant's tool_use order.
-void order_tool_results(std::vector<ir::Message>& messages) {
+Status order_tool_results(std::vector<ir::Message>& messages) {
     for (std::size_t i = 1; i < messages.size(); ++i) {
         if (messages[i].role != "user") continue;
         std::vector<std::string> order;
@@ -552,7 +546,6 @@ void order_tool_results(std::vector<ir::Message>& messages) {
                 order.push_back(call->id);
             }
         }
-        if (order.empty()) continue;
         std::map<std::string, std::size_t> by_id;
         std::vector<std::size_t> slots;
         for (std::size_t j = 0; j < messages[i].content.size(); ++j) {
@@ -561,28 +554,29 @@ void order_tool_results(std::vector<ir::Message>& messages) {
                 slots.push_back(j);
             }
         }
-        if (slots.size() != order.size()) continue;
+        if (slots.empty()) continue;
+        if (messages[i - 1].role != "assistant" || slots.size() != order.size() ||
+            by_id.size() != order.size()) {
+            return err("function responses do not match the preceding assistant calls");
+        }
+        std::vector<std::size_t> source_slots;
+        std::set<std::size_t> seen_slots;
+        for (const auto& id : order) {
+            auto it = by_id.find(id);
+            if (it == by_id.end()) return err("function response belongs to another turn");
+            if (!seen_slots.insert(it->second).second) return err("duplicate function call IDs");
+            source_slots.push_back(it->second);
+        }
         auto owned = std::move(messages[i].content);
         std::vector<ir::Block> ordered;
         ordered.reserve(order.size());
-        bool complete = true;
-        for (const auto& id : order) {
-            auto it = by_id.find(id);
-            if (it == by_id.end()) {
-                complete = false;
-                break;
-            }
-            ordered.push_back(std::move(owned[it->second]));
-        }
-        if (!complete) {
-            messages[i].content = std::move(owned);
-            continue;
-        }
+        for (auto slot : source_slots) ordered.push_back(std::move(owned[slot]));
         for (std::size_t k = 0; k < slots.size(); ++k) {
             owned[slots[k]] = std::move(ordered[k]);
         }
         messages[i].content = std::move(owned);
     }
+    return ok_status();
 }
 
 }  // namespace
@@ -667,7 +661,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
         }
     }
     merge_scattered_tool_results(request.messages);
-    order_tool_results(request.messages);
+    OXA_RETURN_IF_ERROR(order_tool_results(request.messages));
 
     if (const Value* tools = member(wire, "tools")) {
         if (!tools->is_array()) return err("tools must be an array");
