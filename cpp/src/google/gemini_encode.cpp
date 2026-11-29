@@ -228,8 +228,10 @@ StatusOr<std::vector<json::Value>> encode_parts(
                         auto parsed = json::parse(ann.value);
                         if (!parsed.ok() || !parsed->is_object()) break;
                         const json::Value* projected = member(*parsed, key);
-                        if (projected != nullptr && projected->is_string() &&
-                            projected->as_string() == text->text) {
+                        const bool matches = projected != nullptr &&
+                            (projected->is_string() ? projected->as_string() == text->text
+                                                    : json::serialize(*projected) == text->text);
+                        if (matches) {
                             // INV-1: restore the original response text verbatim.
                             function_response.set("response", json::Value::raw(ann.value));
                             restored = true;
@@ -325,6 +327,14 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
                 declaration.set("description", json::Value::string(tool.description));
             }
             declaration.set(schema_key, tool.input_schema);
+            for (const auto& ann : tool.native) {
+                if (ann.source != "google") continue;
+                if (ann.kind == "response_schema") {
+                    declaration.set("response", json::Value::raw(ann.value));
+                } else if (ann.kind == "response_json_schema") {
+                    declaration.set("responseJsonSchema", json::Value::raw(ann.value));
+                }
+            }
             if (tool.strict.has_value()) {
                 losses->push_back(make_loss(path + ".strict", "strict",
                                             std::string(ir::LOSS_UNMAPPED_FIELD),

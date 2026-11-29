@@ -1,6 +1,7 @@
 #include "oxa/google/gemini.hpp"
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -166,12 +167,12 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         std::string text;
         bool is_error = false;
         if (const Value* output = member(*body, "output")) {
-            text = output->is_string() ? output->as_string() : raw_text(*output);
+            text = output->is_string() ? output->as_string() : json::serialize(*output);
         } else if (const Value* error = member(*body, "error")) {
             is_error = true;
-            text = error->is_string() ? error->as_string() : raw_text(*error);
+            text = error->is_string() ? error->as_string() : json::serialize(*error);
         } else {
-            text = raw_text(*body);
+            text = json::serialize(*body);
         }
         std::string id;
         OXA_RETURN_IF_ERROR(string_field(*response_value, "id", &id));
@@ -519,6 +520,45 @@ void merge_scattered_tool_results(std::vector<ir::Message>& messages) {
     }
 }
 
+// Restores call order inside an answering user message (INV-3): wire
+// responses may arrive in any order, but IR tool results must follow the
+// preceding assistant's tool_use order.
+void order_tool_results(std::vector<ir::Message>& messages) {
+    for (std::size_t i = 1; i < messages.size(); ++i) {
+        if (messages[i].role != "user") continue;
+        std::vector<std::string> order;
+        for (const auto& block : messages[i - 1].content) {
+            if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
+                order.push_back(call->id);
+            }
+        }
+        if (order.empty()) continue;
+        std::map<std::string, ir::Block> by_id;
+        std::vector<std::size_t> slots;
+        for (std::size_t j = 0; j < messages[i].content.size(); ++j) {
+            if (const auto* result = std::get_if<ir::ToolResultBlock>(&messages[i].content[j])) {
+                by_id[result->tool_use_id] = messages[i].content[j];
+                slots.push_back(j);
+            }
+        }
+        if (slots.size() != order.size()) continue;
+        std::vector<ir::Block> ordered;
+        bool complete = true;
+        for (const auto& id : order) {
+            auto it = by_id.find(id);
+            if (it == by_id.end()) {
+                complete = false;
+                break;
+            }
+            ordered.push_back(it->second);
+        }
+        if (!complete) continue;
+        for (std::size_t k = 0; k < slots.size(); ++k) {
+            messages[i].content[slots[k]] = std::move(ordered[k]);
+        }
+    }
+}
+
 }  // namespace
 
 StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Options& opts) {
@@ -601,6 +641,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
         }
     }
     merge_scattered_tool_results(request.messages);
+    order_tool_results(request.messages);
 
     if (const Value* tools = member(wire, "tools")) {
         if (!tools->is_array()) return err("tools must be an array");
