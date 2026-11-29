@@ -354,13 +354,12 @@ fn encode_function_response(
             ..
         } = &content[0]
         && let Ok(parsed) = serde_json::from_str::<Value>(&raw_annotation)
-        && let Some(projected) = projection_of(&parsed, key)
-        && projected == *text
+        && projection_matches(&parsed, key, text)
     {
         return Ok((
             RawValue::from_string(raw_annotation).expect("raw"),
             Vec::new(),
-            projected,
+            text.clone(),
         ));
     }
     let mut text = String::new();
@@ -481,21 +480,21 @@ fn encode_function_response(
     ))
 }
 
-fn projection_of(parsed: &Value, key: &str) -> Option<String> {
+fn projection_matches(parsed: &Value, key: &str, text: &str) -> bool {
     let Value::Object(map) = parsed else {
-        return None;
+        return false;
     };
-    let inner = map.get(key)?;
-    if let Some(text) = inner.as_str() {
-        return Some(text.to_string());
+    if let Some(inner) = map.get(key) {
+        if let Some(inner_text) = inner.as_str() {
+            return inner_text == text;
+        }
+        return serde_json::from_str::<Value>(text).is_ok_and(|value| value == *inner);
     }
-    Some(compact_text(&inner.to_string()))
-}
-
-fn compact_text(raw: &str) -> String {
-    serde_json::from_str::<Value>(raw)
-        .map(|value| value.to_string())
-        .unwrap_or_else(|_| raw.trim().to_string())
+    if map.contains_key("output") || map.contains_key("error") {
+        return false;
+    }
+    // Decode projects the whole body when neither key is present (N-GM-9).
+    serde_json::from_str::<Value>(text).is_ok_and(|value| value == *parsed)
 }
 
 /// Renders an IR request as a Gemini body (spec/18 §4).

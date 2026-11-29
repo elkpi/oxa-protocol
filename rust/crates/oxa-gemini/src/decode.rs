@@ -703,10 +703,30 @@ fn function_response_text(parsed: &Value, raw: &str) -> (String, bool) {
     (compact(raw), false)
 }
 
+/// Removes insignificant whitespace while preserving member order, string
+/// escapes, and number tokens (canonical compact text, N-GM-9).
 fn compact(raw: &str) -> String {
-    serde_json::from_str::<Value>(raw)
-        .map(|value| value.to_string())
-        .unwrap_or_else(|_| raw.trim().to_string())
+    let mut out = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if !ch.is_whitespace() {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn coalesce_signed_empty_text(blocks: &mut Vec<Block>) {
@@ -741,7 +761,17 @@ fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
                 .content
                 .iter()
                 .any(|b| matches!(b, Block::ToolResult { .. }));
-        if has_results {
+        // A text-only user message between two result-bearing contents belongs
+        // to the same answering turn (N-GM-10).
+        let sandwiched = messages[i].role == Role::User
+            && !messages[i].content.is_empty()
+            && messages[i]
+                .content
+                .iter()
+                .all(|b| matches!(b, Block::Text { .. }))
+            && first.is_some()
+            && later_user_has_results(&messages[i + 1..]);
+        if has_results || sandwiched {
             match first {
                 None => first = Some(i),
                 Some(base) => {
@@ -756,6 +786,22 @@ fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
         }
         i += 1;
     }
+}
+
+fn later_user_has_results(rest: &[Message]) -> bool {
+    for message in rest {
+        if message.role != Role::User {
+            return false;
+        }
+        if message
+            .content
+            .iter()
+            .any(|b| matches!(b, Block::ToolResult { .. }))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Restores call order inside an answering user message (INV-3): wire
