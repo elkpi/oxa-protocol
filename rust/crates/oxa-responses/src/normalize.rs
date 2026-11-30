@@ -993,8 +993,12 @@ pub(crate) fn decode_output_run(
                                 signature: None,
                             }),
                             PART_TYPE_INPUT_AUDIO => {
-                                if let (Some(block), _) = decode_audio_part(p, &path)? {
+                                let (block, item_loss) = decode_audio_part(p, &path)?;
+                                if let Some(block) = block {
                                     blocks.push(block);
+                                }
+                                if let Some(item_loss) = item_loss {
+                                    losses.push(item_loss);
                                 }
                             }
                             _ => losses.push(loss(
@@ -1045,8 +1049,12 @@ pub(crate) fn decode_output_run(
                                 });
                             }
                             PART_TYPE_INPUT_AUDIO => {
-                                if let (Some(block), _) = decode_audio_part(p, &path)? {
+                                let (block, item_loss) = decode_audio_part(p, &path)?;
+                                if let Some(block) = block {
                                     blocks.push(block);
+                                }
+                                if let Some(item_loss) = item_loss {
+                                    losses.push(item_loss);
                                 }
                             }
                             PART_TYPE_INPUT_IMAGE if !p.image_url.is_empty() => {
@@ -2042,11 +2050,11 @@ fn decode_audio_part(
     let Some(comma) = raw.find(',') else {
         return Ok((None, Some(audio_loss(path))));
     };
-    let lowered = raw.to_ascii_lowercase();
     let marker = ";base64";
-    if !lowered.starts_with("data:")
+    if raw.len() < 5
+        || !raw[..5].eq_ignore_ascii_case("data:")
         || comma <= 5 + marker.len()
-        || !lowered[5..comma].ends_with(marker)
+        || !raw[5..comma].to_ascii_lowercase().ends_with(marker)
     {
         return Ok((None, Some(audio_loss(path))));
     }
@@ -2090,12 +2098,22 @@ fn encode_audio_part(block: &Block, path: &str, losses: &mut Vec<Loss>) -> Optio
             provider,
             reference_type,
             value,
-            ..
-        } if provider == "openai" && reference_type == "file_id" => Some(ContentPart {
-            kind: PART_TYPE_INPUT_AUDIO.to_string(),
-            file_id: Some(value.clone()),
-            ..Default::default()
-        }),
+            media_type,
+        } if provider == "openai" && reference_type == "file_id" => {
+            if media_type.is_some() {
+                losses.push(loss(
+                    path.to_string(),
+                    "media_type",
+                    LossReason::UnmappedField,
+                    "OpenAI audio file references carry no media_type",
+                ));
+            }
+            Some(ContentPart {
+                kind: PART_TYPE_INPUT_AUDIO.to_string(),
+                file_id: Some(value.clone()),
+                ..Default::default()
+            })
+        }
         _ => {
             losses.push(audio_loss(path));
             None

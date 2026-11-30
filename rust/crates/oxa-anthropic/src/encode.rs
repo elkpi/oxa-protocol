@@ -650,15 +650,9 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 unreachable!("shorthand checked the single text block above");
             };
             ContentValue::Text(text.clone())
+        } else if blocks.is_empty() {
+            ContentValue::Json(serde_json::json!([{"type": "text", "text": ""}]))
         } else {
-            let mut blocks = blocks;
-            if blocks.is_empty() {
-                blocks.push(BlockWire {
-                    kind: BLOCK_TYPE_TEXT.to_string(),
-                    text: String::new(),
-                    ..BlockWire::default()
-                });
-            }
             ContentValue::Blocks(blocks)
         };
         out.messages.push(Message {

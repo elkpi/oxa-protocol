@@ -118,7 +118,7 @@ pub const COMPACTION_ITEM_LOSS_DETAIL: &str =
 pub const WEB_SEARCH_HISTORY_LOSS_DETAIL: &str =
     "Anthropic web_search history cannot be represented on the target face";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AudioSource {
     Inline {
@@ -141,6 +141,30 @@ pub enum AudioSource {
         )]
         media_type: Option<String>,
     },
+}
+
+impl std::fmt::Debug for AudioSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inline { media_type, data } => f
+                .debug_struct("Inline")
+                .field("media_type", media_type)
+                .field("data", &format!("[REDACTED len={}]", data.len()))
+                .finish(),
+            Self::Reference {
+                provider,
+                reference_type,
+                value,
+                media_type,
+            } => f
+                .debug_struct("Reference")
+                .field("provider", provider)
+                .field("reference_type", reference_type)
+                .field("value", &"[REDACTED]")
+                .field("media_type", media_type)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
