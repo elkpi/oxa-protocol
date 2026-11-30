@@ -40,6 +40,7 @@ fn test_native_portable_round_trip() {
                     }),
                     projection: None,
                 }],
+                signature: None,
             }],
         }],
         tools: None,
@@ -101,6 +102,7 @@ fn test_validate_native_request() {
                 text: "hi".into(),
                 citations: None,
                 native: vec![],
+                signature: None,
             }],
         }],
         tools: None,
@@ -154,6 +156,7 @@ fn test_cache_control_omission_loss_detail() {
                     }),
                     projection: None,
                 }],
+                signature: None,
             }],
         }],
         tools: None,
@@ -190,6 +193,7 @@ fn test_cache_control_omission_loss_detail() {
                     omission: None,
                     projection: None,
                 }],
+                signature: None,
             }],
         }],
         tools: None,
@@ -230,6 +234,7 @@ fn test_cache_control_omission_loss_detail() {
                     }),
                     projection: None,
                 }],
+                signature: None,
             }],
         }],
         tools: None,
@@ -304,6 +309,7 @@ fn test_validate_native_request_new_kinds() {
                 text: "hi".into(),
                 citations: None,
                 native: vec![],
+                signature: None,
             }],
         }],
         tools: Some(vec![Tool {
@@ -412,6 +418,7 @@ fn test_prompt_cache_breakpoint_host_and_null_value() {
         text: "hi".into(),
         citations: None,
         native: vec![breakpoint_ann("null")],
+        signature: None,
     });
     assert!(validate_native_request(&null_req).is_err());
 
@@ -457,6 +464,7 @@ fn test_validate_native_request_positional_and_compaction() {
                     text: "go".into(),
                     citations: None,
                     native: vec![],
+                    signature: None,
                 }],
             }],
             tools: None,

@@ -1,0 +1,32 @@
+import { OxaError } from "../../error.js";
+import {
+  isJsonArray,
+  isJsonNumber,
+  parseJson,
+  type JsonObject,
+} from "../../json/index.js";
+import { decodeRequest, type GeminiOptions } from "./request.js";
+import { decodeResponse } from "./response.js";
+
+function parseObject(raw: string): JsonObject {
+  const value = parseJson(raw);
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  )
+    throw new OxaError("type-violation", "gemini: payload must be an object");
+  return value;
+}
+
+export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
+  return decodeRequest(parseObject(raw), options);
+}
+export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {
+  return decodeResponse(parseObject(raw), options);
+}
+export { decodeRequest, decodeResponse, type GeminiOptions };
+export { encodeRequest, encodeResponse } from "./encode.js";
+export { GeminiStreamDecoder } from "./streamin.js";
+export { GeminiStreamEncoder } from "./streamout.js";

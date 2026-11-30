@@ -1,0 +1,468 @@
+"""Focused Gemini face behaviors not pinned by the golden vectors."""
+
+import json
+import unittest
+from dataclasses import replace
+
+from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
+from oxa.ir import (
+    ContentBlockDelta,
+    ContentBlockStart,
+    ContentBlockStop,
+    InputJsonDelta,
+    MessageStart,
+    NativeAnnotation,
+    SignatureDelta,
+    ThinkingBlock,
+    ToolUseBlock,
+    load_request,
+)
+from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
+
+
+class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_invalid_tool_answer_turns(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        prefix = (
+            '{"contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}'
+        )
+        for suffix in (
+            ']}',
+            ',{"role":"user","parts":[{"text":"next"}]}]}',
+            ',{"role":"model","parts":[{"functionResponse":'
+            '{"id":"a","name":"f","response":{"output":"ok"}}}]}]}',
+        ):
+            with self.subTest(suffix=suffix):
+                with self.assertRaisesRegex(ValueError, "preceding assistant calls"):
+                    decode_request_json(prefix + suffix)
+
+    def test_cross_turn_function_response_is_rejected(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        wire = (
+            '{"model":"m","contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},'
+            '{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":['
+            '{"functionCall":{"id":"a","name":"f","args":{}}},'
+            '{"functionCall":{"id":"b","name":"f","args":{}}}]},'
+            '{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f",'
+            '"response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f",'
+            '"response":{"output":"C"}}}]}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "preceding assistant calls"):
+            decode_request_json(wire)
+
+    def test_function_response_preserves_compact_source(self) -> None:
+        from oxa.google.gemini import decode_request_json, encode_request_json
+
+        body = r'{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}'
+        wire = (
+            '{"model":"m","contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},'
+            '"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":'
+            '{"id":"a","name":"f","response":' + body + '}}]}]}'
+        )
+        request, losses = decode_request_json(wire)
+        self.assertEqual(losses, [])
+        self.assertEqual(request.messages[2].content[0].content[0].text,
+                         r'{"2":1.00,"1":[1e400,{"z":"\u0061"}]}')
+        encoded, _ = encode_request_json(request)
+        self.assertIn(body, encoded)
+
+    def test_pdf_url_uses_schema_valid_ir_shape(self) -> None:
+        from oxa.ir import dump_request
+        req, _ = decode_request({"model": "m", "contents": [{"role": "user", "parts": [{"fileData": {"mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}}]}]})
+        self.assertEqual(dump_request(req)["messages"][0]["content"][0], {"type": "document", "url": "https://example.com/a.pdf"})
+
+    def test_thinking_budget_projects_effort_and_round_trips(self) -> None:
+        req, losses = decode_request(
+            {
+                "model": "m",
+                "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingBudget": 8192}},
+            }
+        )
+        self.assertEqual(losses, [])
+        self.assertEqual(req.params.reasoning_effort, "medium")
+        self.assertEqual(len(req.native), 1)
+        ann = req.native[0]
+        self.assertEqual(
+            (ann.source, ann.kind, ann.value),
+            ("google", "thinking_budget", "8192"),
+        )
+        self.assertIsNotNone(ann.projection)
+        self.assertEqual(
+            (ann.projection.origin, ann.projection.effort), ("budget", "medium")
+        )
+        wire, encode_losses = encode_request(req)
+        self.assertEqual(encode_losses, [])
+        self.assertEqual(
+            wire["generationConfig"], {"thinkingConfig": {"thinkingBudget": 8192}}
+        )
+
+    def test_dropped_tool_choice_is_omitted(self) -> None:
+        request = load_request(
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [
+                    {"role": "user", "content": [{"type": "text", "text": "Go"}]}
+                ],
+                "tools": [
+                    {
+                        "type": "custom",
+                        "name": "code_exec",
+                        "description": "Executes text verbatim.",
+                        "format": {"type": "text"},
+                    }
+                ],
+                "tool_choice": {
+                    "mode": "tool",
+                    "name": "code_exec",
+                    "tool_type": "custom",
+                },
+            }
+        )
+        wire, losses = encode_request(request)
+        self.assertNotIn("toolConfig", wire)
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason, loss.detail) for loss in losses],
+            [
+                (
+                    "tools[0]",
+                    "type",
+                    "unsupported-semantic",
+                    "Gemini has no custom tool representation",
+                ),
+                (
+                    "tool_choice",
+                    "tool_choice",
+                    "unsupported-semantic",
+                    "Gemini tool choice names a dropped tool",
+                ),
+            ],
+        )
+
+    def test_empty_text_survives_nonstream_round_trip(self) -> None:
+        request, losses = decode_request({"contents": [{"parts": [{"text": ""}]}]})
+        self.assertEqual(losses, [])
+        self.assertEqual(len(request.messages[0].content), 1)
+        wire, _ = encode_request(request)
+        self.assertEqual(wire["contents"][0]["parts"], [{"text": ""}])
+
+    def test_changed_response_schema_uses_current_value(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING", "enum": ["A"]}},
+            }
+        )
+        fmt = request.params.response_format
+        edited = replace(
+            request,
+            params=replace(
+                request.params,
+                response_format=replace(
+                    fmt,
+                    schema={"type": "STRING", "enum": ["B"]},
+                    schema_raw=None,
+                ),
+            ),
+        )
+        wire, losses = encode_request(edited)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            wire["generationConfig"]["responseSchema"], {"type": "STRING", "enum": ["B"]}
+        )
+
+    def test_response_schema_sidecar_mismatch_is_rejected(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING", "enum": ["A"]}},
+            }
+        )
+        fmt = request.params.response_format
+        edited = replace(
+            request,
+            params=replace(
+                request.params,
+                response_format=replace(fmt, schema={"type": "STRING", "enum": ["B"]}),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            encode_request(edited)
+
+    def test_both_response_schema_dialects_are_rejected(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING"}},
+            }
+        )
+        other = NativeAnnotation(
+            source="google", kind="response_json_schema", value='{"type":"STRING"}'
+        )
+        for native in ([*request.native, other], [other, *request.native]):
+            with self.assertRaises(ValueError):
+                encode_request(replace(request, native=native))
+        # The rule does not depend on params being present.
+        with self.assertRaises(ValueError):
+            encode_request(replace(request, params=None, native=[*request.native, other]))
+
+    def test_tool_with_both_response_schema_dialects_is_rejected(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "tools": [
+                    {"functionDeclarations": [{"name": "f", "response": {"type": "STRING"}}]}
+                ],
+            }
+        )
+        tool = request.tools[0]
+        other = NativeAnnotation(
+            source="google", kind="response_json_schema", value='{"type":"STRING"}'
+        )
+        for native in ([*tool.native, other], [other, *tool.native]):
+            with self.assertRaises(ValueError):
+                encode_request(replace(request, tools=[replace(tool, native=native)]))
+
+    def test_orphan_response_schema_is_not_written(self) -> None:
+        request, _ = decode_request(
+            {
+                "model": "m",
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseSchema": {"type": "STRING"}},
+            }
+        )
+        orphan = replace(request, params=replace(request.params, response_format=None))
+        wire, losses = encode_request(orphan)
+        self.assertEqual(losses, [])
+        self.assertNotIn("generationConfig", wire)
+
+    def test_stream_unowned_signature_is_reported(self) -> None:
+        decoder = StreamDecoder()
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}'
+        )
+        self.assertFalse(any(isinstance(event, ContentBlockStart) for event in events))
+        self.assertEqual(
+            [(loss.field, loss.reason) for loss in decoder.losses()],
+            [("thoughtSignature", "unsupported-semantic")],
+        )
+
+    def test_each_preview_call_reports_a_loss(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},'
+            '{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}'
+        )
+        self.assertEqual(len(decoder.losses()), 2)
+
+    def test_function_call_argument_bytes_survive_json_output(self) -> None:
+        from oxa.google.gemini import decode_request_json, encode_request_json
+
+        raw = (
+            '{"contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"name":"f",'
+            '"args":{ "z" : 1.234567890123456789e+02 }},"thoughtSignature":"s"}]},'
+            '{"role":"user","parts":[{"functionResponse":{"name":"f",'
+            '"response":{"output":"ok"}}}]}]}'
+        )
+        request, _ = decode_request_json(raw)
+        output, _ = encode_request_json(request)
+        self.assertIn('"args":{ "z" : 1.234567890123456789e+02 }', output)
+
+    def test_stream_function_call_bytes_survive_json_output(self) -> None:
+        encoder = StreamEncoder()
+        events = [
+            MessageStart(id="r", model="m"),
+            ContentBlockStart(
+                index=0,
+                block=ToolUseBlock(id="c", name="f", input='{ "z" : 1.234567890123456789e+02 }'),
+            ),
+            ContentBlockStop(index=0),
+        ]
+        chunks = []
+        for event in events:
+            output, _ = encoder.apply_json(event)
+            chunks.extend(output)
+        self.assertTrue(
+            any('"args":{ "z" : 1.234567890123456789e+02 }' in chunk for chunk in chunks)
+        )
+
+    def test_preview_continuation_is_never_replayed(self) -> None:
+        d = StreamDecoder()
+        d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}')
+        events = d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}')
+        self.assertFalse(any(isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock) for e in events))
+        self.assertEqual(len(d.losses()), 1)
+
+    def test_synthetic_ids_differ_across_chunks(self) -> None:
+        d = StreamDecoder()
+        d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}')
+        events = d.feed_json('{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}')
+        ids = [e.block.id for e in events if isinstance(e, ContentBlockStart) and isinstance(e.block, ToolUseBlock)]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+
+    def test_stream_rejects_model_change(self) -> None:
+        d = StreamDecoder()
+        d.feed({"responseId": "r", "modelVersion": "first"})
+        with self.assertRaises(ValueError):
+            d.feed({"responseId": "r", "modelVersion": "second"})
+
+    def test_function_response_parts_decode_to_additional_blocks(self) -> None:
+        raw = json.dumps(
+            {
+                "contents": [
+                    {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {"id": "c1", "name": "weather", "args": {}},
+                                "thoughtSignature": "SIG",
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "functionResponse": {
+                                    "id": "c1",
+                                    "name": "weather",
+                                    "response": {"output": ""},
+                                    "parts": [
+                                        {"text": "detail"},
+                                        {
+                                            "inlineData": {
+                                                "mimeType": "image/png",
+                                                "data": "QQ==",
+                                            }
+                                        },
+                                    ],
+                                }
+                            }
+                        ],
+                    },
+                ]
+            }
+        )
+        request, losses = decode_request(json.loads(raw), raw)
+        self.assertEqual(losses, [])
+        result = next(
+            block
+            for message in request.messages
+            for block in message.content
+            if getattr(block, "type", "") == "tool_result"
+        )
+        self.assertEqual(len(result.content), 2)
+        self.assertEqual(result.content[0].text, "detail")
+        self.assertEqual(result.content[1].data, "QQ==")
+
+    def test_encode_multiblock_tool_result_writes_parts(self) -> None:
+        request = load_request(
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [
+                    {"role": "user", "content": [{"type": "text", "text": "go"}]},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "c1",
+                                "name": "weather",
+                                "input": '{"city":"Paris"}',
+                                "signature": "SIG",
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "c1",
+                                "content": [
+                                    {"type": "text", "text": "detail"},
+                                    {
+                                        "type": "image",
+                                        "media_type": "image/png",
+                                        "data": "QQ==",
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        )
+        wire, losses = encode_request(request)
+        self.assertEqual(losses, [])
+        response = wire["contents"][2]["parts"][0]["functionResponse"]
+        self.assertEqual(response["response"], {"output": ""})
+        self.assertEqual(response["parts"][1]["inlineData"]["data"], "QQ==")
+
+    def test_stream_json_feed_keeps_raw_function_arguments(self) -> None:
+        decoder = StreamDecoder()
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"role":"model","parts":[{"functionCall":'
+            '{"name":"f","args":{ "x" : 1e+02 }}}]},"finishReason":"STOP"}]}'
+        )
+        start = next(e for e in events if isinstance(e, ContentBlockStart))
+        self.assertEqual(start.block.input, '{ "x" : 1e+02 }')
+
+    def test_stream_encoder_omits_synthetic_ids_and_preserves_args(self) -> None:
+        encoder = StreamEncoder()
+        events = [
+            MessageStart(id="r", model="m"),
+            ContentBlockStart(
+                index=0,
+                block=ToolUseBlock(
+                    id="gemini_call_0_0",
+                    name="f",
+                    input='{"x":1e+02}',
+                    signature="SIG",
+                ),
+            ),
+            ContentBlockDelta(index=0, delta=InputJsonDelta(partial_json='{"x":')),
+            ContentBlockDelta(index=0, delta=InputJsonDelta(partial_json="1e+02}")),
+            ContentBlockStop(index=0),
+        ]
+        chunks = []
+        for ev in events:
+            produced, _ = encoder.apply(ev)
+            chunks.extend(produced)
+        part = chunks[-1]["candidates"][0]["content"]["parts"][0]
+        self.assertNotIn("id", part["functionCall"])
+        self.assertEqual(part["thoughtSignature"], "SIG")
+
+    def test_thinking_start_signature_reports_at_block_path(self) -> None:
+        encoder = ChatStreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        _, losses = encoder.apply(
+            ContentBlockStart(index=0, block=ThinkingBlock(thinking="", signature="SIG"))
+        )
+        self.assertEqual(len(losses), 1)
+        self.assertEqual(losses[0].path, "events[1].block")
+        produced, losses = encoder.apply(
+            ContentBlockDelta(index=0, delta=SignatureDelta(signature="SIG2"))
+        )
+        self.assertEqual(produced, [])
+        self.assertEqual(losses, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

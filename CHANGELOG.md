@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.4.0] - 2026-11-30
+
+### Added
+
+- Prepare the IR for part-level provider signatures: `TextBlock` and
+  `ToolUseBlock` carry an optional opaque `signature`, and a trailing
+  `signature_delta` may close `text` and `tool_use` blocks in event streams.
+  Chat Completions, Responses, Anthropic Messages, and Jev omit the signature
+  with one `unmapped-field` loss per block.
+- Google native tool identity: a `source: "google"` definition is a one-member
+  JSON object whose key is the tool name (spec/16 N-NT-1). It is not
+  recoverable by the current faces.
+- Add the Google Gemini face (spec/18) in Go, TypeScript, Rust, Python, and
+  C++: native `generateContent` request, response, and streaming conversion
+  with part signatures, function-call history, and Google native tool
+  declarations.
+- Map Gemini `functionResponse.parts[]` for multi-block and media tool
+  results; the encoder writes those blocks to `parts[]` with an empty
+  `response` projection.
+
+### Fixed
+
+- Thinking-block signatures now report at the part-level loss paths:
+  `events[e].block` for a start-carried signature and `events[e].delta` for
+  the first `signature_delta`, with `e` the 0-based event ordinal
+  (spec/20 §9, §11.1).
+- Preserve raw `functionCall.args` tokens in Gemini stream chunks through
+  `gemini.EncodeStreamChunkJSON`; `encoding/json` otherwise compacts the
+  opaque span.
+
 ## [v3.3.0] - 2026-11-12
 
 ### Added

@@ -284,6 +284,33 @@ indexes. AN stop reasons map directly for `end_turn`, `max_tokens`,
 `stop_sequence` is emitted only when its IR stop reason is `stop_sequence`,
 as required by [01, §4.1](01-intermediate-representation.md#41-response).
 
+## 5a. Google Gemini profile — N-S-12
+
+Gemini streaming is a sequence of parsed `GenerateContentResponse` chunks.
+The decoder emits `message_start` on the first chunk from `responseId` and
+`modelVersion`; later chunks must repeat the same values. Consecutive text
+parts coalesce into one `TextBlock`, `thought: true` parts into one
+`ThinkingBlock`, and an empty text part without a signature is a no-op.
+
+A `thoughtSignature` belongs to the part that carries it. A classic
+`functionCall` arrives complete and is buffered until the retained candidate's
+`finishReason`, then replayed between `content_block_start` and
+`content_block_stop`. `partialArgs`/`willContinue` report one
+`unsupported-semantic` loss per call and absorb that call's remaining chunks.
+`usageMetadata` is cumulative and the last value wins.
+
+`MessageDelta` and `MessageDone` are emitted when the retained candidate
+carries `finishReason`; `Flush` only confirms, and a stream that reaches
+`Flush` without a terminal condition is a structural error. A chunk whose only
+content is `promptFeedback.blockReason` terminates as `refusal` and reports
+one `degraded` loss. Repeated field losses report once per field per stream.
+
+The encoder emits no chunk for `MessageStart`. Each text or thinking delta
+emits one chunk holding that part; a tool block emits one completed
+`functionCall` chunk at `content_block_stop`; `MessageDelta` emits the
+terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries
+`responseId` and `modelVersion`.
+
 ## 6. SSE boundary — N-S-8
 
 SSE is a byte framing layer, not a fourth protocol face. The optional
@@ -332,6 +359,7 @@ Each rule has a stable ID usable as a streaming vector tag.
 | N-S-9 | stream comparison and vector expectations |
 | N-S-10 | M7 streaming tool-argument aggregation |
 | N-S-11 | M9 streaming reasoning profile |
+| N-S-12 | Google Gemini chunk profile, terminal and Flush behavior |
 
 ## 9. Loss catalog
 
@@ -355,6 +383,8 @@ Each rule has a stable ID usable as a streaming vector tag.
 | unknown native stop value | face → IR | mapping-document `unmapped-value` loss and IR `other`, where the face status policy permits it |
 | IR `stop_sequence` for CC or RE | IR → face | native completed/stop form plus `unmapped-value` loss for matched-sequence identity |
 | malformed lifecycle or IR grammar | both | structural error, never a loss |
+| IR `text`, `tool_use`, or `thinking` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal |
+| `signature_delta` on an open `text`, `tool_use`, or `thinking` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
 
 ## 10. M7 tool-argument profile — N-S-10
 
@@ -421,13 +451,24 @@ delta correspondence of [01, §5.2](01-intermediate-representation.md#52-delta):
 a `ThinkingBlock` admits zero or more `ThinkingDelta`s followed by at most
 one `SignatureDelta`, closed by `ContentBlockStop`.
 
+A `ThinkingBlock` signature follows the part-level rule of §9: a signature on
+`content_block_start` records one `unmapped-field` loss at `events[e].block`,
+field `signature`; otherwise the first `SignatureDelta` records one at
+`events[e].delta`, field `signature`; `e` is the 0-based event ordinal, a block
+reports at most once, and the signature never appears in the loss detail. This
+applies to CC and RE; AN carries both carriers natively (N-AN-11).
+
 Face-specific stream behaviors:
 
 - **CC (N-CC-12)**: chunks with `delta.reasoning_content` emit `ThinkingDelta`s
   under an open `ThinkingBlock`. When a stream transitions from reasoning to text,
   the `ThinkingBlock` closes and the `TextBlock` opens. The encoder emits
-  `delta.reasoning_content` for `ThinkingDelta`s. Any `SignatureDelta` on encode
-  records an `unmapped-field` loss.
+  `delta.reasoning_content` for `ThinkingDelta`s. A `ThinkingBlock` signature is
+  handled under N-S-11.1: a signature on `content_block_start` records one
+  `unmapped-field` loss at `events[e].block`, field `signature`; otherwise the
+  first `SignatureDelta` records one at `events[e].delta`, field `signature`;
+  `e` is the 0-based event ordinal and the signature never appears in the
+  detail.
 - **RE (N-R-13)**: `response.reasoning_summary_part.added` emits
   `ContentBlockStart` with `ThinkingBlock{Thinking: ""}`;
   `response.reasoning_summary_text.delta` emits `ThinkingDelta`;

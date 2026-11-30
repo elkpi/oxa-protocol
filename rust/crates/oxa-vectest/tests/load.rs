@@ -112,10 +112,12 @@ fn repository_loader_includes_all_spec_2_vectors() {
         ("jev", "nonstream"),
         ("responses", "nonstream"),
         ("responses", "stream"),
+        ("gemini", "nonstream"),
+        ("gemini", "stream"),
     ] {
         vectors.extend(load_vectors(&root, face, mode).expect("load vectors"));
     }
-    assert_eq!(vectors.len(), 646);
+    assert_eq!(vectors.len(), 734);
     assert_eq!(
         vectors
             .iter()

@@ -129,6 +129,8 @@ pub enum Block {
         citations: Option<Vec<TextCitation>>,
         #[serde(rename = "logprobs", default, skip_serializing_if = "Option::is_none")]
         logprobs: Option<String>,
+        #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -202,6 +204,8 @@ pub enum Block {
         name: String,
         #[serde(rename = "input")]
         input: String,
+        #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -464,6 +468,7 @@ impl std::fmt::Debug for Block {
                 citations,
                 logprobs,
                 native,
+                ..
             } => f
                 .debug_struct("Text")
                 .field("text", text)
@@ -527,6 +532,7 @@ impl std::fmt::Debug for Block {
                 name,
                 input,
                 native,
+                ..
             } => f
                 .debug_struct("ToolUse")
                 .field("id", id)
@@ -767,6 +773,32 @@ impl Tool {
             let object = value
                 .as_object()
                 .ok_or("ir: native tool definition must be a JSON object")?;
+            // A google native tool has no `type` discriminator: its single
+            // member key identifies the tool (spec/16 N-NT-1, since 3.4.0).
+            if self.source.as_deref() == Some("google") {
+                if object.len() != 1 {
+                    return Err(
+                        "ir: google native tool definition requires exactly one member key".into(),
+                    );
+                }
+                let key = object.keys().next().expect("one member key");
+                if key.is_empty()
+                    || matches!(
+                        key.as_str(),
+                        "function" | "custom" | "namespace" | "toolbox" | "type"
+                    )
+                {
+                    return Err(
+                        "ir: google native tool definition requires exactly one member key".into(),
+                    );
+                }
+                if key != &self.name {
+                    return Err(
+                        "ir: google native tool definition key must match the tool name".into(),
+                    );
+                }
+                return Ok(());
+            }
             let kind = object
                 .get("type")
                 .and_then(Value::as_str)

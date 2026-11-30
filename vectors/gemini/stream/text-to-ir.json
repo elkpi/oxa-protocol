@@ -1,0 +1,93 @@
+{
+  "name": "gemini.stream.text-to-ir",
+  "description": "A Gemini text stream coalesces parts into thinking and text blocks; the trailing empty signature part closes the text block with a signature_delta; cumulative usage keeps the last value.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "Thinking...", "thought": true }]
+            }
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 1, "thoughtsTokenCount": 2 }
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": { "role": "model", "parts": [{ "text": "Answer." }] }
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 3, "thoughtsTokenCount": 2 }
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "", "thoughtSignature": "SIG_END" }]
+            },
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 3, "thoughtsTokenCount": 2 }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_stream", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "thinking", "thinking": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "thinking_delta", "text": "Thinking..." }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": { "type": "text", "text": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": { "type": "text_delta", "text": "Answer." }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": { "type": "signature_delta", "signature": "SIG_END" }
+      },
+      { "type": "content_block_stop", "index": 1 },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 4, "output_tokens": 5, "output_tokens_details": { "reasoning_tokens": 2 } }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "text", "signature", "n-gm-53", "n-gm-54", "n-gm-55", "n-gm-58"]
+}

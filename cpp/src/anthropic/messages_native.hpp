@@ -686,6 +686,17 @@ inline Status encode_request_native(
                 });
             }
             continue;
+        } else if (n.source == "google") {
+            // Only top_k has an Anthropic write-back; every Gemini kind reports
+            // the same losses the shared IR policy names (spec/15 §5).
+            if (n.kind == ir::NATIVE_KIND_TOP_K) {
+                auto parsed = json::parse(n.value);
+                if (parsed.ok() && parsed->is_int()) {
+                    wire.set("top_k", json::Value::integer(parsed->as_int()));
+                }
+            }
+            ir::append_google_native_loss(losses, n, "native[" + std::to_string(i) + "]", "anthropic");
+            continue;
         } else if (n.source != ir::NATIVE_SOURCE_ANTHROPIC) {
             losses.push_back(ir::Loss{
                 "native[" + std::to_string(i) + "]",

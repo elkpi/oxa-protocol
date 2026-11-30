@@ -19,6 +19,14 @@ Anthropic 的 Advisor、web search 等服务端工具和 bash、text editor 等�
 - `type` MUST 为 `native`。
 - `name` 和 `source` MUST 为非空字符串。当前可恢复的来源为 `anthropic` 与 `openai`（自 2.4.9 起）；未知非空 source 可进入 IR，但编码时不得借用其他协议的同名工具。
 - `definition` MUST 为字符串，其文本 MUST 是合法 JSON 对象；其中 `type` MUST 为非空字符串且不是 `function`、`custom` 或容器类型（如 `namespace`/`toolbox`）；若 payload 包含 `name`，外层 `name` MUST 等于该字段；若 payload 无 `name` 但包含 `server_label`（如 Responses MCP 工具），外层 `name` 取 `server_label`；若两者皆无（如 OpenAI 内置服务工具），外层 `name` 缺省等于 wire `type`。空 discriminator、空 name、错误 JSON 类型、名称不一致均为结构错误。
+
+  自 3.4.0 起，`source` 为 `google` 时 `definition` 不使用 `type` 判别式。
+  该 JSON 对象 MUST 恰好有一个成员。成员键 MUST 为非空字符串，且不得为
+  `function`、`custom`、`namespace`、`toolbox` 或 `type`；外层 `name` MUST
+  等于该成员键。成员值不解释，并且校验不得重写 `definition` 的原始文本。
+  多成员对象是结构错误，不在校验时拆分。`google` 不是当前可恢复来源：
+  在 Gemini face 落地前，现有 face 按 N-NT-3 省略整个声明。`anthropic` 与
+  `openai` 的 `type` / `name` / `server_label` 规则不变。
 - 此变体 MUST NOT 带 `description`、`input_schema`、`format` 或 `native`。原生声明的这些字段若存在于 provider payload，均只保存在 `definition` 内。
 - `source` 和 `definition` MUST NOT 出现在其他 Tool 变体上。
 - 此新增 union 变体不改变已有 function/custom/apply_patch 语义。消费方的穷尽匹配 MUST 增加 native 分支。

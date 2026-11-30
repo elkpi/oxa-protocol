@@ -644,6 +644,7 @@ pub(crate) fn decode_content(
                 text: text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         )),
@@ -709,6 +710,7 @@ pub(crate) fn decode_block(
                 text: wire.text.clone(),
                 citations,
                 native: Vec::new(),
+                signature: None,
             });
         }
         BLOCK_TYPE_REDACTED_THINKING => {
@@ -971,6 +973,7 @@ pub(crate) fn decode_block(
                     name: wire.name.clone(),
                     input: input_to_ir_string(wire.input.as_deref().expect("input checked above")),
                     native: Vec::new(),
+                    signature: None,
                 });
             }
         }

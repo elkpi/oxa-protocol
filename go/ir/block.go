@@ -51,6 +51,8 @@ type TextBlock struct {
 	Native    []NativeAnnotation
 	// Logprobs is a raw JSON array of token logprob objects (since 3.3.0).
 	Logprobs string
+	// Signature is an optional opaque provider signature (since 3.4.0).
+	Signature string
 }
 
 // RedactedThinkingBlock is Anthropic encrypted thinking replay state (since 2.4.11).
@@ -199,6 +201,8 @@ type ToolUseBlock struct {
 	Name   string
 	Input  json.RawMessage
 	Native []NativeAnnotation
+	// Signature is an optional opaque provider signature (since 3.4.0).
+	Signature string
 }
 
 // DocumentBlock is a document input (since 2.4.8, request-side only):

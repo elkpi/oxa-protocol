@@ -32,6 +32,7 @@ type streamEncodeBlock struct {
 	nativeIndex      int
 	toolStarted      bool
 	citationLossSeen bool
+	signatureSeen    bool
 }
 
 // StreamEncoder incrementally converts an IR event stream into Chat
@@ -103,6 +104,10 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			}
 			e.active = &streamEncodeBlock{kind: streamTextBlock, index: event.Index}
 			var startLosses []ir.Loss
+			if block.Signature != "" {
+				e.active.signatureSeen = true
+				startLosses = append(startLosses, partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
+			}
 			if len(block.Citations) > 0 {
 				e.active.citationLossSeen = true
 				startLosses = append(startLosses, loss(
@@ -141,6 +146,10 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			)}, nil
 		case ir.ThinkingBlock:
 			e.active = &streamEncodeBlock{kind: streamThinkingBlock, index: event.Index}
+			if block.Signature != "" {
+				e.active.signatureSeen = true
+				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal))}, nil
+			}
 			return nil, nil, nil
 		case ir.ToolUseBlock:
 			if block.ID == "" || block.Name == "" {
@@ -160,6 +169,10 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			}
 			e.nextNativeTool++
 			e.toolSeen = true
+			if block.Signature != "" {
+				e.active.signatureSeen = true
+				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal))}, nil
+			}
 			return nil, nil, nil
 		case ir.CustomToolUseBlock:
 			if block.ID == "" || block.Name == "" {
@@ -204,6 +217,8 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 					return nil, []ir.Loss{l}, nil
 				}
 				return nil, nil, nil
+			case ir.SignatureDelta:
+				return nil, e.partSignatureDeltaLoss(event.Index, ordinal), nil
 			default:
 				return nil, nil, fmt.Errorf("chatcompletions: TextBlock received non-text delta %T", event.Delta)
 			}
@@ -215,11 +230,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 				text := delta.Text
 				return []*Chunk{e.chunk(DeltaPayload{ReasoningContent: &text})}, nil, nil
 			case ir.SignatureDelta:
-				l := loss(
-					fmt.Sprintf("events[%d].delta.signature", event.Index), "signature", ir.LossUnmappedField,
-					"Chat Completions carries no signature delta",
-				)
-				return nil, []ir.Loss{l}, nil
+				return nil, e.partSignatureDeltaLoss(event.Index, ordinal), nil
 			default:
 				return nil, nil, fmt.Errorf("chatcompletions: ThinkingBlock received non-thinking delta %T", event.Delta)
 			}
@@ -236,6 +247,9 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			e.queueCustomArguments(e.active, fragment)
 			return nil, nil, nil
 		case streamToolBlock:
+			if _, ok := event.Delta.(ir.SignatureDelta); ok {
+				return nil, e.partSignatureDeltaLoss(event.Index, ordinal), nil
+			}
 			delta, ok := event.Delta.(ir.InputJSONDelta)
 			if !ok {
 				return nil, nil, fmt.Errorf("chatcompletions: ToolUseBlock received non-input-json delta %T", event.Delta)
@@ -333,6 +347,19 @@ func (e *StreamEncoder) chunk(delta DeltaPayload) *Chunk {
 		Model:   e.model,
 		Choices: []ChoiceDelta{{Index: 0, Delta: delta}},
 	}
+}
+
+// partSignatureDeltaLoss reports a signature_delta on the active text or
+// tool_use block once; later carriers in the same block are absorbed.
+func (e *StreamEncoder) partSignatureDeltaLoss(index, ordinal int) []ir.Loss {
+	if e.active == nil || index != e.active.index {
+		return nil
+	}
+	if e.active.signatureSeen {
+		return nil
+	}
+	e.active.signatureSeen = true
+	return []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].delta", ordinal))}
 }
 
 func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments string) {

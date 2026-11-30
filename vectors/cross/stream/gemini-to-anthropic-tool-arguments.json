@@ -1,0 +1,13 @@
+{
+  "name": "cross.stream.gemini-to-anthropic-tool-arguments",
+  "description": "A signed Gemini function call crosses to Anthropic as content_block_start tool_use plus one input_json_delta; the call signature is consumed with one loss.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "anthropic"},
+  "input": {"events": [{"responseId": "resp_gm_tool", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Looking up."}]}}]}, {"responseId": "resp_gm_tool", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"functionCall": {"id": "call_g", "name": "weather", "args": {"city": "Paris"}}, "thoughtSignature": "SIG_TOOL"}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 5}}]},
+  "expected_output": {"events":[{"type":"message_start","message":{"id":"resp_gm_tool","type":"message","role":"assistant","model":"gemini-3-pro","content":[],"stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}}},{"type":"content_block_start","index":0,"content_block":{"type":"text"}},{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking up."}},{"type":"content_block_stop","index":0},{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_g","name":"weather","input":{}}},{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\": \"Paris\"}"}},{"type":"content_block_stop","index":1},{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":7,"output_tokens":5}},{"type":"message_stop"}]},
+  "expected_losses": [{"path": "events[4].block", "field": "signature", "reason": "unmapped-field", "detail": "Anthropic carries no signature field on text or tool_use blocks"}],
+  "tags": ["stream", "cross", "response", "tool-arguments", "signature"]
+}

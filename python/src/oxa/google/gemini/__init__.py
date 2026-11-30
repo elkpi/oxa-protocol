@@ -1,0 +1,36 @@
+"""Google Gemini native generateContent face (spec/18).
+
+Face → IR and IR → face only; every cross-face conversion composes through
+the IR (spec/00). Opaque payloads (`args`, `response`, schemas, safety
+settings) are kept as exact source text (INV-1).
+"""
+
+from oxa.google.gemini.decode import (
+    DEFAULT_TOOL_ID_PREFIX,
+    decode_request,
+    decode_request_json,
+    decode_response,
+    decode_response_json,
+)
+from oxa.google.gemini.encode import (
+    encode_request,
+    encode_request_json,
+    encode_response,
+    encode_response_json,
+)
+from oxa.google.gemini.streamin import StreamDecoder
+from oxa.google.gemini.streamout import StreamEncoder
+
+__all__ = [
+    "DEFAULT_TOOL_ID_PREFIX",
+    "decode_request",
+    "decode_request_json",
+    "decode_response",
+    "decode_response_json",
+    "encode_request",
+    "encode_request_json",
+    "encode_response",
+    "encode_response_json",
+    "StreamDecoder",
+    "StreamEncoder",
+]

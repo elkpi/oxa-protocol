@@ -1,0 +1,52 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-tool-loop-request",
+  "description": "A signed Gemini tool loop crosses to Chat Completions: both part signatures report one unmapped-field loss each and the synthetic ids travel as ordinary tool_call ids; raw object spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "chatcompletions" },
+  "input": {
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Weather in Paris?" }] },
+      { "role": "model", "parts": [
+        { "text": "Checking.", "thoughtSignature": "SIG_TEXT" },
+        { "functionCall": {"name":"weather","args":{"city":"Paris"}}, "thoughtSignature": "SIG_CALL" }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": {"name":"weather","response":{"output":"18 C"}} }
+      ] }
+    ]
+  },
+  "expected_output": {
+    "model": "",
+    "messages": [
+      { "role": "user", "content": "Weather in Paris?" },
+      {
+        "role": "assistant",
+        "content": "Checking.",
+        "tool_calls": [
+          {
+            "id": "gemini_call_1_1",
+            "type": "function",
+            "function": { "name": "weather", "arguments": "{\"city\":\"Paris\"}" }
+          }
+        ]
+      },
+      { "role": "tool", "content": "18 C", "tool_call_id": "gemini_call_1_1" }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "messages[1].content[1].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": ["cross", "tools", "request", "signature", "n-gm-9", "inv-1"]
+}

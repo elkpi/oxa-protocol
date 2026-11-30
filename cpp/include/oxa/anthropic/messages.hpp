@@ -154,6 +154,9 @@ private:
     std::vector<std::string> tool_parts_;
     bool delta_seen_ = false;
     bool done_ = false;
+    std::size_t event_ordinal_ = 0;
+    bool part_signature_reported_ = false;
+    bool part_signature_delta_seen_ = false;
 };
 
 }  // namespace oxa::anthropic::messages

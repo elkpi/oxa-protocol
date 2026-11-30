@@ -1429,6 +1429,8 @@ export class ResponsesStreamEncoder {
   #activeBlock: EncoderBlock | undefined;
   readonly #completed: ResponsesOutputItem[] = [];
   #eventOrdinal = 0;
+  #partSignatureLossSeen = false;
+  #partSignatureDeltaSeen = false;
 
   constructor(options: ResponsesStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
@@ -1447,10 +1449,65 @@ export class ResponsesStreamEncoder {
         return this.#result([
           { type: "response.created", response: this.#response("in_progress") },
         ]);
-      case "content_block_start":
-        return this.#startBlock(event, ordinal);
-      case "content_block_delta":
+      case "content_block_start": {
+        const result = this.#startBlock(event, ordinal);
+        this.#partSignatureDeltaSeen = false;
+        const hasSignature =
+          (event.block.type === "text" ||
+            event.block.type === "tool_use" ||
+            event.block.type === "thinking") &&
+          event.block.signature !== undefined;
+        this.#partSignatureLossSeen = hasSignature;
+        return hasSignature
+          ? {
+              value: result.value,
+              losses: [
+                ...result.losses,
+                {
+                  path: `events[${ordinal}].block`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            }
+          : result;
+      }
+      case "content_block_delta": {
+        if (
+          this.#activeBlock !== undefined &&
+          event.index === this.#activeBlock.index &&
+          (this.#activeBlock.kind === "text" ||
+            this.#activeBlock.kind === "thinking" ||
+            this.#activeBlock.kind === "tool")
+        ) {
+          if (event.delta.type === "signature_delta") {
+            if (this.#partSignatureDeltaSeen)
+              this.#lifecycle("duplicate signature_delta");
+            this.#partSignatureDeltaSeen = true;
+            if (this.#partSignatureLossSeen) return this.#result([]);
+            this.#partSignatureLossSeen = true;
+            return {
+              value: [],
+              losses: [
+                {
+                  path: `events[${ordinal}].delta`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                  ...(this.#activeBlock.kind === "thinking"
+                    ? {
+                        detail:
+                          "Responses carries no signature delta in streaming reasoning",
+                      }
+                    : {}),
+                },
+              ],
+            };
+          }
+          if (this.#partSignatureDeltaSeen)
+            this.#lifecycle("content delta after signature_delta");
+        }
         return this.#delta(event, ordinal);
+      }
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
@@ -1537,13 +1594,6 @@ export class ResponsesStreamEncoder {
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     const events: ResponsesStreamEvent[] = [];
     const losses: Loss[] = [];
-    if (block.signature !== undefined)
-      losses.push({
-        path: `events[${index}].signature`,
-        field: "signature",
-        reason: "unmapped-field",
-        detail: "Responses carries no signature in reasoning summary",
-      });
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "message") {
         events.push(this.#closeMessageItem());
@@ -1903,23 +1953,6 @@ export class ResponsesStreamEncoder {
             delta: event.delta.text,
           },
         ]);
-      }
-      if (event.delta.type === "signature_delta") {
-        if (this.#activeBlock.sawSignatureDelta)
-          this.#lifecycle("duplicate signature_delta");
-        this.#activeBlock.sawSignatureDelta = true;
-        return {
-          value: [],
-          losses: [
-            {
-              path: `events[${event.index}].signature`,
-              field: "signature",
-              reason: "unmapped-field",
-              detail:
-                "Responses carries no signature delta in streaming reasoning",
-            },
-          ],
-        };
       }
       this.#lifecycle("thinking block received non-thinking delta");
     }

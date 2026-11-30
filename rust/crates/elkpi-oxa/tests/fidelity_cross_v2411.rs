@@ -15,6 +15,7 @@ fn test_cross_face_redacted_losses() {
                     text: "Question.".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -29,6 +30,7 @@ fn test_cross_face_redacted_losses() {
                         text: "Answer.".to_string(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     },
                 ],
             },
@@ -39,6 +41,7 @@ fn test_cross_face_redacted_losses() {
                     text: "Followup.".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
         ],

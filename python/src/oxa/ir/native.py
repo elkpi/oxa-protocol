@@ -614,6 +614,61 @@ def _append_omission_loss(
                 )
             )
         return
+    if ann.source == "google":
+        if ann.kind in {
+            "function_response",
+            "function_parameters",
+            "response_schema",
+            "response_json_schema",
+            "response_mime_type",
+            "text_enum_mime",
+            "thinking_level",
+        }:
+            return
+        if ann.kind == "top_k":
+            if target != "anthropic":
+                losses.append(
+                    Loss(
+                        path=path,
+                        field="top_k",
+                        reason="unmapped-field",
+                        detail="Gemini topK has no target equivalent",
+                    )
+                )
+            return
+        if ann.kind == "safety_settings":
+            losses.append(
+                Loss(
+                    path=path,
+                    field="safety_settings",
+                    reason="unsupported-semantic",
+                    detail="Gemini safety settings have no target equivalent",
+                )
+            )
+        elif ann.kind == "thinking_include_thoughts":
+            losses.append(
+                Loss(
+                    path=path,
+                    field="thinking_include_thoughts",
+                    reason="unmapped-field",
+                    detail="Gemini thinking includeThoughts has no target equivalent",
+                )
+            )
+        elif ann.kind == "thinking_budget":
+            projected = ann.projection is not None and ann.projection.origin == "budget"
+            losses.append(
+                Loss(
+                    path=path,
+                    field="thinking_budget",
+                    reason="degraded" if projected else "unmapped-field",
+                    detail=(
+                        "thinking budget was projected to a reasoning effort"
+                        if projected
+                        else "thinking budget has no field when a thinking level is set"
+                    ),
+                )
+            )
+        return
     if ann.source != NATIVE_SOURCE_ANTHROPIC:
         losses.append(
             Loss(

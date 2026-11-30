@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
+	gemini "github.com/elkpi/oxa-protocol/go/v3/google/gemini"
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/responses"
@@ -364,6 +365,7 @@ func TestCrossVectors(t *testing.T) {
 		"responses":       crossResponses{},
 		"anthropic":       crossAnthropic{},
 		"jev":             crossJev{},
+		"gemini":          crossGemini{},
 	}
 	for _, pair := range [][2]string{
 		{"chatcompletions", "responses"},
@@ -378,6 +380,14 @@ func TestCrossVectors(t *testing.T) {
 		{"jev", "chatcompletions"},
 		{"jev", "responses"},
 		{"jev", "anthropic"},
+		{"gemini", "chatcompletions"},
+		{"gemini", "responses"},
+		{"gemini", "anthropic"},
+		{"gemini", "jev"},
+		{"jev", "gemini"},
+		{"chatcompletions", "gemini"},
+		{"responses", "gemini"},
+		{"anthropic", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCross(t, faces[pair[0]], faces[pair[1]])
@@ -502,6 +512,7 @@ func TestCrossVectorsStream(t *testing.T) {
 		"chatcompletions": newCrossStreamAdapterCC(),
 		"responses":       newCrossStreamAdapterRE(),
 		"anthropic":       newCrossStreamAdapterAN(),
+		"gemini":          newCrossStreamAdapterGM(),
 	}
 	for _, pair := range [][2]string{
 		{"chatcompletions", "responses"},
@@ -513,9 +524,68 @@ func TestCrossVectorsStream(t *testing.T) {
 		{"anthropic", "chatcompletions"},
 		{"anthropic", "responses"},
 		{"anthropic", "anthropic"},
+		{"gemini", "chatcompletions"},
+		{"gemini", "anthropic"},
+		{"gemini", "responses"},
+		{"anthropic", "gemini"},
+		{"chatcompletions", "gemini"},
+		{"responses", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCrossStream(t, faces[pair[0]], faces[pair[1]])
 		})
 	}
+}
+
+func newCrossStreamAdapterGM() *crossStreamAdapter {
+	dec := gemini.NewStreamDecoder()
+	enc := gemini.NewStreamEncoder()
+	return &crossStreamAdapter{
+		face: "gemini",
+		reset: func() {
+			dec = gemini.NewStreamDecoder()
+			enc = gemini.NewStreamEncoder()
+		},
+		decode: func(raw json.RawMessage) ([]ir.Event, error) { return dec.FeedJSON(raw) },
+		flush:  func() ([]ir.Event, error) { return dec.Flush() },
+		losses: func() []ir.Loss { return dec.Losses() },
+		apply: func(ev ir.Event) ([]json.RawMessage, []ir.Loss, error) {
+			chunks, losses, err := enc.Apply(ev)
+			if err != nil {
+				return nil, nil, err
+			}
+			// Use the package helper: json.Marshal would compact the opaque
+			// function-call argument tokens (INV-1).
+			out := make([]json.RawMessage, 0, len(chunks))
+			for _, chunk := range chunks {
+				raw, err := gemini.EncodeStreamChunkJSON(chunk)
+				if err != nil {
+					return nil, nil, err
+				}
+				out = append(out, raw)
+			}
+			return out, losses, nil
+		},
+	}
+}
+
+// crossGemini binds the Gemini face to the cross runner.
+type crossGemini struct{}
+
+func (crossGemini) Face() string { return "gemini" }
+
+func (crossGemini) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
+	return gemini.DecodeRequestJSON(w)
+}
+
+func (crossGemini) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
+	return gemini.DecodeResponseJSON(w)
+}
+
+func (crossGemini) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	return gemini.EncodeRequestJSON(req)
+}
+
+func (crossGemini) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+	return gemini.EncodeResponseJSON(resp)
 }

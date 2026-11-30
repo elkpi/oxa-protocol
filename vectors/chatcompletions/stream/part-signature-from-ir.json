@@ -1,0 +1,240 @@
+{
+  "name": "chatcompletions.stream.part-signature-from-ir",
+  "description": "An IR stream carrying part-level signatures on text and tool_use blocks encodes to the face with each signature omitted and exactly one unmapped-field loss per block (spec/01 §5.2, spec/20).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "resp_sig",
+        "model": "gpt-4o-mini"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Checking."
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "SIG_TEXT"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "tool_use",
+          "id": "call_9",
+          "name": "weather",
+          "input": "{\"city\":\"Paris\"}",
+          "signature": "SIG_CALL"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"city\":\"Paris\"}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "content_block_start",
+        "index": 2,
+        "block": {
+          "type": "tool_use",
+          "id": "call_10",
+          "name": "clock",
+          "input": "{\"tz\":\"UTC\"}",
+          "signature": "SIG_CLOCK"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"tz\":\"UTC\"}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "SIG_CLOCK_2"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 2
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 5
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "Checking."
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_9",
+                  "type": "function",
+                  "function": {
+                    "name": "weather",
+                    "arguments": "{\"city\":\"Paris\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "id": "call_10",
+                  "type": "function",
+                  "function": {
+                    "name": "clock",
+                    "arguments": "{\"tz\":\"UTC\"}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 10,
+          "completion_tokens": 5,
+          "total_tokens": 15
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[3].delta",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[5].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[8].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "loss",
+    "signature"
+  ]
+}

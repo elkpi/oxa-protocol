@@ -1,4 +1,5 @@
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/systemone/jev.hpp"
@@ -19,6 +20,43 @@ public:
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::openai::chatcompletions::encode_response(resp);
+    }
+};
+
+// A registered Gemini converter must be invoked even before its real C++
+// implementation exists. Delegating to CC is sufficient to detect dispatch.
+class GeminiConverter : public oxa::vectest::Converter {
+public:
+    std::string_view face() const override { return "gemini"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        return oxa::google::gemini::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
+        return oxa::google::gemini::decode_response(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        return oxa::google::gemini::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        return oxa::google::gemini::encode_response(resp);
+    }
+};
+
+class ProbeGeminiConverter : public ChatCompletionsConverter {
+public:
+    mutable std::size_t calls = 0;
+    std::string_view face() const override { return "gemini"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        ++calls;
+        return ChatCompletionsConverter::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        ++calls;
+        return ChatCompletionsConverter::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        ++calls;
+        return ChatCompletionsConverter::encode_response(resp);
     }
 };
 
@@ -91,6 +129,14 @@ int main() {
     JevConverter jev;
 
     {
+        ProbeGeminiConverter gemini;
+        auto result = oxa::vectest::run_cross({&cc, &ant, &resp, &jev, &gemini});
+        CHECK(result.ok());
+        CHECK(result->skipped == 0);
+        CHECK(gemini.calls > 0);
+    }
+
+    {
         oxa::ir::Request req;
         req.model = "m";
         req.messages.push_back({"user", {oxa::ir::TextBlock{"hi"}}});
@@ -105,6 +151,189 @@ int main() {
         CHECK(!oxa::ir::load_request(oxa::ir::dump_request(req)).ok());
     }
 
+    // A retained text block in a custom tool result must not silently lose
+    // its part signature on any of the three conversation faces.
+    {
+        oxa::ir::TextBlock signed_text{"result"};
+        signed_text.signature = "sig";
+        oxa::ir::CustomToolResultBlock result_block{
+            "call", std::vector<oxa::ir::BlockHolder>{{signed_text}}};
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"question"}}});
+        req.messages.push_back({"assistant", {oxa::ir::CustomToolUseBlock{"call", "f", "input"}}});
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"extra"}, result_block}});
+        for (const oxa::vectest::Converter* converter :
+             std::vector<const oxa::vectest::Converter*>{&cc, &ant, &resp}) {
+            auto encoded = converter->encode_request(req);
+            CHECK(encoded.ok());
+            bool found = false;
+            for (const auto& item : encoded->losses) {
+                if (item.field == "signature") {
+                    CHECK(item.path == "messages[2].content[1].output[0].signature");
+                    found = true;
+                }
+            }
+            CHECK(found);
+        }
+    }
+
+    // A Gemini PDF fileData URL must decode to the IR document shape that
+    // spec/schema/ir.schema.json allows: url only, no media_type.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.com/a.pdf"}}]}]})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        CHECK(decoded->value.messages.size() == 1);
+        CHECK(decoded->value.messages[0].content.size() == 1);
+        const auto* doc = std::get_if<oxa::ir::DocumentBlock>(&decoded->value.messages[0].content[0]);
+        CHECK(doc != nullptr);
+        CHECK(doc->url.has_value() && *doc->url == "https://example.com/a.pdf");
+        CHECK(!doc->media_type.has_value());
+    }
+
+    // INV-1: function-call argument text reaches the wire byte-for-byte.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]},{"role":"user","parts":[{"functionResponse":{"id":"call","name":"f","response":{"output":"ok"}}}]}]})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find(R"("args":{ "x" : 1e+02 })") != std::string::npos);
+    }
+
+    // Empty text remains a block in non-stream documents.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"contents":[{"parts":[{"text":""}]}]})json"));
+        CHECK(decoded.ok());
+        CHECK(decoded->value.messages[0].content.size() == 1);
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(oxa::json::serialize(encoded->value).find("\"text\":\"\"") != std::string::npos);
+    }
+
+    // A changed IR schema is emitted; stale native annotation text never wins.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"enum":["A"],"type":"STRING"}}})json"));
+        CHECK(decoded.ok());
+        auto replacement = oxa::json::parse(R"json({"enum":["B"],"type":"STRING"})json");
+        CHECK(replacement.ok());
+        decoded->value.params->response_format->schema = *replacement;
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find(R"("enum":["A"])") == std::string::npos);
+        CHECK(text.find(R"("enum":["B"])") != std::string::npos);
+    }
+
+    // Both response schema dialects are mutually exclusive regardless of order.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK(decoded.ok());
+        const oxa::ir::NativeAnnotation other{"google", "response_json_schema",
+                                               R"json({"type":"STRING"})json",
+                                               std::nullopt, std::nullopt};
+        for (const auto& native : std::vector<std::vector<oxa::ir::NativeAnnotation>>{
+                 {decoded->value.native[0], other}, {other, decoded->value.native[0]}}) {
+            auto request = decoded->value;
+            request.native = native;
+            CHECK(!oxa::google::gemini::encode_request(request).ok());
+        }
+        // The rule does not depend on params being present.
+        auto request = decoded->value;
+        request.native = {decoded->value.native[0], other};
+        request.params.reset();
+        CHECK(!oxa::google::gemini::encode_request(request).ok());
+    }
+
+    // An orphan response schema annotation is not synthesized onto the wire.
+    {
+        auto decoded = oxa::google::gemini::decode_request(std::string_view(
+            R"json({"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}})json"));
+        CHECK(decoded.ok());
+        decoded->value.params->response_format.reset();
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(encoded->losses.empty());
+        const std::string text = oxa::json::serialize(encoded->value);
+        CHECK(text.find("responseSchema") == std::string::npos);
+        CHECK(text.find("generationConfig") == std::string::npos);
+    }
+
+    // Gemini topK crosses to the Anthropic face with a 1:1 write-back and no
+    // loss (spec/15 §5).
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"topK":40,"maxOutputTokens":64}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        auto encoded = oxa::anthropic::messages::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        CHECK(encoded->losses.empty());
+        const auto* tk = encoded->value.find("top_k");
+        CHECK(tk != nullptr && tk->is_int() && tk->as_int() == 40);
+    }
+
+    // includeThoughts does not suppress a budget regardless of native annotation order.
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192,"includeThoughts":true}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK(decoded.ok());
+        CHECK(decoded->value.native.size() == 2);
+        std::swap(decoded->value.native[0], decoded->value.native[1]);
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK(encoded.ok());
+        CHECK(encoded->losses.empty());
+        const auto* gen = encoded->value.find("generationConfig");
+        CHECK(gen != nullptr);
+        const auto* thinking = gen->find("thinkingConfig");
+        CHECK(thinking != nullptr);
+        const auto* budget = thinking->find("thinkingBudget");
+        CHECK(budget != nullptr && budget->is_int() && budget->as_int() == 8192);
+        CHECK(thinking->find("includeThoughts") != nullptr);
+    }
+
+    // A thinking budget without a thinkingLevel projects an effort and the same
+    // face restores the exact budget (N-NAT-3 §3.1).
+    {
+        auto wire = oxa::json::parse(
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}})json");
+        CHECK(wire.ok());
+        auto decoded = oxa::google::gemini::decode_request(*wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        CHECK(decoded->value.params.has_value());
+        CHECK(decoded->value.params->reasoning_effort == std::optional<std::string>("medium"));
+        CHECK(decoded->value.native.size() == 1);
+        const auto& ann = decoded->value.native[0];
+        CHECK(ann.kind == "thinking_budget");
+        CHECK(ann.value == "8192");
+        CHECK(ann.projection.has_value() && ann.projection->origin == "budget" &&
+              ann.projection->effort == "medium");
+        auto encoded = oxa::google::gemini::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        CHECK(encoded->losses.empty());
+        const auto* gen = encoded->value.find("generationConfig");
+        CHECK(gen != nullptr);
+        const auto* thinking = gen->find("thinkingConfig");
+        CHECK(thinking != nullptr);
+        const auto* budget = thinking->find("thinkingBudget");
+        CHECK(budget != nullptr && budget->is_int() && budget->as_int() == 8192);
+        CHECK(thinking->find("thinkingLevel") == nullptr);
+    }
+
     // 1. Chat Completions nonstream
     {
         auto r = oxa::vectest::run_nonstream(cc);
@@ -115,7 +344,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 79);
+        CHECK(r->executed == 81);
     }
 
     // 2. Anthropic nonstream
@@ -128,7 +357,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 148);
+        CHECK(r->executed == 150);
     }
 
     // 3. Responses nonstream
@@ -141,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 204);
+        CHECK(r->executed == 206);
     }
 
     // 4. SystemOne Jev nonstream
@@ -154,12 +383,27 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 18);
+        CHECK(r->executed == 19);
+    }
+
+    // 4b. Google Gemini nonstream
+    {
+        GeminiConverter gemini;
+        auto r = oxa::vectest::run_nonstream(gemini);
+        CHECK_MSG(r.ok(), r.status().to_string());
+        if (!r->failures.empty()) {
+            for (const auto& f : r->failures) {
+                std::fprintf(stderr, "GEMINI FAIL: %s: %s\n", f.vector_name.c_str(), f.message.c_str());
+            }
+        }
+        CHECK(r->failures.empty());
+        CHECK(r->executed == 36);
     }
 
     // 5. Cross-protocol nonstream
     {
-        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev};
+        GeminiConverter gemini;
+        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini};
         auto r = oxa::vectest::run_cross(convs);
         CHECK_MSG(r.ok(), r.status().to_string());
         if (!r->failures.empty()) {
@@ -168,7 +412,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 133);
+        CHECK(r->executed == 151); // includes the 18 loaded Gemini cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

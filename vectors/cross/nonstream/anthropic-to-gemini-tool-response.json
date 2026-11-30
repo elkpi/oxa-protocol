@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.anthropic-to-gemini-tool-response",
+  "description": "An Anthropic tool-use response crosses to Gemini: the text and functionCall render and the call reports the degraded signature loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "anthropic"},
+  "target": {"protocol": "gemini"},
+  "input": {"id": "msg_tool", "type": "message", "role": "assistant", "model": "gemini-3-pro", "content": [{"type": "text", "text": "Checking."}, {"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {"city": "Paris"}}], "stop_reason": "tool_use", "stop_sequence": null, "usage": {"input_tokens": 7, "output_tokens": 4}},
+  "expected_output": {"responseId":"msg_tool","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Checking."},{"functionCall":{"id":"toolu_1","name":"weather","args":{"city": "Paris"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":4,"totalTokenCount":11}},
+  "expected_losses": [{"path": "content[1]", "field": "signature", "reason": "degraded", "detail": "function call history carries no thought signature"}],
+  "tags": ["cross", "tools", "response", "signature", "n-gm-27"]
+}

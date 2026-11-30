@@ -629,6 +629,34 @@ func encodeRequestNative(req *ir.Request, wire *Request) ([]ir.Loss, error) {
 			}
 			continue
 		}
+		if n.Source == ir.NativeSourceGoogle {
+			switch n.Kind {
+			case ir.NativeKindTopK:
+				var k int64
+				if err := json.Unmarshal([]byte(n.Value), &k); err == nil {
+					wire.TopK = &k
+				}
+			case ir.NativeKindSafetySettings:
+				losses = append(losses, ir.Loss{Path: fmt.Sprintf("native[%d]", i),
+					Field: "safety_settings", Reason: ir.LossUnsupportedSemantic,
+					Detail: "Gemini safety settings have no target equivalent"})
+			case ir.NativeKindThinkingIncludeThoughts:
+				losses = append(losses, ir.Loss{Path: fmt.Sprintf("native[%d]", i),
+					Field: "thinking_include_thoughts", Reason: ir.LossUnmappedField,
+					Detail: "Gemini thinking includeThoughts has no target equivalent"})
+			case ir.NativeKindThinkingBudget:
+				if n.Projection != nil && n.Projection.Origin == "budget" {
+					losses = append(losses, ir.Loss{Path: fmt.Sprintf("native[%d]", i),
+						Field: "thinking_budget", Reason: ir.LossDegraded,
+						Detail: "thinking budget was projected to a reasoning effort"})
+				} else {
+					losses = append(losses, ir.Loss{Path: fmt.Sprintf("native[%d]", i),
+						Field: "thinking_budget", Reason: ir.LossUnmappedField,
+						Detail: "thinking budget has no field when a thinking level is set"})
+				}
+			}
+			continue
+		}
 		if n.Source != ir.NativeSourceAnthropic {
 			losses = append(losses, ir.Loss{
 				Path:   fmt.Sprintf("native[%d]", i),

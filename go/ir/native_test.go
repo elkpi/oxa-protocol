@@ -617,3 +617,63 @@ func TestValidateNativeRequestPositionalAndCompaction(t *testing.T) {
 		t.Fatalf("expected valid positional native to pass, got %v", err)
 	}
 }
+
+func TestGoogleNativeKindLosses(t *testing.T) {
+	req := &Request{Native: []NativeAnnotation{
+		{Source: NativeSourceGoogle, Kind: NativeKindSafetySettings, Value: `[{"category":"X"}]`},
+		{Source: NativeSourceGoogle, Kind: NativeKindThinkingIncludeThoughts, Value: "true"},
+		{Source: NativeSourceGoogle, Kind: NativeKindTopK, Value: "40"},
+		{Source: NativeSourceGoogle, Kind: NativeKindThinkingBudget, Value: "2048"},
+		{Source: NativeSourceGoogle, Kind: NativeKindFunctionResponse, Value: `{"output":"x"}`},
+	}}
+	budgetProjected := &Request{Native: []NativeAnnotation{{
+		Source: NativeSourceGoogle, Kind: NativeKindThinkingBudget, Value: "2048",
+		Projection: &NativeProjection{Origin: "budget", Effort: ReasoningEffortLow},
+	}}}
+
+	cases := []struct {
+		name   string
+		req    *Request
+		target string
+		want   map[string]string
+	}{
+		{"cc", req, "chatcompletions", map[string]string{
+			"native[0]|safety_settings":           "unsupported-semantic",
+			"native[1]|thinking_include_thoughts": "unmapped-field",
+			"native[2]|top_k":                     "unmapped-field",
+			"native[3]|thinking_budget":           "unmapped-field",
+		}},
+		{"responses", req, "responses", map[string]string{
+			"native[0]|safety_settings":           "unsupported-semantic",
+			"native[1]|thinking_include_thoughts": "unmapped-field",
+			"native[2]|top_k":                     "unmapped-field",
+			"native[3]|thinking_budget":           "unmapped-field",
+		}},
+		{"anthropic", req, "anthropic", map[string]string{
+			"native[0]|safety_settings":           "unsupported-semantic",
+			"native[1]|thinking_include_thoughts": "unmapped-field",
+			"native[3]|thinking_budget":           "unmapped-field",
+		}},
+		{"projected", budgetProjected, "chatcompletions", map[string]string{
+			"native[0]|thinking_budget": "degraded",
+		}},
+	}
+	for _, tc := range cases {
+		losses, err := OmittedNativeRequestLosses(tc.req, tc.target)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := map[string]string{}
+		for _, l := range losses {
+			got[l.Path+"|"+l.Field] = string(l.Reason)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: losses = %+v", tc.name, losses)
+		}
+		for key, reason := range tc.want {
+			if got[key] != reason {
+				t.Fatalf("%s: %s = %q, want %q", tc.name, key, got[key], reason)
+			}
+		}
+	}
+}

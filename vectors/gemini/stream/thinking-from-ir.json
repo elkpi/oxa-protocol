@@ -1,0 +1,82 @@
+{
+  "name": "gemini.stream.thinking-from-ir",
+  "description": "An IR thinking stream renders thought parts; a signature delta closes with an empty signed thought part.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_stream", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "thinking", "thinking": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "thinking_delta", "text": "Weighing options." }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "signature_delta", "signature": "SIG_THINK" }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 3, "output_tokens": 6, "output_tokens_details": { "reasoning_tokens": 4 } }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "Weighing options.", "thought": true }]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                { "text": "", "thought": true, "thoughtSignature": "SIG_THINK" }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [{ "index": 0, "finishReason": "STOP" }],
+        "usageMetadata": {
+          "promptTokenCount": 3,
+          "candidatesTokenCount": 2,
+          "thoughtsTokenCount": 4,
+          "totalTokenCount": 9
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "thinking", "n-gm-61", "n-gm-62"]
+}

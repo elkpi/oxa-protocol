@@ -424,15 +424,19 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		return wire, losses, true, nil
 	case ir.TextBlock:
 		bw := BlockWire{Type: BlockTypeText, Text: b.Text}
+		var textLosses []ir.Loss
+		if b.Signature != "" {
+			textLosses = append(textLosses, partSignatureLoss(path+".signature"))
+		}
 		if len(b.Citations) > 0 {
 			rawCites, citeLosses, err := encodeRequestCitations(b.Citations, path+".citations")
 			if err != nil {
 				return BlockWire{}, nil, false, err
 			}
 			bw.Citations = rawCites
-			return bw, citeLosses, true, nil
+			return bw, append(textLosses, citeLosses...), true, nil
 		}
-		return bw, nil, true, nil
+		return bw, textLosses, true, nil
 	case ir.EncryptedContentBlock:
 		return BlockWire{}, []ir.Loss{{
 			Path: path, Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: ir.EncryptedContentLossDetail,
@@ -472,7 +476,11 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		if err := requireJSONObject(input, path+".input"); err != nil {
 			return BlockWire{}, nil, false, err
 		}
-		return BlockWire{Type: BlockTypeToolUse, ID: b.ID, Name: b.Name, Input: input}, nil, true, nil
+		var sigLosses []ir.Loss
+		if b.Signature != "" {
+			sigLosses = append(sigLosses, partSignatureLoss(path+".signature"))
+		}
+		return BlockWire{Type: BlockTypeToolUse, ID: b.ID, Name: b.Name, Input: input}, sigLosses, true, nil
 	case ir.CustomToolUseBlock:
 		if b.ID == "" {
 			return BlockWire{}, nil, false, fmt.Errorf("anthropic: %s.id is required", path)
@@ -732,6 +740,9 @@ func encodeToolResultBlock(result ir.ToolResultBlock, path string) (BlockWire, [
 			if cc := getBlockCacheControl(b); len(cc) > 0 {
 				bw.CacheControl = cc
 			}
+			if b.Signature != "" {
+				losses = append(losses, partSignatureLoss(contentPath+".signature"))
+			}
 			content = append(content, bw)
 		case ir.ImageBlock:
 			image, imageLosses, mapped, err := encodeImageBlock(b, contentPath)
@@ -785,6 +796,15 @@ func invalidImageLoss(path, detail string) ir.Loss {
 		Field:  "image",
 		Reason: ir.LossUnsupportedSemantic,
 		Detail: detail,
+	}
+}
+
+func partSignatureLoss(path string) ir.Loss {
+	return ir.Loss{
+		Path:   path,
+		Field:  "signature",
+		Reason: ir.LossUnmappedField,
+		Detail: "Anthropic carries no signature field on text or tool_use blocks",
 	}
 }
 
@@ -905,6 +925,9 @@ func encodeResponseBlock(block ir.Block, path string) (BlockWire, []ir.Loss, boo
 	case ir.TextBlock:
 		bw := BlockWire{Type: BlockTypeText, Text: b.Text}
 		var blockLosses []ir.Loss
+		if b.Signature != "" {
+			blockLosses = append(blockLosses, partSignatureLoss(path+".signature"))
+		}
 		if len(b.Citations) > 0 {
 			rawCites, citeLosses, err := encodeResponseCitations(b.Citations, path+".citations")
 			if err != nil {
@@ -951,7 +974,11 @@ func encodeResponseBlock(block ir.Block, path string) (BlockWire, []ir.Loss, boo
 		if err := requireJSONObject(input, path+".input"); err != nil {
 			return BlockWire{}, nil, false, err
 		}
-		return BlockWire{Type: BlockTypeToolUse, ID: b.ID, Name: b.Name, Input: input}, nil, true, nil
+		var sigLosses []ir.Loss
+		if b.Signature != "" {
+			sigLosses = append(sigLosses, partSignatureLoss(path+".signature"))
+		}
+		return BlockWire{Type: BlockTypeToolUse, ID: b.ID, Name: b.Name, Input: input}, sigLosses, true, nil
 	case ir.CustomToolUseBlock:
 		if b.ID == "" {
 			return BlockWire{}, nil, false, fmt.Errorf("anthropic: %s.id is required", path)

@@ -187,6 +187,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                     text: "question".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -202,6 +203,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                         text: "answer".to_string(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     },
                 ],
             },
@@ -677,6 +679,7 @@ fn test_custom_tool_result_array_preserved() {
                     text: "hi".to_string(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
             },
             oxa_ir::Message {
@@ -698,12 +701,14 @@ fn test_custom_tool_result_array_preserved() {
                             text: "line 1".to_string(),
                             citations: None,
                             native: Vec::new(),
+                            signature: None,
                         },
                         Block::Text {
                             logprobs: None,
                             text: "line 2".to_string(),
                             citations: None,
                             native: Vec::new(),
+                            signature: None,
                         },
                     ]),
                     native: Vec::new(),
@@ -853,4 +858,22 @@ fn encode_restores_image_breakpoint() {
         panic!("expected parts");
     };
     assert!(parts[0].prompt_cache_breakpoint.is_some());
+}
+
+#[test]
+fn google_native_tool_is_omitted() {
+    let req: oxa_ir::Request = oxa_ir::from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"native","name":"googleSearch","source":"google","definition":"{\"googleSearch\":{}}"}]}"#,
+    )
+    .expect("google native tool");
+    let (wire, losses) = encode_request(&req, &Config::default()).expect("encode");
+    assert!(wire.tools.is_none());
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "tools[0]");
+    assert_eq!(losses[0].field, "type");
+    assert_eq!(losses[0].reason, LossReason::UnsupportedSemantic);
+    assert_eq!(
+        losses[0].detail,
+        r#"native tool "googleSearch" from "google" cannot be represented by the target protocol"#
+    );
 }

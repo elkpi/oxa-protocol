@@ -26,6 +26,7 @@ fn raw_request_ignores_union_irrelevant_fields_and_reports_unmapped() {
             text: "hi".to_string(),
             citations: None,
             native: Vec::new(),
+            signature: None
         }]
     );
     assert_eq!(losses.len(), 1);

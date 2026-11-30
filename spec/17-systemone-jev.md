@@ -284,6 +284,7 @@ Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-e
 | usage granularity details | unmapped-field | IR → response | N-JEV-17 |
 | `probabilities` / `confidence` / `legend` on encode | exempt (absent) | IR → response | never fabricated; absent unless the upstream carried them |
 | unknown non-exempt property on a recognized Jev object | unmapped-field | request/response → IR | one loss per present property (spec/02 §4) |
+| IR `text` block `signature` | unmapped-field | IR → response | since 3.4.0: one loss per text block at `content[i].signature`; Jev answers carry no text signature. A `tool_use` block carrying a signature stays one N-JEV-15 loss |
 
 Structural errors (never losses): missing `model`, missing `state`, empty
 `questions`, criteria of the wrong shape for its question type, response

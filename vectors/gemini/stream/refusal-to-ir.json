@@ -1,0 +1,34 @@
+{
+  "name": "gemini.stream.refusal-to-ir",
+  "description": "A Gemini chunk whose only content is promptFeedback.blockReason terminates the stream as refusal with the degraded loss.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "promptFeedback": { "blockReason": "SAFETY" }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_stream", "model": "gemini-3-pro" },
+      { "type": "message_delta", "stop_reason": "refusal", "usage": { "input_tokens": 0, "output_tokens": 0 } },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "promptFeedback.blockReason",
+      "field": "blockReason",
+      "reason": "degraded",
+      "detail": "promptFeedback block reason degrades to refusal"
+    }
+  ],
+  "tags": ["stream", "refusal", "n-gm-59"]
+}

@@ -1,0 +1,51 @@
+{
+  "name": "gemini.nonstream.text-response-to-ir",
+  "description": "A signed text response maps thought and text parts; the trailing empty signature part attaches to the open text block; output tokens sum candidate and thought counts.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "responseId": "resp_sig",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            { "text": "Thinking...", "thought": true },
+            { "text": "Answer." },
+            { "text": "", "thoughtSignature": "SIG_END" }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 10,
+      "candidatesTokenCount": 5,
+      "thoughtsTokenCount": 7,
+      "cachedContentTokenCount": 2,
+      "totalTokenCount": 22
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "resp_sig",
+    "model": "gemini-3-pro",
+    "content": [
+      { "type": "thinking", "thinking": "Thinking..." },
+      { "type": "text", "text": "Answer.", "signature": "SIG_END" }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 12,
+      "input_tokens_details": { "cached_tokens": 2 },
+      "output_tokens_details": { "reasoning_tokens": 7 }
+    }
+  },
+  "expected_losses": [],
+  "tags": ["text", "response", "signature", "usage", "n-gm-31", "n-gm-32", "n-gm-34"]
+}

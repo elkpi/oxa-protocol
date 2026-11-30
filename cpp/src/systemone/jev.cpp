@@ -1272,6 +1272,10 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     std::string aggregated;
     for (std::size_t index = 0; index < resp.content.size(); ++index) {
         if (const auto* text = std::get_if<ir::TextBlock>(&resp.content[index])) {
+            if (text->signature && !text->signature->empty()) {
+                collector.add(json::Value{}, "content[" + std::to_string(index) + "].signature", "signature",
+                              ir::LOSS_UNMAPPED_FIELD, "Jev answers carry no text signature");
+            }
             aggregated += text->text;
         } else {
             collector.add(json::Value{}, "content[" + std::to_string(index) + "]", "type",

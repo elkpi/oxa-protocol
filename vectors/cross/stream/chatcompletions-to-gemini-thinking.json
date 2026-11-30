@@ -1,0 +1,13 @@
+{
+  "name": "cross.stream.chatcompletions-to-gemini-thinking",
+  "description": "Chat Completions reasoning_content deltas map to Gemini thought parts; the answer text follows as an unsigned part.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"events": [{"id": "chatcmpl-stream-think", "object": "chat.completion.chunk", "created": 0, "model": "o3-mini", "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]}, {"id": "chatcmpl-stream-think", "object": "chat.completion.chunk", "created": 0, "model": "o3-mini", "choices": [{"index": 0, "delta": {"reasoning_content": "Pondering "}, "finish_reason": null}]}, {"id": "chatcmpl-stream-think", "object": "chat.completion.chunk", "created": 0, "model": "o3-mini", "choices": [{"index": 0, "delta": {"reasoning_content": "deeply..."}, "finish_reason": null}]}, {"id": "chatcmpl-stream-think", "object": "chat.completion.chunk", "created": 0, "model": "o3-mini", "choices": [{"index": 0, "delta": {"content": "42."}, "finish_reason": null}]}, {"id": "chatcmpl-stream-think", "object": "chat.completion.chunk", "created": 0, "model": "o3-mini", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 12, "total_tokens": 20}}]},
+  "expected_output": {"events":[{"responseId":"chatcmpl-stream-think","modelVersion":"o3-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Pondering ","thought":true}]}}]},{"responseId":"chatcmpl-stream-think","modelVersion":"o3-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"deeply...","thought":true}]}}]},{"responseId":"chatcmpl-stream-think","modelVersion":"o3-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"42."}]}}]},{"responseId":"chatcmpl-stream-think","modelVersion":"o3-mini","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":12,"totalTokenCount":20}}]},
+  "expected_losses": [],
+  "tags": ["stream", "cross", "response", "thinking"]
+}

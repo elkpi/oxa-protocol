@@ -1,0 +1,47 @@
+{
+  "name": "gemini.nonstream.dropped-tool-choice-from-ir",
+  "description": "A tool choice that names a tool the Gemini face drops is omitted from toolConfig and reports one unsupported-semantic loss at tool_choice (N-GM-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] }
+    ],
+    "tools": [
+      {
+        "type": "custom",
+        "name": "code_exec",
+        "description": "Executes text verbatim.",
+        "format": { "type": "text" }
+      }
+    ],
+    "tool_choice": {
+      "mode": "tool",
+      "name": "code_exec",
+      "tool_type": "custom"
+    }
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Go" }] }]
+  },
+  "expected_losses": [
+    {
+      "path": "tools[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini has no custom tool representation"
+    },
+    {
+      "path": "tool_choice",
+      "field": "tool_choice",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini tool choice names a dropped tool"
+    }
+  ],
+  "tags": ["tools", "request", "n-gm-22", "n-gm-24"]
+}

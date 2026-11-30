@@ -276,6 +276,7 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     for (const auto& vec : vectors) {
         if (vec.conversion == "to-ir") {
@@ -392,6 +393,7 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     auto find_conv = [&](const std::string& proto) -> const Converter* {
         if (proto == "openai/chatcompletions" || proto == "chatcompletions") {
@@ -406,8 +408,8 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             auto it = conv_map.find("anthropic");
             return it != conv_map.end() ? it->second : nullptr;
         }
-        if (proto == "jev") {
-            auto it = conv_map.find("jev");
+        if (proto == "jev" || proto == "gemini") {
+            auto it = conv_map.find(proto);
             return it != conv_map.end() ? it->second : nullptr;
         }
         return nullptr;
@@ -420,6 +422,14 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
         }
         const Converter* src = find_conv(vec.source_protocol);
         const Converter* tgt = find_conv(vec.target_protocol);
+        // Gemini vectors are skipped only while the C++ converter is absent.
+        // Once registered, they must be executed like every other face.
+        if ((vec.source_protocol == "gemini" && !src) ||
+            (vec.target_protocol == "gemini" && !tgt)) {
+            report.skipped += 1;
+            report.executed -= 1;
+            continue;
+        }
         if (!src) {
             report.failures.push_back({vec.name, "missing source converter for: " + vec.source_protocol});
             continue;
@@ -526,6 +536,7 @@ StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& 
 
     Report report;
     report.executed = vectors.size();
+    report.skipped = 0;
 
     for (const auto& vec : vectors) {
         conv.reset_stream_vector();

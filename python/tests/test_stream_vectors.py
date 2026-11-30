@@ -4,8 +4,20 @@ import unittest
 
 from dataclasses import replace
 
+from oxa.google.gemini import (
+    StreamDecoder as GeminiStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamEncoder as GeminiStreamEncoder,
+)
 from oxa.anthropic.messages import (
     StreamDecoder as AnthropicStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamDecoder as GeminiStreamDecoder,
+)
+from oxa.google.gemini import (
+    StreamEncoder as GeminiStreamEncoder,
 )
 from oxa.anthropic.messages import (
     StreamEncoder as AnthropicStreamEncoder,
@@ -43,6 +55,10 @@ FACES = {
         lambda table: ResponsesStreamDecoder(table=table),
         lambda table: ResponsesStreamEncoder(table=table),
     ),
+    "gemini": (
+        lambda table: GeminiStreamDecoder(table=table),
+        lambda table: GeminiStreamEncoder(table=table),
+    ),
 }
 
 
@@ -67,7 +83,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 52, "expected 52 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 61, "expected 61 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()
@@ -76,7 +92,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 12, "expected 12 cross stream vectors")
+        self.assertEqual(len(vectors), 30, "expected 30 cross stream vectors")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:
@@ -95,7 +111,9 @@ class StreamVectorsTest(unittest.TestCase):
                 )
                 seen_pairs.add((vector.source.protocol, vector.target.protocol))
 
-        expected_pairs = {(s, t) for s in FACES for t in FACES}
+        expected_pairs = {
+            (s, t) for s in FACES for t in FACES if (s, t) != ("gemini", "gemini")
+        }
         self.assertEqual(
             seen_pairs,
             expected_pairs,

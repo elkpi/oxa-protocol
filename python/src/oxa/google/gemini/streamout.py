@@ -1,0 +1,241 @@
+"""IR events → Gemini stream chunks (N-S-12, spec/18 §7)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
+from oxa.google.gemini.encode import _dump_wire, _RawObject
+from oxa.ir import (
+    LOSS_UNMAPPED_VALUE,
+    LOSS_UNSUPPORTED_SEMANTIC,
+    STOP_END_TURN,
+    STOP_MAX_TOKENS,
+    STOP_OTHER,
+    STOP_REFUSAL,
+    STOP_STOP_SEQUENCE,
+    STOP_TOOL_USE,
+    ContentBlockDelta,
+    ContentBlockStart,
+    ContentBlockStop,
+    Event,
+    Loss,
+    MessageDelta,
+    MessageDone,
+    MessageStart,
+    TextBlock,
+    ThinkingBlock,
+    ToolUseBlock,
+)
+from oxa.modelmap import Table
+
+
+class GeminiStreamEncodeError(ValueError):
+    pass
+
+
+class StreamEncoder:
+    """Incrementally renders ordered IR events as Gemini stream chunks."""
+
+    def __init__(self, table: Table | None = None) -> None:
+        self._table = table
+        self._started = False
+        self._finished = False
+        self._done = False
+        self._id = ""
+        self._model = ""
+        self._next_index = 0
+        self._index = -1
+        self._kind: str | None = None
+        self._block: Any = None
+        self._signature = ""
+        self._signature_delta = False
+        self._fragments: list[str] = []
+        self._fragment_seen = False
+        self._citation_loss_seen = False
+        self._ordinal = 0
+
+    def _error(self, message: str) -> Any:
+        raise GeminiStreamEncodeError(f"gemini: {message}")
+
+    def _chunk(self, part: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "responseId": self._id,
+            "modelVersion": self._model,
+            "candidates": [
+                {"index": 0, "content": {"role": "model", "parts": [part]}}
+            ],
+        }
+
+    def apply_json(self, ev: Event) -> tuple[list[str], list[Loss]]:
+        """Render chunks as JSON while preserving opaque payload text."""
+        chunks, losses = self.apply(ev)
+        return [_dump_wire(chunk) for chunk in chunks], losses
+
+    def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
+        ordinal = self._ordinal
+        self._ordinal += 1
+        if self._done or (self._finished and not isinstance(ev, MessageDone)):
+            self._error("event applied after stream termination")
+        if isinstance(ev, MessageStart):
+            if self._started:
+                self._error("duplicate message_start")
+            self._started = True
+            self._id = ev.id
+            self._model = (
+                self._table.map(ev.model) if self._table is not None else ev.model
+            )
+            return [], []
+        if isinstance(ev, ContentBlockStart):
+            if not self._started or self._kind is not None or ev.index != self._next_index:
+                self._error("content_block_start out of grammar order")
+            block = ev.block
+            if isinstance(block, TextBlock):
+                self._kind = "text"
+            elif isinstance(block, ThinkingBlock):
+                self._kind = "thinking"
+            elif isinstance(block, ToolUseBlock):
+                self._kind = "tool"
+            else:
+                self._error(f"unsupported stream block type {getattr(block, 'type', '?')}")
+            self._index = ev.index
+            self._block = block
+            self._signature = block.signature or ""
+            self._signature_delta = False
+            self._fragments = []
+            self._fragment_seen = False
+            self._citation_loss_seen = False
+            return [], []
+        if isinstance(ev, ContentBlockDelta):
+            if self._kind is None or ev.index != self._index:
+                self._error("delta does not match open block")
+            if self._signature_delta:
+                self._error("delta after signature_delta")
+            delta = ev.delta
+            if delta.type == "signature_delta":
+                self._signature_delta = True
+                self._signature = delta.signature
+                return [], []
+            if delta.type == "text_delta" and self._kind == "text":
+                return [self._chunk({"text": delta.text})], []
+            if delta.type == "thinking_delta" and self._kind == "thinking":
+                return [self._chunk({"text": delta.text, "thought": True})], []
+            if delta.type == "input_json_delta" and self._kind == "tool":
+                self._fragments.append(delta.partial_json)
+                self._fragment_seen = True
+                return [], []
+            if delta.type == "citation_delta" and self._kind == "text":
+                if self._citation_loss_seen:
+                    return [], []
+                self._citation_loss_seen = True
+                return [], [
+                    Loss(
+                        path=f"events[{ordinal}].delta.citation",
+                        field="citations",
+                        reason=LOSS_UNSUPPORTED_SEMANTIC,
+                        detail="Gemini has no text citations field",
+                    )
+                ]
+            self._error("delta does not match block")
+        if isinstance(ev, ContentBlockStop):
+            if self._kind is None or ev.index != self._index:
+                self._error("stop does not match open block")
+            part: dict[str, Any] | None = None
+            if self._kind == "tool":
+                block = self._block
+                args = _parse_object(block.input, "functionCall args")
+                if self._fragment_seen and "".join(self._fragments) != block.input:
+                    self._error("tool input does not match delta fragments")
+                call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
+                if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
+                    call["id"] = block.id
+                part = {"functionCall": call}
+            if self._signature:
+                if part is None and self._kind in ("text", "thinking"):
+                    part = {"text": ""}
+                    if self._kind == "thinking":
+                        part["thought"] = True
+                if part is None:
+                    self._error("signature on an unsupported block")
+                part["thoughtSignature"] = self._signature
+            self._kind = None
+            self._block = None
+            self._next_index += 1
+            self._signature = ""
+            return ([self._chunk(part)] if part is not None else []), []
+        if isinstance(ev, MessageDelta):
+            if self._kind is not None:
+                self._error("message_delta with an open block")
+            losses: list[Loss] = []
+            reason = _finish_reason(ev.stop_reason, losses)
+            usage = ev.usage
+            reasoning = (
+                usage.output_tokens_details.reasoning_tokens
+                if usage.output_tokens_details is not None
+                else 0
+            )
+            usage_metadata: dict[str, Any] = {
+                "promptTokenCount": usage.input_tokens,
+                "candidatesTokenCount": usage.output_tokens - reasoning,
+                "totalTokenCount": usage.input_tokens + usage.output_tokens,
+            }
+            if usage.input_tokens_details is not None:
+                usage_metadata["cachedContentTokenCount"] = (
+                    usage.input_tokens_details.cached_tokens
+                )
+            if usage.output_tokens_details is not None:
+                usage_metadata["thoughtsTokenCount"] = reasoning
+            self._finished = True
+            return (
+                [
+                    {
+                        "responseId": self._id,
+                        "modelVersion": self._model,
+                        "candidates": [{"index": 0, "finishReason": reason}],
+                        "usageMetadata": usage_metadata,
+                    }
+                ],
+                losses,
+            )
+        if isinstance(ev, MessageDone):
+            if not self._finished:
+                self._error("message_done without message_delta")
+            self._done = True
+            return [], []
+        self._error("unsupported event")
+        return [], []
+
+
+def _finish_reason(stop: str, losses: list[Loss]) -> str:
+    if stop in (STOP_END_TURN, STOP_TOOL_USE):
+        return "STOP"
+    if stop == STOP_MAX_TOKENS:
+        return "MAX_TOKENS"
+    if stop == STOP_REFUSAL:
+        return "SAFETY"
+    if stop == STOP_STOP_SEQUENCE:
+        losses.append(
+            Loss(
+                path="stop_reason",
+                field="stop_reason",
+                reason=LOSS_UNMAPPED_VALUE,
+                detail="Gemini has no stop sequence name",
+            )
+        )
+        return "STOP"
+    if stop == STOP_OTHER:
+        raise GeminiStreamEncodeError(
+            "gemini: IR stop_reason other has no Gemini equivalent"
+        )
+    raise GeminiStreamEncodeError(f"gemini: unsupported stop reason {stop!r}")
+
+
+def _parse_object(text: str, what: str) -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise GeminiStreamEncodeError(f"gemini: {what}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise GeminiStreamEncodeError(f"gemini: {what} must be a JSON object")
+    return value

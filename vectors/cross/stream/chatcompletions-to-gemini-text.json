@@ -1,0 +1,23 @@
+{
+  "name": "cross.stream.chatcompletions-to-gemini-text",
+  "description": "Chat Completions text deltas and usage-only terminal data cross into Gemini response chunks.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"chatcompletions"},
+  "target": {"protocol":"gemini"},
+  "input": {"events": [
+    {"id":"chatcmpl-u1","object":"chat.completion.chunk","created":0,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]},
+    {"id":"chatcmpl-u1","object":"chat.completion.chunk","created":0,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Verdict: "},"finish_reason":null}]},
+    {"id":"chatcmpl-u1","object":"chat.completion.chunk","created":0,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"allow"},"finish_reason":null}]},
+    {"id":"chatcmpl-u1","object":"chat.completion.chunk","created":0,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]},
+    {"id":"chatcmpl-u1","object":"chat.completion.chunk","created":0,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}
+  ]},
+  "expected_output": {"events": [
+    {"responseId":"chatcmpl-u1","modelVersion":"gpt-4o-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Verdict: "}]}}]},
+    {"responseId":"chatcmpl-u1","modelVersion":"gpt-4o-mini","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"allow"}]}}]},
+    {"responseId":"chatcmpl-u1","modelVersion":"gpt-4o-mini","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":1,"totalTokenCount":10}}
+  ]},
+  "expected_losses": [],
+  "tags": ["cross", "stream", "response", "text"]
+}

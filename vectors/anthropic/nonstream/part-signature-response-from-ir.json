@@ -1,0 +1,79 @@
+{
+  "name": "anthropic.nonstream.part-signature-response-from-ir",
+  "description": "An IR response whose text and tool_use blocks carry a part-level signature encodes to the face with the signature omitted and one unmapped-field loss per block (spec/01 §3.4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "msg_sig",
+    "model": "claude-sonnet-4-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "Checking.",
+        "signature": "SIG_TEXT"
+      },
+      {
+        "type": "tool_use",
+        "id": "call_9",
+        "name": "weather",
+        "input": "{\"city\":\"Paris\"}",
+        "signature": "SIG_CALL"
+      }
+    ],
+    "stop_reason": "tool_use",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "expected_output": {
+    "id": "msg_sig",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-4-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "Checking."
+      },
+      {
+        "type": "tool_use",
+        "id": "call_9",
+        "name": "weather",
+        "input": {
+          "city": "Paris"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "content[1].signature",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "response",
+    "loss",
+    "signature"
+  ]
+}

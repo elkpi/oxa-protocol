@@ -853,6 +853,43 @@ pub fn encode_request_native(
                 }
             }
             continue;
+        } else if n.source == "google" {
+            match n.kind.as_str() {
+                oxa_ir::NATIVE_KIND_TOP_K => {
+                    wire.top_k = serde_json::from_str(&n.value).ok();
+                }
+                "safety_settings" => losses.push(Loss {
+                    path: format!("native[{i}]"),
+                    field: "safety_settings".into(),
+                    reason: LossReason::UnsupportedSemantic,
+                    detail: "Gemini safety settings have no target equivalent".into(),
+                }),
+                "thinking_include_thoughts" => losses.push(Loss {
+                    path: format!("native[{i}]"),
+                    field: "thinking_include_thoughts".into(),
+                    reason: LossReason::UnmappedField,
+                    detail: "Gemini thinking includeThoughts has no target equivalent".into(),
+                }),
+                "thinking_budget" => {
+                    let degraded = n.projection.as_ref().is_some_and(|p| p.origin == "budget");
+                    losses.push(Loss {
+                        path: format!("native[{i}]"),
+                        field: "thinking_budget".into(),
+                        reason: if degraded {
+                            LossReason::Degraded
+                        } else {
+                            LossReason::UnmappedField
+                        },
+                        detail: if degraded {
+                            "thinking budget was projected to a reasoning effort".into()
+                        } else {
+                            "thinking budget has no field when a thinking level is set".into()
+                        },
+                    });
+                }
+                _ => {}
+            }
+            continue;
         } else if n.source != NATIVE_SOURCE_ANTHROPIC {
             losses.push(Loss {
                 path: format!("native[{i}]"),

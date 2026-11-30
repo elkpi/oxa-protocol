@@ -345,6 +345,7 @@ impl StreamDecoder {
                         text: part.text.clone(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     },
                 }])
             }
@@ -945,6 +946,7 @@ impl StreamDecoder {
                             name: fc.name,
                             input: joined,
                             native: Vec::new(),
+                            signature: None,
                         },
                     }];
                     for fragment in fc.fragments {

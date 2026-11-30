@@ -810,6 +810,10 @@ pub struct StopDetailsWire {
     pub explanation: Option<String>,
 }
 
+fn null_or_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Response {
@@ -825,7 +829,11 @@ pub struct Response {
     pub content: Vec<BlockWire>,
     #[serde(rename = "stop_reason")]
     pub stop_reason: String,
-    #[serde(rename = "stop_sequence", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "stop_sequence",
+        deserialize_with = "null_or_string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub stop_sequence: String,
     #[serde(rename = "stop_details", skip_serializing_if = "Option::is_none")]
     pub stop_details: Option<StopDetailsWire>,

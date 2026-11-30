@@ -876,17 +876,34 @@ fn encode_request_blocks(
     Ok((out, losses))
 }
 
+fn part_signature_losses(signature: &Option<String>, path: &str) -> Vec<Loss> {
+    if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+        vec![loss(
+            format!("{path}.signature"),
+            "signature",
+            LossReason::UnmappedField,
+            "Anthropic carries no signature field on text or tool_use blocks",
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Returns (wire block, losses, mapped).
 fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Loss>, bool), Error> {
     match block {
         Block::Text {
-            text, citations, ..
+            text,
+            citations,
+            signature,
+            ..
         } => {
-            let (wire_cites, cite_losses) = if let Some(cites) = citations {
+            let (wire_cites, mut cite_losses) = if let Some(cites) = citations {
                 encode_request_citations(cites, &format!("{path}.citations"))?
             } else {
                 (None, Vec::new())
             };
+            cite_losses.extend(part_signature_losses(signature, path));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_TEXT.to_string(),
@@ -975,7 +992,11 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
             Ok((wire, doc_losses, mapped))
         }
         Block::ToolUse {
-            id, name, input, ..
+            id,
+            name,
+            input,
+            signature,
+            ..
         } => {
             if id.is_empty() {
                 return Err(Error::new(format!("anthropic: {path}.id is required")));
@@ -992,7 +1013,7 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
                     input: Some(raw),
                     ..BlockWire::default()
                 },
-                Vec::new(),
+                part_signature_losses(signature, path),
                 true,
             ))
         }
@@ -1450,8 +1471,10 @@ fn encode_tool_result_block(
                 text,
                 native,
                 citations,
+                signature,
                 ..
             } => {
+                losses.extend(part_signature_losses(signature, &content_path));
                 if citations.as_ref().is_some_and(|c| !c.is_empty()) {
                     return Err(Error::new(format!(
                         "anthropic: {content_path}.citations: citations are not permitted in tool_result"
@@ -1608,9 +1631,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
     };
     let (reason, seq) = encode_stop_reason(effective_stop, resp.stop_sequence.as_deref())?;
     out.stop_reason = reason.to_string();
-    if let Some(s) = seq {
-        out.stop_sequence = s;
-    }
+    out.stop_sequence = seq.unwrap_or_default();
     if effective_stop == StopReason::Refusal {
         out.stop_details = Some(crate::types::StopDetailsWire {
             kind: "refusal".to_string(),
@@ -1651,13 +1672,17 @@ pub(crate) fn encode_stop_reason(
 fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Loss>, bool), Error> {
     match block {
         Block::Text {
-            text, citations, ..
+            text,
+            citations,
+            signature,
+            ..
         } => {
-            let (wire_cites, cite_losses) = if let Some(cites) = citations {
+            let (wire_cites, mut cite_losses) = if let Some(cites) = citations {
                 encode_response_citations(cites, &format!("{path}.citations"))?
             } else {
                 (None, Vec::new())
             };
+            cite_losses.extend(part_signature_losses(signature, path));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_TEXT.to_string(),
@@ -1726,7 +1751,11 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
             ..
         } => encode_image_block(media_type.as_deref(), data.as_deref(), url.as_deref(), path),
         Block::ToolUse {
-            id, name, input, ..
+            id,
+            name,
+            input,
+            signature,
+            ..
         } => {
             if id.is_empty() {
                 return Err(Error::new(format!("anthropic: {path}.id is required")));
@@ -1743,7 +1772,7 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
                     input: Some(raw),
                     ..BlockWire::default()
                 },
-                Vec::new(),
+                part_signature_losses(signature, path),
                 true,
             ))
         }

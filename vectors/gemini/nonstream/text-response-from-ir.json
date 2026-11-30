@@ -1,0 +1,51 @@
+{
+  "name": "gemini.nonstream.text-response-from-ir",
+  "description": "An IR response with thinking and a signed text block renders as thought and text parts with the signature on its own part; usage emits derived candidate and thought counts.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "resp_sig",
+    "model": "gemini-3-pro",
+    "content": [
+      { "type": "thinking", "thinking": "Thinking..." },
+      { "type": "text", "text": "Answer.", "signature": "SIG_END" }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 12,
+      "input_tokens_details": { "cached_tokens": 2 },
+      "output_tokens_details": { "reasoning_tokens": 7 }
+    }
+  },
+  "expected_output": {
+    "responseId": "resp_sig",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            { "text": "Thinking...", "thought": true },
+            { "text": "Answer.", "thoughtSignature": "SIG_END" }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 10,
+      "candidatesTokenCount": 5,
+      "thoughtsTokenCount": 7,
+      "cachedContentTokenCount": 2,
+      "totalTokenCount": 22
+    }
+  },
+  "expected_losses": [],
+  "tags": ["text", "response", "signature", "usage", "n-gm-35", "n-gm-37"]
+}

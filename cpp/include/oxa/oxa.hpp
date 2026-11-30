@@ -1,6 +1,7 @@
 #pragma once
 
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/ir.hpp"
 #include "oxa/json.hpp"
 #include "oxa/loss.hpp"

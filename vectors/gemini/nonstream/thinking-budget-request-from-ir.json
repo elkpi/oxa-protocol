@@ -1,0 +1,31 @@
+{
+  "name": "gemini.nonstream.thinking-budget-request-from-ir",
+  "description": "A projected thinking budget restores the exact thinkingBudget without re-emitting the derived thinkingLevel (N-GM-14, N-NAT-3 §3.1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Think" }] }
+    ],
+    "params": { "reasoning_effort": "medium" },
+    "native": [
+      {
+        "source": "google",
+        "kind": "thinking_budget",
+        "value": "8192",
+        "projection": { "origin": "budget", "effort": "medium" }
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Think" }] }],
+    "generationConfig": { "thinkingConfig": { "thinkingBudget": 8192 } }
+  },
+  "expected_losses": [],
+  "tags": ["params", "request", "thinking", "n-gm-14", "n-nat-3"]
+}

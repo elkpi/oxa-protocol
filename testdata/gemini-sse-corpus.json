@@ -1,0 +1,8 @@
+{
+  "description": "Opaque Gemini SSE data frames used to exercise byte-framing across one-byte reads. Payloads are illustrative fixtures, not captured live traffic.",
+  "frames": [
+    "{\"responseId\":\"r\",\"modelVersion\":\"m\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"你好\"}]}}]}",
+    "{\"responseId\":\"r\",\"modelVersion\":\"m\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"f\",\"args\":{\"x\":1}},\"thoughtSignature\":\"sig\"}]},\"finishReason\":\"STOP\"}]}",
+    "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}"
+  ]
+}

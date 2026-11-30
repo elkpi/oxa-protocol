@@ -1,0 +1,622 @@
+import { OxaError } from "../../error.js";
+import type { Block, Request, Response } from "../../ir/index.js";
+import {
+  canonicalJson,
+  fromValue,
+  integer,
+  isJsonArray,
+  isJsonNumber,
+  parseJson,
+  type JsonObject,
+  type JsonValue,
+} from "../../json/index.js";
+import { assertSourceMatches } from "../../json/source-validation.js";
+import type { ConversionResult, Loss } from "../../loss.js";
+import { mapModel } from "../../modelmap.js";
+import type { GeminiOptions } from "./request.js";
+
+type Call = { readonly name: string; readonly native: boolean };
+function fail(message: string): never {
+  throw new OxaError("type-violation", `gemini: ${message}`);
+}
+
+/** N-GM-24: whether a named tool choice references a tool Gemini drops. */
+function toolChoiceDropped(
+  req: Request,
+  name: string | undefined,
+  toolType: "function" | "custom" | "native" | "apply_patch" | undefined,
+): boolean {
+  const kind = toolType ?? "function";
+  const tools = req.tools ?? [];
+  switch (kind) {
+    case "function":
+      return !tools.some(
+        (tool) =>
+          tool.name === name &&
+          (tool.type === undefined || tool.type === "function"),
+      );
+    case "native":
+      return !tools.some(
+        (tool) =>
+          tool.type === "native" &&
+          tool.name === name &&
+          tool.source === "google",
+      );
+    default:
+      return true;
+  }
+}
+function encodeParts(
+  blocks: readonly Block[],
+  path: string,
+  calls: Map<string, Call>,
+  losses: Loss[],
+): JsonObject[] {
+  const parts: JsonObject[] = [];
+  let sawCall = false;
+  for (const [i, block] of blocks.entries()) {
+    const loc = `${path}[${i}]`;
+    switch (block.type) {
+      case "text":
+        if (
+          blocks.length > 1 &&
+          block.text === "" &&
+          block.signature === undefined &&
+          !block.citations?.length &&
+          !block.native?.length
+        )
+          break;
+        if (block.citations?.length)
+          losses.push({
+            path: `${loc}.citations`,
+            field: "citations",
+            reason: "unsupported-semantic",
+            detail: "Gemini has no text citations field",
+          });
+        parts.push({
+          text: block.text,
+          ...(block.signature === undefined
+            ? {}
+            : { thoughtSignature: block.signature }),
+        });
+        break;
+      case "thinking":
+        parts.push({
+          text: block.thinking,
+          thought: true,
+          ...(block.signature === undefined
+            ? {}
+            : { thoughtSignature: block.signature }),
+        });
+        break;
+      case "image":
+      case "document": {
+        if (
+          block.type === "document" &&
+          (block.file_id !== undefined ||
+            (block.media_type !== undefined &&
+              block.media_type !== "application/pdf"))
+        )
+          fail(`${loc} document must be PDF`);
+        const mimeType =
+          block.type === "document"
+            ? "application/pdf"
+            : (block.media_type ?? "");
+        if (block.data !== undefined)
+          parts.push({ inlineData: { mimeType, data: block.data } });
+        else if (block.url !== undefined)
+          parts.push({ fileData: { mimeType, fileUri: block.url } });
+        else fail(`${loc} media has no data or URL`);
+        break;
+      }
+      case "tool_use": {
+        if (!sawCall && block.signature === undefined)
+          losses.push({
+            path: loc,
+            field: "signature",
+            reason: "degraded",
+            detail: "function call history carries no thought signature",
+          });
+        sawCall = true;
+        const args = parseJson(block.input);
+        if (
+          args === null ||
+          typeof args !== "object" ||
+          isJsonArray(args) ||
+          isJsonNumber(args)
+        )
+          fail(`${loc} function arguments must be an object`);
+        parts.push({
+          functionCall: {
+            ...(!block.id.startsWith("gemini_call_") ? { id: block.id } : {}),
+            name: block.name,
+            args,
+          },
+          ...(block.signature === undefined
+            ? {}
+            : { thoughtSignature: block.signature }),
+        });
+        break;
+      }
+      case "tool_result": {
+        const call = calls.get(block.tool_use_id);
+        if (call === undefined) fail(`${loc} has no matching call`);
+        const key = block.is_error ? "error" : "output";
+        let response: JsonValue;
+        let children: JsonObject[] | undefined;
+        if (block.content.length === 1 && block.content[0]?.type === "text") {
+          const text = block.content[0].text;
+          const ann = block.native?.find(
+            (v) => v.source === "google" && v.kind === "function_response",
+          );
+          let restored: JsonValue | undefined;
+          if (ann !== undefined) {
+            const value = parseJson(ann.value);
+            if (
+              value !== null &&
+              typeof value === "object" &&
+              !isJsonArray(value) &&
+              !isJsonNumber(value)
+            ) {
+              const projectedKey =
+                "output" in value
+                  ? "output"
+                  : "error" in value
+                    ? "error"
+                    : undefined;
+              const projected =
+                projectedKey === undefined ? value : value[projectedKey]!;
+              const matches =
+                typeof projected === "string"
+                  ? projected === text
+                  : canonicalJson(projected) === text;
+              if (matches && (projectedKey === "error") === !!block.is_error)
+                restored = value;
+            }
+          }
+          response = restored ?? { [key]: text };
+        } else {
+          response = { [key]: "" };
+          children = encodeParts(
+            block.content,
+            `${loc}.content`,
+            calls,
+            losses,
+          );
+        }
+        parts.push({
+          functionResponse: {
+            ...(call.native ? { id: block.tool_use_id } : {}),
+            name: call.name,
+            response,
+            ...(children === undefined ? {} : { parts: children }),
+          },
+        });
+        break;
+      }
+      case "refusal":
+        losses.push({
+          path: loc,
+          field: "type",
+          reason: "degraded",
+          detail: "refusal content is rendered as text",
+        });
+        parts.push({ text: block.refusal });
+        break;
+      default:
+        losses.push({
+          path: loc,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: "Gemini has no equivalent for this block",
+        });
+    }
+  }
+  return parts;
+}
+
+export function encodeRequest(req: Request): ConversionResult<JsonObject> {
+  const losses: Loss[] = [];
+  const calls = new Map<string, Call>();
+  for (const message of req.messages)
+    for (const block of message.content)
+      if (block.type === "tool_use")
+        calls.set(block.id, {
+          name: block.name,
+          native: !block.id.startsWith("gemini_call_"),
+        });
+  const contents: { role: string; parts: JsonObject[]; hasResults: boolean }[] =
+    [];
+  req.messages.forEach((message, i) => {
+    const role = message.role === "assistant" ? "model" : "user";
+    const parts = encodeParts(
+      message.content,
+      `messages[${i}].content`,
+      calls,
+      losses,
+    );
+    const last = contents.at(-1);
+    if (last !== undefined && last.role === role && !last.hasResults) {
+      last.parts.push(...parts);
+      last.hasResults = message.content.some((b) => b.type === "tool_result");
+    } else
+      contents.push({
+        role,
+        parts,
+        hasResults: message.content.some((b) => b.type === "tool_result"),
+      });
+  });
+  const system = req.system?.map((block, i) => {
+    if (block.role === "developer")
+      losses.push({
+        path: `system[${i}]`,
+        field: "role",
+        reason: "degraded",
+        detail: "Gemini has no developer system tier",
+      });
+    return { text: block.text };
+  });
+  const p = req.params;
+  if (p?.verbosity !== undefined)
+    losses.push({
+      path: "params.verbosity",
+      field: "verbosity",
+      reason: "unmapped-field",
+      detail: "Gemini has no verbosity field",
+    });
+  if (req.metadata !== undefined && Object.keys(req.metadata).length > 0)
+    losses.push({
+      path: "metadata",
+      field: "metadata",
+      reason: "unmapped-field",
+      detail: "Gemini has no metadata field",
+    });
+  if ((p?.stop_sequences?.length ?? 0) > 5)
+    fail("at most five stop sequences are supported");
+  let effort: string | undefined;
+  // A reasoning effort a thinking budget projected is restored as that budget
+  // below, not as a thinkingLevel (N-NAT-3 §3.1).
+  const effortFromBudget = (req.native ?? []).some(
+    (ann) =>
+      ann.source === "google" &&
+      ann.kind === "thinking_budget" &&
+      ann.projection?.origin === "budget" &&
+      ann.projection.effort === p?.reasoning_effort,
+  );
+  if (!effortFromBudget) {
+    switch (p?.reasoning_effort) {
+      case undefined:
+        break;
+      case "max":
+        effort = "XHIGH";
+        losses.push({
+          path: "params.reasoning_effort",
+          field: "reasoning_effort",
+          reason: "degraded",
+          detail: "IR max reasoning effort degrades to XHIGH",
+        });
+        break;
+      default:
+        effort = p!.reasoning_effort.toUpperCase();
+    }
+  }
+  const tools: JsonObject[] = [];
+  for (const [i, tool] of (req.tools ?? []).entries()) {
+    if (tool.type === "native") {
+      if (tool.source !== "google") {
+        losses.push({
+          path: `tools[${i}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: `native tool ${JSON.stringify(tool.name)} from ${JSON.stringify(tool.source)} cannot be represented by the target protocol`,
+        });
+        continue;
+      }
+      const value = parseJson(tool.definition);
+      if (
+        value === null ||
+        typeof value !== "object" ||
+        isJsonArray(value) ||
+        isJsonNumber(value) ||
+        Object.keys(value).length !== 1 ||
+        !(tool.name in value)
+      )
+        fail(`tools[${i}] invalid native definition`);
+      tools.push(value);
+    } else if (tool.type === undefined || tool.type === "function") {
+      const keyAnnotation = tool.native?.find(
+        (ann) => ann.source === "google" && ann.kind === "function_parameters",
+      );
+      const schemaKey =
+        keyAnnotation === undefined
+          ? "parameters"
+          : parseJson(keyAnnotation.value);
+      if (schemaKey !== "parameters" && schemaKey !== "parametersJsonSchema")
+        fail(`tools[${i}] invalid function parameters annotation`);
+      const responseSchema = tool.native?.find(
+        (ann) => ann.source === "google" && ann.kind === "response_schema",
+      );
+      const responseJsonSchema = tool.native?.find(
+        (ann) => ann.source === "google" && ann.kind === "response_json_schema",
+      );
+      if (responseSchema !== undefined && responseJsonSchema !== undefined)
+        fail(
+          `tools[${i}] has both response_schema and response_json_schema annotations`,
+        );
+      tools.push({
+        functionDeclarations: [
+          {
+            name: tool.name,
+            ...(tool.description === undefined
+              ? {}
+              : { description: tool.description }),
+            [schemaKey]: tool.input_schema,
+            ...(responseSchema !== undefined
+              ? { response: parseJson(responseSchema.value) }
+              : responseJsonSchema !== undefined
+                ? { responseJsonSchema: parseJson(responseJsonSchema.value) }
+                : {}),
+          },
+        ],
+      });
+    } else
+      losses.push({
+        path: `tools[${i}]`,
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: "Gemini has no custom tool representation",
+      });
+  }
+  let toolConfig: JsonObject | undefined;
+  if (req.tool_choice !== undefined) {
+    const choice = req.tool_choice;
+    if (choice.disable_parallel !== undefined)
+      losses.push({
+        path: "tool_choice.disable_parallel",
+        field: "disable_parallel",
+        reason: "unmapped-field",
+        detail: "Gemini has no parallel tool switch",
+      });
+    if (choice.mode === "tool" && !choice.name)
+      fail("tool choice requires a function name");
+    if (
+      choice.mode === "tool" &&
+      toolChoiceDropped(req, choice.name, choice.tool_type)
+    ) {
+      // N-GM-24: a choice naming a dropped tool is omitted, not widened.
+      losses.push({
+        path: "tool_choice",
+        field: "tool_choice",
+        reason: "unsupported-semantic",
+        detail: "Gemini tool choice names a dropped tool",
+      });
+    } else {
+      const mode =
+        choice.mode === "auto"
+          ? "AUTO"
+          : choice.mode === "none"
+            ? "NONE"
+            : "ANY";
+      toolConfig = {
+        functionCallingConfig: {
+          mode,
+          ...(choice.mode === "tool"
+            ? { allowedFunctionNames: [choice.name!] }
+            : {}),
+        },
+      };
+    }
+  }
+  const nativeMap = new Map(
+    (req.native ?? [])
+      .filter((ann) => ann.source === "google")
+      .map((ann) => [ann.kind, ann.value]),
+  );
+  const thinkingBase: JsonObject = {
+    ...(effort === undefined ? {} : { thinkingLevel: effort }),
+    ...(nativeMap.has("thinking_include_thoughts")
+      ? {
+          includeThoughts: parseJson(
+            nativeMap.get("thinking_include_thoughts")!,
+          ),
+        }
+      : {}),
+  };
+  const thinking: JsonObject =
+    nativeMap.has("thinking_budget") && effort === undefined
+      ? {
+          ...thinkingBase,
+          thinkingBudget: parseJson(nativeMap.get("thinking_budget")!),
+        }
+      : thinkingBase;
+  if (nativeMap.has("thinking_budget") && effort !== undefined)
+    losses.push({
+      path: "params.reasoning_effort",
+      field: "thinking_budget",
+      reason: "unmapped-field",
+      detail: "thinking budget has no field when a thinking level is set",
+    });
+  for (const ann of req.native ?? []) {
+    if (ann.source !== "google") continue;
+    if (
+      [
+        "top_k",
+        "thinking_include_thoughts",
+        "thinking_budget",
+        "safety_settings",
+        "thinking_level",
+        "response_mime_type",
+        "text_enum_mime",
+        "response_schema",
+        "response_json_schema",
+      ].includes(ann.kind)
+    )
+      continue;
+    losses.push({
+      path: `native.${ann.kind}`,
+      field: ann.kind,
+      reason: "unmapped-field",
+      detail: `Gemini ${ann.kind} has no IR equivalent`,
+    });
+  }
+  // N-GM-29: at most one of response_schema/response_json_schema may name the
+  // dialect; both together are a structural error regardless of order.
+  const dialectKinds = (req.native ?? []).filter(
+    (ann) =>
+      ann.source === "google" &&
+      (ann.kind === "response_schema" || ann.kind === "response_json_schema"),
+  );
+  if (dialectKinds.length > 1)
+    fail("responseSchema and responseJsonSchema are mutually exclusive");
+  const dialect = dialectKinds[0]?.kind;
+  const format = p?.response_format;
+  if (format?.type === "json_schema") {
+    // The schema value carries its own source text; a mutated value with a
+    // stale source is a structural error (spec/01 §3.7.1). Native annotations
+    // only name the source dialect and never override the value.
+    assertSourceMatches(format.schema);
+    if (format.name !== undefined)
+      losses.push({
+        path: "params.response_format.name",
+        field: "name",
+        reason: "unmapped-field",
+        detail: "Gemini has no response format name field",
+      });
+    if (format.description !== undefined)
+      losses.push({
+        path: "params.response_format.description",
+        field: "description",
+        reason: "unmapped-field",
+        detail: "Gemini has no response format description field",
+      });
+    if (format.strict !== undefined)
+      losses.push({
+        path: "params.response_format.strict",
+        field: "strict",
+        reason: "unmapped-field",
+        detail: "Gemini has no strict field",
+      });
+  }
+  const generationConfig: JsonObject = {
+    ...(format === undefined
+      ? {}
+      : format.type === "text"
+        ? { responseMimeType: "text/plain" }
+        : format.type === "json_object"
+          ? { responseMimeType: "application/json" }
+          : {
+              responseMimeType: "application/json",
+              ...(dialect === "response_schema"
+                ? {}
+                : { responseJsonSchema: format.schema }),
+            }),
+    ...(p?.temperature === undefined
+      ? {}
+      : { temperature: fromValue(p.temperature) }),
+    ...(p?.top_p === undefined ? {} : { topP: fromValue(p.top_p) }),
+    ...(p?.max_tokens === undefined
+      ? {}
+      : { maxOutputTokens: integer(p.max_tokens) }),
+    ...(p?.stop_sequences === undefined
+      ? {}
+      : { stopSequences: [...p.stop_sequences] }),
+    ...(p?.logprobs === undefined ? {} : { responseLogprobs: p.logprobs }),
+    ...(p?.top_logprobs === undefined
+      ? {}
+      : { logprobs: integer(p.top_logprobs) }),
+    ...(nativeMap.has("top_k")
+      ? { topK: parseJson(nativeMap.get("top_k")!) }
+      : {}),
+    // Same-face fidelity: the native kinds name the source dialect and MIME of
+    // the json_schema projection; the schema value itself always comes from the
+    // IR. Without the projection the kinds are orphans and are ignored.
+    ...(format?.type !== "json_schema"
+      ? {}
+      : dialect === "response_schema"
+        ? { responseSchema: format.schema }
+        : dialect === "response_json_schema"
+          ? { responseJsonSchema: format.schema }
+          : {}),
+    ...(format?.type !== "json_schema"
+      ? {}
+      : nativeMap.has("text_enum_mime")
+        ? { responseMimeType: parseJson(nativeMap.get("text_enum_mime")!) }
+        : {}),
+    ...(Object.keys(thinking).length ? { thinkingConfig: thinking } : {}),
+  };
+
+  return {
+    value: {
+      ...(system?.length ? { systemInstruction: { parts: system } } : {}),
+      contents: contents.map(({ role, parts }) => ({ role, parts })),
+      ...(tools.length ? { tools } : {}),
+      ...(toolConfig === undefined ? {} : { toolConfig }),
+      ...(nativeMap.has("safety_settings")
+        ? { safetySettings: parseJson(nativeMap.get("safety_settings")!) }
+        : {}),
+      ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
+    },
+    losses,
+  };
+}
+
+export function encodeResponse(
+  resp: Response,
+  options: GeminiOptions = {},
+): ConversionResult<JsonObject> {
+  const losses: Loss[] = [];
+  const parts = encodeParts(resp.content, "content", new Map(), losses);
+  let finishReason: string;
+  switch (resp.stop_reason) {
+    case "end_turn":
+    case "tool_use":
+      finishReason = "STOP";
+      break;
+    case "max_tokens":
+      finishReason = "MAX_TOKENS";
+      break;
+    case "refusal":
+      finishReason = "SAFETY";
+      break;
+    case "stop_sequence":
+      finishReason = "STOP";
+      losses.push({
+        path: "stop_reason",
+        field: "stop_reason",
+        reason: "unmapped-value",
+        detail: "Gemini has no stop sequence name",
+      });
+      break;
+    default:
+      return fail("unsupported stop reason");
+  }
+  const u = resp.usage;
+  const reasoning = u.output_tokens_details?.reasoning_tokens ?? 0n;
+  if (reasoning > u.output_tokens)
+    fail("reasoning tokens exceed output tokens");
+  return {
+    value: {
+      responseId: resp.id,
+      modelVersion: mapModel(options.modelMapper, resp.model),
+      candidates: [
+        { index: integer(0n), content: { role: "model", parts }, finishReason },
+      ],
+      usageMetadata: {
+        promptTokenCount: integer(u.input_tokens),
+        candidatesTokenCount: integer(u.output_tokens - reasoning),
+        totalTokenCount: integer(u.input_tokens + u.output_tokens),
+        ...(u.input_tokens_details === undefined
+          ? {}
+          : {
+              cachedContentTokenCount: integer(
+                u.input_tokens_details.cached_tokens,
+              ),
+            }),
+        ...(u.output_tokens_details === undefined
+          ? {}
+          : { thoughtsTokenCount: integer(reasoning) }),
+      },
+    },
+    losses,
+  };
+}

@@ -30,27 +30,36 @@ type NativeProjection struct {
 
 // Known native annotation kinds and sources.
 const (
-	NativeKindThinkingMode           = "thinking_mode"
-	NativeKindThinkingBudget         = "thinking_budget"
-	NativeKindThinkingDisplay        = "thinking_display"
-	NativeKindOutputEffort           = "output_effort"
-	NativeKindCacheControl           = "cache_control"
-	NativeKindContextManagement      = "context_management"
-	NativeKindDeferLoading           = "defer_loading"
-	NativeKindDocumentTitle          = "document_title"
-	NativeKindDocumentContext        = "document_context"
-	NativeKindDocumentCitations      = "document_citations"
-	NativeKindContainer              = "container"
-	NativeKindEagerInputStreaming    = "eager_input_streaming"
-	NativeKindStore                  = "store"
-	NativeKindStream                 = "stream"
-	NativeKindStreamOptions          = "stream_options"
-	NativeKindMaxCompletionTokens    = "max_completion_tokens"
-	NativeKindTopK                   = "top_k"
-	NativeKindDisableParallelToolUse = "disable_parallel_tool_use"
-	NativeKindPromptCacheKey         = "prompt_cache_key"
-	NativeKindPromptCacheOptions     = "prompt_cache_options"
-	NativeKindPromptCacheBreakpoint  = "prompt_cache_breakpoint"
+	NativeKindThinkingMode            = "thinking_mode"
+	NativeKindThinkingBudget          = "thinking_budget"
+	NativeKindThinkingDisplay         = "thinking_display"
+	NativeKindOutputEffort            = "output_effort"
+	NativeKindCacheControl            = "cache_control"
+	NativeKindContextManagement       = "context_management"
+	NativeKindDeferLoading            = "defer_loading"
+	NativeKindDocumentTitle           = "document_title"
+	NativeKindDocumentContext         = "document_context"
+	NativeKindDocumentCitations       = "document_citations"
+	NativeKindContainer               = "container"
+	NativeKindEagerInputStreaming     = "eager_input_streaming"
+	NativeKindStore                   = "store"
+	NativeKindStream                  = "stream"
+	NativeKindStreamOptions           = "stream_options"
+	NativeKindMaxCompletionTokens     = "max_completion_tokens"
+	NativeKindTopK                    = "top_k"
+	NativeKindDisableParallelToolUse  = "disable_parallel_tool_use"
+	NativeKindPromptCacheKey          = "prompt_cache_key"
+	NativeKindPromptCacheOptions      = "prompt_cache_options"
+	NativeKindPromptCacheBreakpoint   = "prompt_cache_breakpoint"
+	NativeKindSafetySettings          = "safety_settings"
+	NativeKindThinkingIncludeThoughts = "thinking_include_thoughts"
+	NativeKindFunctionResponse        = "function_response"
+	NativeKindFunctionParameters      = "function_parameters"
+	NativeKindResponseSchema          = "response_schema"
+	NativeKindResponseJSONSchema      = "response_json_schema"
+	NativeKindResponseMimeType        = "response_mime_type"
+	NativeKindTextEnumMime            = "text_enum_mime"
+	NativeKindThinkingLevel           = "thinking_level"
 )
 
 const (
@@ -62,6 +71,7 @@ const (
 const (
 	NativeSourceAnthropic = "anthropic"
 	NativeSourceOpenAI    = "openai"
+	NativeSourceGoogle    = "google"
 )
 
 // LossFingerprint is a value-free, PII-safe structural identification of an ir.Loss.
@@ -960,6 +970,36 @@ func appendAnnotationLoss(losses []Loss, ann NativeAnnotation, path string, hasA
 			}
 			return losses
 		}
+	}
+	if ann.Source == NativeSourceGoogle {
+		switch ann.Kind {
+		case NativeKindFunctionResponse, NativeKindFunctionParameters,
+			NativeKindResponseSchema, NativeKindResponseJSONSchema,
+			NativeKindResponseMimeType, NativeKindTextEnumMime, NativeKindThinkingLevel:
+			return losses
+		case NativeKindSafetySettings:
+			return append(losses, Loss{Path: path, Field: "safety_settings",
+				Reason: LossUnsupportedSemantic,
+				Detail: "Gemini safety settings have no target equivalent"})
+		case NativeKindThinkingIncludeThoughts:
+			return append(losses, Loss{Path: path, Field: "thinking_include_thoughts",
+				Reason: LossUnmappedField,
+				Detail: "Gemini thinking includeThoughts has no target equivalent"})
+		case NativeKindTopK:
+			if target == "anthropic" {
+				return losses
+			}
+			return append(losses, Loss{Path: path, Field: "top_k",
+				Reason: LossUnmappedField, Detail: "Gemini topK has no target equivalent"})
+		case NativeKindThinkingBudget:
+			if ann.Projection != nil && ann.Projection.Origin == "budget" {
+				return append(losses, Loss{Path: path, Field: "thinking_budget",
+					Reason: LossDegraded, Detail: "thinking budget was projected to a reasoning effort"})
+			}
+			return append(losses, Loss{Path: path, Field: "thinking_budget",
+				Reason: LossUnmappedField, Detail: "thinking budget has no field when a thinking level is set"})
+		}
+		return losses
 	}
 	if ann.Source != NativeSourceAnthropic {
 		// Unknown source

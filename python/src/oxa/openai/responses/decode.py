@@ -8,7 +8,7 @@ from oxa.ir.types import ToolChange, ToolChangeGroup, ToolChangePart
 
 from oxa._metadata import string_metadata
 from oxa._verbosity import decode_verbosity
-from oxa._wire import RawDocument, audit_decode, raw_field
+from oxa._wire import RawDocument, audit_decode, compact_json, raw_field
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -819,28 +819,6 @@ def is_known_openai_native_type(kind: str) -> bool:
     if kind.startswith("web_search_") or kind.startswith("file_search_") or kind.startswith("computer_"):
         return True
     return False
-
-
-def compact_json(raw: str) -> str:
-    out: list[str] = []
-    in_string = False
-    escape = False
-    for ch in raw:
-        if in_string:
-            out.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-        else:
-            if ch == '"':
-                in_string = True
-                out.append(ch)
-            elif ch not in (" ", "\t", "\n", "\r"):
-                out.append(ch)
-    return "".join(out)
 
 
 def decode_responses_tool_item(

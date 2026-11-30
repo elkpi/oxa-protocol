@@ -41,6 +41,15 @@ export function withSourceText(
   return value;
 }
 
+/** Registers the original JSON token for a parsed array. */
+export function withArraySourceText<T extends readonly JsonValue[]>(
+  value: T,
+  source: JsonText,
+): T {
+  sourceTexts.set(value, source);
+  return value;
+}
+
 /** Constructs an integer JSON token without number precision loss. */
 export function integer(value: bigint): JsonNumber {
   return { kind: "number", token: value.toString(), isInteger: true };

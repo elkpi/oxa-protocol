@@ -118,6 +118,7 @@ import {
   NATIVE_KIND_THINKING_DISPLAY,
   NATIVE_KIND_THINKING_MODE,
   NATIVE_SOURCE_ANTHROPIC,
+  appendGoogleNativeOmissionLoss,
 } from "../../ir/native.js";
 import {
   integer,
@@ -894,6 +895,15 @@ export function encodeRequestNative(
             });
           }
       }
+      continue;
+    }
+    if (n.source === "google") {
+      // Only top_k has an Anthropic write-back; every Gemini kind reports the
+      // same losses the shared IR policy names (spec/15 §5).
+      if (n.kind === NATIVE_KIND_TOP_K) {
+        wire.top_k = integer(BigInt(JSON.parse(n.value)));
+      }
+      appendGoogleNativeOmissionLoss(losses, n, `native[${i}]`, "anthropic");
       continue;
     }
     if (n.source !== NATIVE_SOURCE_ANTHROPIC) {

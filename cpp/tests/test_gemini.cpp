@@ -1,0 +1,78 @@
+// Focused Gemini face behaviors that the golden vectors do not pin.
+
+#include <string>
+#include <vector>
+
+#include "oxa/google/gemini.hpp"
+#include "test_util.hpp"
+
+using namespace oxa;
+
+namespace {
+
+void tool_with_both_response_schema_dialects_is_rejected() {
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","response":{"type":"STRING"}}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto& request = decoded->value;
+    CHECK(request.tools.has_value());
+    CHECK(request.tools->size() == 1);
+    auto& tool = (*request.tools)[0];
+    CHECK(tool.native.size() == 1);
+    const ir::NativeAnnotation original = tool.native[0];
+    const ir::NativeAnnotation other{"google", "response_json_schema", R"({"type":"STRING"})",
+                                     std::nullopt, std::nullopt};
+    for (const auto& native : std::vector<std::vector<ir::NativeAnnotation>>{
+             {original, other},
+             {other, original},
+         }) {
+        tool.native = native;
+        CHECK(!google::gemini::encode_request(request).ok());
+    }
+}
+
+void function_response_preserves_compact_source() {
+    const auto wire = R"({"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}}}]}]})";
+    auto decoded = google::gemini::decode_request(wire);
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    const auto& result = std::get<ir::ToolResultBlock>(decoded->value.messages[2].content[0]);
+    CHECK(std::get<ir::TextBlock>(result.content[0].block).text == R"({"2":1.00,"1":[1e400,{"z":"\u0061"}]})");
+    auto encoded = google::gemini::encode_request(decoded->value);
+    CHECK_MSG(encoded.ok(), encoded.status().to_string());
+    CHECK(json::serialize(encoded->value).find(R"({"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }})") != std::string::npos);
+}
+
+void invalid_tool_answer_turns_are_rejected() {
+    const std::string prefix = R"({"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]})";
+    for (const auto suffix : {
+             R"(]})",
+             R"(,{"role":"user","parts":[{"text":"next"}]}]})",
+             R"(,{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}]})",
+         }) {
+        CHECK_MSG(!google::gemini::decode_request(std::string_view(prefix + suffix)).ok(), suffix);
+    }
+}
+
+void cross_turn_response_is_rejected() {
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"fn","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"fn","args":{}}},{"functionCall":{"id":"b","name":"fn","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"fn","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"fn","response":{"output":"C"}}}]}]})");
+    CHECK(!decoded.ok());
+}
+
+void duplicate_call_ids_are_rejected() {
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"a","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"b","name":"f","response":{"output":"B"}}}]}]})");
+    CHECK(!decoded.ok());
+}
+
+}  // namespace
+
+int main() {
+    tool_with_both_response_schema_dialects_is_rejected();
+    invalid_tool_answer_turns_are_rejected();
+    cross_turn_response_is_rejected();
+    duplicate_call_ids_are_rejected();
+    function_response_preserves_compact_source();
+    std::printf("test_gemini: all checks passed\n");
+    return 0;
+}

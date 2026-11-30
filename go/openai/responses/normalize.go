@@ -13,6 +13,13 @@ func loss(path, field string, reason ir.LossReason, detail string) ir.Loss {
 	return ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail}
 }
 
+// partSignatureLoss reports a text or tool_use block signature. Responses
+// has no host field for it (spec/01 §3.4).
+func partSignatureLoss(path string) ir.Loss {
+	return loss(path, "signature", ir.LossUnmappedField,
+		"Responses carries no signature on message content parts or function_call items")
+}
+
 func ptrLoss(value ir.Loss) *ir.Loss { return &value }
 
 // decodeItemContent normalizes a message item's content (string shorthand or

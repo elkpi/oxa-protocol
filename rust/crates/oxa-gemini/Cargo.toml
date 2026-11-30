@@ -1,0 +1,17 @@
+[package]
+name = "oxa-gemini"
+description = "Google Gemini face of the oxa conversion library (spec/18)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxa-ir = { workspace = true }
+oxa-modelmap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+oxa-chatcompletions = { workspace = true }
+oxa-vectest = { path = "../oxa-vectest" }

@@ -1,4 +1,5 @@
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
@@ -54,6 +55,31 @@ private:
     oxa::anthropic::messages::StreamEncoder encoder_;
 };
 
+class GeminiStreamConverter : public oxa::vectest::StreamConverter {
+public:
+    std::string_view face() const override { return "gemini"; }
+    void reset_stream_vector() override {
+        decoder_ = oxa::google::gemini::StreamDecoder();
+        encoder_ = oxa::google::gemini::StreamEncoder();
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> decode_native_event(const oxa::json::Value& event) override {
+        return decoder_.feed(event);
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> flush_decoder() override {
+        return decoder_.flush();
+    }
+    std::vector<oxa::ir::Loss> decoder_losses() const override {
+        return decoder_.losses();
+    }
+    oxa::StatusOr<oxa::Conversion<std::vector<oxa::json::Value>>> apply_ir_event(const oxa::ir::Event& event) override {
+        return encoder_.apply(event);
+    }
+
+private:
+    oxa::google::gemini::StreamDecoder decoder_;
+    oxa::google::gemini::StreamEncoder encoder_;
+};
+
 class ResponsesStreamConverter : public oxa::vectest::StreamConverter {
 public:
     std::string_view face() const override { return "responses"; }
@@ -79,7 +105,88 @@ private:
     oxa::openai::responses::StreamEncoder encoder_;
 };
 
+static void test_part_signature_stream_lifecycle() {
+    ChatCompletionsStreamConverter cc;
+    AnthropicStreamConverter ant;
+    ResponsesStreamConverter responses;
+    for (oxa::vectest::StreamConverter* converter :
+         std::vector<oxa::vectest::StreamConverter*>{&cc, &ant, &responses}) {
+        converter->reset_stream_vector();
+        CHECK(converter->apply_ir_event(oxa::ir::MessageStart{"m", "model"}).ok());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"sig"}}).ok());
+        converter->reset_stream_vector();
+        CHECK(converter->apply_ir_event(oxa::ir::MessageStart{"m", "model"}).ok());
+        oxa::ir::TextBlock block{"text"};
+        block.signature = "start-sig";
+        auto opened = converter->apply_ir_event(oxa::ir::ContentBlockStart{0, block});
+        CHECK(opened.ok());
+        CHECK(opened->losses.size() == 1);
+        CHECK(opened->losses[0].path == "events[1].block");
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{1, oxa::ir::SignatureDelta{"sig"}}).ok());
+        auto signed_delta = converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"sig"}});
+        CHECK(signed_delta.ok());
+        CHECK(signed_delta->losses.empty());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::SignatureDelta{"again"}}).ok());
+        CHECK(!converter->apply_ir_event(oxa::ir::ContentBlockDelta{0, oxa::ir::TextDelta{"late"}}).ok());
+    }
+}
+
 int main() {
+    {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        for (const auto& event : *events) CHECK(!std::holds_alternative<oxa::ir::ContentBlockStart>(event));
+        CHECK(decoder.losses().size() == 1);
+        CHECK(decoder.losses()[0].field == "thoughtSignature");
+    }
+    {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        CHECK(decoder.losses().size() == 2);
+    }
+    {
+        oxa::google::gemini::StreamDecoder decoder;
+        auto events = decoder.feed(std::string_view(R"json({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{ "z" : 1e+02 }}}]},"finishReason":"STOP"}]})json"));
+        CHECK(events.ok());
+        oxa::google::gemini::StreamEncoder encoder;
+        bool found = false;
+        for (const auto& event : *events) {
+            auto result = encoder.apply(event);
+            CHECK(result.ok());
+            for (const auto& chunk : result->value) {
+                if (oxa::json::serialize(chunk).find(R"json("args":{ "z" : 1e+02 })json") != std::string::npos) found = true;
+            }
+        }
+        CHECK(found);
+    }
+    {
+        oxa::google::gemini::StreamDecoder d;
+        auto first = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]})"));
+        CHECK(first.ok());
+        auto second = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]})"));
+        CHECK(second.ok());
+        for (const auto& e : *second) if (const auto* start = std::get_if<oxa::ir::ContentBlockStart>(&e)) CHECK(!std::holds_alternative<oxa::ir::ToolUseBlock>(start->block));
+        CHECK(d.losses().size() == 1);
+    }
+    {
+        oxa::google::gemini::StreamDecoder d;
+        auto first = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]})"));
+        CHECK(first.ok());
+        auto second = d.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]})"));
+        CHECK(second.ok());
+        std::vector<std::string> ids;
+        for (const auto& e : *second) if (const auto* start = std::get_if<oxa::ir::ContentBlockStart>(&e)) if (const auto* call = std::get_if<oxa::ir::ToolUseBlock>(&start->block)) ids.push_back(call->id);
+        CHECK(ids.size() == 2);
+        CHECK(ids[0] != ids[1]);
+    }
+    {
+        oxa::google::gemini::StreamDecoder d;
+        CHECK(d.feed(std::string_view(R"({"responseId":"r","modelVersion":"first"})")).ok());
+        CHECK(!d.feed(std::string_view(R"({"responseId":"r","modelVersion":"second"})")).ok());
+    }
+    test_part_signature_stream_lifecycle();
     // 1. Chat Completions stream
     {
         ChatCompletionsStreamConverter cc;
@@ -91,7 +198,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 8);
+        CHECK(r->executed == 9);
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 
@@ -106,7 +213,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 13);
+        CHECK(r->executed == 14);
         std::printf("test_stream (anthropic): all %zu vectors passed\n", r->executed);
     }
 
@@ -121,8 +228,22 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 31);
+        CHECK(r->executed == 32);
         std::printf("test_stream (responses): all %zu vectors passed\n", r->executed);
+    }
+
+    // 3b. Google Gemini stream
+    {
+        GeminiStreamConverter gemini;
+        auto r = oxa::vectest::run_stream(gemini);
+        CHECK_MSG(r.ok(), r.status().to_string());
+        if (!r->failures.empty()) {
+            for (const auto& f : r->failures) {
+                std::fprintf(stderr, "STREAM FAIL (Gemini): %s: %s\n", f.vector_name.c_str(), f.message.c_str());
+            }
+        }
+        CHECK(r->failures.empty());
+        CHECK(r->executed == 6);
     }
 
     // 4. Cross stream lane: source native events -> IR -> target native events
@@ -156,7 +277,17 @@ int main() {
         run_pair(resp, cc, 2);
         run_pair(resp, ant, 2);
         run_pair(resp, resp, 1);
-        std::printf("test_stream (cross): all 12 cross stream vectors passed\n");
+        {
+            GeminiStreamConverter gemini_a;
+            GeminiStreamConverter gemini_b;
+            run_pair(cc, gemini_a, 3);
+            run_pair(gemini_a, cc, 3);
+            run_pair(resp, gemini_a, 3);
+            run_pair(gemini_b, resp, 3);
+            run_pair(ant, gemini_a, 3);
+            run_pair(gemini_b, ant, 3);
+        }
+        std::printf("test_stream (cross): all cross stream vectors passed\n");
     }
 
     // 5. Unit tests for stream decoder/encoder edge cases & grammar checks
@@ -411,6 +542,6 @@ int main() {
         }
     }
 
-    std::puts("test_stream: all 52 stream vectors and 12 cross stream vectors passed");
+    std::puts("test_stream: all 55 stream vectors and 12 cross stream vectors passed");
     return 0;
 }

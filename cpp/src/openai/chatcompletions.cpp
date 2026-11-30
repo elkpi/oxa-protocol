@@ -11,6 +11,15 @@ ir::Loss make_cc_loss(std::string path, std::string field, std::string_view reas
     return ir::make_loss(std::move(path), std::move(field), reason, std::move(detail));
 }
 
+// Reports a part-level signature on a text or tool_use block (spec/01 §3.4,
+// since 3.4.0). Chat Completions has no host field for it.
+void push_part_signature_loss(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
+                              const std::string& path) {
+    if (!signature || signature->empty()) return;
+    losses.push_back(make_cc_loss(path + ".signature", "signature", ir::LOSS_UNMAPPED_FIELD,
+                                  "Chat Completions carries no signature field on content parts or tool_calls"));
+}
+
 StatusOr<std::optional<ir::ResponseFormat>> decode_response_format(
     const json::Value& value, std::vector<ir::Loss>& losses) {
     if (!value.is_object()) return invalid_argument("chatcompletions: response_format must be an object");
@@ -1090,6 +1099,8 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                 const auto& b = m.content[bi];
                 if (std::holds_alternative<ir::CompactionBlock>(b)) continue;
                 if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+                    push_part_signature_loss(losses, tb->signature,
+                                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     text += tb->text;
                     if (tb->citations.has_value() && !tb->citations->empty()) {
                         bool has_anthropic = false;
@@ -1151,6 +1162,8 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
                     }
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+                    push_part_signature_loss(losses, tu->signature,
+                                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     json::Value tcw = json::Value::object();
                     tcw.set("id", json::Value::string(tu->id));
                     tcw.set("type", json::Value::string("function"));
@@ -1207,6 +1220,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             // User turn: split tool results and normal blocks (N-CC-9 hoisting)
             std::vector<const ir::Block*> results;
             std::vector<const ir::Block*> normal;
+            // Original content indexes of `results`, kept so signature losses
+            // name the source block rather than the hoisted position.
+            std::vector<std::size_t> result_indexes;
             std::optional<std::size_t> first_normal;
             std::optional<std::size_t> last_result;
 
@@ -1215,6 +1231,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                 if (std::holds_alternative<ir::CompactionBlock>(b)) continue;
                 if (std::holds_alternative<ir::ToolResultBlock>(b) || std::holds_alternative<ir::CustomToolResultBlock>(b)) {
                     results.push_back(&b);
+                    result_indexes.push_back(bi);
                     last_result = bi;
                 } else if (std::holds_alternative<ir::ApplyPatchToolResultBlock>(b)) {
                     losses.push_back(make_cc_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
@@ -1271,6 +1288,10 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "anthropic encrypted thinking replay state; the target face cannot preserve this block"));
                 } else {
+                    if (const auto* utb = std::get_if<ir::TextBlock>(&b)) {
+                        push_part_signature_loss(losses, utb->signature,
+                                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
+                    }
                     if (const auto* utb = std::get_if<ir::TextBlock>(&b);
                         utb && utb->citations.has_value() && !utb->citations->empty()) {
                         bool has_anthropic = false;
@@ -1316,6 +1337,10 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         for (std::size_t bi = 0; bi < vec->size(); ++bi) {
                             const auto& inner = (*vec)[bi].block;
                             if (const auto* tb = std::get_if<ir::TextBlock>(&inner)) {
+                                push_part_signature_loss(losses, tb->signature,
+                                                         "messages[" + std::to_string(i) + "].content[" +
+                                                             std::to_string(result_indexes[ri]) + "].output[" +
+                                                             std::to_string(bi) + "]");
                                 json::Value part = json::Value::object();
                                 part.set("type", json::Value::string(std::string(CONTENT_PART_TYPE_TEXT)));
                                 part.set("text", json::Value::string(tb->text));
@@ -1352,6 +1377,10 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     const auto& inner = tr->content[ci];
                     if (const auto* itb = std::get_if<ir::TextBlock>(&inner.block)) {
                         res_txt += itb->text;
+                        push_part_signature_loss(losses, itb->signature,
+                                                 "messages[" + std::to_string(i) + "].content[" +
+                                                     std::to_string(result_indexes[ri]) + "].content[" +
+                                                     std::to_string(ci) + "]");
                     } else {
                         losses.push_back(make_cc_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(ri) + "].content[" + std::to_string(ci) + "]",
@@ -1703,6 +1732,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     "Chat Completions supports only a single refusal; subsequent refusal block dropped"));
             }
         } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
+            push_part_signature_loss(losses, tb->signature, "content[" + std::to_string(i) + "]");
             text += tb->text;
             if (tb->citations.has_value() && !tb->citations->empty()) {
                 bool has_anthropic = false;
@@ -1744,6 +1774,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
             }
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
+            push_part_signature_loss(losses, tu->signature, "content[" + std::to_string(i) + "]");
             json::Value tcw = json::Value::object();
             tcw.set("id", json::Value::string(tu->id));
             tcw.set("type", json::Value::string("function"));
@@ -2097,6 +2128,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::Text;
             act.index = cbs->index;
+            if (tb->signature && !tb->signature->empty()) {
+                act.part_signature_reported = true;
+                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                              ir::LOSS_UNMAPPED_FIELD,
+                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+            }
             if (tb->citations.has_value() && !tb->citations->empty()) {
                 act.citation_loss_seen = true;
                 losses.push_back(make_cc_loss(
@@ -2122,10 +2159,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
-        if (std::holds_alternative<ir::ThinkingBlock>(cbs->block)) {
+        if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::Thinking;
             act.index = cbs->index;
+            if (thinking->signature && !thinking->signature->empty()) {
+                act.part_signature_reported = true;
+                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block",
+                                              "signature", ir::LOSS_UNMAPPED_FIELD,
+                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+            }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
@@ -2141,6 +2184,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.tool_name = tu->name;
             act.tool_input = tu->input;
             act.native_index = next_native_tool_++;
+            if (tu->signature && !tu->signature->empty()) {
+                act.part_signature_reported = true;
+                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                              ir::LOSS_UNMAPPED_FIELD,
+                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+            }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
@@ -2193,6 +2242,25 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     if (const auto* cbd = std::get_if<ir::ContentBlockDelta>(&event)) {
         if (!active_.has_value() || cbd->index != active_->index) {
             return invalid_argument("chatcompletions: ContentBlockDelta out of grammar order");
+        }
+        if (active_->kind == ActiveBlock::Kind::Text || active_->kind == ActiveBlock::Kind::Tool ||
+            active_->kind == ActiveBlock::Kind::Thinking) {
+            if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
+                if (active_->part_signature_delta_seen) {
+                    return invalid_argument("chatcompletions: duplicate signature_delta");
+                }
+                active_->part_signature_delta_seen = true;
+                if (!active_->part_signature_reported) {
+                    active_->part_signature_reported = true;
+                    losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
+                                                  ir::LOSS_UNMAPPED_FIELD,
+                                                  "Chat Completions carries no signature field on content parts or tool_calls"));
+                }
+                return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+            }
+            if (active_->part_signature_delta_seen) {
+                return invalid_argument("chatcompletions: content delta after signature_delta");
+            }
         }
         if (active_->kind == ActiveBlock::Kind::SkippedAtomic) {
             return invalid_argument("chatcompletions: atomic block does not accept deltas");
@@ -2247,13 +2315,6 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 json::Value delta = json::Value::object();
                 delta.set("reasoning_content", json::Value::string(td->text));
                 chunks.push_back(make_base_chunk(std::move(delta)));
-                return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
-            }
-            if (std::holds_alternative<ir::SignatureDelta>(cbd->delta)) {
-                losses.push_back(make_cc_loss(
-                    "events[" + std::to_string(ordinal) + "].delta.signature",
-                    "signature", ir::LOSS_UNMAPPED_FIELD,
-                    "Chat Completions carries no signature delta"));
                 return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
             }
             return invalid_argument("chatcompletions: ThinkingBlock received non-thinking delta");

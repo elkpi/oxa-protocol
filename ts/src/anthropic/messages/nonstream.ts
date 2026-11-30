@@ -1862,6 +1862,10 @@ function encodeContent(
         ...(cc ? { cache_control: cc } : {}),
       });
     } else if (block.type === "text") {
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       let rawCitations: JsonValue[] | undefined;
       if (block.citations && block.citations.length > 0) {
         let hasOpenAI = false;
@@ -1965,6 +1969,10 @@ function encodeContent(
         );
       else output.push({ ...doc, ...(cc ? { cache_control: cc } : {}) });
     } else if (block.type === "tool_use") {
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       const value = parseJson(block.input);
       const inputPath = `${path}[${index}].input`;
       output.push({
@@ -1990,6 +1998,14 @@ function encodeContent(
           );
         }
         if (nested.type === "text") {
+          if (nested.signature !== undefined)
+            losses.push(
+              loss(
+                `${path}[${index}].content[${child}].signature`,
+                "signature",
+                "unmapped-field",
+              ),
+            );
           if (nested.citations && nested.citations.length > 0) {
             fail(
               `${path}[${index}].content[${child}].citations: citations are not permitted in tool_result`,

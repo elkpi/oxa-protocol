@@ -45,6 +45,7 @@ pub(crate) fn decode_content(
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         ));
@@ -56,6 +57,7 @@ pub(crate) fn decode_content(
                 text: text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         )),
@@ -155,6 +157,7 @@ fn decode_content_part(
                 text: part.text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         ),
@@ -825,6 +828,7 @@ pub(crate) fn decode_assistant_run(
                 name: final_name,
                 input: item.arguments.clone(),
                 native: Vec::new(),
+                signature: None,
             });
             index += 1;
             continue;
@@ -961,6 +965,7 @@ pub(crate) fn decode_output_run(
                     text: text.clone(),
                     citations: None,
                     native: Vec::new(),
+                    signature: None,
                 }],
                 is_error: None,
                 native: Vec::new(),
@@ -992,6 +997,7 @@ pub(crate) fn decode_output_run(
                                     text: p.text.clone(),
                                     citations: None,
                                     native: Vec::new(),
+                                    signature: None,
                                 });
                             }
                             PART_TYPE_INPUT_IMAGE if !p.image_url.is_empty() => {
@@ -1269,11 +1275,22 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
     if !has_pcb
         && let [
             Block::Text {
-                text, citations, ..
+                text,
+                citations,
+                signature,
+                ..
             },
         ] = blocks
     {
         let mut losses = Vec::new();
+        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+            losses.push(loss(
+                format!("{path}[0].signature"),
+                "signature",
+                LossReason::UnmappedField,
+                "Responses carries no signature on message content parts or function_call items",
+            ));
+        }
         if let Some(cites) = citations
             && !cites.is_empty()
         {
@@ -1302,7 +1319,10 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Text { text, citations, native, .. } => {
+            Block::Text { text, citations, native, signature, .. } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                }
                 let pcb = oxa_ir::openai_breakpoint_wire(native);
                 parts.push(ContentPart {
                     kind: PART_TYPE_INPUT_TEXT.to_string(),
@@ -1470,8 +1490,14 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
             } => {
                 let mut out = String::new();
                 for (inner_idx, inner) in content.iter().enumerate() {
-                    if let Block::Text { text, .. } = inner {
-                        out.push_str(text)
+                    if let Block::Text {
+                        text, signature, ..
+                    } = inner
+                    {
+                        out.push_str(text);
+                        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            losses.push(loss(format!("{path}.content[{i}].content[{inner_idx}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                        }
                     } else {
                         losses.push(loss(
                             format!("{path}.content[{i}].content[{inner_idx}]"),
@@ -1604,7 +1630,10 @@ pub(crate) fn encode_assistant_message(
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Text { text: value, citations, .. } => {
+            Block::Text { text: value, citations, signature, .. } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                }
                 text.push_str(value);
                 has_text = true;
                 parts.push(ContentPart {
@@ -1698,8 +1727,11 @@ pub(crate) fn encode_assistant_message(
                 });
             }
             Block::ToolUse {
-                id, name, input, ..
+                id, name, input, signature, ..
             } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                }
                 let dot_idx = name.find('.');
                 let (ns, nm) = if let Some(idx) = dot_idx {
                     (Some(name[..idx].to_string()), name[idx + 1..].to_string())

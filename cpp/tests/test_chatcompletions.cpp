@@ -39,7 +39,30 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 79);
+    CHECK(rep_res->executed == 81);
+
+    // The result is hoisted on output; its signature loss still refers to
+    // its original position in the IR message.
+    {
+        oxa::ir::TextBlock signed_text{"result"};
+        signed_text.signature = "sig";
+        oxa::ir::ToolResultBlock result_block{"call", {{signed_text}}};
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"question"}}});
+        req.messages.push_back({"assistant", {oxa::ir::ToolUseBlock{"call", "f", "{}"}}});
+        req.messages.push_back({"user", {oxa::ir::TextBlock{"extra"}, result_block}});
+        auto result = oxa::openai::chatcompletions::encode_request(req);
+        CHECK(result.ok());
+        bool found = false;
+        for (const auto& item : result->losses) {
+            if (item.field == "signature") {
+                CHECK(item.path == "messages[2].content[1].content[0].signature");
+                found = true;
+            }
+        }
+        CHECK(found);
+    }
 
     auto wire = oxa::json::parse(R"({
         "model":"gpt-4o",

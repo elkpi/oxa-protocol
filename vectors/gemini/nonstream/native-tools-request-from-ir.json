@@ -1,0 +1,53 @@
+{
+  "name": "gemini.nonstream.native-tools-request-from-ir",
+  "description": "Native google tools write back as their member objects, the OpenAPI schema returns to parameters verbatim, and safetySettings/topK/thinking settings restore from native kinds; raw spans stay byte-faithful (INV-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] }
+    ],
+    "tools": [
+      {
+        "type": "native",
+        "name": "googleSearch",
+        "source": "google",
+        "definition": "{\"googleSearch\":{}}"
+      },
+      {
+        "name": "clock",
+        "description": "Time",
+        "input_schema": {"type":"OBJECT","properties":{"tz":{"type":"STRING"}},"propertyOrdering":["tz"]},
+        "native": [
+          { "source": "google", "kind": "function_parameters", "value": "\"parameters\"" }
+        ]
+      }
+    ],
+    "params": { "reasoning_effort": "high" },
+    "native": [
+      { "source": "google", "kind": "safety_settings", "value": "[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_MEDIUM_AND_ABOVE\"}]" },
+      { "source": "google", "kind": "top_k", "value": "40" },
+      { "source": "google", "kind": "thinking_level", "value": "\"HIGH\"" },
+      { "source": "google", "kind": "thinking_include_thoughts", "value": "true" }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Go" }] }],
+    "tools": [
+      { "googleSearch": {} },
+      { "functionDeclarations": [{"name":"clock","description":"Time","parameters":{"type":"OBJECT","properties":{"tz":{"type":"STRING"}},"propertyOrdering":["tz"]}}] }
+    ],
+    "safetySettings": [{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_MEDIUM_AND_ABOVE"}],
+    "generationConfig": {
+      "thinkingConfig": { "thinkingLevel": "HIGH", "includeThoughts": true },
+      "topK": 40
+    }
+  },
+  "expected_losses": [],
+  "tags": ["tools", "native", "n-gm-22", "n-gm-23", "n-gm-30", "inv-1"]
+}

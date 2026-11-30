@@ -360,7 +360,14 @@ def encode_request(
         else:
             raise ValueError(f"responses: messages[{index}] has invalid role")
         items.extend(msg_items)
-        losses.extend(msg_losses)
+        # Segment-local content indices must still identify the original IR block.
+        for item in msg_losses:
+            prefix = f"messages[{index}].content["
+            if start and item.field == "signature" and item.path.startswith(prefix):
+                block_index, sep, suffix = item.path[len(prefix):].partition("]")
+                if sep and block_index.isdigit():
+                    item = replace(item, path=f"{prefix}{int(block_index) + start}]{suffix}")
+            losses.append(item)
 
     for index, message in enumerate(req.messages):
         emit_groups(index, -1)
@@ -586,6 +593,16 @@ def encode_response(
             if not refusal_msg:
                 refusal_msg = block.refusal
         elif isinstance(block, TextBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"content[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses carries no signature on message content parts "
+                        "or function_call items",
+                    )
+                )
             part_annotations: list[Any] = []
             if block.citations:
                 has_anthropic = False
@@ -706,6 +723,16 @@ def encode_response(
                 "action": block.action,
             })
         elif isinstance(block, ToolUseBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"content[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses carries no signature on message content parts "
+                        "or function_call items",
+                    )
+                )
             dot_idx = block.name.find(".")
             call_dict = {"type": ITEM_TYPE_FUNCTION_CALL, "id": "fc_abc123", "status": STATUS_COMPLETED, "call_id": block.id, "arguments": block.input}
             if dot_idx > 0:

@@ -240,6 +240,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 text: text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         }),
         Input::Items(items) => {
@@ -280,6 +281,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                                     text: String::new(),
                                     citations: None,
                                     native: Vec::new(),
+                                    signature: None,
                                 });
                             }
                             request.messages.push(oxa_ir::Message {
@@ -418,6 +420,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         });
         losses.push(loss(
@@ -527,6 +530,7 @@ fn decode_custom_output(
                             text: p.text.clone(),
                             citations: None,
                             native: Vec::new(),
+                            signature: None,
                         });
                     }
                     PART_TYPE_INPUT_IMAGE if !p.image_url.is_empty() => {
@@ -933,6 +937,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
                         text: part.text.clone(),
                         citations: if cites.is_empty() { None } else { Some(cites) },
                         native: Vec::new(),
+                        signature: None,
                     });
                 }
             }
@@ -966,6 +971,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
                     name: final_name,
                     input: item.arguments.clone(),
                     native: Vec::new(),
+                    signature: None,
                 });
                 has_tool_use = true;
             }

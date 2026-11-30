@@ -129,6 +129,7 @@ fn tool_choice_named_requires_a_name() {
                 text: "hi".to_string(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         }],
         tools: None,
@@ -200,6 +201,7 @@ fn missing_max_tokens_defaults_to_4096_with_a_degraded_loss() {
                 text: "hi".to_string(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         }],
         tools: None,
@@ -229,6 +231,7 @@ fn single_text_message_renders_the_string_shorthand() {
                 text: "hi".to_string(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         }],
         tools: None,
@@ -302,6 +305,7 @@ fn unsupported_tool_result_content_is_dropped_with_a_loss() {
                     name: "weather".to_string(),
                     input: r#"{"city":"Paris"}"#.to_string(),
                     native: Vec::new(),
+                    signature: None,
                 }],
                 is_error: None,
             }],
@@ -647,6 +651,7 @@ fn test_grammar_format_loss_on_anthropic_encode() {
                 text: "hi".to_string(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
@@ -915,4 +920,32 @@ fn ir_response_rejects_document_blocks() {
     };
     let err = oxa_ir::to_json(&response).expect_err("document is request-side only");
     assert!(err.to_string().contains("request-side only"));
+}
+#[test]
+fn wire_response_stop_sequence_remains_a_string() {
+    let response = oxa_anthropic::Response {
+        stop_sequence: "END".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(response.stop_sequence, "END");
+    let parsed: oxa_anthropic::Response =
+        serde_json::from_str(r#"{"stop_sequence":null}"#).unwrap();
+    assert!(parsed.stop_sequence.is_empty());
+}
+
+#[test]
+fn stop_sequence_null_and_empty_are_accepted_on_decode() {
+    let config = oxa_anthropic::Config::default();
+    for value in ["null", "\"\""] {
+        let raw = format!(
+            r#"{{"id":"msg","type":"message","role":"assistant","model":"m","content":[{{"type":"text","text":"hi"}}],"stop_reason":"end_turn","stop_sequence":{value},"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
+        );
+        let (response, losses) =
+            oxa_anthropic::decode_response_json(&raw, &config).expect("decode");
+        assert!(losses.is_empty());
+        assert_eq!(response.stop_sequence, None);
+    }
+    let raw = r#"{"id":"msg","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"stop_sequence","stop_sequence":"END","usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let (response, _) = oxa_anthropic::decode_response_json(raw, &config).expect("decode");
+    assert_eq!(response.stop_sequence.as_deref(), Some("END"));
 }

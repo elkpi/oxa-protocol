@@ -5,6 +5,7 @@ use std::path::Path;
 
 use oxa_anthropic as anthropic;
 use oxa_chatcompletions as chatcompletions;
+use oxa_gemini as gemini;
 use oxa_jev as jev;
 use oxa_responses as responses;
 use oxa_vectest::{Converter, Outcome, run_cross_in};
@@ -59,6 +60,7 @@ macro_rules! converter {
 
 converter!(Anthropic, "anthropic", anthropic);
 converter!(ChatCompletions, "chatcompletions", chatcompletions);
+converter!(Gemini, "gemini", gemini);
 converter!(Responses, "responses", responses);
 converter!(Jev, "jev", jev);
 
@@ -129,4 +131,16 @@ fn nonstream_cross_vectors() {
     assert_cross(&jev, &anthropic, 1);
     assert_cross(&jev, &chatcompletions, 1);
     assert_cross(&jev, &responses, 1);
+
+    let gemini = Gemini {
+        config: gemini::Config::default(),
+    };
+    assert_cross(&gemini, &chatcompletions, 2);
+    assert_cross(&chatcompletions, &gemini, 2);
+    assert_cross(&gemini, &responses, 3);
+    assert_cross(&responses, &gemini, 3);
+    assert_cross(&gemini, &anthropic, 3);
+    assert_cross(&anthropic, &gemini, 3);
+    assert_cross(&gemini, &jev, 1);
+    assert_cross(&jev, &gemini, 1);
 }

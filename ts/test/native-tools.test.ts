@@ -139,3 +139,111 @@ test("rejects native definitions whose identity contradicts the IR tool", () => 
   };
   assert.throws(() => encodeRequest(emptyObject));
 });
+
+const googleDefinition = `{"googleSearch":{}}`;
+const advisorDefinition = `{"type":"advisor_20260301","name":"advisor"}`;
+
+function decodeNativeTool(tool: Record<string, unknown>) {
+  return decodeIRRequest({
+    specVersion: "0.3.0",
+    model: "m",
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    tools: [{ type: "native", ...tool }],
+  } as any);
+}
+
+test("accepts a google native tool member key and preserves its definition", () => {
+  const spaced = `{"googleSearch" : {"timeRangeFilter":"PAST_HOUR"}}`;
+  for (const definition of [
+    googleDefinition,
+    spaced,
+    `{"googleSearch":null}`,
+  ]) {
+    const decoded = decodeNativeTool({
+      name: "googleSearch",
+      source: "google",
+      definition,
+    });
+    assert.equal(decoded.tools?.length, 1);
+    assert.equal(decoded.tools![0]!.definition, definition);
+  }
+});
+
+test("rejects malformed google native tool identities", () => {
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    [
+      "empty",
+      { name: "googleSearch", definition: "{}" },
+      "exactly one member key",
+    ],
+    [
+      "two members",
+      {
+        name: "googleSearch",
+        definition: `{"googleSearch":{},"codeExecution":{}}`,
+      },
+      "exactly one member key",
+    ],
+    [
+      "function",
+      { name: "function", definition: `{"function":{}}` },
+      "exactly one member key",
+    ],
+    [
+      "custom",
+      { name: "custom", definition: `{"custom":{}}` },
+      "exactly one member key",
+    ],
+    [
+      "namespace",
+      { name: "namespace", definition: `{"namespace":{}}` },
+      "exactly one member key",
+    ],
+    [
+      "toolbox",
+      { name: "toolbox", definition: `{"toolbox":{}}` },
+      "exactly one member key",
+    ],
+    [
+      "type key",
+      { name: "googleSearch", definition: `{"type":"googleSearch"}` },
+      "exactly one member key",
+    ],
+    [
+      "mismatched key",
+      { name: "search", definition: googleDefinition },
+      "key must match the tool name",
+    ],
+  ];
+  for (const [label, tool, message] of cases) {
+    assert.throws(
+      () => decodeNativeTool({ source: "google", ...tool }),
+      (error: unknown) => String(error).includes(message),
+      label,
+    );
+  }
+  const advisor = decodeNativeTool({
+    name: "advisor",
+    source: "anthropic",
+    definition: advisorDefinition,
+  });
+  assert.equal(advisor.tools?.length, 1);
+});
+
+test("drops a google native tool when encoding Chat Completions", () => {
+  const decoded = decodeNativeTool({
+    name: "googleSearch",
+    source: "google",
+    definition: googleDefinition,
+  });
+  const cc = encodeCCRequest(decoded);
+  assert.equal(cc.value.tools, undefined);
+  assert.equal(cc.losses.length, 1);
+  assert.equal(cc.losses[0]!.path, "tools[0]");
+  assert.equal(cc.losses[0]!.field, "type");
+  assert.equal(cc.losses[0]!.reason, "unsupported-semantic");
+  assert.equal(
+    cc.losses[0]!.detail,
+    `native tool "googleSearch" from "google" cannot be represented by the target protocol`,
+  );
+});

@@ -1,0 +1,40 @@
+{
+  "name": "gemini.nonstream.enum-schema-request-to-ir",
+  "description": "An OpenAPI-dialect responseSchema with the text/x.enum MIME keeps the schema as a response_schema native kind plus the text_enum_mime kind (N-GM-14).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "gemini-2.5-flash",
+    "contents": [{ "role": "user", "parts": [{ "text": "Pick" }] }],
+    "generationConfig": {
+      "responseMimeType": "text/x.enum",
+      "responseSchema": {"type":"STRING","enum":["A","B"]}
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Pick" }] }
+    ],
+    "params": {
+      "response_format": {
+        "type": "json_schema",
+        "schema": { "type": "STRING", "enum": ["A", "B"] }
+      }
+    },
+    "native": [
+      {
+        "source": "google",
+        "kind": "response_schema",
+        "value": "{\"type\":\"STRING\",\"enum\":[\"A\",\"B\"]}"
+      },
+      { "source": "google", "kind": "text_enum_mime", "value": "\"text/x.enum\"" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["params", "request", "response-format", "n-gm-14"]
+}

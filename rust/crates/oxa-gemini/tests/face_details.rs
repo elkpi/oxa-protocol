@@ -1,0 +1,523 @@
+//! Focused Gemini face behaviors that the golden vectors do not pin.
+
+use oxa_gemini::{Config, StreamDecoder, StreamEncoder};
+
+fn config() -> Config {
+    Config::default()
+}
+
+#[test]
+fn invalid_tool_answer_turns_are_rejected() {
+    let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
+    for suffix in [
+        r#"]}"#,
+        r#",{"role":"user","parts":[{"text":"next"}]}]}"#,
+        r#",{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}] }"#,
+    ] {
+        assert!(
+            oxa_gemini::decode_request_json(&[prefix, suffix].concat(), &config()).is_err(),
+            "{suffix}"
+        );
+    }
+}
+
+#[test]
+fn cross_turn_function_response_is_rejected() {
+    let wire = r#"{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}"#;
+    assert!(oxa_gemini::decode_request_json(wire, &config()).is_err());
+}
+
+#[test]
+fn duplicate_call_ids_do_not_panic_when_sorting_results() {
+    let wire = r#"{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"a","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"b","name":"f","response":{"output":"B"}}}]}]}"#;
+    assert!(oxa_gemini::decode_request_json(wire, &config()).is_err());
+}
+
+#[test]
+fn non_object_response_annotation_falls_back_to_object() {
+    let wire = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":null}}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(wire, &config()).unwrap();
+    for raw in ["null", "[]", "42"] {
+        let oxa_ir::Block::ToolResult {
+            native, content, ..
+        } = &mut request.messages[2].content[0]
+        else {
+            panic!("result missing");
+        };
+        native[0].value = raw.to_owned();
+        let oxa_ir::Block::Text { text, .. } = &mut content[0] else {
+            panic!("text missing");
+        };
+        *text = raw.to_owned();
+        let (encoded, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            wire["contents"][2]["parts"][0]["functionResponse"]["response"],
+            serde_json::json!({"output": raw})
+        );
+    }
+}
+
+#[test]
+fn function_response_preserves_compact_source() {
+    let body = r#"{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}"#;
+    let wire = format!(
+        r#"{{"model":"m","contents":[{{"parts":[{{"text":"go"}}]}},{{"role":"model","parts":[{{"functionCall":{{"id":"a","name":"f","args":{{}}}},"thoughtSignature":"s"}}]}},{{"role":"user","parts":[{{"functionResponse":{{"id":"a","name":"f","response":{body}}}}}]}}]}}"#
+    );
+    let (request, losses) = oxa_gemini::decode_request_json(&wire, &config()).unwrap();
+    assert!(losses.is_empty());
+    let oxa_ir::Block::ToolResult { content, .. } = &request.messages[2].content[0] else {
+        panic!("result missing")
+    };
+    let oxa_ir::Block::Text { text, .. } = &content[0] else {
+        panic!("text missing")
+    };
+    assert_eq!(text, r#"{"2":1.00,"1":[1e400,{"z":"\u0061"}]}"#);
+    let (encoded, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(encoded.contains(body));
+}
+
+#[test]
+fn both_response_schema_dialects_are_rejected() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let other = oxa_ir::NativeAnnotation {
+        source: "google".into(),
+        kind: "response_json_schema".into(),
+        value: "{\"type\":\"STRING\"}".into(),
+        omission: None,
+        projection: None,
+    };
+    for native in [
+        vec![request.native[0].clone(), other.clone()],
+        vec![other.clone(), request.native[0].clone()],
+    ] {
+        request.native = native;
+        assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+    }
+    // The rule does not depend on params being present.
+    request.params = None;
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
+fn tool_with_both_response_schema_dialects_is_rejected() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","response":{"type":"STRING"}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let other = oxa_ir::NativeAnnotation {
+        source: "google".into(),
+        kind: "response_json_schema".into(),
+        value: "{\"type\":\"STRING\"}".into(),
+        omission: None,
+        projection: None,
+    };
+    {
+        let tools = request.tools.as_mut().expect("tools");
+        tools[0].native = vec![tools[0].native[0].clone(), other.clone()];
+    }
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+    {
+        let tools = request.tools.as_mut().expect("tools");
+        tools[0].native = vec![other, tools[0].native[0].clone()];
+    }
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
+fn response_schema_sidecar_mismatch_is_rejected() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) =
+        request.params.as_mut().unwrap().response_format.as_mut()
+    else {
+        panic!("schema missing")
+    };
+    schema.insert("enum".into(), serde_json::json!(["B"]));
+    assert!(oxa_gemini::encode_request(&request, &config()).is_err());
+}
+
+#[test]
+fn in_memory_schema_uses_current_value_not_stale_annotation() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING","enum":["A"]}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = request.params.as_mut().unwrap().response_format.as_mut()
+    else {
+        panic!("schema missing")
+    };
+    schema.insert("enum".into(), serde_json::json!(["B"]));
+    *schema_raw = None;
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(!text.contains(r#""A""#), "{text}");
+    assert!(
+        text.contains(r#""responseSchema":{"enum":["B"],"type":"STRING"}"#),
+        "{text}"
+    );
+}
+
+#[test]
+fn native_only_params_survive_the_round_trip() {
+    let raw = r#"{"model":"m","contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"topK":40,"thinkingConfig":{"includeThoughts":false}}}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    assert!(request.params.is_none());
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(text.contains(r#""topK":40"#), "{text}");
+    assert!(text.contains(r#""includeThoughts":false"#), "{text}");
+}
+
+#[test]
+fn explicit_false_is_error_maps_to_output() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"OK"}}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let oxa_ir::Block::ToolResult { is_error, .. } = &mut request.messages[2].content[0] else {
+        panic!("missing tool result")
+    };
+    *is_error = Some(false);
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(text.contains(r#""output":"OK""#), "{text}");
+    assert!(!text.contains(r#""error""#), "{text}");
+}
+
+#[test]
+fn unowned_stream_signature_is_reported() {
+    let mut decoder = StreamDecoder::new(&config());
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, oxa_ir::Event::ContentBlockStart { .. }))
+    );
+    assert_eq!(decoder.losses().len(), 1);
+    assert_eq!(decoder.losses()[0].field, "thoughtSignature");
+}
+
+#[test]
+fn empty_text_survives_nonstream_round_trip() {
+    let raw = r#"{"contents":[{"parts":[{"text":""}]}]}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    assert!(
+        matches!(&request.messages[0].content[..], [oxa_ir::Block::Text { text, .. }] if text.is_empty())
+    );
+    let (wire, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(value["contents"][0]["parts"][0]["text"], "");
+}
+
+#[test]
+fn orphan_response_schema_annotation_is_dropped() {
+    let raw = r#"{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{"type":"STRING"}}}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    request.params.as_mut().unwrap().response_format = None;
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(!text.contains("responseSchema"), "{text}");
+    assert!(!text.contains("generationConfig"), "{text}");
+}
+
+#[test]
+fn response_schema_text_is_preserved() {
+    let raw = r#"{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"responseSchema":{ "type" : "STRING" }}}"#;
+    let (request, _) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(
+        text.contains(r#""responseSchema":{ "type" : "STRING" }"#),
+        "schema text was rewritten: {text}"
+    );
+}
+
+#[test]
+fn distinct_preview_calls_each_report_a_loss() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f","partialArgs":[]}},{"functionCall":{"id":"b","name":"g","partialArgs":[]}}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert_eq!(decoder.losses().len(), 2);
+}
+
+#[test]
+fn unsupported_preview_continuation_is_not_replayed() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","partialArgs":[],"willContinue":true}}]}}]}"#).unwrap();
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{"x":1}}}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        oxa_ir::Event::ContentBlockStart {
+            block: oxa_ir::Block::ToolUse { .. },
+            ..
+        }
+    )));
+    assert_eq!(decoder.losses().len(), 1);
+}
+
+#[test]
+fn synthetic_call_ids_are_unique_across_chunks() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]}}]}"#).unwrap();
+    let events = decoder.feed_json(r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}"#).unwrap();
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            oxa_ir::Event::ContentBlockStart {
+                block: oxa_ir::Block::ToolUse { id, .. },
+                ..
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn function_response_parts_decode_to_additional_blocks() {
+    let raw = r#"{"contents":[
+        {"role":"model","parts":[{"functionCall":{"id":"c1","name":"weather","args":{}},"thoughtSignature":"SIG"}]},
+        {"role":"user","parts":[{"functionResponse":{"id":"c1","name":"weather","response":{"output":""},"parts":[
+            {"text":"detail"},{"inlineData":{"mimeType":"image/png","data":"QQ=="}}
+        ]}}]}
+    ]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    let result = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|block| match block {
+            oxa_ir::Block::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("tool result");
+    assert_eq!(result.len(), 2);
+    assert!(matches!(&result[0], oxa_ir::Block::Text { text, .. } if text == "detail"));
+    assert!(matches!(&result[1], oxa_ir::Block::Image { data: Some(data), .. } if data == "QQ=="));
+}
+
+#[test]
+fn pdf_url_decodes_to_a_schema_valid_document() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.com/a.pdf"}}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    assert!(
+        matches!(
+            &request.messages[0].content[0],
+            oxa_ir::Block::Document { media_type: None, url: Some(url), .. }
+                if url == "https://example.com/a.pdf"
+        ),
+        "{:?}",
+        request.messages[0].content[0]
+    );
+}
+
+#[test]
+fn thinking_budget_projects_effort_and_round_trips() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    assert_eq!(
+        request.params.as_ref().and_then(|p| p.reasoning_effort),
+        Some(oxa_ir::ReasoningEffort::Medium)
+    );
+    assert_eq!(request.native.len(), 1);
+    assert_eq!(request.native[0].kind, "thinking_budget");
+    assert_eq!(request.native[0].value, "8192");
+    let projection = request.native[0].projection.as_ref().expect("projection");
+    assert_eq!(projection.origin, "budget");
+    assert_eq!(projection.effort, oxa_ir::ReasoningEffort::Medium);
+    let (wire, encode_losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
+    assert!(encode_losses.is_empty(), "{encode_losses:?}");
+    let value = serde_json::to_value(&wire).expect("wire");
+    let thinking = &value["generationConfig"]["thinkingConfig"];
+    assert_eq!(thinking["thinkingBudget"], 8192);
+    assert!(thinking.get("thinkingLevel").is_none());
+}
+
+#[test]
+fn encode_preserves_function_argument_bytes() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]},{"role":"user","parts":[{"functionResponse":{"id":"call","name":"f","response":{"output":"ok"}}}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
+    assert!(losses.is_empty(), "{losses:?}");
+    let (wire, encode_losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
+    assert!(encode_losses.is_empty(), "{encode_losses:?}");
+    let text = serde_json::to_string(&wire).expect("wire");
+    assert!(
+        text.contains(r#""args":{ "x" : 1e+02 }"#),
+        "argument text was rewritten: {text}"
+    );
+}
+
+#[test]
+fn encode_multiblock_tool_result_writes_parts_and_empty_response() {
+    let raw = r#"{"specVersion":"0.3.0","model":"m","messages":[
+        {"role":"user","content":[{"type":"text","text":"go"}]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"weather","input":"{\"city\":\"Paris\"}","signature":"SIG"}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[
+            {"type":"text","text":"detail"},
+            {"type":"image","media_type":"image/png","data":"QQ=="}
+        ]}]}
+    ]}"#;
+    let request = oxa_ir::from_json(raw).expect("parse IR");
+    let (wire, losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
+    assert!(losses.is_empty(), "{losses:?}");
+    let encoded = serde_json::to_value(&wire).expect("json");
+    let response = &encoded["contents"][2]["parts"][0]["functionResponse"];
+    assert_eq!(response["response"]["output"], "");
+    assert_eq!(response["parts"][0]["text"], "detail");
+    assert_eq!(response["parts"][1]["inlineData"]["data"], "QQ==");
+}
+
+#[test]
+fn stream_json_feed_keeps_raw_function_arguments() {
+    let mut decoder = StreamDecoder::new(&config());
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"f","args":{ "x" : 1e+02 }}}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("feed");
+    let start = events
+        .iter()
+        .find_map(|event| match event {
+            oxa_ir::Event::ContentBlockStart { block, .. } => Some(block),
+            _ => None,
+        })
+        .expect("block start");
+    assert!(matches!(
+        start,
+        oxa_ir::Block::ToolUse { input, .. } if input == "{ \"x\" : 1e+02 }"
+    ));
+}
+
+#[test]
+fn stream_encoder_buffers_tool_arguments_and_omits_synthetic_ids() {
+    let mut encoder = StreamEncoder::new(&config());
+    let events = [
+        oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        },
+        oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::ToolUse {
+                id: "gemini_call_0_0".into(),
+                name: "f".into(),
+                input: "{\"x\":1e+02}".into(),
+                signature: Some("SIG".into()),
+                native: Vec::new(),
+            },
+        },
+        oxa_ir::Event::ContentBlockDelta {
+            index: 0,
+            delta: oxa_ir::Delta::InputJsonDelta {
+                partial_json: "{\"x\":".into(),
+            },
+        },
+        oxa_ir::Event::ContentBlockDelta {
+            index: 0,
+            delta: oxa_ir::Delta::InputJsonDelta {
+                partial_json: "1e+02}".into(),
+            },
+        },
+        oxa_ir::Event::ContentBlockStop { index: 0 },
+    ];
+    let mut chunks = Vec::new();
+    for event in events {
+        let (out, _) = encoder.apply(&event).expect("apply");
+        chunks.extend(out);
+    }
+    assert_eq!(chunks.len(), 1);
+    let call = &chunks[0].candidates[0]
+        .content
+        .as_ref()
+        .expect("content")
+        .parts[0]
+        .function_call
+        .as_ref()
+        .expect("call");
+    assert!(call.id.is_empty(), "synthetic id must be omitted");
+    assert_eq!(call.args.as_ref().expect("args").get(), "{\"x\":1e+02}");
+}
+
+#[test]
+fn stream_serialization_preserves_function_argument_bytes() {
+    let mut encoder = StreamEncoder::new(&config());
+    let events = [
+        oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        },
+        oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::ToolUse {
+                id: "call".into(),
+                name: "f".into(),
+                input: "{ \"x\" : 1e+02 }".into(),
+                signature: None,
+                native: Vec::new(),
+            },
+        },
+        oxa_ir::Event::ContentBlockStop { index: 0 },
+    ];
+    let mut chunks = Vec::new();
+    for event in events {
+        chunks.extend(encoder.apply(&event).unwrap().0);
+    }
+    assert_eq!(chunks.len(), 1);
+    let raw = serde_json::to_string(&chunks[0]).unwrap();
+    assert!(raw.contains(r#""args":{ "x" : 1e+02 }"#), "{raw}");
+}
+
+#[test]
+fn encoder_rejects_terminal_event_with_open_block() {
+    let mut encoder = StreamEncoder::new(&config());
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .expect("start");
+    encoder
+        .apply(&oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::Text {
+                text: String::new(),
+                citations: None,
+                logprobs: None,
+                signature: None,
+                native: Vec::new(),
+            },
+        })
+        .expect("block");
+    let err = encoder
+        .apply(&oxa_ir::Event::MessageDelta {
+            stop_reason: oxa_ir::StopReason::EndTurn,
+            stop_sequence: None,
+            usage: oxa_ir::Usage::default(),
+        })
+        .expect_err("open block must reject the terminal");
+    assert!(err.to_string().contains("open block"));
+}
+
+#[test]
+fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
+    // The part-level path rule (spec/20 §9) applies to thinking blocks too.
+    let mut cc = oxa_chatcompletions::StreamEncoder::new(&oxa_chatcompletions::Config::default());
+    cc.apply(&oxa_ir::Event::MessageStart {
+        id: "r".into(),
+        model: "m".into(),
+    })
+    .expect("start");
+    let (_, losses) = cc
+        .apply(&oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::Thinking {
+                thinking: String::new(),
+                signature: Some("SIG".into()),
+                native: Vec::new(),
+            },
+        })
+        .expect("block");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "events[1].block");
+}

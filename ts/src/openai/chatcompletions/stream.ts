@@ -442,6 +442,8 @@ export class ChatCompletionsStreamEncoder {
   #orderingDegrade = false;
   #pendingTools: ChatCompletionsChunk[] = [];
   #eventOrdinal = 0;
+  #partSignatureLossSeen = false;
+  #partSignatureDeltaSeen = false;
 
   constructor(options: ChatCompletionsStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
@@ -458,10 +460,60 @@ export class ChatCompletionsStreamEncoder {
         this.#id = event.id;
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
-      case "content_block_start":
-        return this.#startBlock(event, ordinal);
-      case "content_block_delta":
+      case "content_block_start": {
+        const result = this.#startBlock(event, ordinal);
+        this.#partSignatureDeltaSeen = false;
+        const hasSignature =
+          (event.block.type === "text" ||
+            event.block.type === "tool_use" ||
+            event.block.type === "thinking") &&
+          event.block.signature !== undefined;
+        this.#partSignatureLossSeen = hasSignature;
+        return hasSignature
+          ? {
+              value: result.value,
+              losses: [
+                ...result.losses,
+                {
+                  path: `events[${ordinal}].block`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            }
+          : result;
+      }
+      case "content_block_delta": {
+        if (
+          this.#active !== undefined &&
+          event.index === this.#active.index &&
+          (this.#active.kind === "text" ||
+            this.#active.kind === "thinking" ||
+            (this.#active.kind === "tool" &&
+              this.#active.toolType !== "custom"))
+        ) {
+          if (event.delta.type === "signature_delta") {
+            if (this.#partSignatureDeltaSeen)
+              this.#lifecycle("duplicate signature_delta");
+            this.#partSignatureDeltaSeen = true;
+            if (this.#partSignatureLossSeen) return this.#result([]);
+            this.#partSignatureLossSeen = true;
+            return {
+              value: [],
+              losses: [
+                {
+                  path: `events[${ordinal}].delta`,
+                  field: "signature",
+                  reason: "unmapped-field",
+                },
+              ],
+            };
+          }
+          if (this.#partSignatureDeltaSeen)
+            this.#lifecycle("content delta after signature_delta");
+        }
         return this.#delta(event, ordinal);
+      }
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
@@ -555,19 +607,7 @@ export class ChatCompletionsStreamEncoder {
         index: event.index,
         sawSignatureDelta: false,
       };
-      if (event.block.signature === undefined) return this.#result([]);
-      return {
-        value: [],
-        losses: [
-          {
-            path: `events[${event.index}].signature`,
-            field: "signature",
-            reason: "unmapped-field",
-            detail:
-              "Chat Completions reasoning_content has no signature field; the opaque ThinkingBlock signature is lost",
-          },
-        ],
-      };
+      return this.#result([]);
     }
     if (event.block.type === "custom_tool_use") {
       if (event.block.id === "" || event.block.name === "")
@@ -684,23 +724,6 @@ export class ChatCompletionsStreamEncoder {
         return this.#result([
           this.#chunk({ reasoning_content: event.delta.text }),
         ]);
-      }
-      if (event.delta.type === "signature_delta") {
-        if (this.#active.sawSignatureDelta)
-          this.#lifecycle("duplicate signature_delta");
-        this.#active.sawSignatureDelta = true;
-        return {
-          value: [],
-          losses: [
-            {
-              path: `events[${event.index}].signature`,
-              field: "signature",
-              reason: "unmapped-field",
-              detail:
-                "Chat Completions reasoning_content has no signature field; the opaque signature delta is lost",
-            },
-          ],
-        };
       }
       this.#lifecycle("thinking block received non-thinking delta");
     }

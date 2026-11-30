@@ -23,6 +23,7 @@ var spokePackages = []string{
 	"./openai/responses",
 	"./anthropic/messages",
 	"./systemone/jev",
+	"./google/gemini",
 }
 
 // TestSpokesImportOnlyIRAndStdlib runs `go list -deps` over the spoke

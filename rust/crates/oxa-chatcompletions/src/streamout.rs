@@ -32,7 +32,6 @@ struct StreamEncodeBlock {
     fragments: Vec<String>,
     native_index: usize,
     tool_started: bool,
-    signature_seen: bool,
     citation_loss_seen: bool,
 }
 
@@ -52,6 +51,8 @@ pub struct StreamEncoder {
     finished: bool,
     done: bool,
     event_ordinal: usize,
+    part_signature_reported: bool,
+    part_signature_delta_seen: bool,
 }
 
 impl StreamEncoder {
@@ -72,6 +73,8 @@ impl StreamEncoder {
             finished: false,
             done: false,
             event_ordinal: 0,
+            part_signature_reported: false,
+            part_signature_delta_seen: false,
         }
     }
 
@@ -115,12 +118,22 @@ impl StreamEncoder {
                     )));
                 }
                 self.next_ir_index += 1;
+                self.part_signature_reported = false;
+                self.part_signature_delta_seen = false;
                 match block {
-                    Block::Text { citations, .. } => {
+                    Block::Text {
+                        citations,
+                        signature,
+                        ..
+                    } => {
                         if self.tool_seen {
                             self.ordering_degrade = true;
                         }
                         let mut start_losses = Vec::new();
+                        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            self.part_signature_reported = true;
+                            start_losses.push(loss(format!("events[{ordinal}].block"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                        }
                         let mut citation_loss_seen = false;
                         if let Some(cites) = citations
                             && !cites.is_empty()
@@ -142,7 +155,6 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index: 0,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen,
                         });
                         Ok((Vec::new(), start_losses))
@@ -159,7 +171,6 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index: 0,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
                         let detail = if matches!(block, Block::WebSearchCall { .. }) {
@@ -187,24 +198,27 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index: 0,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
-                        let losses = signature
-                            .as_ref()
-                            .map(|_| {
-                                vec![loss(
-                                    format!("events[{ordinal}].signature"),
-                                    "signature",
-                                    LossReason::UnmappedField,
-                                    "Chat Completions reasoning_content has no signature field; the opaque signature is lost",
-                                )]
-                            })
-                            .unwrap_or_default();
+                        let losses = if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            self.part_signature_reported = true;
+                            vec![loss(
+                                format!("events[{ordinal}].block"),
+                                "signature",
+                                LossReason::UnmappedField,
+                                "Chat Completions carries no signature field on content parts or tool_calls",
+                            )]
+                        } else {
+                            Vec::new()
+                        };
                         Ok((Vec::new(), losses))
                     }
                     Block::ToolUse {
-                        id, name, input, ..
+                        id,
+                        name,
+                        input,
+                        signature,
+                        ..
                     } => {
                         if id.is_empty() || name.is_empty() {
                             return Err(Error::new(
@@ -223,10 +237,20 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
-                        Ok((Vec::new(), Vec::new()))
+                        let losses = if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                            self.part_signature_reported = true;
+                            vec![loss(
+                                format!("events[{ordinal}].block"),
+                                "signature",
+                                LossReason::UnmappedField,
+                                "Chat Completions carries no signature field on content parts or tool_calls",
+                            )]
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((Vec::new(), losses))
                     }
                     Block::CustomToolUse {
                         id, name, input, ..
@@ -248,7 +272,6 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
                         Ok((Vec::new(), Vec::new()))
@@ -263,7 +286,6 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index: 0,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
                         self.custom_seen = true;
@@ -294,7 +316,6 @@ impl StreamEncoder {
                             fragments: Vec::new(),
                             native_index: 0,
                             tool_started: false,
-                            signature_seen: false,
                             citation_loss_seen: false,
                         });
                         let detail = if matches!(block, Block::CompactionItem { .. }) {
@@ -327,6 +348,35 @@ impl StreamEncoder {
                     return Err(Error::new(
                         "chatcompletions: ContentBlockDelta out of grammar order",
                     ));
+                }
+                if matches!(
+                    active.kind,
+                    StreamBlockKind::Text | StreamBlockKind::Tool | StreamBlockKind::Thinking
+                ) {
+                    if matches!(delta, Delta::SignatureDelta { .. }) {
+                        if self.part_signature_delta_seen {
+                            return Err(Error::new("chatcompletions: duplicate signature_delta"));
+                        }
+                        self.part_signature_delta_seen = true;
+                        if self.part_signature_reported {
+                            return Ok((Vec::new(), Vec::new()));
+                        }
+                        self.part_signature_reported = true;
+                        return Ok((
+                            Vec::new(),
+                            vec![loss(
+                                format!("events[{ordinal}].delta"),
+                                "signature",
+                                LossReason::UnmappedField,
+                                "Chat Completions carries no signature field on content parts or tool_calls",
+                            )],
+                        ));
+                    }
+                    if self.part_signature_delta_seen {
+                        return Err(Error::new(
+                            "chatcompletions: content delta after signature_delta",
+                        ));
+                    }
                 }
                 match active.kind {
                     StreamBlockKind::Atomic => Err(Error::new(
@@ -377,37 +427,13 @@ impl StreamEncoder {
                         )),
                     },
                     StreamBlockKind::Thinking => match delta {
-                        Delta::ThinkingDelta { text } => {
-                            if active.signature_seen {
-                                return Err(Error::new(
-                                    "chatcompletions: thinking delta after signature_delta",
-                                ));
-                            }
-                            Ok((
-                                vec![self.chunk(DeltaPayload {
-                                    reasoning_content: Some(text.clone()),
-                                    ..Default::default()
-                                })],
-                                Vec::new(),
-                            ))
-                        }
-                        Delta::SignatureDelta { .. } => {
-                            if active.signature_seen {
-                                return Err(Error::new(
-                                    "chatcompletions: duplicate signature_delta",
-                                ));
-                            }
-                            active.signature_seen = true;
-                            Ok((
-                                Vec::new(),
-                                vec![loss(
-                                    format!("events[{ordinal}].signature"),
-                                    "signature",
-                                    LossReason::UnmappedField,
-                                    "Chat Completions reasoning_content has no signature field; the opaque signature delta is lost",
-                                )],
-                            ))
-                        }
+                        Delta::ThinkingDelta { text } => Ok((
+                            vec![self.chunk(DeltaPayload {
+                                reasoning_content: Some(text.clone()),
+                                ..Default::default()
+                            })],
+                            Vec::new(),
+                        )),
                         _ => Err(Error::new(
                             "chatcompletions: ThinkingBlock received a non-thinking delta",
                         )),

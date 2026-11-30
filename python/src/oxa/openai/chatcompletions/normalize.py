@@ -477,6 +477,16 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
 
     for index, block in enumerate(blocks):
         if isinstance(block, TextBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on "
+                        "content parts or tool_calls",
+                    )
+                )
             p_dict: dict[str, Any] = {"type": CONTENT_PART_TYPE_TEXT, "text": block.text}
             pcb = openai_breakpoint(getattr(block, "native", ()))
             if pcb is not None:
@@ -632,6 +642,16 @@ def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, 
     for index, block in enumerate(blocks):
         if isinstance(block, TextBlock):
             text_chunks.append(block.text)
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on "
+                        "content parts or tool_calls",
+                    )
+                )
             if block.citations:
                 has_anthropic = any(c.source != "openai" for c in block.citations)
                 has_openai = any(c.source == "openai" for c in block.citations)
@@ -693,6 +713,16 @@ def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, 
                     )
                 )
         elif isinstance(block, ToolUseBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on "
+                        "content parts or tool_calls",
+                    )
+                )
             tool_calls.append({"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}})
         elif isinstance(block, CustomToolUseBlock):
             tool_calls.append({
@@ -793,6 +823,16 @@ def encode_tool_result(block: Block, path: str) -> tuple[dict[str, Any], list[Lo
     for index, inner in enumerate(block.content):
         if isinstance(inner, TextBlock):
             text_chunks.append(inner.text)
+            if inner.signature:
+                losses.append(
+                    loss(
+                        f"{path}.content[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on "
+                        "content parts or tool_calls",
+                    )
+                )
         else:
             losses.append(
                 loss(

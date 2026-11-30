@@ -139,6 +139,7 @@ Adding `DocumentBlock` (2.4.8), `RedactedThinkingBlock` (2.4.11), `WebSearchCall
 | `Text` | `text` | string | yes | text content |
 | `Citations` | `citations` | `[]TextCitation` | no | optional text citations (since 2.4.11); omitted when empty |
 | `Logprobs` | `logprobs` | string — canonical compact JSON text | no | per-token log-probability array for this output text, carried opaque (since 3.3.0; spec/11); output-side only |
+| `Signature` | `signature` | string | no, non-empty | optional opaque provider signature (since 3.4.0); INV-1 discipline, same as `ThinkingBlock.signature` |
 
 #### TextCitation
 
@@ -190,6 +191,16 @@ The exactly-one-of-three rule is enforced by the schema: a document carrying non
 | `ID` | `id` | string | yes, non-empty | provider-assigned tool-use identifier |
 | `Name` | `name` | string | yes, non-empty | tool name |
 | `Input` | `input` | string — raw JSON text | yes | INV-1 |
+| `Signature` | `signature` | string | no, non-empty | optional opaque provider signature (since 3.4.0); INV-1 discipline, same as `ThinkingBlock.signature` |
+
+Since 3.4.0 `TextBlock` and `ToolUseBlock` carry an optional `signature`: an
+opaque provider reasoning-replay token attached to the block. It follows the
+raw-string discipline of §2 and is not interchangeable with
+`ThinkingBlock.signature`, `redacted_thinking`, or `encrypted_content`. A face
+whose wire has no host field for it (Chat Completions, Responses, Anthropic
+Messages, and Jev) omits the signature and records one `unmapped-field` loss
+per block, field `signature`, rooted at the block. A signature inside a block
+that is omitted as a whole unit is covered by that unit's loss (spec/02 §4).
 
 #### ToolResultBlock
 
@@ -421,10 +432,19 @@ The delta payload of `ContentBlockDelta`. Sealed; discriminated on the JSON `typ
 | `Citation` | `citation` | `TextCitation` | provider citation reference item (for `CitationDelta`) |
 
 Delta/block correspondence is fixed: a `TextBlock` admits zero or more
-`TextDelta` and `CitationDelta` in order of encounter; a `ToolUseBlock` admits only `InputJSONDelta`; a `ThinkingBlock`
+`TextDelta` and `CitationDelta` in order of encounter, followed by at most
+one `SignatureDelta`; a `ToolUseBlock` admits zero or more `InputJSONDelta`,
+followed by at most one `SignatureDelta`; a `ThinkingBlock`
 admits `thinking_delta*` followed by at most one `signature_delta`; an
 `ImageBlock`, `DocumentBlock`, and `RedactedThinkingBlock` admit no deltas (INV-5)。自 2.2 起，`CustomToolUseBlock` 仅接受 `CustomToolInputDelta`，
 其 `text` 片段拼接 MUST 等于该块完整 `input`；不得复用 InputJSONDelta。
+
+Since 3.4.0 the `SignatureDelta` closes a `TextBlock` or `ToolUseBlock`: no
+`TextDelta`, `CitationDelta`, or `InputJSONDelta` may follow it in that block.
+A signature carried on the `content_block_start` block does not consume the
+single `SignatureDelta` budget. This is a rule revision effective in 3.4.0
+(not a clarification); the IR contract version stays `0.3.0` because the
+document shapes only gain optional properties.
 
 ### 5.3 EventStream
 

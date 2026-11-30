@@ -477,6 +477,10 @@ void append_omission_loss(std::vector<Loss>& losses,
         }
         return;
     }
+    if (ann.source == "google") {
+        append_google_native_loss(losses, ann, std::string(path), target);
+        return;
+    }
     if (ann.source != NATIVE_SOURCE_ANTHROPIC) {
         losses.push_back(Loss{
             std::string(path),
@@ -783,6 +787,40 @@ void collect_block_omissions(std::vector<Loss>& losses,
 }
 
 }  // namespace
+
+void append_google_native_loss(std::vector<Loss>& losses, const NativeAnnotation& ann,
+                               const std::string& path, std::string_view target) {
+    if (ann.kind == "function_response" || ann.kind == "function_parameters" ||
+        ann.kind == "response_schema" || ann.kind == "response_json_schema" ||
+        ann.kind == "response_mime_type" || ann.kind == "text_enum_mime" ||
+        ann.kind == "thinking_level") {
+        return;
+    }
+    if (ann.kind == "top_k") {
+        if (target != "anthropic") {
+            losses.push_back(Loss{path, "top_k",
+                                  std::string(LOSS_UNMAPPED_FIELD),
+                                  "Gemini topK has no target equivalent"});
+        }
+        return;
+    }
+    if (ann.kind == "safety_settings") {
+        losses.push_back(Loss{path, "safety_settings",
+                              std::string(LOSS_UNSUPPORTED_SEMANTIC),
+                              "Gemini safety settings have no target equivalent"});
+    } else if (ann.kind == "thinking_include_thoughts") {
+        losses.push_back(Loss{path, "thinking_include_thoughts",
+                              std::string(LOSS_UNMAPPED_FIELD),
+                              "Gemini thinking includeThoughts has no target equivalent"});
+    } else if (ann.kind == "thinking_budget") {
+        const bool projected = ann.projection.has_value() && ann.projection->origin == "budget";
+        losses.push_back(Loss{
+            path, "thinking_budget",
+            std::string(projected ? LOSS_DEGRADED : LOSS_UNMAPPED_FIELD),
+            projected ? "thinking budget was projected to a reasoning effort"
+                      : "thinking budget has no field when a thinking level is set"});
+    }
+}
 
 json::Value dump_native_annotation(const NativeAnnotation& ann) {
     auto obj = json::Value::object();

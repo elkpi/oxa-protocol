@@ -43,6 +43,9 @@ pub struct StreamEncoder {
     citation_loss_seen: bool,
     delta_seen: bool,
     done: bool,
+    event_ordinal: usize,
+    part_signature_reported: bool,
+    part_signature_delta_seen: bool,
 }
 
 impl StreamEncoder {
@@ -74,11 +77,70 @@ impl StreamEncoder {
             citation_loss_seen: false,
             delta_seen: false,
             done: false,
+            event_ordinal: 0,
+            part_signature_reported: false,
+            part_signature_delta_seen: false,
         }
     }
 
     /// Pushes one IR event and returns the wire events and losses it produces.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        let ordinal = self.event_ordinal;
+        self.event_ordinal += 1;
+        if let Event::ContentBlockDelta { index, delta } = ev
+            && self.block_open
+            && *index == self.open_ir_index
+            && !self.open_thinking
+            && !self.open_redacted
+            && !self.open_custom
+            && !self.open_atomic
+        {
+            if matches!(delta, Delta::SignatureDelta { .. }) {
+                if self.part_signature_delta_seen {
+                    return Err(Error::new("anthropic: duplicate signature_delta"));
+                }
+                self.part_signature_delta_seen = true;
+                if self.part_signature_reported {
+                    return Ok((Vec::new(), Vec::new()));
+                }
+                self.part_signature_reported = true;
+                return Ok((
+                    Vec::new(),
+                    vec![loss(
+                        format!("events[{ordinal}].delta"),
+                        "signature",
+                        LossReason::UnmappedField,
+                        "Anthropic carries no signature field on text or tool_use blocks",
+                    )],
+                ));
+            }
+            if self.part_signature_delta_seen {
+                return Err(Error::new("anthropic: content delta after signature_delta"));
+            }
+        }
+        let (events, mut losses) = self.apply_inner(ev)?;
+        if let Event::ContentBlockStart { block, .. } = ev {
+            self.part_signature_delta_seen = false;
+            let signature = match block {
+                Block::Text { signature, .. } | Block::ToolUse { signature, .. } => {
+                    signature.as_ref()
+                }
+                _ => None,
+            };
+            self.part_signature_reported = signature.is_some_and(|s| !s.is_empty());
+            if self.part_signature_reported {
+                losses.push(loss(
+                    format!("events[{ordinal}].block"),
+                    "signature",
+                    LossReason::UnmappedField,
+                    "Anthropic carries no signature field on text or tool_use blocks",
+                ));
+            }
+        }
+        Ok((events, losses))
+    }
+
+    fn apply_inner(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if self.done {
             return Err(Error::new("anthropic: event applied after MessageDone"));
         }

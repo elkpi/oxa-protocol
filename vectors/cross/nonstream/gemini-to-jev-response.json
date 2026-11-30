@@ -1,0 +1,21 @@
+{
+  "name": "cross.nonstream.gemini-to-jev-response",
+  "description": "Gemini response text containing answers JSON crosses to typed Jev answers and preserves usage.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"gemini"},
+  "target": {"protocol":"jev"},
+  "input": {
+    "responseId":"resp_x", "modelVersion":"gemini-3-pro",
+    "candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"{\"is_urgent\":true,\"sentiment\":\"mixed\"}"}]},"finishReason":"STOP"}],
+    "usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}
+  },
+  "expected_output": {
+    "model":"gemini-3-pro",
+    "answers":{"is_urgent":{"type":"noul","noul":1},"sentiment":{"type":"choice","choice":"mixed"}},
+    "usage":{"input_tokens":10,"output_tokens":5}
+  },
+  "expected_losses": [],
+  "tags": ["cross", "response", "inference"]
+}

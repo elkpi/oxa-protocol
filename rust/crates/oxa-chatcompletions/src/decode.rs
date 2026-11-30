@@ -224,6 +224,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             });
         }
         match message.role.as_str() {

@@ -121,6 +121,8 @@ private:
         std::size_t native_index = 0;
         bool tool_started = false;
         bool citation_loss_seen = false;
+        bool part_signature_reported = false;
+        bool part_signature_delta_seen = false;
     };
     std::optional<ActiveBlock> active_;
     std::vector<json::Value> pending_tools_;

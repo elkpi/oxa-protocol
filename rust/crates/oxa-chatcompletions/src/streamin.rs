@@ -161,6 +161,7 @@ impl StreamDecoder {
                         text: String::new(),
                         citations: None,
                         native: Vec::new(),
+                        signature: None,
                     },
                 });
             }
@@ -332,6 +333,7 @@ impl StreamDecoder {
                         name: call.name.clone(),
                         input: full_input,
                         native: Vec::new(),
+                        signature: None,
                     },
                 });
                 for fragment in &call.fragments {

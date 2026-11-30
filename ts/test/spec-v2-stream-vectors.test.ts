@@ -19,6 +19,10 @@ import {
   ChatCompletionsStreamEncoder,
 } from "../src/openai/chatcompletions/index.js";
 import {
+  GeminiStreamDecoder,
+  GeminiStreamEncoder,
+} from "../src/google/gemini/index.js";
+import {
   ResponsesStreamDecoder,
   ResponsesStreamEncoder,
 } from "../src/openai/responses/index.js";
@@ -90,6 +94,16 @@ interface StreamFaceHarness {
 }
 
 const harnesses: Record<string, () => StreamFaceHarness> = {
+  gemini: () => {
+    const decoder = new GeminiStreamDecoder();
+    const encoder = new GeminiStreamEncoder();
+    return {
+      decodeFeed: (event) => decoder.Feed(event as JsonObject),
+      decodeFlush: () => decoder.Flush(),
+      decodeLosses: () => decoder.Losses(),
+      encodeApply: (event) => encoder.Apply(event),
+    };
+  },
   chatcompletions: () => {
     const decoder = new ChatCompletionsStreamDecoder();
     const encoder = new ChatCompletionsStreamEncoder();
@@ -192,6 +206,7 @@ test("runs every stream golden vector through the public converters", () => {
   );
   for (const source of Object.keys(harnesses)) {
     for (const target of Object.keys(harnesses)) {
+      if (source === "gemini" && target === "gemini") continue;
       assert.ok(
         crossPairs.has(`${source}->${target}`),
         `cross-stream pair not covered: ${source}->${target}`,

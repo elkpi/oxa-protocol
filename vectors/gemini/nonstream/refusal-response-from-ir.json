@@ -1,0 +1,45 @@
+{
+  "name": "gemini.nonstream.refusal-response-from-ir",
+  "description": "An IR refusal response renders its RefusalBlock as ordinary text with a degraded loss and SAFETY as the finish reason.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "resp_ref",
+    "model": "gemini-3-pro",
+    "content": [{ "type": "refusal", "refusal": "I cannot help with that." }],
+    "stop_reason": "refusal",
+    "usage": { "input_tokens": 1, "output_tokens": 2 }
+  },
+  "expected_output": {
+    "responseId": "resp_ref",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [{ "text": "I cannot help with that." }]
+        },
+        "finishReason": "SAFETY"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 1,
+      "candidatesTokenCount": 2,
+      "totalTokenCount": 3
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "content[0]",
+      "field": "type",
+      "reason": "degraded",
+      "detail": "refusal content is rendered as text"
+    }
+  ],
+  "tags": ["refusal", "response", "n-gm-26", "n-gm-36"]
+}

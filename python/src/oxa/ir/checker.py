@@ -94,6 +94,7 @@ def _validate_with(stream: EventStream, allow_synthesized: bool) -> None:
     next_index = 0
     # Currently open block: (index, "text" | _OpenThinking | _OpenTool)
     open_block: tuple[int, str | _OpenThinking | _OpenTool] | None = None
+    part_signature_seen = False
 
     for i, event in enumerate(stream.events):
         if isinstance(event, MessageStart):
@@ -115,6 +116,7 @@ def _validate_with(stream: EventStream, allow_synthesized: bool) -> None:
                     f"content_block_start index {event.index}, want {next_index}",
                 )
             next_index += 1
+            part_signature_seen = False
 
             if isinstance(event.block, TextBlock):
                 open_block = (event.index, "text")
@@ -146,6 +148,15 @@ def _validate_with(stream: EventStream, allow_synthesized: bool) -> None:
                     i,
                     f"content_block_delta index {event.index} does not match the open block {open_idx}",
                 )
+            if (kind == "text" or (isinstance(kind, _OpenTool) and not kind.custom)) and isinstance(
+                event.delta, SignatureDelta
+            ):
+                if part_signature_seen:
+                    raise Violation(i, "multiple signatures in block")
+                part_signature_seen = True
+                continue
+            if part_signature_seen:
+                raise Violation(i, "content delta after signature_delta")
             if kind == "text":
                 if not isinstance(event.delta, (TextDelta, CitationDelta)):
                     raise Violation(

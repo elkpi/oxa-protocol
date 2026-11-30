@@ -139,6 +139,7 @@ function encodeBlock(block: Block): JsonObject {
     return {
       type: "text",
       text: block.text,
+      ...(block.signature === undefined ? {} : { signature: block.signature }),
       ...(block.citations && block.citations.length > 0
         ? {
             citations: block.citations.map((c) => ({
@@ -187,6 +188,7 @@ function encodeBlock(block: Block): JsonObject {
       id: block.id,
       name: block.name,
       input: block.input,
+      ...(block.signature === undefined ? {} : { signature: block.signature }),
     };
   if (block.type === "refusal")
     return {
@@ -254,6 +256,9 @@ function decodeBlock(value: JsonValue | undefined): Block {
     return {
       type: "text",
       text: string(block.text, "block.text"),
+      ...(block.signature === undefined
+        ? {}
+        : { signature: nonEmptyString(block.signature, "block.signature") }),
       ...(cites && cites.length > 0 ? { citations: cites } : {}),
     };
   }
@@ -295,6 +300,9 @@ function decodeBlock(value: JsonValue | undefined): Block {
       id: string(block.id, "block.id"),
       name: string(block.name, "block.name"),
       input: string(block.input, "block.input") as JsonText,
+      ...(block.signature === undefined
+        ? {}
+        : { signature: nonEmptyString(block.signature, "block.signature") }),
     };
   if (block.type === "refusal")
     return {

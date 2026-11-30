@@ -818,6 +818,16 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
 
     for index, block in enumerate(blocks):
         if isinstance(block, TextBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses carries no signature on message content parts "
+                        "or function_call items",
+                    )
+                )
             p_dict: dict[str, Any] = {"type": PART_TYPE_INPUT_TEXT, "text": block.text}
             for ann in getattr(block, "native", ()):
                 if ann.source == "openai" and ann.kind == NATIVE_KIND_PROMPT_CACHE_BREAKPOINT:
@@ -958,7 +968,9 @@ def encode_user_message(
     path: str,
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
     normal: list[Block] = []
+    normal_positions: list[int] = []
     results: list[ToolResultBlock | CustomToolResultBlock | ApplyPatchToolResultBlock] = []
+    result_positions: list[int] = []
     first_normal: int | None = None
     last_result: int | None = None
     losses: list[Loss] = []
@@ -966,11 +978,13 @@ def encode_user_message(
     for pos, block in enumerate(message.content):
         if isinstance(block, (ToolResultBlock, CustomToolResultBlock, ApplyPatchToolResultBlock)):
             results.append(block)
+            result_positions.append(pos)
             last_result = pos
         else:
             if first_normal is None:
                 first_normal = pos
             normal.append(block)
+            normal_positions.append(pos)
 
     if first_normal is not None and last_result is not None and first_normal < last_result:
         losses.append(
@@ -1014,6 +1028,16 @@ def encode_user_message(
         for c_idx, inner in enumerate(res.content):
             if isinstance(inner, TextBlock):
                 out_chunks.append(inner.text)
+                if inner.signature:
+                    losses.append(
+                        loss(
+                            f"{path}.content[{result_positions[index]}].content[{c_idx}].signature",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            "Responses carries no signature on message content parts "
+                        "or function_call items",
+                        )
+                    )
             else:
                 losses.append(
                     loss(
@@ -1048,7 +1072,14 @@ def encode_user_message(
                 "content": content,
             }
         )
-        losses.extend(c_losses)
+        for item in c_losses:
+            if item.field == "signature":
+                for filtered_index, original_index in enumerate(normal_positions):
+                    filtered_path = f"{path}.content[{filtered_index}].signature"
+                    if item.path == filtered_path:
+                        item = replace(item, path=f"{path}.content[{original_index}].signature")
+                        break
+            losses.append(item)
 
     return items, losses
 
@@ -1082,6 +1113,16 @@ def encode_assistant_message(
         elif isinstance(block, TextBlock):
             text_chunks.append(block.text)
             has_text = True
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses carries no signature on message content parts "
+                        "or function_call items",
+                    )
+                )
             parts.append({"type": PART_TYPE_OUTPUT_TEXT, "text": block.text})
             if block.citations:
                 has_anthropic = any(c.source != "openai" for c in block.citations)
@@ -1176,6 +1217,16 @@ def encode_assistant_message(
             from oxa.ir import WEB_SEARCH_HISTORY_LOSS_DETAIL
             losses.append(loss(f"{path}[{index}]", "type", LOSS_UNSUPPORTED_SEMANTIC, WEB_SEARCH_HISTORY_LOSS_DETAIL))
         elif isinstance(block, ToolUseBlock):
+            if block.signature:
+                losses.append(
+                    loss(
+                        f"{path}[{index}].signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses carries no signature on message content parts "
+                        "or function_call items",
+                    )
+                )
             dot_idx = block.name.find(".")
             call_dict = {"type": ITEM_TYPE_FUNCTION_CALL, "call_id": block.id, "arguments": block.input}
             if dot_idx > 0:

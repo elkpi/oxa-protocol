@@ -190,6 +190,34 @@ Anthropic `document` 内容块（spec/12 N-AN-16）的文档级选项 `title`、
   - 同面与 OpenAI 家族回转：编码回 Chat Completions 或 Responses 时无损恢复内容块 wire 上的 `"prompt_cache_breakpoint"` 对象，0 loss。在 Chat Completions 中若消息仅包含单文本块且携带该断点，必须输出内容块对象数组（如 `[{"type": "text", "text": "...", "prompt_cache_breakpoint": ...}]`），严禁使用字符串简写，以确保断点不丢失（符合 §5.2 宿主简写防护规则）。
   - 跨面转换（Anthropic）：编码至 Anthropic 时无法承载，在 `OmittedNativeRequestLosses` 中逐断点记录一条 `unmapped-field` 损失（`field: "prompt_cache_breakpoint"`，`detail: "Anthropic Messages has no prompt_cache_breakpoint parameter; prompt cache breakpoint is dropped"`）。
 
+### 3.9 Google Gemini kinds（规范 3.4.0）
+
+Gemini face 的解码结果使用 `source: "google"` 的注解。完整映射见 [18](18-mapping-google-gemini.md)。
+
+| kind | value 形态 | 宿主 | 同面回转 |
+|---|---|---|---|
+| `safety_settings` | `safetySettings` 数组的紧凑 JSON 文本 | `Request` | 原样写回 |
+| `top_k` | 非负安全整数的十进制字符串 | `Request` | 写回 `generationConfig.topK` |
+| `thinking_budget` | 非负整数 | `Request` | 无 `thinkingLevel` 时写回 `thinkingConfig.thinkingBudget` |
+| `thinking_include_thoughts` | `"true"` / `"false"` | `Request` | 写回 `thinkingConfig.includeThoughts` |
+| `thinking_level` | 大写枚举值 | `Request` | 已投影到 `Params.ReasoningEffort`，不单独写回 |
+| `function_parameters` | `"parameters"` 或 `"parametersJsonSchema"` | `Tool` | 写回同名字段 |
+| `response_schema` | schema JSON 文本（OpenAPI 方言；用于标记方言及原文保真，写出的值取自 `Params.ResponseFormat.Schema`） | `Request` / `Tool` | 请求级写回 `responseSchema`；工具级写回 `response` 字段 |
+| `response_json_schema` | schema JSON 文本（标准方言；同上） | `Request` / `Tool` | 写回 `responseJsonSchema` 字段 |
+| `response_mime_type` | MIME 字符串 | `Request` | 已投影到 `Params.ResponseFormat`，不单独写回 |
+| `text_enum_mime` | `"text/x.enum"` | `Request` | 写回 `responseMimeType` |
+| `function_response` | 原始 `functionResponse.response` 对象文本 | `ToolResultBlock` | 内容未修改时原样写回 |
+
+- 同面回转：以上注解在 Gemini 编码器上全部零损写回；`thinking_level`、`response_mime_type` 已投影为通用 IR 字段，不重复输出。
+- `thinking_budget` 解码时若无 `thinkingLevel`，按 N-NAT-3 §3.1 预算表近似投影至 `Params.ReasoningEffort`，并携带 `origin: "budget"` 投影；编码回 Gemini 且该 effort 未被编辑时仅写回 `thinkingConfig.thinkingBudget`，不重复输出 `thinkingLevel`。
+- 同面回转：`response_schema` / `response_json_schema` 依同名 kind 选择方言字段（请求级 `responseSchema` / `responseJsonSchema`），存在 `text_enum_mime` 时 `responseMimeType` 恢复为 `"text/x.enum"`，覆盖通用 `json_schema` 投影写出的 `application/json`。三者仅在 `Params.ResponseFormat` 为 `json_schema` 时生效，否则视为孤立载体，静默省略（不报损）。写出的 schema 值始终取自 `Params.ResponseFormat.Schema`，不取注解文本；值被修改而原文 sidecar 未同步时按 spec/01 §3.7.1 报结构错误，注解文本与值不一致则只丧失原文保真、不报错（N-GM-29）。
+- 互斥约束：`response_schema` 与 `response_json_schema` 不得同时出现在同一 `Request` 上（与 Gemini wire 上 `responseSchema` / `responseJsonSchema` 互斥一致）；同时出现时编码为结构错误，与注解顺序无关，且不要求 `Params` 存在（N-GM-14、N-GM-29）。
+- 跨面遗漏：`function_response`、`function_parameters`、`response_schema`、`response_json_schema`、`response_mime_type`、`text_enum_mime`、`thinking_level` 视为已完整投影，静默省略，不报损。
+- 跨面遗漏：`safety_settings` 产生一条 `unsupported-semantic` 损失（`field: "safety_settings"`，`detail: "Gemini safety settings have no target equivalent"`）。
+- 跨面遗漏：`thinking_include_thoughts` 产生一条 `unmapped-field` 损失（`detail: "Gemini thinking includeThoughts has no target equivalent"`）。
+- 跨面遗漏：`thinking_budget` 在没有活动预算投影时产生一条 `degraded` 损失（`detail: "thinking budget was projected to a reasoning effort"`）；在已有 `thinkingLevel`/`Params.ReasoningEffort` 时产生一条 `unmapped-field` 损失（`detail: "thinking budget has no field when a thinking level is set"`）。
+- 跨面遗漏：`top_k` 到 Anthropic 为 1:1 零损；到 Chat Completions 与 Responses 产生一条 `unmapped-field` 损失（`detail: "Gemini topK has no target equivalent"`）。
+
 ## 4. 跨协议遗漏报损 — N-NAT-4
 
 当 IR 编码至不原生支持上述特性的协议（OpenAI Chat Completions、OpenAI Responses）时，编码器必须通过通用中立 helper 收集遗漏损失。Chat Completions 与 Responses 面均无 cache 断点表示，Anthropic 的 `cache_control` 断点（顶层、system、消息内容块、嵌套 tool_result 内容、tools）跨面编码时必然逐断点产生一条 `unmapped-field` 遗漏，detail 见 §3.2；工具的 `defer_loading` 原生选项跨面编码至 Chat Completions 时必然逐工具产生一条 `degraded` 遗漏（Responses 自 2.4.9 原生支持 `defer_loading`，无损回转），detail 见 §3.4；工具的 `eager_input_streaming: true` 跨面编码至 Chat Completions 或 Responses 时产生一条 `degraded` 遗漏，detail 见 §3.6（`eager_input_streaming: false` 0 损失）；请求的 `store: true` 跨面编码至 Anthropic 时产生一条 `unsupported-semantic` 遗漏，detail 见 §3.7（`store: false` 0 损失）；请求的 `stream_options` 跨面编码至不支持最终 usage chunk 的目标面时产生一条 `degraded` 遗漏，detail 见 §3.7；请求的 `stream` 传输标记在跨面编码时始终为 0 损失：

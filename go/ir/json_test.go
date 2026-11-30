@@ -402,3 +402,90 @@ func TestCanonicalJSONValidatesAgainstSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestPartSignatureRequestRoundTrip(t *testing.T) {
+	req := &Request{
+		Model: "m",
+		Messages: []Message{{
+			Role: RoleUser,
+			Content: []Block{
+				TextBlock{Text: "hi", Signature: "sig_text"},
+				ToolUseBlock{ID: "c", Name: "n", Input: json.RawMessage(`{}`), Signature: "sig_call"},
+			},
+		}},
+	}
+	doc, err := MarshalRequest(req)
+	if err != nil {
+		t.Fatalf("MarshalRequest: %v", err)
+	}
+	got, err := UnmarshalRequest(doc)
+	if err != nil {
+		t.Fatalf("UnmarshalRequest: %v", err)
+	}
+	if tb := got.Messages[0].Content[0].(TextBlock); tb.Signature != "sig_text" {
+		t.Errorf("text signature = %q", tb.Signature)
+	}
+	if tu := got.Messages[0].Content[1].(ToolUseBlock); tu.Signature != "sig_call" {
+		t.Errorf("tool signature = %q", tu.Signature)
+	}
+}
+
+func TestPartSignatureResponseRoundTrip(t *testing.T) {
+	resp := &Response{
+		ID: "r", Model: "m", StopReason: StopEndTurn,
+		Content: []Block{
+			TextBlock{Text: "Checking.", Signature: "SIG_TEXT"},
+			ToolUseBlock{ID: "call_9", Name: "weather", Input: json.RawMessage(`{"city":"Paris"}`), Signature: "SIG_CALL"},
+		},
+	}
+	doc, err := MarshalResponse(resp)
+	if err != nil {
+		t.Fatalf("MarshalResponse: %v", err)
+	}
+	got, err := UnmarshalResponse(doc)
+	if err != nil {
+		t.Fatalf("UnmarshalResponse: %v", err)
+	}
+	if tb := got.Content[0].(TextBlock); tb.Signature != "SIG_TEXT" {
+		t.Errorf("text signature = %q", tb.Signature)
+	}
+	if tu := got.Content[1].(ToolUseBlock); tu.Signature != "SIG_CALL" {
+		t.Errorf("tool signature = %q", tu.Signature)
+	}
+}
+
+func TestPartSignatureAbsentOmitted(t *testing.T) {
+	resp := &Response{
+		ID: "r", Model: "m", StopReason: StopEndTurn,
+		Content: []Block{TextBlock{Text: "hi"}, ToolUseBlock{ID: "c", Name: "n", Input: json.RawMessage(`{}`)}},
+	}
+	doc, err := MarshalResponse(resp)
+	if err != nil {
+		t.Fatalf("MarshalResponse: %v", err)
+	}
+	if strings.Contains(string(doc), "signature") {
+		t.Errorf("unsigned response emitted signature: %s", doc)
+	}
+}
+
+func TestPartSignatureEventStreamRoundTrip(t *testing.T) {
+	es := &EventStream{Events: []Event{
+		MessageStart{ID: "m", Model: "model"},
+		ContentBlockStart{Index: 0, Block: TextBlock{Signature: "SIG"}},
+		ContentBlockStop{Index: 0},
+		MessageDelta{StopReason: StopEndTurn},
+		MessageDone{},
+	}}
+	doc, err := MarshalEventStream(es)
+	if err != nil {
+		t.Fatalf("MarshalEventStream: %v", err)
+	}
+	got, err := UnmarshalEventStream(doc)
+	if err != nil {
+		t.Fatalf("UnmarshalEventStream: %v", err)
+	}
+	start := got.Events[1].(ContentBlockStart)
+	if tb := start.Block.(TextBlock); tb.Signature != "SIG" {
+		t.Errorf("start block signature = %q", tb.Signature)
+	}
+}

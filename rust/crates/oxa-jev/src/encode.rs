@@ -439,7 +439,19 @@ pub fn encode_response(
     let mut texts: Vec<&str> = Vec::new();
     for (index, block) in response.content.iter().enumerate() {
         match block {
-            Block::Text { text, .. } => texts.push(text),
+            Block::Text {
+                text, signature, ..
+            } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(Loss {
+                        path: format!("content[{index}].signature"),
+                        field: "signature".to_owned(),
+                        reason: LossReason::UnmappedField,
+                        detail: "Jev answers carry no text signature".to_owned(),
+                    });
+                }
+                texts.push(text);
+            }
             _other => losses.push(Loss {
                 path: format!("content[{index}]"),
                 field: "type".to_owned(),

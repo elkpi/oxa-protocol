@@ -64,6 +64,7 @@ export interface TextBlock {
   readonly role?: "developer";
   readonly citations?: readonly TextCitation[];
   readonly logprobs?: string;
+  readonly signature?: string;
   readonly native?: readonly NativeAnnotation[];
 }
 export interface ThinkingBlock {
@@ -113,6 +114,7 @@ export interface ToolUseBlock {
   readonly id: string;
   readonly name: string;
   readonly input: JsonText;
+  readonly signature?: string;
   readonly native?: readonly NativeAnnotation[];
 }
 export interface CustomToolUseBlock {

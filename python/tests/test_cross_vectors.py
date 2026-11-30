@@ -2,6 +2,18 @@
 
 import unittest
 
+from oxa.google.gemini import (
+    decode_request as gm_decode_request,
+)
+from oxa.google.gemini import (
+    decode_response as gm_decode_response,
+)
+from oxa.google.gemini import (
+    encode_request as gm_encode_request,
+)
+from oxa.google.gemini import (
+    encode_response as gm_encode_response,
+)
 from oxa.anthropic.messages import (
     decode_request as an_decode_request,
 )
@@ -67,6 +79,7 @@ DECODERS = {
         lambda wire, raw_text, table: jev_decode_request_json(raw_text, table),
         lambda wire, raw_text, table: jev_decode_response_json(raw_text, table),
     ),
+    "gemini": (gm_decode_request, gm_decode_response),
 }
 
 ENCODERS = {
@@ -80,6 +93,7 @@ ENCODERS = {
         lambda req, table: jev_encode_request(req, table),
         lambda resp, table: jev_encode_response(resp, table),
     ),
+    "gemini": (gm_encode_request, gm_encode_response),
 }
 
 
@@ -91,7 +105,7 @@ class CrossVectorsTest(unittest.TestCase):
             return
 
         vectors = load_cross_vectors(root)
-        self.assertEqual(len(vectors), 133, "expected 133 cross nonstream vectors")
+        self.assertEqual(len(vectors), 151, "expected 151 cross nonstream vectors")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):

@@ -370,6 +370,8 @@ def dump_block(block: Block) -> dict[str, Any]:
             out["citations"] = [{"source": c.source, "value": c.value} for c in block.citations]
         if block.logprobs is not None:
             out["logprobs"] = block.logprobs
+        if block.signature is not None:
+            out["signature"] = block.signature
         return out
     if isinstance(block, RedactedThinkingBlock):
         return {"type": BLOCK_TYPE_REDACTED_THINKING, "data": block.data}
@@ -402,7 +404,11 @@ def dump_block(block: Block) -> dict[str, Any]:
                 "media_type": block.media_type,
                 "data": block.data,
             }
-        return {"type": BLOCK_TYPE_IMAGE, "url": block.url}
+        return {
+            "type": BLOCK_TYPE_IMAGE,
+            "url": block.url,
+            **({"media_type": block.media_type} if block.media_type else {}),
+        }
     if isinstance(block, ToolUseBlock):
         if not block.id:
             raise CodecError("tool_use block requires non-empty id")
@@ -415,6 +421,7 @@ def dump_block(block: Block) -> dict[str, Any]:
             "id": block.id,
             "name": block.name,
             "input": block.input,
+            **({"signature": block.signature} if block.signature is not None else {}),
         }
     if isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
@@ -519,6 +526,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             out["citations"] = [{"source": c.source, "value": c.value} for c in block.citations]
         if block.logprobs is not None:
             out["logprobs"] = block.logprobs
+        if block.signature is not None:
+            out["signature"] = block.signature
         if block.role:
             raise CodecError("role is only permitted on system blocks")
     elif isinstance(block, RedactedThinkingBlock):
@@ -549,7 +558,11 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 "data": block.data,
             }
         else:
-            out = {"type": BLOCK_TYPE_IMAGE, "url": block.url}
+            out = {
+                "type": BLOCK_TYPE_IMAGE,
+                "url": block.url,
+                **({"media_type": block.media_type} if block.media_type else {}),
+            }
     elif isinstance(block, DocumentBlock):
         has_data = bool(block.data)
         has_url = bool(block.url)
@@ -565,9 +578,11 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 "data": block.data,
             }
         elif has_url:
-            if block.media_type:
-                raise CodecError("document block with url must not carry media_type")
-            out = {"type": BLOCK_TYPE_DOCUMENT, "url": block.url}
+            out = {
+                "type": BLOCK_TYPE_DOCUMENT,
+                "url": block.url,
+                **({"media_type": block.media_type} if block.media_type else {}),
+            }
         else:
             if block.media_type:
                 raise CodecError("document block with file_id must not carry media_type")
@@ -584,6 +599,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             "id": block.id,
             "name": block.name,
             "input": block.input,
+            **({"signature": block.signature} if block.signature is not None else {}),
         }
     elif isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
@@ -728,7 +744,12 @@ def load_block(data: dict[str, Any]) -> Block:
         logprobs = data.get("logprobs")
         if logprobs is not None and not isinstance(logprobs, str):
             raise CodecError("logprobs must be a string")
-        return TextBlock(text=data["text"], citations=tuple(cites) if cites else None, logprobs=logprobs)
+        return TextBlock(
+            text=data["text"],
+            citations=tuple(cites) if cites else None,
+            logprobs=logprobs,
+            signature=data.get("signature"),
+        )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
         if not isinstance(d, str):
@@ -757,6 +778,7 @@ def load_block(data: dict[str, Any]) -> Block:
             id=data["id"],
             name=data["name"],
             input=data["input"],
+            signature=data.get("signature"),
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])
@@ -853,7 +875,13 @@ def load_request_block(data: dict[str, Any]) -> Block:
         logprobs = data.get("logprobs")
         if logprobs is not None and not isinstance(logprobs, str):
             raise CodecError("logprobs must be a string")
-        return TextBlock(text=data["text"], citations=tuple(cites) if cites else None, native=native, logprobs=logprobs)
+        return TextBlock(
+            text=data["text"],
+            citations=tuple(cites) if cites else None,
+            native=native,
+            logprobs=logprobs,
+            signature=data.get("signature"),
+        )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
         if not isinstance(d, str):
@@ -892,6 +920,7 @@ def load_request_block(data: dict[str, Any]) -> Block:
             name=data["name"],
             input=data["input"],
             native=native,
+            signature=data.get("signature"),
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])
@@ -1528,17 +1557,41 @@ def load_request(data: dict[str, Any] | str) -> Request:
                     def_parsed = json.loads(definition)
                 except Exception as e:
                     raise CodecError("native tool definition must be a valid JSON object") from e
-                if not isinstance(def_parsed, dict) or not isinstance(def_parsed.get("type"), str) or not def_parsed["type"] or def_parsed["type"] in ("function", "custom"):
+                if not isinstance(def_parsed, dict):
                     raise CodecError("native tool definition requires a native type")
-                expected_name = (
-                    def_parsed.get("name")
-                    if isinstance(def_parsed.get("name"), str) and def_parsed.get("name")
-                    else def_parsed.get("server_label")
-                    if isinstance(def_parsed.get("server_label"), str) and def_parsed.get("server_label")
-                    else def_parsed.get("type")
-                )
-                if expected_name != name:
-                    raise CodecError("native tool definition name must match tool name")
+                if source == "google":
+                    # A google native tool has no `type` discriminator: its
+                    # single member key identifies the tool (spec/16 N-NT-1).
+                    keys = list(def_parsed)
+                    if (
+                        len(keys) != 1
+                        or not keys[0]
+                        or keys[0] in ("function", "custom", "namespace", "toolbox", "type")
+                    ):
+                        raise CodecError(
+                            "google native tool definition requires exactly one member key"
+                        )
+                    if keys[0] != name:
+                        raise CodecError(
+                            "google native tool definition key must match the tool name"
+                        )
+                else:
+                    if (
+                        not isinstance(def_parsed.get("type"), str)
+                        or not def_parsed["type"]
+                        or def_parsed["type"] in ("function", "custom")
+                    ):
+                        raise CodecError("native tool definition requires a native type")
+                    expected_name = (
+                        def_parsed.get("name")
+                        if isinstance(def_parsed.get("name"), str) and def_parsed.get("name")
+                        else def_parsed.get("server_label")
+                        if isinstance(def_parsed.get("server_label"), str)
+                        and def_parsed.get("server_label")
+                        else def_parsed.get("type")
+                    )
+                    if expected_name != name:
+                        raise CodecError("native tool definition name must match tool name")
                 tools.append(Tool(type="native", name=name, source=source, definition=definition))
             elif tool_type == "custom":
                 if "input_schema" in t or "source" in t or "definition" in t:

@@ -295,6 +295,50 @@ func TestAnthropicStream_OpenAICitationAbsorbed(t *testing.T) {
 	}
 }
 
+// A text block carrying both a part-level signature and a citation must
+// report both losses; neither may overwrite the other.
+func TestAnthropicStream_PartSignatureAndCitationBothReported(t *testing.T) {
+	enc := NewStreamEncoder()
+	if _, _, err := enc.Apply(ir.MessageStart{ID: "msg_1", Model: "claude-3-7-sonnet-20250219"}); err != nil {
+		t.Fatal(err)
+	}
+	_, losses, err := enc.Apply(ir.ContentBlockStart{
+		Index: 0,
+		Block: ir.TextBlock{
+			Text:      "Docs",
+			Signature: "SIG",
+			Citations: []ir.TextCitation{{
+				Source: ir.CitationSourceOpenAI,
+				Value:  `{"type":"url_citation","url":"https://example.test"}`,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byField := map[string][]ir.Loss{}
+	for _, l := range losses {
+		byField[l.Field] = append(byField[l.Field], l)
+	}
+	if len(byField["signature"]) != 1 || byField["signature"][0].Path != "events[1].block" || byField["signature"][0].Reason != ir.LossUnmappedField {
+		t.Fatalf("expected one signature loss at events[1].block, got: %+v", losses)
+	}
+	if len(byField["citations"]) != 1 || byField["citations"][0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("expected one citations loss, got: %+v", losses)
+	}
+	if len(losses) != 2 {
+		t.Fatalf("expected exactly 2 losses, got: %+v", losses)
+	}
+
+	events, losses, err := enc.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "SIG_2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 0 || len(losses) != 0 {
+		t.Fatalf("expected the later carrier in the same block to be absorbed, got events=%+v losses=%+v", events, losses)
+	}
+}
+
 func TestFidelityV2411_CrossFace_Losses(t *testing.T) {
 	redactedReq := &ir.Request{
 		Model:  "claude-opus-5-5",

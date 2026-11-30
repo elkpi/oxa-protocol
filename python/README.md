@@ -68,3 +68,8 @@ building a standalone package archive).
 `decode_response_json(raw_text, table=None)`；stream decoder 支持 `feed_json(raw_text)`。
 旧 dict 接口仍可用；若同时提供 `raw_text`，它必须对应该 dict。参数原文按完整对象/数组
 路径提取，不再通过 tool ID 的字符串位置关联。空 loss 列表不是业务准入证明。
+
+Gemini 的 `encode_request_json`、`encode_response_json` 和流式编码器的
+`apply_json` 输出 JSON 文本，并保留 `functionCall.args` 的原始文本。使用普通
+`encode_request`、`encode_response` 或 `apply` 获得的 dict 可直接供程序处理；
+若随后用标准库 `json.dumps` 序列化，数字和空白可能被重新格式化。

@@ -1,0 +1,1038 @@
+"""Gemini request/response decode into the IR (spec/18 §3, §5)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from oxa._wire import RawDocument, compact_json
+from oxa.ir import (
+    LOSS_DEGRADED,
+    LOSS_UNMAPPED_FIELD,
+    LOSS_UNMAPPED_VALUE,
+    LOSS_UNSUPPORTED_SEMANTIC,
+    STOP_END_TURN,
+    STOP_MAX_TOKENS,
+    STOP_OTHER,
+    STOP_REFUSAL,
+    STOP_TOOL_USE,
+    DocumentBlock,
+    ImageBlock,
+    InputTokensDetails,
+    Loss,
+    Message,
+    NativeAnnotation,
+    NativeProjection,
+    OutputTokensDetails,
+    Params,
+    Request,
+    Response,
+    SystemBlock,
+    TextBlock,
+    ThinkingBlock,
+    Tool,
+    ToolChoice,
+    ToolResultBlock,
+    ToolUseBlock,
+    Usage,
+)
+from oxa.modelmap import Table
+
+DEFAULT_TOOL_ID_PREFIX = "gemini_call_"
+
+FILTER_FINISH_REASONS = frozenset(
+    {
+        "SAFETY",
+        "RECITATION",
+        "LANGUAGE",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "ESCALATION",
+        "PUP_LIMITED_DISABLED",
+    }
+)
+
+
+class _GeminiError(ValueError):
+    """Structural input error, mirroring OxaError("type-violation")."""
+
+
+def _object(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _GeminiError(f"gemini: {path} must be an object")
+    return value
+
+
+def _array(value: Any, path: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise _GeminiError(f"gemini: {path} must be an array")
+    return value
+
+
+def _string(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise _GeminiError(f"gemini: {path} must be a string")
+    return value
+
+
+def _raw(document: RawDocument | None, path: tuple[str | int, ...], value: Any) -> str:
+    if document is not None:
+        token = document.tokens.get(path)
+        if token is not None:
+            return document.text[token[0] : token[1]]
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _unmapped(path: str, field: str) -> Loss:
+    return Loss(
+        path=path,
+        field=field,
+        reason=LOSS_UNMAPPED_FIELD,
+        detail=f"Gemini {field} has no IR equivalent",
+    )
+
+
+class _CallRegistry:
+    def __init__(self) -> None:
+        self.calls: list[list[Any]] = []  # [id, name, native_id, matched]
+
+    def add(self, call_id: str, name: str, native_id: str | None) -> None:
+        self.calls.append([call_id, name, native_id or None, False])
+
+    def resolve(self, call_id: str | None, name: str) -> str:
+        if call_id:
+            for call in self.calls:
+                if call[2] != call_id or call[3]:
+                    continue
+                if call[1] != name:
+                    raise _GeminiError(
+                        f"gemini: functionResponse name {name!r} conflicts with call {call_id!r}"
+                    )
+                call[3] = True
+                return call[0]
+            for call in self.calls:
+                if call[2] is None and call[1] == name and not call[3]:
+                    call[3] = True
+                    return call[0]
+            raise _GeminiError(
+                f"gemini: functionResponse id {call_id!r} has no matching call"
+            )
+        for call in self.calls:
+            if call[1] == name and not call[3]:
+                call[3] = True
+                return call[0]
+        raise _GeminiError(f"gemini: functionResponse name {name!r} has no matching call")
+
+
+def _decode_part(
+    part: dict[str, Any],
+    content_index: int,
+    part_index: int,
+    calls: _CallRegistry,
+    losses: list[Loss],
+    document: RawDocument | None,
+    path: tuple[str | int, ...],
+) -> Any | None:
+    loc = f"contents[{content_index}].parts[{part_index}]"
+    known = {
+        "text",
+        "thought",
+        "thoughtSignature",
+        "inlineData",
+        "fileData",
+        "functionCall",
+        "functionResponse",
+        "executableCode",
+        "codeExecutionResult",
+        "toolCall",
+        "toolResponse",
+    }
+    for key in part:
+        if key not in known:
+            losses.append(_unmapped(f"{loc}.{key}", key))
+    if any(
+        k in part
+        for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+    ):
+        losses.append(
+            Loss(
+                path=loc,
+                field="type",
+                reason=LOSS_UNSUPPORTED_SEMANTIC,
+                detail="Gemini server tool history has no IR equivalent",
+            )
+        )
+        return None
+    signature = part.get("thoughtSignature")
+    if signature is not None:
+        signature = _string(signature, f"{loc}.thoughtSignature")
+    if "functionCall" in part:
+        call = _object(part["functionCall"], f"{loc}.functionCall")
+        name = _string(call.get("name"), f"{loc}.functionCall.name")
+        if not name:
+            raise _GeminiError(f"gemini: {loc} functionCall requires a name")
+        if "args" in call:
+            args = _object(call["args"], f"{loc}.functionCall.args")
+            input_text = _raw(
+                document, path + ("functionCall", "args"), args
+            )
+        else:
+            input_text = "{}"
+        native_id = call.get("id")
+        if native_id is not None:
+            native_id = _string(native_id, f"{loc}.functionCall.id")
+        call_id = native_id or f"{DEFAULT_TOOL_ID_PREFIX}{content_index}_{part_index}"
+        calls.add(call_id, name, native_id)
+        return ToolUseBlock(
+            id=call_id, name=name, input=input_text, signature=signature
+        )
+    if "functionResponse" in part:
+        response = _object(part["functionResponse"], f"{loc}.functionResponse")
+        name = _string(response.get("name"), f"{loc}.functionResponse.name")
+        if not name:
+            raise _GeminiError(f"gemini: {loc} functionResponse requires a name")
+        if "response" not in response:
+            raise _GeminiError(f"gemini: {loc} functionResponse requires response")
+        body = _object(response["response"], f"{loc}.functionResponse.response")
+        body_text = _raw(document, path + ("functionResponse", "response"), body)
+        text, is_error = _function_response_text(body, body_text)
+        content: list[Any] = []
+        nested = _array(response.get("parts", []), f"{loc}.functionResponse.parts")
+        if text != "" or not nested or is_error:
+            content.append(TextBlock(text=text))
+        for k, item in enumerate(nested):
+            nested_path = f"{loc}.functionResponse.parts[{k}]"
+            nested_part = _object(item, nested_path)
+            block = _tp_nested_part(nested_part, nested_path, losses)
+            if block is not None:
+                content.append(block)
+        return ToolResultBlock(
+            tool_use_id=calls.resolve(
+                _string(response["id"], f"{loc}.functionResponse.id")
+                if "id" in response
+                else None,
+                name,
+            ),
+            content=content,
+            is_error=is_error,
+            native=(
+                NativeAnnotation(
+                    source="google", kind="function_response", value=body_text
+                ),
+            ),
+        )
+    if "inlineData" in part or "fileData" in part:
+        if signature is not None:
+            raise _GeminiError(f"gemini: {loc} media part must not carry a signature")
+        key = "inlineData" if "inlineData" in part else "fileData"
+        media = _object(part[key], f"{loc}.{key}")
+        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+        location = (
+            {"data": _string(media.get("data"), f"{loc}.data")}
+            if key == "inlineData"
+            else {"url": _string(media.get("fileUri"), f"{loc}.fileUri")}
+        )
+        if mime.startswith("image/"):
+            return ImageBlock(media_type=mime, **location)
+        if mime == "application/pdf":
+            if key == "fileData":
+                return DocumentBlock(**location)
+            return DocumentBlock(media_type=mime, **location)
+        losses.append(
+            Loss(
+                path=loc,
+                field="type",
+                reason=LOSS_UNSUPPORTED_SEMANTIC,
+                detail="Gemini part has no supported IR representation",
+            )
+        )
+        return None
+    if "text" in part:
+        text = _string(part["text"], f"{loc}.text")
+        thought = part.get("thought") is True
+        if thought:
+            return ThinkingBlock(thinking=text, signature=signature)
+        return TextBlock(text=text, signature=signature)
+    raise _GeminiError(f"gemini: {loc} carries no content")
+
+
+def _tp_nested_part(
+    part: dict[str, Any], loc: str, losses: list[Loss]
+) -> Any | None:
+    for key in part:
+        if key not in {"text", "inlineData", "fileData"}:
+            losses.append(_unmapped(f"{loc}.{key}", key))
+    if "text" in part:
+        return TextBlock(text=_string(part["text"], f"{loc}.text"))
+    for key in ("inlineData", "fileData"):
+        if key not in part:
+            continue
+        media = _object(part[key], f"{loc}.{key}")
+        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+        if mime.startswith("image/"):
+            if key == "inlineData":
+                return ImageBlock(
+                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+                )
+            return ImageBlock(
+                media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
+        if mime == "application/pdf":
+            if key == "inlineData":
+                return DocumentBlock(
+                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+                )
+            return DocumentBlock(
+                url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
+        if key == "fileData" and not mime:
+            raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
+    losses.append(
+        Loss(
+            path=loc,
+            field="type",
+            reason=LOSS_UNSUPPORTED_SEMANTIC,
+            detail="Gemini part has no supported IR representation",
+        )
+    )
+    return None
+
+
+def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, bool]:
+    document = RawDocument(body_text) if body_text else None
+    for key, is_error in (("output", False), ("error", True)):
+        if key in body:
+            inner = body[key]
+            if isinstance(inner, str):
+                return inner, is_error
+            raw = document.field((key,)) if document else None
+            return compact_json(raw) if raw is not None else _compact(inner), is_error
+    return compact_json(body_text) if body_text else _compact(body), False
+
+
+def _merge_tool_result_contents(messages: list[Message]) -> list[Message]:
+    out: list[Message] = []
+    start = 0
+    while start < len(messages):
+        if messages[start].role != "user":
+            out.append(messages[start])
+            start += 1
+            continue
+        end = start
+        first = last = -1
+        while end < len(messages) and messages[end].role == "user":
+            if any(isinstance(block, ToolResultBlock) for block in messages[end].content):
+                if first < 0:
+                    first = end
+                last = end
+            end += 1
+        if first < 0:
+            out.extend(messages[start:end])
+        else:
+            merge_start = max(start, first - 1)
+            out.extend(messages[start:merge_start])
+            content = [
+                block for message in messages[merge_start : last + 1] for block in message.content
+            ]
+            out.append(Message(role="user", content=content))
+            out.extend(messages[last + 1 : end])
+        start = end
+    return out
+
+
+def _order_tool_results(messages: list[Message]) -> None:
+    """Restore call order inside an answering user message (INV-3)."""
+    mismatch = "gemini: function responses do not match the preceding assistant calls"
+    order: list[str] = []
+    for i, message in enumerate(messages):
+        if message.role == "assistant":
+            if order or any(isinstance(block, ToolResultBlock) for block in message.content):
+                raise _GeminiError(mismatch)
+            order = [block.id for block in message.content if isinstance(block, ToolUseBlock)]
+            continue
+        by_id = {
+            block.tool_use_id: block
+            for block in message.content
+            if isinstance(block, ToolResultBlock)
+        }
+        slots = [
+            index
+            for index, block in enumerate(message.content)
+            if isinstance(block, ToolResultBlock)
+        ]
+        if not slots and not order:
+            continue
+        if (
+            len(slots) != len(order)
+            or len(by_id) != len(order)
+            or len(set(order)) != len(order)
+            or any(result_id not in by_id for result_id in order)
+        ):
+            raise _GeminiError(mismatch)
+        ordered = [by_id[result_id] for result_id in order]
+        content = list(message.content)
+        for slot, block in zip(slots, ordered, strict=True):
+            content[slot] = block
+        messages[i] = Message(role="user", content=content)
+        order.clear()
+    if order:
+        raise _GeminiError(mismatch)
+
+
+def _decode_tools(
+    tools: list[Any], document: RawDocument | None, losses: list[Loss]
+) -> list[Tool]:
+    out: list[Tool] = []
+    for i, item in enumerate(tools):
+        tool = _object(item, f"tools[{i}]")
+        keys = list(tool.keys())
+        if not keys:
+            raise _GeminiError(f"gemini: tools[{i}] carries no member")
+        if "functionDeclarations" in tool:
+            for j, raw in enumerate(
+                _array(tool["functionDeclarations"], f"tools[{i}].functionDeclarations")
+            ):
+                path = f"tools[{i}].functionDeclarations[{j}]"
+                decl = _object(raw, path)
+                name = _string(decl.get("name"), f"{path}.name")
+                if not name:
+                    raise _GeminiError(f"gemini: {path} requires a name")
+                if "parameters" in decl and "parametersJsonSchema" in decl:
+                    raise _GeminiError(
+                        f"gemini: {path} carries both parameters and parametersJsonSchema"
+                    )
+                if "response" in decl and "responseJsonSchema" in decl:
+                    raise _GeminiError(
+                        f"gemini: {path} carries both response and responseJsonSchema"
+                    )
+                native: list[NativeAnnotation] = []
+                schema: dict[str, Any] | None = None
+                schema_key = (
+                    "parameters"
+                    if "parameters" in decl
+                    else "parametersJsonSchema"
+                    if "parametersJsonSchema" in decl
+                    else None
+                )
+                if schema_key is not None:
+                    schema = _object(decl[schema_key], f"{path}.{schema_key}")
+                    native.append(
+                        NativeAnnotation(
+                            source="google",
+                            kind="function_parameters",
+                            value=json.dumps(schema_key),
+                        )
+                    )
+                for key, kind in (
+                    ("response", "response_schema"),
+                    ("responseJsonSchema", "response_json_schema"),
+                ):
+                    if key in decl:
+                        native.append(
+                            NativeAnnotation(
+                                source="google",
+                                kind=kind,
+                                value=_raw(
+                                    document,
+                                    ("tools", i, "functionDeclarations", j, key),
+                                    decl[key],
+                                ),
+                            )
+                        )
+                for key in decl:
+                    if key not in {
+                        "name",
+                        "description",
+                        "parameters",
+                        "parametersJsonSchema",
+                        "response",
+                        "responseJsonSchema",
+                    }:
+                        losses.append(_unmapped(f"{path}.{key}", key))
+                out.append(
+                    Tool(
+                        name=name,
+                        description=decl.get("description"),
+                        input_schema=schema,
+                        type="function",
+                        native=tuple(native),
+                    )
+                )
+        for key in keys:
+            if key == "functionDeclarations":
+                continue
+            if not key or key in {"function", "custom", "namespace", "toolbox", "type"}:
+                raise _GeminiError(f"gemini: invalid native tool key {key!r}")
+            definition = "{" + json.dumps(key) + ":" + _compact(tool[key]) + "}"
+            out.append(
+                Tool(
+                    name=key,
+                    type="native",
+                    source="google",
+                    definition=definition,
+                )
+            )
+    return out
+
+
+def _decode_tool_choice(config: dict[str, Any], losses: list[Loss]) -> ToolChoice | None:
+    for key in config:
+        if key != "functionCallingConfig":
+            losses.append(_unmapped(f"toolConfig.{key}", key))
+    fc = config.get("functionCallingConfig")
+    if fc is None:
+        return None
+    fc = _object(fc, "toolConfig.functionCallingConfig")
+    for key in fc:
+        if key not in {"mode", "allowedFunctionNames"}:
+            losses.append(_unmapped(f"toolConfig.functionCallingConfig.{key}", key))
+    mode = fc.get("mode", "AUTO")
+    names = list(_array(fc.get("allowedFunctionNames", []), "allowedFunctionNames"))
+    if mode in ("AUTO", "MODE_UNSPECIFIED", ""):
+        return ToolChoice(mode="auto")
+    if mode == "NONE":
+        return ToolChoice(mode="none")
+    if mode == "ANY":
+        if len(names) == 1:
+            return ToolChoice(mode="tool", name=_string(names[0], "allowedFunctionNames[0]"))
+        if len(names) > 1:
+            losses.append(
+                Loss(
+                    path="toolConfig.functionCallingConfig.allowedFunctionNames",
+                    field="allowedFunctionNames",
+                    reason=LOSS_DEGRADED,
+                    detail="multiple allowed function names degrade to any",
+                )
+            )
+        return ToolChoice(mode="any")
+    if mode == "VALIDATED":
+        losses.append(
+            Loss(
+                path="toolConfig.functionCallingConfig.mode",
+                field="mode",
+                reason=LOSS_DEGRADED,
+                detail="VALIDATED tool mode degrades to auto",
+            )
+        )
+        return ToolChoice(mode="auto")
+    raise _GeminiError(f"gemini: unknown toolConfig mode {mode!r}")
+
+
+def _decode_params(
+    config: dict[str, Any] | None,
+    document: RawDocument | None,
+    losses: list[Loss],
+) -> tuple[Params, list[NativeAnnotation]]:
+    if config is None:
+        return Params(), []
+    native: list[NativeAnnotation] = []
+    params = Params(
+        temperature=config.get("temperature"),
+        top_p=config.get("topP"),
+        max_tokens=config.get("maxOutputTokens"),
+        stop_sequences=config.get("stopSequences"),
+        logprobs=config.get("responseLogprobs"),
+        top_logprobs=config.get("logprobs"),
+    )
+    if "topK" in config:
+        native.append(
+            NativeAnnotation(source="google", kind="top_k", value=_compact(config["topK"]))
+        )
+    thinking = config.get("thinkingConfig")
+    if thinking is not None:
+        thinking = _object(thinking, "generationConfig.thinkingConfig")
+        if thinking.get("thinkingLevel"):
+            level = _string(thinking["thinkingLevel"], "thinkingLevel").lower()
+            if level not in {"minimal", "low", "medium", "high", "xhigh"}:
+                raise _GeminiError(f"gemini: unknown thinkingLevel {level!r}")
+            params = Params(
+                temperature=params.temperature,
+                top_p=params.top_p,
+                max_tokens=params.max_tokens,
+                stop_sequences=params.stop_sequences,
+                reasoning_effort=level,  # type: ignore[arg-type]
+                logprobs=params.logprobs,
+                top_logprobs=params.top_logprobs,
+            )
+            native.append(
+                NativeAnnotation(
+                    source="google",
+                    kind="thinking_level",
+                    value=json.dumps(thinking["thinkingLevel"]),
+                )
+            )
+        if "thinkingBudget" in thinking:
+            budget = thinking["thinkingBudget"]
+            if not isinstance(budget, int) or isinstance(budget, bool) or budget < 0:
+                raise _GeminiError("gemini: thinkingBudget must be a non-negative integer")
+            annotation = NativeAnnotation(
+                source="google",
+                kind="thinking_budget",
+                value=_compact(budget),
+            )
+            if not thinking.get("thinkingLevel"):
+                # N-NAT-3 §3.1: a budget without an explicit level approximates
+                # the IR effort and records the projection for exact restore.
+                mapped = (
+                    "minimal"
+                    if budget <= 1024
+                    else "low"
+                    if budget <= 2048
+                    else "medium"
+                    if budget <= 8192
+                    else "high"
+                )
+                params = Params(
+                    temperature=params.temperature,
+                    top_p=params.top_p,
+                    max_tokens=params.max_tokens,
+                    stop_sequences=params.stop_sequences,
+                    reasoning_effort=mapped,  # type: ignore[arg-type]
+                    logprobs=params.logprobs,
+                    top_logprobs=params.top_logprobs,
+                )
+                annotation = NativeAnnotation(
+                    source="google",
+                    kind="thinking_budget",
+                    value=_compact(budget),
+                    projection=NativeProjection(origin="budget", effort=mapped),
+                )
+            native.append(annotation)
+        if "includeThoughts" in thinking:
+            if not isinstance(thinking["includeThoughts"], bool):
+                raise _GeminiError("gemini: includeThoughts must be boolean")
+            native.append(
+                NativeAnnotation(
+                    source="google",
+                    kind="thinking_include_thoughts",
+                    value=_compact(thinking["includeThoughts"]),
+                )
+            )
+        for key in thinking:
+            if key not in {"thinkingLevel", "thinkingBudget", "includeThoughts"}:
+                losses.append(_unmapped(f"generationConfig.thinkingConfig.{key}", key))
+    if "responseSchema" in config and "responseJsonSchema" in config:
+        raise _GeminiError(
+            "gemini: generationConfig carries both responseSchema and responseJsonSchema"
+        )
+    schema_key = (
+        "responseSchema"
+        if "responseSchema" in config
+        else "responseJsonSchema"
+        if "responseJsonSchema" in config
+        else None
+    )
+    if schema_key is not None:
+        schema = _object(config[schema_key], f"generationConfig.{schema_key}")
+        raw_schema = _raw(
+            document, ("generationConfig", schema_key), config[schema_key]
+        )
+        from oxa.ir import ResponseFormatJsonSchema
+
+        params = Params(
+            temperature=params.temperature,
+            top_p=params.top_p,
+            max_tokens=params.max_tokens,
+            stop_sequences=params.stop_sequences,
+            reasoning_effort=params.reasoning_effort,
+            response_format=ResponseFormatJsonSchema(
+                schema=schema, schema_raw=raw_schema
+            ),
+            logprobs=params.logprobs,
+            top_logprobs=params.top_logprobs,
+        )
+        native.append(
+            NativeAnnotation(
+                source="google",
+                kind=(
+                    "response_schema"
+                    if schema_key == "responseSchema"
+                    else "response_json_schema"
+                ),
+                value=raw_schema,
+            )
+        )
+    mime = config.get("responseMimeType", "")
+    if mime == "application/json":
+        if params.response_format is None:
+            from oxa.ir import ResponseFormatJsonObject
+
+            params = Params(
+                temperature=params.temperature,
+                top_p=params.top_p,
+                max_tokens=params.max_tokens,
+                stop_sequences=params.stop_sequences,
+                reasoning_effort=params.reasoning_effort,
+                response_format=ResponseFormatJsonObject(),
+                logprobs=params.logprobs,
+                top_logprobs=params.top_logprobs,
+            )
+    elif mime == "text/plain":
+        from oxa.ir import ResponseFormatText
+
+        params = Params(
+            temperature=params.temperature,
+            top_p=params.top_p,
+            max_tokens=params.max_tokens,
+            stop_sequences=params.stop_sequences,
+            reasoning_effort=params.reasoning_effort,
+            response_format=ResponseFormatText(),
+            logprobs=params.logprobs,
+            top_logprobs=params.top_logprobs,
+        )
+    elif mime == "text/x.enum":
+        native.append(
+            NativeAnnotation(
+                source="google", kind="text_enum_mime", value=json.dumps("text/x.enum")
+            )
+        )
+    elif mime:
+        losses.append(_unmapped("generationConfig.responseMimeType", "responseMimeType"))
+    for field in ("candidateCount", "seed", "presencePenalty", "frequencyPenalty"):
+        if field in config:
+            losses.append(_unmapped(f"generationConfig.{field}", field))
+    for key in config:
+        if key not in {
+            "temperature",
+            "topP",
+            "maxTokens",
+            "maxOutputTokens",
+            "stopSequences",
+            "topK",
+            "thinkingConfig",
+            "responseSchema",
+            "responseJsonSchema",
+            "responseMimeType",
+            "responseLogprobs",
+            "logprobs",
+            "candidateCount",
+            "seed",
+            "presencePenalty",
+            "frequencyPenalty",
+        }:
+            losses.append(_unmapped(f"generationConfig.{key}", key))
+    return params, native
+
+
+def _decode_usage(meta: dict[str, Any] | None, losses: list[Loss]) -> Usage:
+    if meta is None:
+        return Usage()
+    for key in meta:
+        if key not in {
+            "promptTokenCount",
+            "candidatesTokenCount",
+            "thoughtsTokenCount",
+            "cachedContentTokenCount",
+            "totalTokenCount",
+        }:
+            losses.append(_unmapped(f"usageMetadata.{key}", key))
+    input_tokens = int(meta.get("promptTokenCount", 0))
+    candidates = int(meta.get("candidatesTokenCount", 0))
+    thoughts = int(meta.get("thoughtsTokenCount", 0))
+    return Usage(
+        input_tokens=input_tokens,
+        output_tokens=candidates + thoughts,
+        input_tokens_details=(
+            InputTokensDetails(cached_tokens=int(meta["cachedContentTokenCount"]))
+            if "cachedContentTokenCount" in meta
+            else None
+        ),
+        output_tokens_details=(
+            OutputTokensDetails(reasoning_tokens=thoughts)
+            if "thoughtsTokenCount" in meta
+            else None
+        ),
+    )
+
+
+def decode_request(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Request, list[Loss]]:
+    """Converts a Gemini generateContent request to the IR (face → IR)."""
+    document = RawDocument(raw_text) if raw_text else None
+    losses: list[Loss] = []
+    model_value = wire.get("model", "")
+    if not isinstance(model_value, str):
+        raise _GeminiError("gemini: model must be a string")
+    model = table.map(model_value) if table is not None else model_value
+
+    system: list[SystemBlock] = []
+    instruction = wire.get("systemInstruction")
+    if instruction is not None:
+        instruction = _object(instruction, "systemInstruction")
+        role = instruction.get("role", "user")
+        if role != "user":
+            raise _GeminiError("gemini: systemInstruction role must be user")
+        for i, item in enumerate(_array(instruction["parts"], "systemInstruction.parts")):
+            part = _object(item, f"systemInstruction.parts[{i}]")
+            if "text" not in part:
+                raise _GeminiError("gemini: systemInstruction requires text parts")
+            system.append(TextBlock(text=_string(part["text"], "text")))
+            for key in part:
+                if key != "text":
+                    losses.append(_unmapped(f"systemInstruction.parts[{i}].{key}", key))
+        for key in instruction:
+            if key not in {"parts", "role"}:
+                losses.append(_unmapped(f"systemInstruction.{key}", key))
+
+    calls = _CallRegistry()
+    messages: list[Message] = []
+    contents = _array(wire.get("contents", []), "contents")
+
+    for i, item in enumerate(contents):
+        content = _object(item, f"contents[{i}]")
+        role = content.get("role", "user" if i == 0 else None)
+        if role not in ("user", "model"):
+            raise _GeminiError(f"gemini: contents[{i}] has an invalid role")
+        blocks: list[Any] = []
+        parts = _array(content.get("parts", []), f"contents[{i}].parts")
+        for j, part_item in enumerate(parts):
+            block = _decode_part(
+                _object(part_item, f"contents[{i}].parts[{j}]"),
+                i,
+                j,
+                calls,
+                losses,
+                document,
+                ("contents", i, "parts", j),
+            )
+            if block is not None:
+                blocks.append(block)
+        for key in content:
+            if key not in {"role", "parts"}:
+                losses.append(_unmapped(f"contents[{i}].{key}", key))
+        role_name = "assistant" if role == "model" else "user"
+        messages.append(Message(role=role_name, content=blocks))
+    messages = _merge_tool_result_contents(messages)
+    _order_tool_results(messages)
+
+    tools = _decode_tools(wire.get("tools", []), document, losses)
+    tool_choice = _decode_tool_choice(wire["toolConfig"], losses) if "toolConfig" in wire else None
+
+    config = wire.get("generationConfig")
+    params, native = _decode_params(config, document, losses)
+    if "safetySettings" in wire:
+        native.append(
+            NativeAnnotation(
+                source="google",
+                kind="safety_settings",
+                value=_raw(document, ("safetySettings",), wire["safetySettings"]),
+            )
+        )
+    for key in wire:
+        if key not in {
+            "model",
+            "contents",
+            "systemInstruction",
+            "tools",
+            "toolConfig",
+            "generationConfig",
+            "safetySettings",
+        }:
+            losses.append(_unmapped(key, key))
+
+    has_params = (
+        params.temperature is not None
+        or params.top_p is not None
+        or params.max_tokens is not None
+        or params.stop_sequences is not None
+        or params.reasoning_effort is not None
+        or params.response_format is not None
+        or params.logprobs is not None
+        or params.top_logprobs is not None
+    )
+    return (
+        Request(
+            model=model,
+            system=system,
+            messages=messages,
+            tools=tools or None,
+            tool_choice=tool_choice,
+            params=params if has_params else None,
+            native=tuple(native),
+        ),
+        losses,
+    )
+
+
+def decode_request_json(
+    raw_text: str, table: Table | None = None
+) -> tuple[Request, list[Loss]]:
+    document = RawDocument(raw_text)
+    return decode_request(document.data, document.text, table)
+
+
+def decode_response(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, list[Loss]]:
+    """Converts a Gemini GenerateContentResponse to the IR (face → IR)."""
+    document = RawDocument(raw_text) if raw_text else None
+    losses: list[Loss] = []
+    response_id = _string(wire.get("responseId", ""), "responseId")
+    model_version = _string(wire.get("modelVersion", ""), "modelVersion")
+    usage = _decode_usage(wire.get("usageMetadata"), losses)
+    candidates = _array(wire.get("candidates", []), "candidates")
+    if not candidates:
+        feedback = wire.get("promptFeedback")
+        if feedback is not None:
+            feedback = _object(feedback, "promptFeedback")
+            if feedback.get("blockReason"):
+                losses.append(
+                    Loss(
+                        path="promptFeedback.blockReason",
+                        field="blockReason",
+                        reason=LOSS_DEGRADED,
+                        detail="promptFeedback block reason degrades to refusal",
+                    )
+                )
+                for i, rating in enumerate(
+                    _array(feedback.get("safetyRatings", []), "safetyRatings")
+                ):
+                    for key in _object(rating, f"safetyRatings[{i}]"):
+                        losses.append(
+                            Loss(
+                                path=f"promptFeedback.safetyRatings[{i}].{key}",
+                                field=key,
+                                reason=LOSS_UNMAPPED_FIELD,
+                                detail=f"Gemini safety rating field {key} has no IR equivalent",
+                            )
+                        )
+                for key in feedback:
+                    if key not in {"blockReason", "safetyRatings"}:
+                        losses.append(_unmapped(f"promptFeedback.{key}", key))
+                for key in wire:
+                    if key not in {
+                        "responseId",
+                        "modelVersion",
+                        "candidates",
+                        "promptFeedback",
+                        "usageMetadata",
+                    }:
+                        losses.append(_unmapped(key, key))
+                return (
+                    Response(
+                        id=response_id,
+                        model=table.map(model_version) if table is not None else model_version,
+                        content=[],
+                        stop_reason=STOP_REFUSAL,
+                        usage=usage,
+                    ),
+                    losses,
+                )
+        raise _GeminiError("gemini: response carries no candidates")
+
+    for i in range(1, len(candidates)):
+        losses.append(
+            Loss(
+                path=f"candidates[{i}]",
+                field="type",
+                reason=LOSS_UNSUPPORTED_SEMANTIC,
+                detail="additional candidates are not represented",
+            )
+        )
+    candidate = _object(candidates[0], "candidates[0]")
+    blocks: list[Any] = []
+    if "content" in candidate:
+        content = _object(candidate["content"], "candidates[0].content")
+        calls = _CallRegistry()
+        for j, item in enumerate(_array(content.get("parts", []), "content.parts")):
+            block = _decode_part(
+                _object(item, f"candidates[0].content.parts[{j}]"),
+                0,
+                j,
+                calls,
+                losses,
+                document,
+                ("candidates", 0, "content", "parts", j),
+            )
+            if block is None:
+                continue
+            last = blocks[-1] if blocks else None
+            if (
+                isinstance(block, TextBlock)
+                and block.text == ""
+                and block.signature is not None
+                and isinstance(last, TextBlock)
+                and last.signature is None
+            ):
+                blocks[-1] = TextBlock(
+                    text=last.text,
+                    signature=block.signature,
+                    citations=last.citations,
+                    logprobs=last.logprobs,
+                    native=last.native,
+                )
+            else:
+                blocks.append(block)
+        for key in content:
+            if key not in {"role", "parts"}:
+                losses.append(_unmapped(f"candidates[0].content.{key}", key))
+    finish = candidate.get("finishReason")
+    if not isinstance(finish, str) or not finish:
+        raise _GeminiError("gemini: response candidate has no finishReason")
+    has_call = any(isinstance(b, ToolUseBlock) for b in blocks)
+    if finish == "STOP":
+        stop = STOP_TOOL_USE if has_call else STOP_END_TURN
+    elif finish == "MAX_TOKENS":
+        stop = STOP_MAX_TOKENS
+    elif finish in FILTER_FINISH_REASONS or finish.startswith("IMAGE_"):
+        stop = STOP_REFUSAL
+        losses.append(
+            Loss(
+                path="candidates[0].finishReason",
+                field="finishReason",
+                reason=LOSS_DEGRADED,
+                detail=f"filtered finish reason {finish} has no IR equivalent",
+            )
+        )
+    else:
+        stop = STOP_OTHER
+        losses.append(
+            Loss(
+                path="candidates[0].finishReason",
+                field="finishReason",
+                reason=LOSS_UNMAPPED_VALUE,
+                detail=f"unmapped finish reason {finish}",
+            )
+        )
+    for key in candidate:
+        if key not in {"index", "content", "finishReason"}:
+            losses.append(
+                Loss(
+                    path=f"candidates[0].{key}",
+                    field=key,
+                    reason=LOSS_UNMAPPED_FIELD,
+                    detail=f"Gemini candidate field {key} has no IR equivalent",
+                )
+            )
+    for key in wire:
+        if key not in {
+            "responseId",
+            "modelVersion",
+            "candidates",
+            "promptFeedback",
+            "usageMetadata",
+        }:
+            losses.append(_unmapped(key, key))
+    return (
+        Response(
+            id=response_id,
+            model=table.map(model_version) if table is not None else model_version,
+            content=blocks,
+            stop_reason=stop,
+            usage=usage,
+        ),
+        losses,
+    )
+
+
+def decode_response_json(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, list[Loss]]:
+    document = RawDocument(raw_text)
+    return decode_response(document.data, document.text, table)

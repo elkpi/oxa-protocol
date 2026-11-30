@@ -45,6 +45,7 @@ pub(crate) fn decode_content(
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         ));
@@ -56,6 +57,7 @@ pub(crate) fn decode_content(
                 text: text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         )),
@@ -75,6 +77,7 @@ pub(crate) fn decode_content(
                 text: String::new(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         )),
@@ -140,6 +143,7 @@ fn decode_content_part(
                 text: part.text.clone(),
                 citations: None,
                 native: Vec::new(),
+                signature: None,
             }],
             Vec::new(),
         ),
@@ -376,6 +380,7 @@ pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, 
             name: func.name,
             input: func.arguments,
             native: Vec::new(),
+            signature: None,
         });
     }
     (blocks, losses)
@@ -670,7 +675,10 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Text { text: value, citations, native, .. } => {
+            Block::Text { text: value, citations, native, signature, .. } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                }
                 let pcb = oxa_ir::openai_breakpoint_wire(native);
                 if pcb.is_some() {
                     has_image = true;
@@ -850,7 +858,10 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         match block {
-            Block::Text { text: value, citations, .. } => {
+            Block::Text { text: value, citations, signature, .. } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                }
                 text.push_str(value);
                 if let Some(cites) = citations && !cites.is_empty() {
                     let has_anthropic = cites.iter().any(|c| c.source != "openai");
@@ -908,7 +919,10 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                     ));
                 }
             }
-            Block::ToolUse { id, name, input, .. } => {
+            Block::ToolUse { id, name, input, signature, .. } => {
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                }
                 out.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                     id: id.clone(),
                     kind: TOOL_TYPE_FUNCTION.to_string(),
@@ -1105,7 +1119,16 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
     let mut losses = Vec::new();
     for (index, inner) in content.iter().enumerate() {
         match inner {
-            Block::Text { text: value, .. } => text.push_str(value),
+            Block::Text {
+                text: value,
+                signature,
+                ..
+            } => {
+                text.push_str(value);
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    losses.push(loss(format!("{path}.content[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                }
+            }
             _ => losses.push(loss(
                 format!("{path}.content[{index}]"),
                 "content",

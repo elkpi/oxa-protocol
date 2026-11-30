@@ -1,0 +1,539 @@
+#include "oxa/google/gemini.hpp"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace oxa::google::gemini {
+namespace {
+
+ir::Loss make_loss(std::string path, std::string field, std::string reason, std::string detail) {
+    return ir::Loss{std::move(path), std::move(field), std::move(reason), std::move(detail)};
+}
+
+const json::Value* member(const json::Value& object, std::string_view key) {
+    return object.is_object() ? object.find(key) : nullptr;
+}
+
+std::string prefix_of(const Options& opts) {
+    return opts.tool_id_prefix.empty() ? std::string(DEFAULT_TOOL_ID_PREFIX) : opts.tool_id_prefix;
+}
+
+bool is_filter_reason(std::string_view reason) {
+    static const std::set<std::string_view> filters = {
+        "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT",
+        "SPII", "ESCALATION", "PUP_LIMITED_DISABLED"};
+    return filters.count(reason) != 0 || reason.substr(0, 6) == "IMAGE_";
+}
+
+std::string dedupe_path(std::string_view path) {
+    std::string out;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (path[i] == '[') {
+            std::size_t end = path.find(']', i);
+            if (end != std::string_view::npos) {
+                bool digits = end > i + 1;
+                for (std::size_t k = i + 1; k < end; ++k) {
+                    if (path[k] < '0' || path[k] > '9') digits = false;
+                }
+                if (digits) {
+                    out += "[]";
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        out.push_back(path[i]);
+    }
+    return out;
+}
+
+bool is_synthetic_id(const Options& opts, const std::string& id) {
+    const std::string prefix = prefix_of(opts);
+    return id.size() > prefix.size() && id.substr(0, prefix.size()) == prefix;
+}
+
+std::string raw_text(const json::Value& value) {
+    auto slice = value.raw_slice();
+    if (!slice.empty()) return std::string(slice);
+    return json::serialize(value);
+}
+
+}  // namespace
+
+StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
+
+void StreamDecoder::add(const ir::Loss& loss) {
+    const std::string key = dedupe_path(loss.path) + "|" + loss.reason;
+    for (const auto& seen : loss_seen_) {
+        if (seen == key) return;
+    }
+    loss_seen_.push_back(key);
+    losses_.push_back(loss);
+}
+
+std::vector<ir::Event> StreamDecoder::close_open() {
+    if (open_kind_.empty()) return {};
+    open_kind_.clear();
+    return {ir::Event{ir::ContentBlockStop{open_index_}}};
+}
+
+std::vector<ir::Event> StreamDecoder::replay_calls() {
+    std::vector<ir::Event> events;
+    for (auto& call : buffered_) {
+        ir::ToolUseBlock block;
+        block.id = call.id;
+        block.name = call.name;
+        block.input = call.input;
+        if (!call.signature.empty()) block.signature = call.signature;
+        events.push_back(ir::Event{ir::ContentBlockStart{next_index_, ir::Block{block}}});
+        if (!call.input.empty() && call.input != "{}") {
+            events.push_back(ir::Event{ir::ContentBlockDelta{
+                next_index_, ir::Delta{ir::InputJsonDelta{call.input}}}});
+        }
+        events.push_back(ir::Event{ir::ContentBlockStop{next_index_}});
+        ++next_index_;
+    }
+    buffered_.clear();
+    return events;
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& chunk) {
+    if (done_) return oxa::invalid_argument("gemini: chunk after message_done");
+    if (flushed_) return oxa::invalid_argument("gemini: chunk after flush");
+    if (!chunk.is_object()) return oxa::invalid_argument("gemini: chunk must be an object");
+    std::string response_id;
+    std::string model_version;
+    if (const json::Value* value = member(chunk, "responseId")) {
+        if (!value->is_string()) return oxa::invalid_argument("gemini: responseId must be a string");
+        response_id = value->as_string();
+    }
+    if (const json::Value* value = member(chunk, "modelVersion")) {
+        if (!value->is_string()) return oxa::invalid_argument("gemini: modelVersion must be a string");
+        model_version = value->as_string();
+    }
+    std::vector<ir::Event> events;
+    if (!started_) {
+        started_ = true;
+        id_ = response_id;
+        model_ = opts_.model_map.map(model_version);
+        events.push_back(ir::Event{ir::MessageStart{response_id, model_}});
+    } else if (response_id != id_ || opts_.model_map.map(model_version) != model_) {
+        return oxa::invalid_argument("gemini: chunk identity changed");
+    }
+    OXA_ASSIGN_OR_RETURN(auto produced, process(chunk));
+    for (auto& event : produced) events.push_back(std::move(event));
+    return events;
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk) {
+    std::vector<ir::Event> events;
+    if (const json::Value* meta = member(chunk, "usageMetadata")) {
+        if (!meta->is_object()) return oxa::invalid_argument("gemini: usageMetadata must be an object");
+        auto count = [&](std::string_view key) -> std::int64_t {
+            const json::Value* value = member(*meta, key);
+            return value != nullptr && value->is_int() ? value->as_int() : 0;
+        };
+        usage_ = ir::Usage{};
+        usage_.input_tokens = count("promptTokenCount");
+        usage_.output_tokens = count("candidatesTokenCount") + count("thoughtsTokenCount");
+        if (member(*meta, "cachedContentTokenCount") != nullptr) {
+            usage_.input_tokens_details = ir::InputTokensDetails{count("cachedContentTokenCount")};
+        }
+        if (member(*meta, "thoughtsTokenCount") != nullptr) {
+            usage_.output_tokens_details = ir::OutputTokensDetails{count("thoughtsTokenCount")};
+        }
+        static const std::set<std::string_view> known = {"promptTokenCount",
+                                                         "candidatesTokenCount",
+                                                         "totalTokenCount",
+                                                         "thoughtsTokenCount",
+                                                         "cachedContentTokenCount"};
+        for (const auto& [key, value] : meta->as_object()) {
+            if (known.count(key) == 0) {
+                add(make_loss("usageMetadata." + key, key, std::string(ir::LOSS_UNMAPPED_FIELD),
+                              "Gemini usage field " + key + " has no IR equivalent"));
+            }
+        }
+    }
+    const json::Value* candidates = member(chunk, "candidates");
+    if (candidates == nullptr || !candidates->is_array() || candidates->as_array().empty()) {
+        const json::Value* feedback = member(chunk, "promptFeedback");
+        if (feedback != nullptr && feedback->is_object()) {
+            const json::Value* reason = member(*feedback, "blockReason");
+            if (reason != nullptr && reason->is_string() && !reason->as_string().empty()) {
+                add(make_loss("promptFeedback.blockReason", "blockReason",
+                              std::string(ir::LOSS_DEGRADED),
+                              "promptFeedback block reason degrades to refusal"));
+                auto closed = close_open();
+                for (auto& event : closed) events.push_back(std::move(event));
+                events.push_back(ir::Event{ir::MessageDelta{std::string(ir::STOP_REFUSAL),
+                                                            std::nullopt, usage_}});
+                events.push_back(ir::Event{ir::MessageDone{}});
+                done_ = true;
+            }
+        }
+        return events;
+    }
+    for (std::size_t i = 1; i < candidates->as_array().size(); ++i) {
+        add(make_loss("candidates[" + std::to_string(i) + "]", "type",
+                      std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                      "additional candidates are not represented"));
+    }
+    const json::Value& candidate = candidates->as_array()[0];
+    if (!candidate.is_object()) return oxa::invalid_argument("gemini: candidates[0] must be an object");
+    if (const json::Value* content = member(candidate, "content")) {
+        if (!content->is_object()) return oxa::invalid_argument("gemini: candidate content must be an object");
+        const json::Value* parts = member(*content, "parts");
+        if (parts == nullptr || !parts->is_array()) {
+            return oxa::invalid_argument("gemini: candidate parts must be an array");
+        }
+        for (std::size_t j = 0; j < parts->as_array().size(); ++j) {
+            const json::Value& part = parts->as_array()[j];
+            const std::string path = "candidates[0].content.parts[" + std::to_string(j) + "]";
+            if (!part.is_object()) return oxa::invalid_argument("gemini: " + path + " must be an object");
+            if (const json::Value* call = member(part, "functionCall")) {
+                if (!call->is_object()) return oxa::invalid_argument("gemini: " + path + " functionCall must be an object");
+                std::string name;
+                if (const json::Value* value = member(*call, "name"); value != nullptr && value->is_string()) name = value->as_string();
+                std::string native_id;
+                if (const json::Value* value = member(*call, "id"); value != nullptr && value->is_string()) native_id = value->as_string();
+                const std::string key = native_id.empty() ? "name:" + name : "id:" + native_id;
+                if (skipped_calls_.count(key) != 0 || member(*call, "partialArgs") != nullptr || member(*call, "willContinue") != nullptr) {
+                    if (skipped_calls_.insert(key).second)
+                        losses_.push_back(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                                   "streamed function call arguments are not supported"));
+                    continue;
+                }
+                if (name.empty()) return oxa::invalid_argument("gemini: " + path + " functionCall requires a name");
+                std::string input = "{}";
+                if (const json::Value* args = member(*call, "args")) {
+                    if (!args->is_object()) return oxa::invalid_argument("gemini: " + path + " functionCall args must be a JSON object");
+                    input = raw_text(*args);
+                }
+                std::string call_id = native_id.empty()
+                                          ? prefix_of(opts_) + "0_" + std::to_string(j)
+                                          : native_id;
+                if (native_id.empty()) {
+                    for (std::size_t suffix = 1; used_call_ids_.count(call_id) != 0; ++suffix)
+                        call_id = prefix_of(opts_) + std::to_string(suffix) + "_" + std::to_string(j);
+                } else if (used_call_ids_.count(call_id) != 0) {
+                    return oxa::invalid_argument("gemini: duplicate function call id");
+                }
+                used_call_ids_.insert(call_id);
+                std::string signature;
+                if (const json::Value* value = member(part, "thoughtSignature");
+                    value != nullptr && value->is_string()) {
+                    signature = value->as_string();
+                }
+                buffered_.push_back(BufferedCall{call_id, name, input, signature});
+                continue;
+            }
+            if (member(part, "inlineData") != nullptr || member(part, "fileData") != nullptr) {
+                add(make_loss(path, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                              "Gemini part has no supported IR representation"));
+                continue;
+            }
+            if (member(part, "toolCall") != nullptr || member(part, "toolResponse") != nullptr ||
+                member(part, "executableCode") != nullptr ||
+                member(part, "codeExecutionResult") != nullptr) {
+                add(make_loss(path, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                              "Gemini server tool history has no IR equivalent"));
+                continue;
+            }
+            const json::Value* text_value = member(part, "text");
+            if (text_value == nullptr) return oxa::invalid_argument("gemini: " + path + " carries no content");
+            if (!text_value->is_string()) return oxa::invalid_argument("gemini: " + path + " text must be a string");
+            const std::string text = text_value->as_string();
+            bool thought = false;
+            if (const json::Value* flag = member(part, "thought")) {
+                if (!flag->is_bool()) return oxa::invalid_argument("gemini: " + path + " thought must be boolean");
+                thought = flag->as_bool();
+            }
+            std::string signature;
+            if (const json::Value* value = member(part, "thoughtSignature");
+                value != nullptr && value->is_string()) {
+                signature = value->as_string();
+            }
+            if (text.empty() && signature.empty()) continue;
+            const std::string kind = thought ? "thinking" : "text";
+            if (text.empty() && !signature.empty() && open_kind_ != kind) {
+                add(make_loss(path, "thoughtSignature", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                              "stream part signature has no open block"));
+                continue;
+            }
+            if (thought && open_kind_ != "thinking") {
+                auto closed = close_open();
+                for (auto& event : closed) events.push_back(std::move(event));
+                events.push_back(ir::Event{ir::ContentBlockStart{next_index_, ir::Block{ir::ThinkingBlock{}}}});
+                open_kind_ = "thinking";
+                open_index_ = next_index_;
+                ++next_index_;
+            }
+            if (!thought && open_kind_ == "thinking") {
+                auto closed = close_open();
+                for (auto& event : closed) events.push_back(std::move(event));
+            }
+            if (!thought && open_kind_ != "text" && (!text.empty() || !signature.empty())) {
+                events.push_back(ir::Event{ir::ContentBlockStart{next_index_, ir::Block{ir::TextBlock{}}}});
+                open_kind_ = "text";
+                open_index_ = next_index_;
+                ++next_index_;
+            }
+            if (!text.empty()) {
+                if (thought) {
+                    events.push_back(ir::Event{ir::ContentBlockDelta{
+                        open_index_, ir::Delta{ir::ThinkingDelta{text}}}});
+                } else {
+                    events.push_back(ir::Event{ir::ContentBlockDelta{
+                        open_index_, ir::Delta{ir::TextDelta{text}}}});
+                }
+            }
+            if (!signature.empty()) {
+                if (open_kind_.empty()) {
+                    add(make_loss(path, "thoughtSignature",
+                                  std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                  "stream part signature has no open block"));
+                    continue;
+                }
+                events.push_back(ir::Event{ir::ContentBlockDelta{
+                    open_index_, ir::Delta{ir::SignatureDelta{signature}}}});
+                auto closed = close_open();
+                for (auto& event : closed) events.push_back(std::move(event));
+            }
+        }
+    }
+    std::string finish;
+    if (const json::Value* value = member(candidate, "finishReason");
+        value != nullptr && value->is_string()) {
+        finish = value->as_string();
+    }
+    if (!finish.empty()) {
+        std::string stop;
+        if (finish == "STOP") {
+            stop = buffered_.empty() ? std::string(ir::STOP_END_TURN)
+                                     : std::string(ir::STOP_TOOL_USE);
+        } else if (finish == "MAX_TOKENS") {
+            stop = std::string(ir::STOP_MAX_TOKENS);
+        } else if (is_filter_reason(finish)) {
+            stop = std::string(ir::STOP_REFUSAL);
+            add(make_loss("candidates[0].finishReason", "finishReason",
+                          std::string(ir::LOSS_DEGRADED),
+                          "filtered finish reason " + finish + " has no IR equivalent"));
+        } else {
+            stop = std::string(ir::STOP_OTHER);
+            add(make_loss("candidates[0].finishReason", "finishReason",
+                          std::string(ir::LOSS_UNMAPPED_VALUE),
+                          "unmapped finish reason " + finish));
+        }
+        auto closed = close_open();
+        for (auto& event : closed) events.push_back(std::move(event));
+        auto calls = replay_calls();
+        for (auto& event : calls) events.push_back(std::move(event));
+        events.push_back(ir::Event{ir::MessageDelta{std::move(stop), std::nullopt, usage_}});
+        events.push_back(ir::Event{ir::MessageDone{}});
+        done_ = true;
+    }
+    return events;
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed(std::string_view wire_json) {
+    OXA_ASSIGN_OR_RETURN(auto chunk, json::parse(wire_json));
+    return feed(chunk);
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
+    if (flushed_) return oxa::invalid_argument("gemini: flush called twice");
+    flushed_ = true;
+    if (!done_) return oxa::invalid_argument("gemini: stream ended without a terminal finishReason");
+    return std::vector<ir::Event>{};
+}
+
+StreamEncoder::StreamEncoder(Options opts) : opts_(std::move(opts)) {}
+
+StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
+    const std::size_t ordinal = ordinal_++;
+    std::vector<json::Value> chunks;
+    std::vector<ir::Loss> losses;
+    if (done_ || (finished_ && !std::holds_alternative<ir::MessageDone>(event))) {
+        return oxa::invalid_argument("gemini: event applied after stream termination");
+    }
+    if (const auto* start = std::get_if<ir::MessageStart>(&event)) {
+        if (started_) return oxa::invalid_argument("gemini: duplicate message_start");
+        started_ = true;
+        id_ = start->id;
+        model_ = opts_.model_map.map(start->model);
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    auto base_chunk = [&](json::Value part) {
+        json::Value content = json::Value::object();
+        content.set("role", json::Value::string("model"));
+        json::Value parts = json::Value::array();
+        parts.push_back(std::move(part));
+        content.set("parts", std::move(parts));
+        json::Value candidate = json::Value::object();
+        candidate.set("index", json::Value::integer(0));
+        candidate.set("content", std::move(content));
+        json::Value candidates = json::Value::array();
+        candidates.push_back(std::move(candidate));
+        json::Value chunk = json::Value::object();
+        chunk.set("responseId", json::Value::string(id_));
+        chunk.set("modelVersion", json::Value::string(model_));
+        chunk.set("candidates", std::move(candidates));
+        return chunk;
+    };
+    if (const auto* start = std::get_if<ir::ContentBlockStart>(&event)) {
+        if (!started_ || !kind_.empty() || start->index != next_index_) {
+            return oxa::invalid_argument("gemini: content_block_start out of grammar order");
+        }
+        if (const auto* text = std::get_if<ir::TextBlock>(&start->block)) {
+            kind_ = "text";
+            signature_ = text->signature.value_or("");
+            block_ = start->block;
+        } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&start->block)) {
+            kind_ = "thinking";
+            signature_ = thinking->signature.value_or("");
+            block_ = start->block;
+        } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&start->block)) {
+            kind_ = "tool";
+            signature_ = call->signature.value_or("");
+            block_ = start->block;
+        } else {
+            return oxa::invalid_argument("gemini: unsupported stream block");
+        }
+        index_ = start->index;
+        signature_delta_seen_ = false;
+        fragments_.clear();
+        fragment_seen_ = false;
+        citation_loss_seen_ = false;
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    if (const auto* delta = std::get_if<ir::ContentBlockDelta>(&event)) {
+        if (kind_.empty() || delta->index != index_) {
+            return oxa::invalid_argument("gemini: delta does not match open block");
+        }
+        if (signature_delta_seen_) return oxa::invalid_argument("gemini: delta after signature_delta");
+        if (const auto* sig = std::get_if<ir::SignatureDelta>(&delta->delta)) {
+            signature_delta_seen_ = true;
+            signature_ = sig->signature;
+        } else if (const auto* text = std::get_if<ir::TextDelta>(&delta->delta)) {
+            if (kind_ != "text") return oxa::invalid_argument("gemini: text delta on non-text block");
+            json::Value part = json::Value::object();
+            part.set("text", json::Value::string(text->text));
+            chunks.push_back(base_chunk(std::move(part)));
+        } else if (const auto* thinking = std::get_if<ir::ThinkingDelta>(&delta->delta)) {
+            if (kind_ != "thinking") return oxa::invalid_argument("gemini: thinking delta on non-thinking block");
+            json::Value part = json::Value::object();
+            part.set("text", json::Value::string(thinking->text));
+            part.set("thought", json::Value::boolean(true));
+            chunks.push_back(base_chunk(std::move(part)));
+        } else if (const auto* input = std::get_if<ir::InputJsonDelta>(&delta->delta)) {
+            if (kind_ != "tool") return oxa::invalid_argument("gemini: input delta on non-tool block");
+            fragments_ += input->partial_json;
+            fragment_seen_ = true;
+        } else if (std::holds_alternative<ir::CitationDelta>(delta->delta)) {
+            if (kind_ != "text") return oxa::invalid_argument("gemini: citation delta on non-text block");
+            if (!citation_loss_seen_) {
+                citation_loss_seen_ = true;
+                losses.push_back(make_loss("events[" + std::to_string(ordinal) + "].delta.citation",
+                                           "citations", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                           "Gemini has no text citations field"));
+            }
+        } else {
+            return oxa::invalid_argument("gemini: unsupported delta");
+        }
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    if (const auto* stop = std::get_if<ir::ContentBlockStop>(&event)) {
+        if (kind_.empty() || stop->index != index_) {
+            return oxa::invalid_argument("gemini: stop does not match open block");
+        }
+        json::Value part = json::Value::object();
+        bool has_part = false;
+        if (kind_ == "tool") {
+            const auto* call = std::get_if<ir::ToolUseBlock>(&block_);
+            OXA_ASSIGN_OR_RETURN(auto args, json::parse(call->input));
+            if (!args.is_object()) return oxa::invalid_argument("gemini: tool args must be a JSON object");
+            if (fragment_seen_ && fragments_ != call->input) {
+                return oxa::invalid_argument("gemini: tool input does not match delta fragments");
+            }
+            json::Value function_call = json::Value::object();
+            if (!is_synthetic_id(opts_, call->id)) {
+                function_call.set("id", json::Value::string(call->id));
+            }
+            function_call.set("name", json::Value::string(call->name));
+            function_call.set("args", json::Value::raw(call->input));
+            part.set("functionCall", std::move(function_call));
+            has_part = true;
+        } else if (!signature_.empty()) {
+            part.set("text", json::Value::string(""));
+            if (kind_ == "thinking") part.set("thought", json::Value::boolean(true));
+            has_part = true;
+        }
+        if (!signature_.empty()) part.set("thoughtSignature", json::Value::string(signature_));
+        kind_.clear();
+        ++next_index_;
+        signature_.clear();
+        if (has_part) chunks.push_back(base_chunk(std::move(part)));
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    if (const auto* terminal = std::get_if<ir::MessageDelta>(&event)) {
+        if (!kind_.empty()) return oxa::invalid_argument("gemini: message_delta with an open block");
+        std::string finish;
+        if (terminal->stop_reason == ir::STOP_END_TURN || terminal->stop_reason == ir::STOP_TOOL_USE) {
+            finish = "STOP";
+        } else if (terminal->stop_reason == ir::STOP_MAX_TOKENS) {
+            finish = "MAX_TOKENS";
+        } else if (terminal->stop_reason == ir::STOP_REFUSAL) {
+            finish = "SAFETY";
+        } else if (terminal->stop_reason == ir::STOP_STOP_SEQUENCE) {
+            finish = "STOP";
+            losses.push_back(make_loss("stop_reason", "stop_reason",
+                                       std::string(ir::LOSS_UNMAPPED_VALUE),
+                                       "Gemini has no stop sequence name"));
+        } else {
+            return oxa::invalid_argument("gemini: unsupported stop reason");
+        }
+        const ir::Usage& usage = terminal->usage;
+        std::int64_t reasoning = usage.output_tokens_details.has_value()
+                                     ? usage.output_tokens_details->reasoning_tokens
+                                     : 0;
+        json::Value usage_metadata = json::Value::object();
+        usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
+        usage_metadata.set("candidatesTokenCount",
+                           json::Value::integer(usage.output_tokens - reasoning));
+        usage_metadata.set("totalTokenCount",
+                           json::Value::integer(usage.input_tokens + usage.output_tokens));
+        if (usage.input_tokens_details.has_value()) {
+            usage_metadata.set("cachedContentTokenCount",
+                               json::Value::integer(usage.input_tokens_details->cached_tokens));
+        }
+        if (usage.output_tokens_details.has_value()) {
+            usage_metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
+        }
+        json::Value candidate = json::Value::object();
+        candidate.set("index", json::Value::integer(0));
+        candidate.set("finishReason", json::Value::string(finish));
+        json::Value candidates = json::Value::array();
+        candidates.push_back(std::move(candidate));
+        json::Value chunk = json::Value::object();
+        chunk.set("responseId", json::Value::string(id_));
+        chunk.set("modelVersion", json::Value::string(model_));
+        chunk.set("candidates", std::move(candidates));
+        chunk.set("usageMetadata", std::move(usage_metadata));
+        chunks.push_back(std::move(chunk));
+        finished_ = true;
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    if (std::holds_alternative<ir::MessageDone>(event)) {
+        if (!finished_) return oxa::invalid_argument("gemini: message_done without message_delta");
+        done_ = true;
+        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+    }
+    return oxa::invalid_argument("gemini: unsupported event");
+}
+
+}  // namespace oxa::google::gemini

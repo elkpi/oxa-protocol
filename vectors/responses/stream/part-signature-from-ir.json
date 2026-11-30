@@ -1,0 +1,334 @@
+{
+  "name": "responses.stream.part-signature-from-ir",
+  "description": "An IR stream carrying part-level signatures on text and tool_use blocks encodes to the face with each signature omitted and exactly one unmapped-field loss per block (spec/01 §5.2, spec/20).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "resp_sig",
+        "model": "gpt-4o-mini"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Checking."
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "SIG_TEXT"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "tool_use",
+          "id": "call_9",
+          "name": "weather",
+          "input": "{\"city\":\"Paris\"}",
+          "signature": "SIG_CALL"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"city\":\"Paris\"}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "content_block_start",
+        "index": 2,
+        "block": {
+          "type": "tool_use",
+          "id": "call_10",
+          "name": "clock",
+          "input": "{\"tz\":\"UTC\"}",
+          "signature": "SIG_CLOCK"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"tz\":\"UTC\"}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "SIG_CLOCK_2"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 2
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 5
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "type": "response.created",
+        "response": {
+          "id": "resp_sig",
+          "object": "response",
+          "status": "in_progress",
+          "model": "gpt-4o-mini",
+          "output": []
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_abc123",
+          "status": "in_progress",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_text.delta",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "Checking."
+      },
+      {
+        "type": "response.output_text.done",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "text": "Checking."
+      },
+      {
+        "type": "response.content_part.done",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "Checking.",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_abc123",
+          "status": "completed",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking.",
+              "annotations": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 1,
+        "item": {
+          "type": "function_call",
+          "id": "fc_abc123",
+          "status": "in_progress",
+          "call_id": "call_9",
+          "name": "weather"
+        }
+      },
+      {
+        "type": "response.function_call_arguments.delta",
+        "item_id": "fc_abc123",
+        "output_index": 1,
+        "delta": "{\"city\":\"Paris\"}"
+      },
+      {
+        "type": "response.function_call_arguments.done",
+        "item_id": "fc_abc123",
+        "output_index": 1,
+        "call_id": "call_9",
+        "name": "weather",
+        "arguments": "{\"city\":\"Paris\"}"
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 1,
+        "item": {
+          "type": "function_call",
+          "id": "fc_abc123",
+          "status": "completed",
+          "call_id": "call_9",
+          "name": "weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 2,
+        "item": {
+          "type": "function_call",
+          "id": "fc_abc456",
+          "status": "in_progress",
+          "call_id": "call_10",
+          "name": "clock"
+        }
+      },
+      {
+        "type": "response.function_call_arguments.delta",
+        "item_id": "fc_abc456",
+        "output_index": 2,
+        "delta": "{\"tz\":\"UTC\"}"
+      },
+      {
+        "type": "response.function_call_arguments.done",
+        "item_id": "fc_abc456",
+        "output_index": 2,
+        "call_id": "call_10",
+        "name": "clock",
+        "arguments": "{\"tz\":\"UTC\"}"
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 2,
+        "item": {
+          "type": "function_call",
+          "id": "fc_abc456",
+          "status": "completed",
+          "call_id": "call_10",
+          "name": "clock",
+          "arguments": "{\"tz\":\"UTC\"}"
+        }
+      },
+      {
+        "type": "response.completed",
+        "response": {
+          "id": "resp_sig",
+          "object": "response",
+          "status": "completed",
+          "model": "gpt-4o-mini",
+          "output": [
+            {
+              "type": "message",
+              "id": "msg_abc123",
+              "status": "completed",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "Checking.",
+                  "annotations": []
+                }
+              ]
+            },
+            {
+              "type": "function_call",
+              "id": "fc_abc123",
+              "status": "completed",
+              "call_id": "call_9",
+              "name": "weather",
+              "arguments": "{\"city\":\"Paris\"}"
+            },
+            {
+              "type": "function_call",
+              "id": "fc_abc456",
+              "status": "completed",
+              "call_id": "call_10",
+              "name": "clock",
+              "arguments": "{\"tz\":\"UTC\"}"
+            }
+          ],
+          "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[3].delta",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[5].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[8].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "loss",
+    "signature"
+  ]
+}

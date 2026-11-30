@@ -252,6 +252,7 @@ impl StreamDecoder {
                         text: block.text.clone(),
                         citations: cites,
                         native: Vec::new(),
+                        signature: None,
                     },
                 }])
             }
@@ -471,6 +472,7 @@ impl StreamDecoder {
                             name: std::mem::take(&mut self.tool_name),
                             input: full_input,
                             native: Vec::new(),
+                            signature: None,
                         },
                     }];
                     events.extend(deltas);

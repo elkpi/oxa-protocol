@@ -472,6 +472,15 @@ def encode_request_block(
         return encode_compaction(block, path, losses), losses, True
 
     if isinstance(block, TextBlock):
+        if block.signature:
+            losses.append(
+                loss(
+                    f"{path}.signature",
+                    "signature",
+                    LOSS_UNMAPPED_FIELD,
+                    "Anthropic carries no signature field on text or tool_use blocks",
+                )
+            )
         encoded = {"type": BLOCK_TYPE_TEXT, "text": block.text}
         if block.citations:
             has_openai = any(c.source == "openai" for c in block.citations)
@@ -631,6 +640,15 @@ def encode_request_block(
             raise ValueError(f"anthropic: {path}.id is required")
         if not block.name:
             raise ValueError(f"anthropic: {path}.name is required")
+        if block.signature:
+            losses.append(
+                loss(
+                    f"{path}.signature",
+                    "signature",
+                    LOSS_UNMAPPED_FIELD,
+                    "Anthropic carries no signature field on text or tool_use blocks",
+                )
+            )
         raw = input_from_ir_string(block.input, path)
         encoded = {
             "type": BLOCK_TYPE_TOOL_USE,
@@ -881,6 +899,15 @@ def encode_tool_result_block(
         if isinstance(inner, TextBlock):
             if inner.citations:
                 raise ValueError(f"anthropic: {content_path}.citations: citations are not permitted in tool_result")
+            if inner.signature:
+                losses.append(
+                    loss(
+                        f"{content_path}.signature",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Anthropic carries no signature field on text or tool_use blocks",
+                    )
+                )
             item: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": inner.text}
             cc = get_block_cache_control(inner.native)
             if cc is not None:
@@ -1016,6 +1043,15 @@ def encode_response_block(
     if isinstance(block, TextBlock):
         encoded: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": block.text}
         losses = []
+        if block.signature:
+            losses.append(
+                loss(
+                    f"{path}.signature",
+                    "signature",
+                    LOSS_UNMAPPED_FIELD,
+                    "Anthropic carries no signature field on text or tool_use blocks",
+                )
+            )
         if block.citations:
             has_openai = any(c.source == "openai" for c in block.citations)
             if has_openai:
@@ -1072,6 +1108,16 @@ def encode_response_block(
             raise ValueError(f"anthropic: {path}.id is required")
         if not block.name:
             raise ValueError(f"anthropic: {path}.name is required")
+        losses = []
+        if block.signature:
+            losses.append(
+                loss(
+                    f"{path}.signature",
+                    "signature",
+                    LOSS_UNMAPPED_FIELD,
+                    "Anthropic carries no signature field on text or tool_use blocks",
+                )
+            )
         raw = input_from_ir_string(block.input, path)
         return (
             {
@@ -1080,7 +1126,7 @@ def encode_response_block(
                 "name": block.name,
                 "input": raw,
             },
-            [],
+            losses,
             True,
         )
     if isinstance(block, CustomToolUseBlock):

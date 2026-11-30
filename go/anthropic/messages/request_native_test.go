@@ -1049,3 +1049,20 @@ func TestNativeToolEagerInputStreaming(t *testing.T) {
 		t.Fatalf("expected 2 losses for 2 unsupported foreign native annotations, got %d: %+v", len(lossesForeign), lossesForeign)
 	}
 }
+
+func TestGoogleTopKEncodesToAnthropic(t *testing.T) {
+	tokens := int64(64)
+	req := &ir.Request{Params: ir.Params{MaxTokens: &tokens}, Native: []ir.NativeAnnotation{{
+		Source: ir.NativeSourceGoogle, Kind: ir.NativeKindTopK, Value: "40",
+	}}}
+	wire, losses, err := EncodeRequest(req)
+	if err != nil {
+		t.Fatalf("EncodeRequest: %v", err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	if wire.TopK == nil || *wire.TopK != 40 {
+		t.Fatalf("top_k = %+v", wire.TopK)
+	}
+}

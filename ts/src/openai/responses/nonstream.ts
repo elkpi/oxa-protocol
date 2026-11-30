@@ -1487,6 +1487,14 @@ export function encodeRequest(
               refusal: block.refusal,
             });
           } else if (block.type === "text") {
+            if (block.signature !== undefined)
+              losses.push(
+                loss(
+                  `messages[${index}].content[${child}].signature`,
+                  "signature",
+                  "unmapped-field",
+                ),
+              );
             text += block.text;
             hasText = true;
             parts.push({
@@ -1580,6 +1588,14 @@ export function encodeRequest(
               action: block.action,
             });
           } else if (block.type === "tool_use") {
+            if (block.signature !== undefined)
+              losses.push(
+                loss(
+                  `messages[${index}].content[${child}].signature`,
+                  "signature",
+                  "unmapped-field",
+                ),
+              );
             const dotIdx = block.name.indexOf(".");
             calls.push({
               type: "function_call",
@@ -1915,6 +1931,10 @@ export function encodeResponse(
       });
       if (!refusalMsg) refusalMsg = block.refusal;
     } else if (block.type === "text") {
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`content[${index}].signature`, "signature", "unmapped-field"),
+        );
       const partAnnotations: JsonValue[] = [];
       if (block.citations && block.citations.length > 0) {
         let hasAnthropic = false;
@@ -2013,6 +2033,10 @@ export function encodeResponse(
         action: block.action,
       });
     } else if (block.type === "tool_use") {
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`content[${index}].signature`, "signature", "unmapped-field"),
+        );
       const dotIdx = block.name.indexOf(".");
       calls.push({
         type: "function_call",
@@ -2199,8 +2223,17 @@ function encodeUserMessage(
     let output = "";
     for (let index = 0; index < result.block.content.length; index += 1) {
       const block = result.block.content[index]!;
-      if (block.type === "text") output += block.text;
-      else
+      if (block.type === "text") {
+        output += block.text;
+        if (block.signature !== undefined)
+          losses.push(
+            loss(
+              `messages[${messageIndex}].content[${result.index}].content[${index}].signature`,
+              "signature",
+              "unmapped-field",
+            ),
+          );
+      } else
         losses.push(
           loss(
             `messages[${messageIndex}].content[${result.index}].content[${index}]`,
@@ -2527,6 +2560,10 @@ function encodeUserContent(
     const block = blocks[index]!;
     if (block.type === "text") {
       text += block.text;
+      if (block.signature !== undefined)
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
       textBlocks += 1;
       const pcb = getPromptCacheBreakpoint(block);
       if (pcb !== undefined) otherBlocks += 1;

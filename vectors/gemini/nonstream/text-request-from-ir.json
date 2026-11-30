@@ -1,0 +1,35 @@
+{
+  "name": "gemini.nonstream.text-request-from-ir",
+  "description": "The same IR text request renders as a Gemini request body; the body never carries model, and params map back into generationConfig.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-2.5-flash",
+    "system": [{ "type": "text", "text": "Be brief." }],
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello" }] }
+    ],
+    "params": {
+      "temperature": 0.2,
+      "top_p": 0.9,
+      "max_tokens": 64,
+      "stop_sequences": ["END"]
+    }
+  },
+  "expected_output": {
+    "systemInstruction": { "parts": [{ "text": "Be brief." }] },
+    "contents": [{ "role": "user", "parts": [{ "text": "Hello" }] }],
+    "generationConfig": {
+      "temperature": 0.2,
+      "topP": 0.9,
+      "maxOutputTokens": 64,
+      "stopSequences": ["END"]
+    }
+  },
+  "expected_losses": [],
+  "tags": ["text", "request", "n-gm-19", "n-gm-29"]
+}
