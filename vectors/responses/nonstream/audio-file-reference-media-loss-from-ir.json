@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-file-reference-media-loss-from-ir",
+  "description": "An OpenAI audio file reference encodes as file_id and reports its IR media_type as an unmapped field.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"responses"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1","media_type":"audio/wav"}}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":[{"type":"input_audio","file_id":"file_1"}]}]},
+  "expected_losses": [{"path":"messages[0].content[0]","field":"media_type","reason":"unmapped-field","detail":"OpenAI audio file references carry no media_type"}],
+  "tags": ["audio","request","reference","loss","n-aud-2"]
+}

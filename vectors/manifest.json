@@ -4012,7 +4012,7 @@
         "loss",
         "n-aud-4"
       ],
-      "sha256": "f04e2be01a123f477bf2d97e073c89e72031580df9f4284698a3207836e15e56"
+      "sha256": "4401ff44722f3a1fc8c442b301ce6cd2b8d5eb9c0084ceaf4affcddc63164619"
     },
     {
       "name": "cross.nonstream.responses-to-anthropic-compaction-item-request",
@@ -6311,6 +6311,30 @@
       "sha256": "8574e4349981376d7f60721eaedfc5346228d6dacd64519e03d36c144ba3e33f"
     },
     {
+      "name": "responses.nonstream.audio-file-reference-media-loss-from-ir",
+      "file": "responses/nonstream/audio-file-reference-media-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "reference",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "0728392206070ddc52d416684f16d661decdad2751775a98e90f20631f375d9b"
+    },
+    {
+      "name": "responses.nonstream.audio-function-unknown-field-to-ir",
+      "file": "responses/nonstream/audio-function-unknown-field-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "audit",
+        "n-aud-2"
+      ],
+      "sha256": "39fee1bd922717ecfe425aa4966fd9ee8570aec52b65c98453b98e5aa62487f8"
+    },
+    {
       "name": "responses.nonstream.audio-google-reference-loss-from-ir",
       "file": "responses/nonstream/audio-google-reference-loss-from-ir.json",
       "tags": [
@@ -6341,6 +6365,18 @@
         "n-aud-2"
       ],
       "sha256": "4bac1c49ba1c70de3e7d0c4be6d633ba052681ea85e4acf134cc5bebc20c6217"
+    },
+    {
+      "name": "responses.nonstream.audio-remote-tool-result-loss-to-ir",
+      "file": "responses/nonstream/audio-remote-tool-result-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "1023f5286169b85887e333e69603f6d4be427132fe561746553756998262cdc0"
     },
     {
       "name": "responses.nonstream.audio-remote-url-loss-to-ir",
