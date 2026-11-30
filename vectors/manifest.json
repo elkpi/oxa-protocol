@@ -4910,6 +4910,16 @@
       "sha256": "3e84feff63a1963ccf6bb2633485672bcea675542fc82bba7c4e25e87b8f5e58"
     },
     {
+      "name": "gemini.nonstream.empty-output-with-error-and-parts-to-ir",
+      "file": "gemini/nonstream/empty-output-with-error-and-parts-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9"
+      ],
+      "sha256": "4191b360367850a507a550d68140a66e4e0d2c8f382d9e0609c34957ab8b832f"
+    },
+    {
       "name": "gemini.nonstream.enum-schema-request-from-ir",
       "file": "gemini/nonstream/enum-schema-request-from-ir.json",
       "tags": [
@@ -5077,6 +5087,16 @@
         "n-gm-33"
       ],
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
+    },
+    {
+      "name": "gemini.nonstream.response-only-id-request-to-ir",
+      "file": "gemini/nonstream/response-only-id-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-9"
+      ],
+      "sha256": "413da412e0d4b4052205455f4bcf94ac62230700eb3f113b8e074995a6b7c19c"
     },
     {
       "name": "gemini.nonstream.reversed-tool-results-request-to-ir",

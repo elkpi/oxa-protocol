@@ -205,6 +205,8 @@ const cases = [
   ["gemini.nonstream.interleaved-tool-results-request-to-ir", "request"],
   ["gemini.nonstream.interleaved-media-tool-results-request-to-ir", "request"],
   ["gemini.nonstream.null-output-tool-result-to-ir", "request"],
+  ["gemini.nonstream.response-only-id-request-to-ir", "request"],
+  ["gemini.nonstream.empty-output-with-error-and-parts-to-ir", "request"],
   ["gemini.nonstream.unwrapped-tool-result-to-ir", "request"],
 ] as const;
 for (const [name, mode] of cases) {

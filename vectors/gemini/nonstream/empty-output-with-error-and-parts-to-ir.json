@@ -1,0 +1,36 @@
+{
+  "name": "gemini.nonstream.empty-output-with-error-and-parts-to-ir",
+  "description": "An empty output takes precedence over error and is dropped when nested parts carry the result.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "m",
+    "contents": [
+      { "role": "user", "parts": [{ "text": "Go" }] },
+      { "role": "model", "parts": [
+        { "functionCall": { "id": "a", "name": "f", "args": {} } }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "a", "name": "f", "response": {"output":"","error":"ignored"}, "parts": [{"text":"actual"}] } }
+      ] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "a", "name": "f", "input": "{}" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "actual" }], "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"\",\"error\":\"ignored\"}" }] }
+      ] }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "n-gm-9"]
+}
