@@ -19,6 +19,31 @@ fn duplicate_call_ids_do_not_panic_when_sorting_results() {
 }
 
 #[test]
+fn non_object_response_annotation_falls_back_to_object() {
+    let wire = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":null}}}]}]}"#;
+    let (mut request, _) = oxa_gemini::decode_request_json(wire, &config()).unwrap();
+    for raw in ["null", "[]", "42"] {
+        let oxa_ir::Block::ToolResult {
+            native, content, ..
+        } = &mut request.messages[2].content[0]
+        else {
+            panic!("result missing");
+        };
+        native[0].value = raw.to_owned();
+        let oxa_ir::Block::Text { text, .. } = &mut content[0] else {
+            panic!("text missing");
+        };
+        *text = raw.to_owned();
+        let (encoded, _) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            wire["contents"][2]["parts"][0]["functionResponse"]["response"],
+            serde_json::json!({"output": raw})
+        );
+    }
+}
+
+#[test]
 fn function_response_preserves_compact_source() {
     let body = r#"{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}"#;
     let wire = format!(

@@ -353,7 +353,7 @@ fn encode_function_response(
             signature: None,
             ..
         } = &content[0]
-        && let Ok(parsed) = serde_json::from_str::<Value>(&raw_annotation)
+        && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(&raw_annotation)
         && crate::decode::function_response_text(&parsed, &raw_annotation)
             == (text.clone(), is_error)
     {
