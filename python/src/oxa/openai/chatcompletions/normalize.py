@@ -31,6 +31,8 @@ from oxa.ir import (
     CustomToolResultBlock,
     CustomToolUseBlock,
     DocumentBlock,
+    AudioBlock,
+    AudioSource,
     ImageBlock,
     Loss,
     SystemBlock,
@@ -161,6 +163,25 @@ def _decode_content_part_inner(
         if img_loss is not None:
             return [], [img_loss]
         return [block], []
+    if kind == "input_audio" and is_user:
+        audio = part.get("input_audio")
+        if not isinstance(audio, dict):
+            raise TypeError(f"chatcompletions: {path}[{index}].input_audio must be an object")
+        data = audio.get("data")
+        fmt = audio.get("format")
+        if not isinstance(data, str) or not data or not isinstance(fmt, str) or not fmt:
+            raise TypeError(f"chatcompletions: {path}[{index}].input_audio requires data and format")
+        media = {"wav": "audio/wav", "mp3": "audio/mpeg"}.get(fmt)
+        if media is None:
+            return [], [
+                loss(
+                    f"{path}[{index}]",
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "audio input has no representation on the target face",
+                )
+            ]
+        return [AudioBlock(source=AudioSource(type="inline", media_type=media, data=data))], []
     if kind == "file":
         if not is_user:
             return [], [
@@ -566,6 +587,34 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
                 if pcb is not None:
                     part["prompt_cache_breakpoint"] = pcb
                 parts.append(part)
+        elif isinstance(block, AudioBlock):
+            fmt = None
+            if block.source.type == "inline":
+                media = (block.source.media_type or "").lower()
+                if media in ("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"):
+                    fmt = "wav"
+                elif media in ("audio/mpeg", "audio/mp3"):
+                    fmt = "mp3"
+            if fmt is None:
+                losses.append(
+                    loss(
+                        f"{path}[{index}]",
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face",
+                    )
+                )
+            else:
+                has_image = True
+                parts.append(
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": block.source.data,
+                            "format": fmt,
+                        },
+                    }
+                )
         elif isinstance(block, DocumentBlock):
             s_count = sum(1 for x in (block.file_id, block.url, block.data) if x)
             if s_count == 0:
@@ -833,6 +882,15 @@ def encode_tool_result(block: Block, path: str) -> tuple[dict[str, Any], list[Lo
                         "content parts or tool_calls",
                     )
                 )
+        elif isinstance(inner, AudioBlock):
+            losses.append(
+                loss(
+                    f"{path}.content[{index}]",
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "audio input has no representation on the target face",
+                )
+            )
         else:
             losses.append(
                 loss(
@@ -876,6 +934,15 @@ def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[
                 losses.append(img_loss)
             elif part is not None:
                 content_parts.append(part)
+        elif isinstance(inner, AudioBlock):
+            losses.append(
+                loss(
+                    f"{path}[{index}]",
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "audio input has no representation on the target face",
+                )
+            )
         else:
             losses.append(
                 loss(

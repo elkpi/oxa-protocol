@@ -17,6 +17,8 @@ from oxa.ir import (
     STOP_REFUSAL,
     STOP_TOOL_USE,
     DocumentBlock,
+    AudioBlock,
+    AudioSource,
     ImageBlock,
     InputTokensDetails,
     Loss,
@@ -137,6 +139,7 @@ def _decode_part(
     losses: list[Loss],
     document: RawDocument | None,
     path: tuple[str | int, ...],
+    role: str = "model",
 ) -> Any | None:
     loc = f"contents[{content_index}].parts[{part_index}]"
     known = {
@@ -237,6 +240,28 @@ def _decode_part(
             if key == "inlineData"
             else {"url": _string(media.get("fileUri"), f"{loc}.fileUri")}
         )
+        if role in ("user", "tool") and mime.lower().startswith("audio/"):
+            if key == "inlineData":
+                if "displayName" in media:
+                    losses.append(
+                        _unmapped(f"{loc}.inlineData.displayName", "displayName")
+                    )
+                return AudioBlock(
+                    source=AudioSource(
+                        type="inline",
+                        media_type=mime,
+                        data=_string(media.get("data"), f"{loc}.data"),
+                    )
+                )
+            return AudioBlock(
+                source=AudioSource(
+                    type="reference",
+                    provider="google",
+                    reference_type="file_uri",
+                    value=_string(media.get("fileUri"), f"{loc}.fileUri"),
+                    media_type=mime,
+                )
+            )
         if mime.startswith("image/"):
             return ImageBlock(media_type=mime, **location)
         if mime == "application/pdf":
@@ -274,6 +299,28 @@ def _tp_nested_part(
             continue
         media = _object(part[key], f"{loc}.{key}")
         mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+        if mime.lower().startswith("audio/"):
+            if key == "inlineData":
+                if "displayName" in media:
+                    losses.append(
+                        _unmapped(f"{loc}.inlineData.displayName", "displayName")
+                    )
+                return AudioBlock(
+                    source=AudioSource(
+                        type="inline",
+                        media_type=mime,
+                        data=_string(media.get("data"), f"{loc}.data"),
+                    )
+                )
+            return AudioBlock(
+                source=AudioSource(
+                    type="reference",
+                    provider="google",
+                    reference_type="file_uri",
+                    value=_string(media.get("fileUri"), f"{loc}.fileUri"),
+                    media_type=mime,
+                )
+            )
         if mime.startswith("image/"):
             if key == "inlineData":
                 return ImageBlock(
@@ -800,6 +847,7 @@ def decode_request(
                 losses,
                 document,
                 ("contents", i, "parts", j),
+                role,
             )
             if block is not None:
                 blocks.append(block)

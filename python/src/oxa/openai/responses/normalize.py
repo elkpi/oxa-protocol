@@ -35,6 +35,8 @@ from oxa.ir import (
     CustomToolResultBlock,
     CustomToolUseBlock,
     DocumentBlock,
+    AudioBlock,
+    AudioSource,
     ImageBlock,
     Loss,
     SystemBlock,
@@ -230,6 +232,17 @@ def _decode_content_part_inner(
                 )
             ]
         return [RefusalBlock(refusal=ref)], []
+    if kind == "input_audio":
+        if not is_user:
+            return [], [
+                loss(
+                    f"{path}[{index}]",
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "audio input has no representation on the target face",
+                )
+            ]
+        return _decode_audio_part(part, f"{path}[{index}]")
     if kind == "input_file":
         if not is_user:
             return [], [
@@ -656,7 +669,28 @@ def decode_output_run(
                 continue
             raise ValueError(f"responses: input[{index}]: unpaired apply_patch_call_output (INV-3)")
         if item.get("type") == ITEM_TYPE_FUNCTION_CALL_OUTPUT:
-            content.append(ToolResultBlock(tool_use_id=item.get("call_id", ""), content=[TextBlock(text=item.get("output", ""))]))
+            raw_output = item.get("output")
+            if isinstance(raw_output, str):
+                blocks: list[Block] = [TextBlock(text=raw_output)]
+            elif isinstance(raw_output, list):
+                blocks = []
+                for part_index, part in enumerate(raw_output):
+                    path = f"input[{index}].output[{part_index}]"
+                    if not isinstance(part, dict):
+                        losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC))
+                        continue
+                    ptype = part.get("type", "")
+                    if ptype == PART_TYPE_INPUT_TEXT:
+                        blocks.append(TextBlock(text=part.get("text", "")))
+                    elif ptype == "input_audio":
+                        audio_blocks, audio_losses = _decode_audio_part(part, path)
+                        blocks.extend(audio_blocks)
+                        losses.extend(audio_losses)
+                    else:
+                        losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC))
+            else:
+                raise ValueError(f"responses: input[{index}].output must be a string or array")
+            content.append(ToolResultBlock(tool_use_id=item.get("call_id", ""), content=blocks))
         else:
             if "output" not in item:
                 raise ValueError(f"responses: input[{index}].output is missing")
@@ -664,7 +698,7 @@ def decode_output_run(
             if isinstance(output, str):
                 content.append(CustomToolResultBlock(tool_use_id=item.get("call_id", ""), output=output))
             elif isinstance(output, list):
-                mapped: list[TextBlock | ImageBlock] = []
+                mapped: list[TextBlock | ImageBlock | AudioBlock] = []
                 for part_index, part in enumerate(output):
                     path = f"input[{index}].output[{part_index}]"
                     if not isinstance(part, dict):
@@ -679,6 +713,10 @@ def decode_output_run(
                             mapped.append(image)
                         else:
                             losses.append(img_loss)
+                    elif ptype == "input_audio":
+                        audio_blocks, audio_losses = _decode_audio_part(part, path)
+                        mapped.extend(audio_blocks)
+                        losses.extend(audio_losses)
                     else:
                         losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "custom tool output content is not supported"))
                 content.append(CustomToolResultBlock(tool_use_id=item.get("call_id", ""), output=mapped))
@@ -908,6 +946,11 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
                             part["prompt_cache_breakpoint"] = parsed
                         break
                 parts.append(part)
+        elif isinstance(block, AudioBlock):
+            encoded_audio = _encode_audio_part(block, f"{path}[{index}]", losses)
+            if encoded_audio is not None:
+                other_blocks += 1
+                parts.append(encoded_audio)
         elif isinstance(block, DocumentBlock):
             other_blocks += 1
             s_count = sum(1 for x in (block.file_id, block.url, block.data) if x)
@@ -1020,14 +1063,21 @@ def encode_user_message(
                         part, img_loss = encode_image_block(inner.media_type, inner.data, inner.url, f"{path}.content[{index}].output[{c_idx}]")
                         if img_loss is not None: losses.append(img_loss)
                         elif part is not None: output.append(part)
+                    elif isinstance(inner, AudioBlock):
+                        encoded_audio = _encode_audio_part(inner, f"{path}.content[{index}].output[{c_idx}]", losses)
+                        if encoded_audio is not None:
+                            output.append(encoded_audio)
                     else:
                         losses.append(loss(f"{path}.content[{index}].output[{c_idx}]", "type", LOSS_UNSUPPORTED_SEMANTIC, "custom tool output content is not supported"))
             items.append({"type": ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT, "call_id": res.tool_use_id, "output": output})
             continue
         out_chunks: list[str] = []
+        output_parts: list[dict[str, Any]] = []
+        has_non_text = False
         for c_idx, inner in enumerate(res.content):
             if isinstance(inner, TextBlock):
                 out_chunks.append(inner.text)
+                output_parts.append({"type": PART_TYPE_INPUT_TEXT, "text": inner.text})
                 if inner.signature:
                     losses.append(
                         loss(
@@ -1038,6 +1088,15 @@ def encode_user_message(
                         "or function_call items",
                         )
                     )
+            elif isinstance(inner, AudioBlock):
+                encoded_audio = _encode_audio_part(
+                    inner,
+                    f"{path}.content[{index}].content[{c_idx}]",
+                    losses,
+                )
+                if encoded_audio is not None:
+                    has_non_text = True
+                    output_parts.append(encoded_audio)
             else:
                 losses.append(
                     loss(
@@ -1060,7 +1119,7 @@ def encode_user_message(
             {
                 "type": ITEM_TYPE_FUNCTION_CALL_OUTPUT,
                 "call_id": res.tool_use_id,
-                "output": "".join(out_chunks),
+                "output": output_parts if has_non_text else "".join(out_chunks),
             }
         )
 
@@ -1289,3 +1348,69 @@ def content_system(blocks: list[Block], path: str) -> tuple[list[SystemBlock], l
                 )
             )
     return out, losses
+
+
+def _decode_audio_part(
+    part: dict[str, Any], path: str
+) -> tuple[list[Block], list[Loss]]:
+    has_url = part.get("audio_url") is not None
+    has_file = part.get("file_id") is not None
+    if has_url == has_file:
+        raise ValueError(f"responses: {path}: input_audio requires exactly one source")
+    if has_file:
+        fid = part["file_id"]
+        if not isinstance(fid, str) or not fid:
+            raise TypeError(f"{path}.file_id must be a non-empty string")
+        return [
+            AudioBlock(
+                source=AudioSource(
+                    type="reference",
+                    provider="openai",
+                    reference_type="file_id",
+                    value=fid,
+                )
+            )
+        ], []
+    raw = part["audio_url"]
+    if not isinstance(raw, str):
+        raise TypeError(f"{path}.audio_url must be a string")
+    lowered = raw.lower()
+    comma = raw.find(",")
+    marker = ";base64"
+    if (
+        not lowered.startswith("data:")
+        or comma < 0
+        or comma - 5 <= len(marker)
+        or lowered[5:comma][-len(marker):] != marker
+    ):
+        return [], [
+            loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
+        ]
+    media = raw[5 : comma - len(marker)]
+    data = raw[comma + 1 :]
+    if not media.lower().startswith("audio/") or len(media) <= 6 or not data:
+        return [], [
+            loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
+        ]
+    return [AudioBlock(source=AudioSource(type="inline", media_type=media, data=data))], []
+
+
+def _encode_audio_part(
+    block: AudioBlock, path: str, losses: list[Loss]
+) -> dict[str, Any] | None:
+    if block.source.type == "inline":
+        return {
+            "type": "input_audio",
+            "audio_url": f"data:{block.source.media_type};base64,{block.source.data}",
+        }
+    if block.source.provider == "openai" and block.source.reference_type == "file_id":
+        return {"type": "input_audio", "file_id": block.source.value}
+    losses.append(
+        loss(
+            path,
+            "type",
+            LOSS_UNSUPPORTED_SEMANTIC,
+            "audio input has no representation on the target face",
+        )
+    )
+    return None

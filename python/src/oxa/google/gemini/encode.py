@@ -19,6 +19,7 @@ from oxa.ir import (
     STOP_TOOL_USE,
     Block,
     DocumentBlock,
+    AudioBlock,
     ImageBlock,
     Message,
     RefusalBlock,
@@ -97,6 +98,7 @@ def _encode_parts(
     calls: dict[str, tuple[str, bool]],
     saw_call: list[bool],
     losses: list[Any],
+    allow_audio: bool = False,
 ) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for i, block in enumerate(blocks):
@@ -130,6 +132,46 @@ def _encode_parts(
             if block.signature is not None:
                 part["thoughtSignature"] = block.signature
             parts.append(part)
+        elif isinstance(block, AudioBlock):
+            if not allow_audio:
+                losses.append(
+                    _loss(
+                        loc,
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face",
+                    )
+                )
+            elif block.source.type == "inline":
+                parts.append(
+                    {
+                        "inlineData": {
+                            "mimeType": block.source.media_type,
+                            "data": block.source.data,
+                        }
+                    }
+                )
+            elif (
+                block.source.provider == "google"
+                and block.source.reference_type == "file_uri"
+            ):
+                parts.append(
+                    {
+                        "fileData": {
+                            "mimeType": block.source.media_type,
+                            "fileUri": block.source.value,
+                        }
+                    }
+                )
+            else:
+                losses.append(
+                    _loss(
+                        loc,
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face",
+                    )
+                )
         elif isinstance(block, ImageBlock):
             mime = block.media_type or ""
             if block.data is not None:
@@ -197,7 +239,7 @@ def _encode_parts(
                 response = restored if restored is not None else {key: text}
             else:
                 response = {key: ""}
-                children = _encode_parts(block.content, f"{loc}.content", calls, [False], losses)
+                children = _encode_parts(block.content, f"{loc}.content", calls, [False], losses, True)
             function_response: dict[str, Any] = {"name": call[0], "response": response}
             if call[1]:
                 function_response["id"] = block.tool_use_id
@@ -529,7 +571,12 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
     for i, message in enumerate(_merge_same_role(req.messages)):
         role = "model" if message.role == "assistant" else "user"
         parts = _encode_parts(
-            message.content, f"messages[{i}].content", calls, [False], losses
+            message.content,
+            f"messages[{i}].content",
+            calls,
+            [False],
+            losses,
+            message.role != "assistant",
         )
         contents.append({"role": role, "parts": parts})
 

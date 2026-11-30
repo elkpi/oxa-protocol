@@ -7,6 +7,7 @@ from typing import Any
 
 from oxa.ir.constants import (
     BLOCK_TYPE_DOCUMENT,
+    BLOCK_TYPE_AUDIO,
     BLOCK_TYPE_IMAGE,
     BLOCK_TYPE_TEXT,
     BLOCK_TYPE_THINKING,
@@ -167,6 +168,31 @@ class DocumentBlock:
 
 
 @dataclass(frozen=True, slots=True)
+class AudioSource:
+    """Request-side audio input source (spec/19)."""
+
+    type: str
+    media_type: str | None = None
+    data: str | None = None
+    provider: str | None = None
+    reference_type: str | None = None
+    value: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AudioBlock:
+    """A request-side audio input (spec/19)."""
+
+    source: AudioSource
+    native: tuple[NativeAnnotation, ...] = ()
+    type: str = field(default=BLOCK_TYPE_AUDIO, init=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.native, tuple):
+            object.__setattr__(self, "native", _normalize_native(self.native))
+
+
+@dataclass(frozen=True, slots=True)
 class ToolUseBlock:
     """A tool invocation produced by the model (spec/01 §3.4).
 
@@ -219,7 +245,7 @@ class CustomToolUseBlock:
 class CustomToolResultBlock:
     """A custom tool result with string or text/image-list output."""
     tool_use_id: str
-    output: str | list[TextBlock | ImageBlock]
+    output: str | list[TextBlock | ImageBlock | AudioBlock]
     native: tuple[NativeAnnotation, ...] = ()
     type: str = field(default=BLOCK_TYPE_CUSTOM_TOOL_RESULT, init=False)
 
@@ -389,6 +415,7 @@ Block = (
     | CompactionBlock
     | ImageBlock
     | DocumentBlock
+    | AudioBlock
     | ToolUseBlock
     | ToolResultBlock
     | CustomToolUseBlock
