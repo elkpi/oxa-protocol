@@ -8,6 +8,21 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+func TestInvalidToolAnswerTurns(t *testing.T) {
+	const prefix = `{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}`
+	for name, suffix := range map[string]string{
+		"terminal call":           `]}`,
+		"text instead of result":  `,{"role":"user","parts":[{"text":"next"}]}]}`,
+		"result in model content": `,{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := DecodeRequestJSON([]byte(prefix + suffix)); err == nil {
+				t.Fatal("expected an invalid tool answer turn to fail")
+			}
+		})
+	}
+}
+
 func TestCrossTurnFunctionResponseIsRejected(t *testing.T) {
 	const wire = `{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}`
 	if _, _, err := DecodeRequestJSON([]byte(wire)); err == nil {
@@ -208,7 +223,7 @@ func TestEncodeNativeToolsPreservesOrderAndDuplicates(t *testing.T) {
 }
 
 func TestToolInputUsesIRStringToken(t *testing.T) {
-	req, _, err := DecodeRequestJSON([]byte(`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":{"x":1}},"thoughtSignature":"sig"}]}]}`))
+	req, _, err := DecodeRequestJSON([]byte(`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":{"x":1}},"thoughtSignature":"sig"}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":"ok"}}}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +259,7 @@ func TestToolInputUsesIRStringToken(t *testing.T) {
 
 func TestRequestJSONRetainsRawFunctionArguments(t *testing.T) {
 	const args = `{ "city" : "P\\u0041ris", "n" : 1e+02 }`
-	const raw = `{"model":"m","contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":` + args + `},"thoughtSignature":"sig"}]}]}`
+	const raw = `{"model":"m","contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":` + args + `},"thoughtSignature":"sig"}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":"ok"}}}]}]}`
 	req, _, err := DecodeRequestJSON([]byte(raw))
 	if err != nil {
 		t.Fatal(err)

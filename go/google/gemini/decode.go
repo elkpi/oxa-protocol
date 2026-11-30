@@ -337,24 +337,25 @@ func decodeSystem(o *options, c *Content) ([]ir.SystemBlock, []ir.Loss, error) {
 }
 
 type decodeCall struct {
-	id      string
-	name    string
-	matched bool
+	id       string
+	name     string
+	nativeID string
+	matched  bool
 }
 
 type callRegistry struct {
 	calls []*decodeCall
 }
 
-func (r *callRegistry) add(id, name string) {
-	r.calls = append(r.calls, &decodeCall{id: id, name: name})
+func (r *callRegistry) add(id, name, nativeID string) {
+	r.calls = append(r.calls, &decodeCall{id: id, name: name, nativeID: nativeID})
 }
 
 // resolve pairs a functionResponse with its call (spec/18 N-GM-9).
 func (r *callRegistry) resolve(id, name string) (string, error) {
 	if id != "" {
 		for _, c := range r.calls {
-			if c.id != id {
+			if c.nativeID != id || c.matched {
 				continue
 			}
 			if c.name != name {
@@ -363,13 +364,15 @@ func (r *callRegistry) resolve(id, name string) (string, error) {
 			c.matched = true
 			return c.id, nil
 		}
-		return "", fmt.Errorf("gemini: functionResponse id %q has no matching call", id)
 	}
 	for _, c := range r.calls {
-		if c.name == name && !c.matched {
+		if c.name == name && !c.matched && (id == "" || c.nativeID == "") {
 			c.matched = true
 			return c.id, nil
 		}
+	}
+	if id != "" {
+		return "", fmt.Errorf("gemini: functionResponse id %q has no matching call", id)
 	}
 	return "", fmt.Errorf("gemini: functionResponse name %q has no matching call", name)
 }
@@ -554,7 +557,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		if p.ThoughtSignature != nil {
 			b.Signature = *p.ThoughtSignature
 		}
-		calls.add(b.ID, b.Name)
+		calls.add(b.ID, b.Name, call.ID)
 		return b, losses, nil
 	}
 	// functionResponse
@@ -724,15 +727,19 @@ func mergeScatteredToolResults(messages []ir.Message) []ir.Message {
 // (INV-3): wire responses may arrive in any order, but IR tool results must
 // follow the preceding assistant's tool_use order.
 func orderToolResults(messages []ir.Message) error {
-	for i := 1; i < len(messages); i++ {
-		if messages[i].Role != ir.RoleUser {
-			continue
-		}
-		var order []string
-		for _, block := range messages[i-1].Content {
-			if call, ok := block.(ir.ToolUseBlock); ok {
-				order = append(order, call.ID)
+	const mismatch = "gemini: function responses do not match the preceding assistant calls"
+	var order []string
+	for i, message := range messages {
+		if message.Role != ir.RoleUser {
+			if len(order) > 0 || hasToolResult(message.Content) {
+				return fmt.Errorf(mismatch)
 			}
+			for _, block := range message.Content {
+				if call, ok := block.(ir.ToolUseBlock); ok {
+					order = append(order, call.ID)
+				}
+			}
+			continue
 		}
 		byID := make(map[string]ir.ToolResultBlock, len(messages[i].Content))
 		var slots []int
@@ -742,11 +749,11 @@ func orderToolResults(messages []ir.Message) error {
 				slots = append(slots, j)
 			}
 		}
-		if len(slots) == 0 {
-			continue
+		if len(slots) != len(order) || len(byID) != len(order) {
+			return fmt.Errorf(mismatch)
 		}
-		if messages[i-1].Role != ir.RoleAssistant || len(slots) != len(order) || len(byID) != len(order) {
-			return fmt.Errorf("gemini: function responses do not match the preceding assistant calls")
+		if len(order) == 0 {
+			continue
 		}
 		ordered := make([]ir.ToolResultBlock, 0, len(order))
 		seen := make(map[string]bool, len(order))
@@ -768,6 +775,10 @@ func orderToolResults(messages []ir.Message) error {
 		for k, slot := range slots {
 			messages[i].Content[slot] = ordered[k]
 		}
+		order = order[:0]
+	}
+	if len(order) > 0 {
+		return fmt.Errorf(mismatch)
 	}
 	return nil
 }
