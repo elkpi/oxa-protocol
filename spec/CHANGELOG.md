@@ -7,7 +7,9 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
-- Part-level signature (Gemini face preparation): `TextBlock` and `ToolUseBlock` gain an optional opaque `signature` and accept one trailing `signature_delta` in event streams (spec/01 §3.4, §5.2). Faces without a host field — Chat Completions, Responses, Anthropic Messages, and Jev text — omit it with one `unmapped-field` loss per block, field `signature`. The IR contract stays `0.3.0`; exhaustive-match consumers need no new variant. No existing face produces the field.
+## 3.4.0 - 2026-11-30
+
+- Part-level signature (Gemini face preparation): `TextBlock` and `ToolUseBlock` gain an optional opaque `signature` and accept one trailing `signature_delta` in event streams (spec/01 §3.4, §5.2). Faces without a host field — Chat Completions, Responses, Anthropic Messages, and Jev text — omit it with one `unmapped-field` loss per block, field `signature`. The IR contract stays `0.3.0`; exhaustive-match consumers need no new variant. Gemini produces the field when its wire parts carry a signature.
 - Google native tool identity: a `source: "google"` definition is a one-member JSON object whose key is the tool name (spec/16 N-NT-1). It is not recoverable by the current faces.
 - Google Gemini face (spec/18): native `generateContent` joins the conversational faces in all five implementations with request, response, and streaming profiles; part signatures, function-call history, native Google tool declarations, and `N-GM-*` loss rules are defined here. Gemini native kinds join spec/15, the streaming profile is N-S-12, and spec/21 becomes a 4×4 matrix.
 - Thinking-block signatures follow the part-level loss rule (spec/20 §9, §11.1): a signature on `content_block_start` records one `unmapped-field` loss at `events[e].block`, otherwise the first `signature_delta` records one at `events[e].delta`, with `e` the 0-based event ordinal; a block reports at most once. Anthropic keeps both carriers natively.

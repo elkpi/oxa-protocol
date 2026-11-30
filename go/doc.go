@@ -34,4 +34,4 @@ package oxa
 // Responses compaction checkpoints and triggers, and Anthropic web_search
 // history. Every language wave passes the shared 646-vector suite
 // (spec/README).
-const Version = "3.3.0"
+const Version = "3.4.0"
