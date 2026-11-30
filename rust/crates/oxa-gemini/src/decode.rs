@@ -32,38 +32,52 @@ fn unmapped_field(path: &str, field: &str) -> Loss {
     )
 }
 
+struct Call {
+    id: String,
+    name: String,
+    native_id: String,
+    matched: bool,
+}
+
 struct CallRegistry {
-    calls: Vec<(String, String, bool)>, // (id, name, matched)
+    calls: Vec<Call>,
 }
 
 impl CallRegistry {
-    fn add(&mut self, id: &str, name: &str) {
-        self.calls.push((id.to_string(), name.to_string(), false));
+    fn add(&mut self, id: &str, name: &str, native_id: &str) {
+        self.calls.push(Call {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            native_id: native_id.to_owned(),
+            matched: false,
+        });
     }
 
     fn resolve(&mut self, id: &str, name: &str) -> Result<String, Error> {
         if !id.is_empty() {
-            for (call_id, call_name, matched) in &mut self.calls {
-                if call_id != id {
+            for call in &mut self.calls {
+                if call.native_id != id || call.matched {
                     continue;
                 }
-                if call_name != name {
+                if call.name != name {
                     return Err(Error::new(format!(
                         "gemini: functionResponse name {name:?} conflicts with call {id:?}"
                     )));
                 }
-                *matched = true;
-                return Ok(call_id.clone());
+                call.matched = true;
+                return Ok(call.id.clone());
             }
+        }
+        for call in &mut self.calls {
+            if call.name == name && !call.matched && (id.is_empty() || call.native_id.is_empty()) {
+                call.matched = true;
+                return Ok(call.id.clone());
+            }
+        }
+        if !id.is_empty() {
             return Err(Error::new(format!(
                 "gemini: functionResponse id {id:?} has no matching call"
             )));
-        }
-        for (call_id, call_name, matched) in &mut self.calls {
-            if call_name == name && !*matched {
-                *matched = true;
-                return Ok(call_id.clone());
-            }
         }
         Err(Error::new(format!(
             "gemini: functionResponse name {name:?} has no matching call"
@@ -466,7 +480,7 @@ fn decode_part(
         } else {
             call.id.clone()
         };
-        calls.add(&id, &call.name);
+        calls.add(&id, &call.name, &call.id);
         return Ok(Some(Block::ToolUse {
             id,
             name: call.name.clone(),
@@ -812,36 +826,35 @@ fn merge_scattered_tool_results(messages: &mut Vec<Message>) {
 /// responses may arrive in any order, but IR tool results must follow the
 /// preceding assistant's tool_use order.
 fn order_tool_results(messages: &mut [Message]) -> Result<(), Error> {
-    for i in 1..messages.len() {
-        if messages[i].role != Role::User {
+    const MISMATCH: &str = "gemini: function responses do not match the preceding assistant calls";
+    let mut order = Vec::new();
+    for message in messages {
+        if message.role == Role::Assistant {
+            if !order.is_empty() {
+                return Err(Error::new(MISMATCH));
+            }
+            for block in &message.content {
+                match block {
+                    Block::ToolResult { .. } => return Err(Error::new(MISMATCH)),
+                    Block::ToolUse { id, .. } => order.push(id.clone()),
+                    _ => {}
+                }
+            }
             continue;
         }
-        let order: Vec<String> = messages[i - 1]
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                Block::ToolUse { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
         let mut slots = Vec::new();
         let mut by_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for (index, block) in messages[i].content.iter().enumerate() {
+        for (index, block) in message.content.iter().enumerate() {
             if let Block::ToolResult { tool_use_id, .. } = block {
                 slots.push(index);
                 by_id.insert(tool_use_id.as_str(), index);
             }
         }
-        if slots.is_empty() {
-            continue;
+        if slots.len() != order.len() || by_id.len() != order.len() {
+            return Err(Error::new(MISMATCH));
         }
-        if messages[i - 1].role != Role::Assistant
-            || slots.len() != order.len()
-            || by_id.len() != order.len()
-        {
-            return Err(Error::new(
-                "gemini: function responses do not match the preceding assistant calls",
-            ));
+        if order.is_empty() {
+            continue;
         }
         let Some(ordered_slots) = order
             .iter()
@@ -862,7 +875,7 @@ fn order_tool_results(messages: &mut [Message]) -> Result<(), Error> {
             return Err(Error::new("gemini: duplicate function call IDs"));
         }
         drop(by_id);
-        let mut owned: Vec<Option<Block>> = std::mem::take(&mut messages[i].content)
+        let mut owned: Vec<Option<Block>> = std::mem::take(&mut message.content)
             .into_iter()
             .map(Some)
             .collect();
@@ -873,10 +886,14 @@ fn order_tool_results(messages: &mut [Message]) -> Result<(), Error> {
         for (slot, block) in slots.into_iter().zip(ordered) {
             owned[slot] = Some(block);
         }
-        messages[i].content = owned
+        message.content = owned
             .into_iter()
             .map(|block| block.expect("preserved content slot"))
             .collect();
+        order.clear();
+    }
+    if !order.is_empty() {
+        return Err(Error::new(MISMATCH));
     }
     Ok(())
 }

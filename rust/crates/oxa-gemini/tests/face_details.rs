@@ -7,6 +7,21 @@ fn config() -> Config {
 }
 
 #[test]
+fn invalid_tool_answer_turns_are_rejected() {
+    let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
+    for suffix in [
+        r#"]}"#,
+        r#",{"role":"user","parts":[{"text":"next"}]}]}"#,
+        r#",{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}] }"#,
+    ] {
+        assert!(
+            oxa_gemini::decode_request_json(&[prefix, suffix].concat(), &config()).is_err(),
+            "{suffix}"
+        );
+    }
+}
+
+#[test]
 fn cross_turn_function_response_is_rejected() {
     let wire = r#"{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}"#;
     assert!(oxa_gemini::decode_request_json(wire, &config()).is_err());
@@ -321,7 +336,7 @@ fn thinking_budget_projects_effort_and_round_trips() {
 
 #[test]
 fn encode_preserves_function_argument_bytes() {
-    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]}]}"#;
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]},{"role":"user","parts":[{"functionResponse":{"id":"call","name":"f","response":{"output":"ok"}}}]}]}"#;
     let (request, losses) = oxa_gemini::decode_request_json(raw, &config()).expect("decode");
     assert!(losses.is_empty(), "{losses:?}");
     let (wire, encode_losses) = oxa_gemini::encode_request(&request, &config()).expect("encode");
