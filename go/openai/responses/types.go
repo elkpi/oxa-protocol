@@ -235,6 +235,7 @@ type ContentPart struct {
 	Text                  string          `json:"text,omitempty"`
 	Refusal               string          `json:"refusal,omitempty"`
 	ImageURL              string          `json:"image_url,omitempty"`
+	AudioURL              *string         `json:"audio_url,omitempty"`
 	FileData              *string         `json:"file_data,omitempty"`
 	FileURL               *string         `json:"file_url,omitempty"`
 	FileID                *string         `json:"file_id,omitempty"`

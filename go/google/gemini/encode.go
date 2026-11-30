@@ -218,6 +218,14 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		thought := true
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
 			ThoughtSignature: optString(b.Signature)})
+	case ir.AudioBlock:
+		if role == ir.RoleUser && b.Source.Type == "inline" {
+			parts = append(parts, Part{InlineData: &Blob{MimeType: b.Source.MediaType, Data: b.Source.Data}})
+		} else if role == ir.RoleUser && b.Source.Type == "reference" && b.Source.Provider == "google" && b.Source.ReferenceType == "file_uri" {
+			parts = append(parts, Part{FileData: &FileData{MimeType: b.Source.MediaType, FileURI: b.Source.Value}})
+		} else {
+			losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+		}
 	case ir.ImageBlock:
 		if b.Data != "" {
 			parts = append(parts, Part{InlineData: &Blob{MimeType: b.MediaType, Data: b.Data}})
@@ -257,10 +265,11 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		if !ok {
 			return nil, nil, fmt.Errorf("gemini: %s tool result id %q has no matching call", path, b.ToolUseID)
 		}
-		response, resultParts, _, err := encodeFunctionResponse(b, call, path)
+		response, resultParts, _, resultLosses, err := encodeFunctionResponse(b, call, path)
 		if err != nil {
 			return nil, nil, err
 		}
+		losses = append(losses, resultLosses...)
 		fr := &FunctionResponse{Name: call.name, Response: response, Parts: resultParts}
 		if call.native {
 			fr.ID = b.ToolUseID
@@ -308,7 +317,7 @@ func optString(s string) *string {
 // encodeFunctionResponse writes the original response verbatim when the block
 // still carries the decoded function_response annotation and the text is only
 // the projected payload; otherwise it uses output/error (spec/18 N-GM-9).
-func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string) (json.RawMessage, []Part, string, error) {
+func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string) (json.RawMessage, []Part, string, []ir.Loss, error) {
 	var raw string
 	for _, ann := range b.Native {
 		if ann.Source == "google" && ann.Kind == "function_response" {
@@ -320,11 +329,12 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" {
 			if projected, isErr, err := decodeFunctionResponseText([]byte(raw)); err == nil &&
 				projected == text.Text && isErr == b.IsError {
-				return json.RawMessage(raw), nil, projected, nil
+				return json.RawMessage(raw), nil, projected, nil, nil
 			}
 		}
 	}
 	parts := make([]Part, 0, len(b.Content))
+	var losses []ir.Loss
 	allText := true
 	var text bytes.Buffer
 	for i, inner := range b.Content {
@@ -333,6 +343,15 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		case ir.TextBlock:
 			text.WriteString(v.Text)
 			parts = append(parts, Part{Text: stringPtr(v.Text)})
+		case ir.AudioBlock:
+			allText = false
+			if v.Source.Type == "inline" {
+				parts = append(parts, Part{InlineData: &Blob{MimeType: v.Source.MediaType, Data: v.Source.Data}})
+			} else if v.Source.Type == "reference" && v.Source.Provider == "google" && v.Source.ReferenceType == "file_uri" {
+				parts = append(parts, Part{FileData: &FileData{MimeType: v.Source.MediaType, FileURI: v.Source.Value}})
+			} else {
+				losses = append(losses, loss(innerPath, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+			}
 		case ir.ImageBlock:
 			allText = false
 			switch {
@@ -341,22 +360,22 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			case v.URL != "":
 				parts = append(parts, Part{FileData: &FileData{MimeType: v.MediaType, FileURI: v.URL}})
 			default:
-				return nil, nil, "", fmt.Errorf("gemini: %s image carries neither data nor url", innerPath)
+				return nil, nil, "", nil, fmt.Errorf("gemini: %s image carries neither data nor url", innerPath)
 			}
 		case ir.DocumentBlock:
 			allText = false
 			switch {
 			case v.FileID != "" || (v.MediaType != "" && v.MediaType != "application/pdf"):
-				return nil, nil, "", fmt.Errorf("gemini: %s document must be an inline or URL PDF", innerPath)
+				return nil, nil, "", nil, fmt.Errorf("gemini: %s document must be an inline or URL PDF", innerPath)
 			case v.Data != "":
 				parts = append(parts, Part{InlineData: &Blob{MimeType: "application/pdf", Data: v.Data}})
 			case v.URL != "":
 				parts = append(parts, Part{FileData: &FileData{MimeType: "application/pdf", FileURI: v.URL}})
 			default:
-				return nil, nil, "", fmt.Errorf("gemini: %s document carries neither data nor url", innerPath)
+				return nil, nil, "", nil, fmt.Errorf("gemini: %s document carries neither data nor url", innerPath)
 			}
 		default:
-			return nil, nil, "", fmt.Errorf("gemini: %s non-text tool result content is not implemented", innerPath)
+			return nil, nil, "", nil, fmt.Errorf("gemini: %s non-text tool result content is not implemented", innerPath)
 		}
 	}
 	key := "output"
@@ -366,17 +385,17 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 	if len(parts) <= 1 && allText {
 		payload, err := json.Marshal(map[string]string{key: text.String()})
 		if err != nil {
-			return nil, nil, "", err
+			return nil, nil, "", nil, err
 		}
-		return payload, nil, text.String(), nil
+		return payload, nil, text.String(), nil, nil
 	}
 	// Multiple blocks or any non-text block travel in functionResponse.parts[];
 	// the required response object carries an empty projection.
 	payload, err := json.Marshal(map[string]string{key: ""})
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", nil, err
 	}
-	return payload, parts, text.String(), nil
+	return payload, parts, text.String(), losses, nil
 }
 
 func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {

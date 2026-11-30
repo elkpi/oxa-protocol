@@ -124,6 +124,21 @@ func decodeParts(parts []ContentPart, path string, isUser ...bool) ([]ir.Block, 
 				tb.Native = append(tb.Native, *pcbAnn)
 			}
 			blocks = append(blocks, tb)
+		case "input_audio":
+			partPath := fmt.Sprintf("%s[%d]", path, i)
+			if !user {
+				losses = append(losses, loss(partPath, "type", ir.LossUnsupportedSemantic, audioLossDetail))
+				continue
+			}
+			audio, audioLoss, err := decodeAudioPart(part, partPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			if audioLoss != nil {
+				losses = append(losses, *audioLoss)
+			} else {
+				blocks = append(blocks, audio)
+			}
 		case PartTypeInputImage:
 			image, imageLoss := decodeImageURL(part.ImageURL, fmt.Sprintf("%s[%d].image_url", path, i))
 			if imageLoss != nil {

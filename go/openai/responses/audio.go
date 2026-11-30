@@ -1,0 +1,84 @@
+package responses
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/elkpi/oxa-protocol/go/v3/ir"
+)
+
+const audioLossDetail = "audio input has no representation on the target face"
+
+func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, error) {
+	if (part.AudioURL == nil) == (part.FileID == nil) {
+		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s input_audio requires exactly one source", path)
+	}
+	if part.FileID != nil {
+		if *part.FileID == "" {
+			return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s file_id is empty", path)
+		}
+		return ir.AudioBlock{Source: ir.AudioSource{Type: "reference", Provider: "openai", ReferenceType: "file_id", Value: *part.FileID}}, nil, nil
+	}
+	raw := *part.AudioURL
+	comma := strings.IndexByte(raw, ',')
+	if comma < 0 || !strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
+	}
+	header := raw[5:comma]
+	marker := ";base64"
+	if len(header) <= len(marker) || !strings.EqualFold(header[len(header)-len(marker):], marker) {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
+	}
+	media, data := header[:len(header)-len(marker)], raw[comma+1:]
+	s := ir.AudioSource{Type: "inline", MediaType: media, Data: data}
+	if err := s.Validate(); err != nil {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
+	}
+	return ir.AudioBlock{Source: s}, nil, nil
+}
+
+func decodeFunctionOutputParts(value []any, path string) ([]ir.Block, []ir.Loss, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	var parts []ContentPart
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil, nil, fmt.Errorf("responses: %s: malformed function output part: %w", path, err)
+	}
+	blocks := make([]ir.Block, 0, len(parts))
+	var losses []ir.Loss
+	for i, part := range parts {
+		partPath := fmt.Sprintf("%s[%d]", path, i)
+		switch part.Type {
+		case PartTypeInputText:
+			blocks = append(blocks, ir.TextBlock{Text: part.Text})
+		case "input_audio":
+			audio, audioLoss, err := decodeAudioPart(part, partPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			if audioLoss != nil {
+				losses = append(losses, *audioLoss)
+			} else {
+				blocks = append(blocks, audio)
+			}
+		default:
+			losses = append(losses, loss(partPath, "type", ir.LossUnsupportedSemantic, "function tool output content is not supported"))
+		}
+	}
+	return blocks, losses, nil
+}
+
+func encodeAudioPart(block ir.AudioBlock, path string) (ContentPart, *ir.Loss) {
+	if block.Source.Type == "inline" {
+		url := "data:" + block.Source.MediaType + ";base64," + block.Source.Data
+		return ContentPart{Type: "input_audio", AudioURL: &url}, nil
+	}
+	if block.Source.Type == "reference" && block.Source.Provider == "openai" && block.Source.ReferenceType == "file_id" {
+		id := block.Source.Value
+		return ContentPart{Type: "input_audio", FileID: &id}, nil
+	}
+	return ContentPart{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail))
+}

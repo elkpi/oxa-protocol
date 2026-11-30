@@ -123,7 +123,7 @@ func TestDecodeRequestMultimodal(t *testing.T) {
 	 {"fileData":{"mimeType":"image/png","fileUri":"https://x/y.png"}},
 	 {"inlineData":{"mimeType":"audio/wav","data":"CCC","displayName":"clip"}},
 	 {"text":"ok","videoMetadata":{"fps":30}}]}]}`)
-	if len(req.Messages[0].Content) != 4 {
+	if len(req.Messages[0].Content) != 5 {
 		t.Fatalf("content = %+v", req.Messages[0].Content)
 	}
 	if _, ok := req.Messages[0].Content[0].(ir.ImageBlock); !ok {
@@ -135,12 +135,15 @@ func TestDecodeRequestMultimodal(t *testing.T) {
 	if img, ok := req.Messages[0].Content[2].(ir.ImageBlock); !ok || img.URL != "https://x/y.png" {
 		t.Fatalf("third = %+v", req.Messages[0].Content[2])
 	}
+	if audio, ok := req.Messages[0].Content[3].(ir.AudioBlock); !ok || audio.Source.Data != "CCC" {
+		t.Fatalf("fourth = %+v", req.Messages[0].Content[3])
+	}
 	got := map[string]bool{}
 	for _, l := range losses {
 		got[l.Path+"|"+l.Field+"|"+string(l.Reason)] = true
 	}
 	for _, want := range []string{
-		"contents[0].parts[3]|type|unsupported-semantic",
+		"contents[0].parts[3].inlineData.displayName|displayName|unmapped-field",
 		"contents[0].parts[4].videoMetadata|videoMetadata|unmapped-field",
 	} {
 		if !got[want] {

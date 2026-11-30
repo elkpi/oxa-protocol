@@ -332,25 +332,41 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 			continue
 		}
 		result := resultBlock.(ir.ToolResultBlock)
-		output := ""
+		text := ""
+		hasNonText := false
+		var parts []ContentPart
 		for k, block := range result.Content {
-			if text, ok := block.(ir.TextBlock); ok {
-				output += text.Text
-				if text.Signature != "" {
+			switch value := block.(type) {
+			case ir.TextBlock:
+				text += value.Text
+				parts = append(parts, ContentPart{Type: PartTypeInputText, Text: value.Text})
+				if value.Signature != "" {
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
 				}
-				continue
+			case ir.AudioBlock:
+				part, audioLoss := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k))
+				if audioLoss != nil {
+					losses = append(losses, *audioLoss)
+					continue
+				}
+				hasNonText = true
+				parts = append(parts, part)
+			default:
+				losses = append(losses, loss(
+					fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), "content", ir.LossUnsupportedSemantic,
+					fmt.Sprintf("IR %T cannot be rendered in a Responses function_call_output item", block),
+				))
 			}
-			losses = append(losses, loss(
-				fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), "content", ir.LossUnsupportedSemantic,
-				fmt.Sprintf("IR %T cannot be rendered in a Responses function_call_output item", block),
-			))
 		}
 		if result.IsError {
 			losses = append(losses, loss(
 				fmt.Sprintf("%s.content[%d].is_error", path, j), "is_error", ir.LossUnmappedField,
 				"Responses function_call_output items have no is_error field",
 			))
+		}
+		var output any = text
+		if hasNonText {
+			output = parts
 		}
 		*items = append(*items, InputItem{Type: ItemTypeFunctionCallOutput, CallID: result.ToolUseID, Output: output})
 	}
@@ -441,6 +457,14 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			if pcb := ir.OpenAIBreakpointWire(value.Native); len(pcb) > 0 {
 				part.PromptCacheBreakpoint = pcb
 			}
+			parts = append(parts, part)
+		case ir.AudioBlock:
+			part, audioLoss := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i))
+			if audioLoss != nil {
+				losses = append(losses, *audioLoss)
+				continue
+			}
+			otherBlocks++
 			parts = append(parts, part)
 		case ir.DocumentBlock:
 			otherBlocks++

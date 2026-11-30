@@ -347,6 +347,8 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				return rawObjectSchema(t, []string{"type", "text", "image_url", "prompt_cache_breakpoint"}, map[string]*rawJSONSchema{
 					"prompt_cache_breakpoint": {fields: map[string]*rawJSONSchema{"mode": nil, "ttl": nil}},
 				}, seen)
+			case "input_audio":
+				return rawObjectSchema(t, []string{"type", "audio_url", "file_id"}, nil, seen)
 			case PartTypeInputFile:
 				return rawObjectSchema(t, []string{"type", "file_id", "file_url", "file_data", "filename", "detail", "prompt_cache_breakpoint"}, map[string]*rawJSONSchema{
 					"prompt_cache_breakpoint": {fields: map[string]*rawJSONSchema{"mode": nil, "ttl": nil}},
@@ -544,6 +546,8 @@ func rawCustomOutputSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema 
 			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "text"}, nil, seen)
 		case PartTypeInputImage:
 			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "image_url"}, nil, seen)
+		case "input_audio":
+			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id"}, nil, seen)
 		default:
 			return nil
 		}

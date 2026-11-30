@@ -96,6 +96,20 @@ func decodeCustomOutput(value any, path string) (ir.CustomToolOutput, []ir.Loss,
 				continue
 			}
 			out.Content = append(out.Content, image)
+		case "input_audio":
+			var probe ContentPart
+			if err := json.Unmarshal(raw, &probe); err != nil {
+				return ir.CustomToolOutput{}, nil, err
+			}
+			audio, audioLoss, err := decodeAudioPart(probe, partPath)
+			if err != nil {
+				return ir.CustomToolOutput{}, nil, err
+			}
+			if audioLoss != nil {
+				losses = append(losses, *audioLoss)
+			} else {
+				out.Content = append(out.Content, audio)
+			}
 		default:
 			losses = append(losses, loss(partPath, "type", ir.LossUnsupportedSemantic, "custom tool output content is not supported"))
 		}
@@ -123,6 +137,20 @@ func encodeCustomOutput(out ir.CustomToolOutput, path string) (any, []ir.Loss, e
 				continue
 			}
 			parts = append(parts, map[string]any{"type": PartTypeInputImage, "image_url": p.ImageURL})
+		case ir.AudioBlock:
+			p, audioLoss := encodeAudioPart(b, fmt.Sprintf("%s[%d]", path, i))
+			if audioLoss != nil {
+				losses = append(losses, *audioLoss)
+				continue
+			}
+			part := map[string]any{"type": p.Type}
+			if p.AudioURL != nil {
+				part["audio_url"] = *p.AudioURL
+			}
+			if p.FileID != nil {
+				part["file_id"] = *p.FileID
+			}
+			parts = append(parts, part)
 		default:
 			return nil, nil, fmt.Errorf("responses: invalid custom output content %T", block)
 		}

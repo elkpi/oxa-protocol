@@ -502,6 +502,11 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		}
 		media := p.InlineData.MimeType
 		switch {
+		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
+			if p.InlineData.DisplayName != nil {
+				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
+			}
+			return ir.AudioBlock{Source: ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}}, losses, nil
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
@@ -516,6 +521,8 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		}
 		media := p.FileData.MimeType
 		switch {
+		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
+			return ir.AudioBlock{Source: ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}}, losses, nil
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":
@@ -617,6 +624,11 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 	if p.InlineData != nil {
 		media := p.InlineData.MimeType
 		switch {
+		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			if p.InlineData.DisplayName != nil {
+				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
+			}
+			return ir.AudioBlock{Source: ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}}, losses, nil
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
@@ -626,6 +638,8 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 	if p.FileData != nil {
 		media := p.FileData.MimeType
 		switch {
+		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			return ir.AudioBlock{Source: ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}}, losses, nil
 		case strings.HasPrefix(media, "image/"):
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":

@@ -460,6 +460,11 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		}, blockLosses, true, nil
 	case ir.ImageBlock:
 		return encodeImageBlock(b, path)
+	case ir.AudioBlock:
+		return BlockWire{}, []ir.Loss{{
+			Path: path, Field: "type", Reason: ir.LossUnsupportedSemantic,
+			Detail: "audio input has no representation on the target face",
+		}}, false, nil
 	case ir.DocumentBlock:
 		return encodeDocumentBlock(b, path)
 	case ir.ToolUseBlock:
@@ -524,6 +529,11 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 					}
 					content = append(content, imgWire)
 				}
+			case ir.AudioBlock:
+				losses = append(losses, ir.Loss{
+					Path: innerPath, Field: "type", Reason: ir.LossUnsupportedSemantic,
+					Detail: "audio input has no representation on the target face",
+				})
 			default:
 				losses = append(losses, unsupportedBlockLoss(innerPath, inner))
 			}
@@ -756,6 +766,11 @@ func encodeToolResultBlock(result ir.ToolResultBlock, path string) (BlockWire, [
 				content = append(content, image)
 			}
 			losses = append(losses, imageLosses...)
+		case ir.AudioBlock:
+			losses = append(losses, ir.Loss{
+				Path: contentPath, Field: "type", Reason: ir.LossUnsupportedSemantic,
+				Detail: "audio input has no representation on the target face",
+			})
 		case ir.DocumentBlock:
 			doc, docLosses, docOK, err := encodeDocumentBlock(b, contentPath)
 			if err != nil {

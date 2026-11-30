@@ -65,6 +65,18 @@ func decodeContent(content any, path string, isUser ...bool) ([]ir.Block, []ir.L
 					},
 				}
 			}
+			if kind == "input_audio" && user {
+				b, l, err := decodeAudioInput(part["input_audio"], fmt.Sprintf("%s[%d]", path, i))
+				if err != nil {
+					return nil, nil, err
+				}
+				if l != nil {
+					losses = append(losses, *l)
+				} else {
+					blocks = append(blocks, b)
+				}
+				continue
+			}
 			if kind == ContentPartTypeFile {
 				if !user {
 					losses = append(losses, loss(
@@ -135,6 +147,18 @@ func decodeContent(content any, path string, isUser ...bool) ([]ir.Block, []ir.L
 					},
 				}
 			}
+			if part.Type == "input_audio" && user {
+				b, l, err := decodeAudioInput(part.InputAudio, fmt.Sprintf("%s[%d]", path, i))
+				if err != nil {
+					return nil, nil, err
+				}
+				if l != nil {
+					losses = append(losses, *l)
+				} else {
+					blocks = append(blocks, b)
+				}
+				continue
+			}
 			if part.Type == ContentPartTypeFile {
 				if !user {
 					losses = append(losses, loss(
@@ -176,6 +200,43 @@ func decodeContent(content any, path string, isUser ...bool) ([]ir.Block, []ir.L
 	default:
 		return nil, nil, fmt.Errorf("chatcompletions: %s: content is neither string nor parts array", path)
 	}
+}
+
+func decodeAudioInput(value any, path string) (ir.AudioBlock, *ir.Loss, error) {
+	var wire AudioInputWire
+	switch v := value.(type) {
+	case *AudioInputWire:
+		if v == nil {
+			return ir.AudioBlock{}, nil, fmt.Errorf("chatcompletions: %s.input_audio is required", path)
+		}
+		wire = *v
+	case map[string]any:
+		var ok bool
+		wire.Data, ok = v["data"].(string)
+		if !ok {
+			return ir.AudioBlock{}, nil, fmt.Errorf("chatcompletions: %s.input_audio.data must be a string", path)
+		}
+		wire.Format, ok = v["format"].(string)
+		if !ok {
+			return ir.AudioBlock{}, nil, fmt.Errorf("chatcompletions: %s.input_audio.format must be a string", path)
+		}
+	default:
+		return ir.AudioBlock{}, nil, fmt.Errorf("chatcompletions: %s.input_audio must be an object", path)
+	}
+	if wire.Data == "" || wire.Format == "" {
+		return ir.AudioBlock{}, nil, fmt.Errorf("chatcompletions: %s.input_audio requires data and format", path)
+	}
+	media := ""
+	switch wire.Format {
+	case "wav":
+		media = "audio/wav"
+	case "mp3":
+		media = "audio/mpeg"
+	}
+	if media == "" {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face")), nil
+	}
+	return ir.AudioBlock{Source: ir.AudioSource{Type: "inline", MediaType: media, Data: wire.Data}}, nil, nil
 }
 
 func optionalString(value any, path string) (string, error) {
@@ -638,6 +699,22 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 				part.PromptCacheBreakpoint = pcb
 			}
 			parts = append(parts, part)
+		case ir.AudioBlock:
+			format := ""
+			if value.Source.Type == "inline" {
+				switch strings.ToLower(value.Source.MediaType) {
+				case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+					format = "wav"
+				case "audio/mpeg", "audio/mp3":
+					format = "mp3"
+				}
+			}
+			if format == "" {
+				losses = append(losses, loss(fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+				continue
+			}
+			hasImage = true
+			parts = append(parts, ContentPart{Type: "input_audio", InputAudio: &AudioInputWire{Data: value.Source.Data, Format: format}})
 		case ir.DocumentBlock:
 			var sCount int
 			if value.FileID != "" {
@@ -857,6 +934,8 @@ func encodeToolResult(result ir.ToolResultBlock, path string) (Message, []ir.Los
 			if value.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].signature", path, i)))
 			}
+		case ir.AudioBlock:
+			losses = append(losses, loss(fmt.Sprintf("%s.content[%d]", path, i), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
 		default:
 			losses = append(losses, loss(
 				fmt.Sprintf("%s.content[%d]", path, i), "content", ir.LossUnsupportedSemantic,

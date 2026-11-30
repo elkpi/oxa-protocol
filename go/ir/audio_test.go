@@ -1,0 +1,64 @@
+package ir
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestAudioRequestRoundTrip(t *testing.T) {
+	input := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}`)
+	req, err := UnmarshalRequest(input)
+	if err != nil {
+		t.Fatalf("decode audio request: %v", err)
+	}
+	output, err := MarshalRequest(req)
+	if err != nil {
+		t.Fatalf("encode audio request: %v", err)
+	}
+	var got, want any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(input, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(got, want) {
+		t.Fatalf("round trip got %s", output)
+	}
+}
+
+func jsonEqual(a, b any) bool {
+	aa, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return string(aa) == string(bb)
+}
+
+func TestAudioSourceValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		src  AudioSource
+		ok   bool
+	}{
+		{"inline", AudioSource{Type: "inline", MediaType: "audio/ogg", Data: "QQ=="}, true},
+		{"openai ref", AudioSource{Type: "reference", Provider: "openai", ReferenceType: "file_id", Value: "f"}, true},
+		{"google ref", AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: "u", MediaType: "audio/mpeg"}, true},
+		{"missing google MIME", AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: "u"}, false},
+		{"mixed source", AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ==", Value: "v"}, false},
+		{"non audio", AudioSource{Type: "inline", MediaType: "image/png", Data: "QQ=="}, false},
+		{"unknown provider", AudioSource{Type: "reference", Provider: "other", ReferenceType: "file_id", Value: "f"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.src.Validate()
+			if (err == nil) != tc.ok {
+				t.Fatalf("Validate() error = %v, want ok=%v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestAudioBlockIsRequestOnly(t *testing.T) {
+	if _, err := MarshalBlock(AudioBlock{Source: AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="}}); err == nil {
+		t.Fatal("response block union accepted audio")
+	}
+}

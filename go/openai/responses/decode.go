@@ -717,11 +717,19 @@ func decodeOutputRun(items []InputItem, start int, decodedResults map[int]ir.Blo
 		if item.Type != ItemTypeFunctionCallOutput {
 			break
 		}
-		output, ok := item.Output.(string)
-		if !ok {
+		switch value := item.Output.(type) {
+		case string:
+			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: []ir.Block{ir.TextBlock{Text: value}}})
+		case []any:
+			blocks, partLosses, err := decodeFunctionOutputParts(value, fmt.Sprintf("input[%d].output", i))
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			losses = append(losses, partLosses...)
+			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: blocks})
+		default:
 			return nil, 0, nil, fmt.Errorf("responses: function output must be a string")
 		}
-		content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: []ir.Block{ir.TextBlock{Text: output}}})
 		origins = append(origins, i)
 	}
 	appendAdditionalMarkers(req, markers, origins)

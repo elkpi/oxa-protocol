@@ -86,6 +86,8 @@ func hasNative(b Block) bool {
 		return len(v.Native) > 0
 	case DocumentBlock:
 		return len(v.Native) > 0
+	case AudioBlock:
+		return len(v.Native) > 0
 	case ToolUseBlock:
 		return len(v.Native) > 0
 	case ToolResultBlock:
@@ -602,6 +604,14 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			URL       string             `json:"url,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}{BlockTypeImage, v.MediaType, v.Data, v.URL, v.Native})
+	case AudioBlock:
+		if err := v.Source.Validate(); err != nil {
+			return nil, err
+		}
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			AudioBlock
+		}{BlockTypeAudio, v})
 	case DocumentBlock:
 		return json.Marshal(struct {
 			Type      string             `json:"type"`
@@ -848,6 +858,15 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			return nil, err
 		}
 		return ImageBlock{MediaType: w.MediaType, Data: w.Data, URL: w.URL, Native: w.Native}, nil
+	case BlockTypeAudio:
+		var w AudioBlock
+		if err := json.Unmarshal(data, &w); err != nil {
+			return nil, err
+		}
+		if err := w.Source.Validate(); err != nil {
+			return nil, err
+		}
+		return w, nil
 	case BlockTypeDocument:
 		var w struct {
 			MediaType string             `json:"media_type,omitempty"`
