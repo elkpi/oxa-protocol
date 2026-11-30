@@ -11,6 +11,20 @@ import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/inde
 import { encodeRequest as encodeChat } from "../src/openai/chatcompletions/index.js";
 import * as api from "../src/index.js";
 
+test("Gemini rejects unanswered calls and results in model content", () => {
+  const prefix = `{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}`;
+  for (const suffix of [
+    `]}`,
+    `,{"role":"user","parts":[{"text":"next"}]}]}`,
+    `,{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}]}`,
+  ]) {
+    assert.throws(
+      () => decodeRequest(parseJson(prefix + suffix) as JsonObject),
+      /preceding assistant calls/,
+    );
+  }
+});
+
 test("Gemini rejects responses assigned to a prior assistant turn", () => {
   const wire =
     '{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}}},{"functionCall":{"id":"b","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"f","response":{"output":"C"}}}]}]}';

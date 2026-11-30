@@ -490,15 +490,21 @@ function mergeToolResultContents(messages: Message[]): Message[] {
 }
 
 function orderToolResults(messages: Message[]): void {
-  for (let i = 1; i < messages.length; i++) {
-    const message = messages[i]!;
-    if (message.role !== "user") continue;
-    const order = (messages[i - 1]!.content as readonly Block[])
-      .filter(
-        (block): block is Extract<Block, { type: "tool_use" }> =>
-          block.type === "tool_use",
+  const mismatch =
+    "gemini: function responses do not match the preceding assistant calls";
+  let order: string[] = [];
+  for (const [i, message] of messages.entries()) {
+    if (message.role === "assistant") {
+      if (
+        order.length ||
+        message.content.some((block) => block.type === "tool_result")
       )
-      .map((block) => block.id);
+        throw new OxaError("invalid-input", mismatch);
+      for (const block of message.content) {
+        if (block.type === "tool_use") order.push(block.id);
+      }
+      continue;
+    }
     const byId = new Map<string, Block>();
     const slots: number[] = [];
     message.content.forEach((block, index) => {
@@ -507,23 +513,21 @@ function orderToolResults(messages: Message[]): void {
         slots.push(index);
       }
     });
-    if (slots.length === 0) continue;
+    if (slots.length === 0 && order.length === 0) continue;
     const ordered = order.map((id) => byId.get(id));
     if (
-      messages[i - 1]!.role !== "assistant" ||
       slots.length !== order.length ||
       byId.size !== order.length ||
       new Set(order).size !== order.length ||
       ordered.some((block) => block === undefined)
     )
-      throw new OxaError(
-        "invalid-input",
-        "gemini: function responses do not match the preceding assistant calls",
-      );
+      throw new OxaError("invalid-input", mismatch);
     const content = [...message.content];
     slots.forEach((slot, index) => {
       content[slot] = ordered[index]!;
     });
     messages[i] = { ...message, content };
+    order = [];
   }
+  if (order.length) throw new OxaError("invalid-input", mismatch);
 }
