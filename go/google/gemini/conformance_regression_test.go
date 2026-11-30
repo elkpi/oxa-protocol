@@ -15,6 +15,24 @@ func TestCrossTurnFunctionResponseIsRejected(t *testing.T) {
 	}
 }
 
+func TestNullResponseAnnotationFallsBackToObject(t *testing.T) {
+	const wire = `{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":null}}}]}]}`
+	request, _, err := DecodeRequestJSON([]byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := request.Messages[2].Content[0].(ir.ToolResultBlock)
+	result.Native[0].Value = "null"
+	request.Messages[2].Content[0] = result
+	encoded, _, err := EncodeRequestJSON(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"response":{"output":"null"}`) {
+		t.Fatalf("expected object with projected text, got %s", encoded)
+	}
+}
+
 func TestFunctionResponsePreservesCompactSource(t *testing.T) {
 	const body = `{"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }}`
 	wire := `{"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f","args":{}},"thoughtSignature":"s"}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"f","response":` + body + `}}]}]}`

@@ -639,6 +639,9 @@ func decodeFunctionResponseText(raw []byte) (string, bool, error) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return "", false, err
 	}
+	if obj == nil {
+		return "", false, fmt.Errorf("response must be a JSON object")
+	}
 	for _, key := range []string{"output", "error"} {
 		if inner, ok := obj[key]; ok {
 			trimmed := bytes.TrimSpace(inner)
