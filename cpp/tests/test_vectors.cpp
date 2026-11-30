@@ -370,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 212);
+        CHECK(r->executed == 215);
     }
 
     // 4. SystemOne Jev nonstream

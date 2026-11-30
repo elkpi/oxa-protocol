@@ -1901,6 +1901,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             if (content_arr.as_array().empty()) {
                 json::Value empty_text = json::Value::object();
                 empty_text.set("type", json::Value::string("text"));
+                empty_text.set("text", json::Value::string(""));
                 content_arr.push_back(std::move(empty_text));
             }
             mw.set("content", std::move(content_arr));
