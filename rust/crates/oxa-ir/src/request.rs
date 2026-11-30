@@ -154,7 +154,7 @@ impl std::fmt::Debug for AudioSource {
             Self::Reference {
                 provider,
                 reference_type,
-                value,
+                value: _,
                 media_type,
             } => f
                 .debug_struct("Reference")
