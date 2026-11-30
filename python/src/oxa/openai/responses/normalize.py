@@ -1374,14 +1374,13 @@ def _decode_audio_part(
     raw = part["audio_url"]
     if not isinstance(raw, str):
         raise TypeError(f"{path}.audio_url must be a string")
-    lowered = raw.lower()
     comma = raw.find(",")
     marker = ";base64"
     if (
-        not lowered.startswith("data:")
+        raw[:5].lower() != "data:"
         or comma < 0
         or comma - 5 <= len(marker)
-        or lowered[5:comma][-len(marker):] != marker
+        or raw[5:comma][-len(marker):].lower() != marker
     ):
         return [], [
             loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
@@ -1404,6 +1403,8 @@ def _encode_audio_part(
             "audio_url": f"data:{block.source.media_type};base64,{block.source.data}",
         }
     if block.source.provider == "openai" and block.source.reference_type == "file_id":
+        if block.source.media_type is not None:
+            losses.append(loss(path, "media_type", LOSS_UNMAPPED_FIELD, "OpenAI audio file references carry no media_type"))
         return {"type": "input_audio", "file_id": block.source.value}
     losses.append(
         loss(

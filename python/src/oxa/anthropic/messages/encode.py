@@ -358,7 +358,7 @@ def encode_request(
             assert isinstance(first_block, TextBlock)
             content_val: Any = first_block.text
         elif not blocks_wire and message.content:
-            content_val = [{"type": "text"}]
+            content_val = [{"type": "text", "text": ""}]
         else:
             content_val = blocks_wire
 
