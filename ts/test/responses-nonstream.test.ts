@@ -665,3 +665,26 @@ test("audits unknown fields inside additional_tools declarations", () => {
     ],
   );
 });
+
+test("response custom output rejects request-only audio", () => {
+  const decoded = decodeResponse({
+    id: "resp_audio",
+    object: "response",
+    model: "m",
+    status: "completed",
+    output: [
+      {
+        type: "custom_tool_call_output",
+        call_id: "call_1",
+        output: [{ type: "input_audio", file_id: "file_1" }],
+      },
+    ],
+  });
+  assert.equal(decoded.value.content[0]?.type, "custom_tool_result");
+  assert.deepEqual(decoded.value.content[0]?.output, []);
+  assert.ok(
+    decoded.losses.some(
+      (item) => item.field === "type" && item.reason === "unsupported-semantic",
+    ),
+  );
+});

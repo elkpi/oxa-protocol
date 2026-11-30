@@ -879,7 +879,7 @@ export function encodeRequest(
       role: message.role,
       content:
         Array.isArray(encoded) && encoded.length === 0
-          ? [{ type: "text" }]
+          ? [{ type: "text", text: "" }]
           : encoded,
     };
   });
@@ -1292,7 +1292,7 @@ export function encodeResponse(
           false,
         );
         return encoded.length === 0 && stopReason !== "refusal"
-          ? [{ type: "text" }]
+          ? [{ type: "text", text: "" }]
           : encoded;
       })(),
       stop_reason: stopReason,

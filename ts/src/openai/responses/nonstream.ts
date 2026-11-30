@@ -1220,6 +1220,7 @@ function decodeResponseObject(
           item.output,
           `output[${index}].output`,
           losses,
+          false,
         ),
       });
     } else {
@@ -2065,6 +2066,7 @@ export function encodeResponse(
           block.output,
           `content[${index}].output`,
           losses,
+          false,
         ),
       });
     } else
@@ -2312,6 +2314,7 @@ function decodeCustomOutput(
   value: JsonValue | undefined,
   path: string,
   losses: Loss[],
+  allowAudio = true,
 ): string | import("../../ir/index.js").CustomToolResultOutput {
   if (typeof value === "string") return value;
   const parts = array(value, path);
@@ -2348,10 +2351,14 @@ function decodeCustomOutput(
         losses.push(loss(`${path}[${i}].detail`, "detail", "unmapped-field"));
       continue;
     }
-    if (part.type === "input_audio") {
+    if (part.type === "input_audio" && allowAudio) {
       const audio = decodeResponsesAudio(part, `${path}[${i}]`);
       if (audio.loss !== undefined) losses.push(audio.loss);
       else output.push(audio.block!);
+      continue;
+    }
+    if (part.type === "input_audio") {
+      losses.push(loss(`${path}[${i}]`, "type", "unsupported-semantic"));
       continue;
     }
     losses.push({
@@ -2367,13 +2374,18 @@ function encodeCustomOutput(
   value: string | import("../../ir/index.js").CustomToolResultOutput,
   path: string,
   losses: Loss[],
+  allowAudio = true,
 ): JsonValue {
   if (typeof value === "string") return value;
   return value.flatMap<JsonValue>((part, i) => {
     if (part.type === "text") return [{ type: "input_text", text: part.text }];
-    if (part.type === "audio") {
+    if (part.type === "audio" && allowAudio) {
       const encoded = encodeResponsesAudio(part, `${path}[${i}]`, losses);
       return encoded === undefined ? [] : [encoded];
+    }
+    if (part.type === "audio") {
+      losses.push(loss(`${path}[${i}]`, "type", "unsupported-semantic"));
+      return [];
     }
     const image = encodeImage(part);
     if (image === undefined) {
@@ -3659,7 +3671,7 @@ function decodeResponsesAudio(
   const header = comma < 0 ? "" : raw.slice(5, comma);
   const marker = ";base64";
   if (
-    !raw.toLowerCase().startsWith("data:") ||
+    raw.slice(0, 5).toLowerCase() !== "data:" ||
     comma < 0 ||
     header.length <= marker.length ||
     header.slice(-marker.length).toLowerCase() !== marker
@@ -3694,8 +3706,16 @@ function encodeResponsesAudio(
   if (
     block.source.provider === "openai" &&
     block.source.reference_type === "file_id"
-  )
+  ) {
+    if (block.source.media_type !== undefined)
+      losses.push({
+        path,
+        field: "media_type",
+        reason: "unmapped-field",
+        detail: "OpenAI audio file references carry no media_type",
+      });
     return { type: "input_audio", file_id: block.source.value };
+  }
   losses.push({
     path,
     field: "type",

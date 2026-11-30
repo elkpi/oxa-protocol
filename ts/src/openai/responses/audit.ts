@@ -83,6 +83,22 @@ const INPUT_PART: WireAuditSpec = {
 
 const INPUT_CONTENT: WireAuditSpec = { items: INPUT_PART };
 
+const FUNCTION_OUTPUT_PART: WireAuditSpec = {
+  variant: (part) => {
+    if (part.type === "input_text")
+      return { fields: { type: undefined, text: undefined } };
+    if (part.type === "input_audio")
+      return {
+        fields: {
+          type: undefined,
+          audio_url: undefined,
+          file_id: undefined,
+        },
+      };
+    return undefined;
+  },
+};
+
 const CUSTOM_OUTPUT_PART: WireAuditSpec = {
   variant: (part) => {
     if (part.type === "input_text")
@@ -175,7 +191,7 @@ const INPUT_ITEM: WireAuditSpec = {
             id: undefined,
             status: undefined,
             call_id: undefined,
-            output: undefined,
+            output: { items: FUNCTION_OUTPUT_PART },
           },
         };
       case "custom_tool_call":
