@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.responses-to-anthropic-audio-loss",
+  "description": "Audio-only Responses input records one Anthropic loss and leaves an empty content array for the caller to reject.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"anthropic"},
+  "input": {"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]}]},
+  "expected_output": {"model":"m","max_tokens":4096,"messages":[{"role":"user","content":[{"type":"text"}]}]},
+  "expected_losses": [
+    {"path":"messages[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"},
+    {"path":"params","field":"max_tokens","reason":"degraded","detail":"Anthropic Messages requires max_tokens; defaulting to 4096"}
+  ],
+  "tags": ["audio","cross","loss","n-aud-4"]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "anthropic.nonstream.audio-custom-result-loss-from-ir",
+  "description": "Audio in a custom tool result is omitted for Anthropic while text remains.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"anthropic"},
+  "target": {"protocol":"anthropic"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"text","text":"done"},{"type":"audio","source":{"type":"reference","provider":"google","reference_type":"file_uri","value":"https://example.test/a","media_type":"audio/ogg"}}]}]}],"params":{"max_tokens":32}},
+  "expected_output": {"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"run","input":{"input":"play"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"done"}]}]}]},
+  "expected_losses": [{"path":"messages[2].content[0].content[1]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","custom-tools","loss","n-aud-4"]
+}

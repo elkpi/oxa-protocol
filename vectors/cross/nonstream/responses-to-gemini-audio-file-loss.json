@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.responses-to-gemini-audio-file-loss",
+  "description": "An OpenAI audio file reference cannot become a Gemini URI; only the text survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"gemini"},
+  "input": {"model":"m","input":[{"role":"user","content":[{"type":"input_audio","file_id":"file_1"},{"type":"input_text","text":"Keep"}]}]},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"Keep"}]}]},
+  "expected_losses": [{"path":"messages[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","cross","reference","loss","n-aud-3"]
+}

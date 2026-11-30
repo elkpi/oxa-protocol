@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-audio-request",
+  "description": "Inline Chat Completions MP3 input maps to a Gemini audio part.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Listen"},{"type":"input_audio","input_audio":{"format":"mp3","data":"QQ=="}}]}]},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"Listen"},{"inlineData":{"mimeType":"audio/mpeg","data":"QQ=="}}]}]},
+  "expected_losses": [],
+  "tags": ["audio", "request", "cross", "n-aud-1", "n-aud-3"]
+}

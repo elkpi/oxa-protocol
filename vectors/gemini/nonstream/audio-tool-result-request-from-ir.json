@@ -1,0 +1,13 @@
+{
+  "name": "gemini.nonstream.audio-tool-result-request-from-ir",
+  "description": "IR ordinary tool result audio encodes into functionResponse.parts while text and call association are preserved.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"gemini"},
+  "target": {"protocol":"gemini"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Listen"}]},{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_1_0","name":"record","input":"{}","signature":"SIG"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_1_0","content":[{"type":"text","text":"clip"},{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}]},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"Listen"}]},{"role":"model","parts":[{"functionCall":{"name":"record","args":{}},"thoughtSignature":"SIG"}]},{"role":"user","parts":[{"functionResponse":{"name":"record","response":{"output":""},"parts":[{"text":"clip"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","tool-result","n-aud-3"]
+}

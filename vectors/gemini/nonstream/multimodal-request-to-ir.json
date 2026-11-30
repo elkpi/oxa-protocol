@@ -1,6 +1,6 @@
 {
   "name": "gemini.nonstream.multimodal-request-to-ir",
-  "description": "Image and PDF parts map to ImageBlock/DocumentBlock; an unsupported audio part and its nested metadata report one whole-part loss; part-level metadata audits per field.",
+  "description": "Image, PDF and audio map to IR blocks; audio displayName and part-level metadata report field losses.",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "to-ir",
@@ -70,6 +70,14 @@
             "url": "https://example.com/cat.png"
           },
           {
+            "type": "audio",
+            "source": {
+              "type": "inline",
+              "media_type": "audio/wav",
+              "data": "CCC"
+            }
+          },
+          {
             "type": "text",
             "text": "Describe"
           }
@@ -80,10 +88,10 @@
   },
   "expected_losses": [
     {
-      "path": "contents[0].parts[3]",
-      "field": "type",
-      "reason": "unsupported-semantic",
-      "detail": "Gemini part has no supported IR representation"
+      "path": "contents[0].parts[3].inlineData.displayName",
+      "field": "displayName",
+      "reason": "unmapped-field",
+      "detail": "Gemini displayName has no IR equivalent"
     },
     {
       "path": "contents[0].parts[4].videoMetadata",
