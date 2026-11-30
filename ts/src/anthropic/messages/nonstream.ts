@@ -879,7 +879,7 @@ export function encodeRequest(
       role: message.role,
       content:
         Array.isArray(encoded) && encoded.length === 0
-          ? [{ type: "text", text: "" }]
+          ? [{ type: "text" }]
           : encoded,
     };
   });
@@ -1292,7 +1292,7 @@ export function encodeResponse(
           false,
         );
         return encoded.length === 0 && stopReason !== "refusal"
-          ? [{ type: "text", text: "" }]
+          ? [{ type: "text" }]
           : encoded;
       })(),
       stop_reason: stopReason,
@@ -1957,6 +1957,13 @@ function encodeContent(
       if (image === undefined)
         losses.push(loss(`${path}[${index}]`, "image", "unsupported-semantic"));
       else output.push({ ...image, ...(cc ? { cache_control: cc } : {}) });
+    } else if (block.type === "audio") {
+      losses.push({
+        path: `${path}[${index}]`,
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: "audio input has no representation on the target face",
+      });
     } else if (block.type === "document") {
       if (!isRequest) {
         losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
@@ -2031,6 +2038,13 @@ function encodeContent(
               ...image,
               ...(nestedCc ? { cache_control: nestedCc } : {}),
             });
+        } else if (nested.type === "audio") {
+          losses.push({
+            path: `${path}[${index}].content[${child}]`,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "audio input has no representation on the target face",
+          });
         } else if (nested.type === "document") {
           const doc = encodeDocument(nested as DocumentBlock);
           if (doc === undefined)
@@ -2104,7 +2118,13 @@ function encodeContent(
                 ...image,
                 ...(nestedCc ? { cache_control: nestedCc } : {}),
               });
-          }
+          } else if (nested.type === "audio")
+            losses.push({
+              path: `${path}[${index}].content[${child}]`,
+              field: "type",
+              reason: "unsupported-semantic",
+              detail: "audio input has no representation on the target face",
+            });
         }
         output.push({
           type: "tool_result",

@@ -39,6 +39,7 @@ export function decodePart(
   contentIndex: number,
   partIndex: number,
   calls: CallRegistry,
+  role: "user" | "model" | "tool" = "model",
 ): ConversionResult<Block | undefined> {
   const path = `contents[${contentIndex}].parts[${partIndex}]`;
   const losses: Loss[] = [];
@@ -173,7 +174,7 @@ export function decodePart(
         });
         return;
       }
-      const decoded = decodePart(child, contentIndex, partIndex, calls);
+      const decoded = decodePart(child, contentIndex, partIndex, calls, "tool");
       if (decoded.value !== undefined) content.push(decoded.value);
       losses.push(
         ...decoded.losses.map((item) => ({
@@ -204,6 +205,44 @@ export function decodePart(
       );
     const data = object(media, path);
     const mime = text(data.mimeType, `${path}.mimeType`);
+    if (
+      (role === "user" || role === "tool") &&
+      mime.toLowerCase().startsWith("audio/")
+    ) {
+      if (part.inlineData !== undefined) {
+        if (data.displayName !== undefined)
+          losses.push({
+            path: `${path}.inlineData.displayName`,
+            field: "displayName",
+            reason: "unmapped-field",
+            detail: "Gemini displayName has no IR equivalent",
+          });
+        return {
+          value: {
+            type: "audio",
+            source: {
+              type: "inline",
+              media_type: mime,
+              data: text(data.data, `${path}.data`),
+            },
+          },
+          losses,
+        };
+      }
+      return {
+        value: {
+          type: "audio",
+          source: {
+            type: "reference",
+            provider: "google",
+            reference_type: "file_uri",
+            value: text(data.fileUri, `${path}.fileUri`),
+            media_type: mime,
+          },
+        },
+        losses,
+      };
+    }
     if (mime.startsWith("image/") || mime === "application/pdf") {
       const location =
         part.inlineData !== undefined

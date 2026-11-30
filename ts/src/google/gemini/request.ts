@@ -385,6 +385,7 @@ export function decodeRequest(
         i,
         j,
         calls,
+        role,
       );
       if (result.value !== undefined) blocks.push(result.value);
       losses.push(...result.losses);

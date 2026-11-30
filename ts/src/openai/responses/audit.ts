@@ -55,6 +55,14 @@ const INPUT_PART: WireAuditSpec = {
           prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
         },
       };
+    if (part.type === "input_audio")
+      return {
+        fields: {
+          type: undefined,
+          audio_url: undefined,
+          file_id: undefined,
+        },
+      };
     if (part.type === "input_file")
       return {
         fields: {
@@ -82,6 +90,14 @@ const CUSTOM_OUTPUT_PART: WireAuditSpec = {
     if (part.type === "input_image")
       return {
         fields: { type: undefined, image_url: undefined, detail: undefined },
+      };
+    if (part.type === "input_audio")
+      return {
+        fields: {
+          type: undefined,
+          audio_url: undefined,
+          file_id: undefined,
+        },
       };
     return undefined;
   },

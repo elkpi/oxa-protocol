@@ -1156,6 +1156,32 @@ function decodeContent(
           ),
         );
       else blocks.push(pcbAnn ? { ...image, native: [pcbAnn] } : image);
+    } else if (type === "input_audio" && isUser) {
+      const audio = object(part.input_audio, `${path}[${index}].input_audio`);
+      const data = string(audio.data, `${path}[${index}].input_audio.data`);
+      const format = string(
+        audio.format,
+        `${path}[${index}].input_audio.format`,
+      );
+      if (data.length === 0 || format.length === 0)
+        throw new OxaError(
+          "type-violation",
+          `chatcompletions: ${path}[${index}].input_audio requires data and format`,
+        );
+      const mediaType =
+        format === "wav"
+          ? "audio/wav"
+          : format === "mp3"
+            ? "audio/mpeg"
+            : undefined;
+      if (mediaType === undefined) {
+        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+      } else {
+        blocks.push({
+          type: "audio",
+          source: { type: "inline", media_type: mediaType, data },
+        });
+      }
     } else if (type === "file") {
       if (!isUser) {
         losses.push({
@@ -1379,6 +1405,31 @@ function encodeUserContent(
           type: "image_url",
           image_url: image,
           ...(pcb !== undefined ? { prompt_cache_breakpoint: pcb } : {}),
+        });
+      }
+    } else if (block.type === "audio") {
+      let format: "wav" | "mp3" | undefined;
+      const inlineSource =
+        block.source.type === "inline" ? block.source : undefined;
+      if (inlineSource !== undefined) {
+        const media = inlineSource.media_type.toLowerCase();
+        if (
+          media === "audio/wav" ||
+          media === "audio/x-wav" ||
+          media === "audio/wave" ||
+          media === "audio/vnd.wave"
+        )
+          format = "wav";
+        else if (media === "audio/mpeg" || media === "audio/mp3")
+          format = "mp3";
+      }
+      if (format === undefined || inlineSource === undefined)
+        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+      else {
+        hasImage = true;
+        parts.push({
+          type: "input_audio",
+          input_audio: { data: inlineSource.data, format },
         });
       }
     } else if (block.type === "document") {
@@ -1627,6 +1678,8 @@ function encodeCustomToolResult(
         else {
           parts.push({ type: "image_url", image_url: image });
         }
+      } else if (block.type === "audio") {
+        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
       } else {
         losses.push(
           loss(`${path}.output[${index}]`, "content", "unsupported-semantic"),
@@ -1660,7 +1713,11 @@ function encodeToolResult(
             "unmapped-field",
           ),
         );
-    } else
+    } else if (block.type === "audio")
+      losses.push(
+        loss(`${path}.content[${index}]`, "type", "unsupported-semantic"),
+      );
+    else
       losses.push(
         loss(`${path}.content[${index}]`, "content", "unsupported-semantic"),
       );
