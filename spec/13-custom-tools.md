@@ -30,7 +30,7 @@ syntax 也可以为 regex；definition 是不透明字符串，MUST NOT 被执�
 
 id/name/tool_use_id MUST 非空；input/text 可为空。输入及 delta 为任意文本，不是 JSON 参数；即使文本恰好是 JSON，也 MUST NOT 解析或重序列化。INV-1 的不透明字符串保真纪律扩展到这两个字段；JSON 外层必须合法转义，语义内容逐字节保留，不做 Unicode、换行或空白归一化。
 
-output 数组仅接受 TextBlock/ImageBlock，可为空；MUST NOT 包含嵌套 tool/thinking。字符串与数组 MUST 保留区别；本类型无 is_error。
+请求侧 output 数组接受 TextBlock/ImageBlock/AudioBlock，可为空；响应侧仍仅接受 TextBlock/ImageBlock。MUST NOT 包含嵌套 tool/thinking。字符串与数组 MUST 保留区别；本类型无 is_error。音频映射见 [19](19-audio-input.md)。
 
 INV-3/4 同时适用于 function/custom 调用及结果：同一 assistant turn 可混合两类调用，下一 user turn 中的结果按 call_id 和类别一一对应并保持相对顺序。孤立、重复或类别错配结果无效。INV-5 中 custom_tool_use 只接受 custom_tool_input_delta；其他块不能接受该 delta。
 
@@ -44,7 +44,7 @@ INV-3/4 同时适用于 function/custom 调用及结果：同一 assistant turn 
 - completed 响应存在任意保留工具调用时 StopReason 为 tool_use。
 - 编码非流式 custom 输出项时合成 `id:ctc_abc123`；call_id 不得合成或替换。
 
-output 字符串直接映射。数组 input_text 映射 TextBlock；input_image 的 https/data URL 映射 ImageBlock。input_file、file_id-only 图片等不能表达的内容 MUST 按项记录 unsupported-semantic；图片 detail 等未建模属性记录 unmapped-field。数组项目被全部丢弃时仍保存 output:[] 和关联标识。未知字段必须按 spec/02 的存在性和来源顺序审计；整体不支持的项目不再递归产生字段 loss。
+output 字符串直接映射。数组 input_text 映射 TextBlock；input_image 的 https/data URL 映射 ImageBlock；请求侧 input_audio 映射 AudioBlock，见 [19](19-audio-input.md)。input_file、file_id-only 图片等不能表达的内容 MUST 按项记录 unsupported-semantic；图片 detail 等未建模属性记录 unmapped-field。数组项目被全部丢弃时仍保存 output:[] 和关联标识。未知字段必须按 spec/02 的存在性和来源顺序审计；整体不支持的项目不再递归产生字段 loss。
 
 SDK 的 async/caller/namespace/allowed_callers 等未纳入当前 IR 的属性，不得静默忽略；按字段审计，不作为无损 envelope（Anthropic 工具 defer_loading 属性自规范 2.4.7 起由 spec/15 NativeAnnotation 显式建模）。
 

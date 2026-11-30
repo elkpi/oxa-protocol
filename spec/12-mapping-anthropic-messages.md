@@ -58,6 +58,8 @@ The wire objects in scope are:
   `stop_reason`, `stop_sequence`, `usage` (`input_tokens`,
   `output_tokens`).
 
+Request-side IR audio has no Anthropic input equivalent and follows [19](19-audio-input.md), N-AUD-4.
+
 ## 3. Request Field Mapping (AN → IR / IR → AN)
 
 | AN field | IR destination | Notes |

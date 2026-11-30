@@ -30,7 +30,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-5.** `model` resolution follows §2.
 
-**N-GM-6.** `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Audio, video, other document types, and generated images are unsupported media (`N-GM-18`).
+**N-GM-6.** `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Request-side audio follows [19](19-audio-input.md), N-AUD-3. Video, other document types, generated images, and response-side audio are unsupported media (`N-GM-18`).
 
 **N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `displayName`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR.
 

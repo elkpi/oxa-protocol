@@ -155,8 +155,8 @@ Each rule has a stable ID usable as a vector tag.
 - **N-CC-2 (content normalization).** String content becomes one IR
   `TextBlock`. A parts array becomes one block per part (`text` →
   `TextBlock`, `image_url` → `ImageBlock` via N-CC-3, `file` →
-  `DocumentBlock` via N-CC-14); part types other
-  than `text`, `image_url`, and `file` are dropped as unsupported-semantic
+  `DocumentBlock` via N-CC-14; `input_audio` → `AudioBlock` via [19](19-audio-input.md), N-AUD-1); part types other
+  than `text`, `image_url`, `file`, and `input_audio` are dropped as unsupported-semantic
   losses. A non-system message whose decoded content is empty MUST
   carry a single empty `TextBlock` (spec/01 §3.3). On encode, user
   content renders as a plain string when it is text-only and as a parts

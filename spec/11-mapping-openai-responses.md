@@ -221,7 +221,7 @@ Each rule has a stable ID usable as a vector tag.
 - **N-R-3 (content normalization).** String item content becomes one IR
   `TextBlock`. A parts array becomes one block per part (`input_text` and
   `output_text` → `TextBlock`, `input_image` → `ImageBlock` via N-R-4,
-  `input_file` → `DocumentBlock` via N-R-19);
+  `input_file` → `DocumentBlock` via N-R-19; `input_audio` → `AudioBlock` via [19](19-audio-input.md), N-AUD-2);
   other part types are dropped as unsupported-semantic losses. On encode,
   user content renders as a plain string when it is exactly one text block
   and as a parts array otherwise (multiple text blocks, images, documents); assistant
@@ -248,7 +248,7 @@ Each rule has a stable ID usable as a vector tag.
   the argument bytes exactly (INV-1, spec/01). On encode, assistant text
   renders as one message item and each `ToolUseBlock` as one
   `function_call` item.
-- **N-R-6 (function_call_output run merge).** A maximal run of
+- **N-R-6 (function_call_output run merge).** Request output arrays carrying audio follow [19](19-audio-input.md), N-AUD-2; the rules below otherwise apply. A maximal run of
   consecutive `function_call_output` items converts to one IR user
   message whose content is the ordered list of `ToolResultBlock`s, one
   per item, keyed by `call_id`, each with content `[TextBlock(output)]`

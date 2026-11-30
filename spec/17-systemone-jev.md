@@ -102,7 +102,7 @@ and skipped without a loss — only when every text line is a question
 line, a criteria line, or blank, and its question (id, type) set equals
 the reconstructed questions'; any other user message content, and all
 assistant/tool message content, has no Jev destination and records one
-N-JEV-10 `unsupported-semantic` loss per message. Sampling parameters,
+N-JEV-10 `unsupported-semantic` loss per message, including messages carrying audio as described in [19](19-audio-input.md). Sampling parameters,
 tools, tool choice, metadata, native annotations, and positional tool
 availability changes (`tool_change_groups`) record losses (N-JEV-10).
 
