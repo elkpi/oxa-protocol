@@ -136,8 +136,8 @@ export function decodePart(
         ? undefined
         : text(response.id, `${path}.functionResponse.id`);
     const body = object(response.response, `${path}.functionResponse.response`);
-    const payload =
-      "output" in body ? body.output : "error" in body ? body.error : undefined;
+    const isError = !("output" in body) && "error" in body;
+    const payload = isError ? body.error : body.output;
     const projection =
       payload === undefined
         ? canonicalJson(body)
@@ -154,7 +154,7 @@ export function decodePart(
         ? []
         : (response.parts as readonly JsonValue[]);
     const content: Block[] =
-      projection !== "" || nested.length === 0 || body.error !== undefined
+      projection !== "" || nested.length === 0 || isError
         ? [{ type: "text", text: projection }]
         : [];
     nested.forEach((value, index) => {
@@ -187,9 +187,7 @@ export function decodePart(
         type: "tool_result",
         tool_use_id: calls.resolve(id, name),
         content,
-        ...(body.output === undefined && body.error !== undefined
-          ? { is_error: true }
-          : {}),
+        ...(isError ? { is_error: true } : {}),
         native: [
           { source: "google", kind: "function_response", value: raw(body) },
         ],
