@@ -21,6 +21,23 @@ from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
 
 
 class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_invalid_tool_answer_turns(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        prefix = (
+            '{"contents":[{"parts":[{"text":"go"}]},'
+            '{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}'
+        )
+        for suffix in (
+            ']}',
+            ',{"role":"user","parts":[{"text":"next"}]}]}',
+            ',{"role":"model","parts":[{"functionResponse":'
+            '{"id":"a","name":"f","response":{"output":"ok"}}}]}]}',
+        ):
+            with self.subTest(suffix=suffix):
+                with self.assertRaisesRegex(ValueError, "preceding assistant calls"):
+                    decode_request_json(prefix + suffix)
+
     def test_cross_turn_function_response_is_rejected(self) -> None:
         from oxa.google.gemini import decode_request_json
 

@@ -347,11 +347,14 @@ def _merge_tool_result_contents(messages: list[Message]) -> list[Message]:
 
 def _order_tool_results(messages: list[Message]) -> None:
     """Restore call order inside an answering user message (INV-3)."""
-    for i in range(1, len(messages)):
-        message = messages[i]
-        if message.role != "user":
+    mismatch = "gemini: function responses do not match the preceding assistant calls"
+    order: list[str] = []
+    for i, message in enumerate(messages):
+        if message.role == "assistant":
+            if order or any(isinstance(block, ToolResultBlock) for block in message.content):
+                raise _GeminiError(mismatch)
+            order = [block.id for block in message.content if isinstance(block, ToolUseBlock)]
             continue
-        order = [block.id for block in messages[i - 1].content if isinstance(block, ToolUseBlock)]
         by_id = {
             block.tool_use_id: block
             for block in message.content
@@ -362,23 +365,23 @@ def _order_tool_results(messages: list[Message]) -> None:
             for index, block in enumerate(message.content)
             if isinstance(block, ToolResultBlock)
         ]
-        if not slots:
+        if not slots and not order:
             continue
         if (
-            messages[i - 1].role != "assistant"
-            or len(slots) != len(order)
+            len(slots) != len(order)
             or len(by_id) != len(order)
             or len(set(order)) != len(order)
             or any(result_id not in by_id for result_id in order)
         ):
-            raise _GeminiError(
-                "gemini: function responses do not match the preceding assistant calls"
-            )
+            raise _GeminiError(mismatch)
         ordered = [by_id[result_id] for result_id in order]
         content = list(message.content)
         for slot, block in zip(slots, ordered, strict=True):
             content[slot] = block
         messages[i] = Message(role="user", content=content)
+        order.clear()
+    if order:
+        raise _GeminiError(mismatch)
 
 
 def _decode_tools(
