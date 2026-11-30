@@ -197,7 +197,7 @@ int main() {
     // INV-1: function-call argument text reaches the wire byte-for-byte.
     {
         auto wire = oxa::json::parse(
-            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]}]})json");
+            R"json({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"call","name":"f","args":{ "x" : 1e+02 }},"thoughtSignature":"SIG"}]},{"role":"user","parts":[{"functionResponse":{"id":"call","name":"f","response":{"output":"ok"}}}]}]})json");
         CHECK(wire.ok());
         auto decoded = oxa::google::gemini::decode_request(*wire);
         CHECK_MSG(decoded.ok(), decoded.status().to_string());

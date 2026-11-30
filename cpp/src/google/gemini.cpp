@@ -538,27 +538,29 @@ void merge_scattered_tool_results(std::vector<ir::Message>& messages) {
 // responses may arrive in any order, but IR tool results must follow the
 // preceding assistant's tool_use order.
 Status order_tool_results(std::vector<ir::Message>& messages) {
-    for (std::size_t i = 1; i < messages.size(); ++i) {
-        if (messages[i].role != "user") continue;
-        std::vector<std::string> order;
-        for (const auto& block : messages[i - 1].content) {
-            if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
-                order.push_back(call->id);
+    constexpr auto mismatch = "function responses do not match the preceding assistant calls";
+    std::vector<std::string> order;
+    for (auto& message : messages) {
+        if (message.role == "assistant") {
+            if (!order.empty()) return err(mismatch);
+            for (const auto& block : message.content) {
+                if (std::holds_alternative<ir::ToolResultBlock>(block)) return err(mismatch);
+                if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
+                    order.push_back(call->id);
+                }
             }
+            continue;
         }
         std::map<std::string, std::size_t> by_id;
         std::vector<std::size_t> slots;
-        for (std::size_t j = 0; j < messages[i].content.size(); ++j) {
-            if (const auto* result = std::get_if<ir::ToolResultBlock>(&messages[i].content[j])) {
+        for (std::size_t j = 0; j < message.content.size(); ++j) {
+            if (const auto* result = std::get_if<ir::ToolResultBlock>(&message.content[j])) {
                 by_id[result->tool_use_id] = j;
                 slots.push_back(j);
             }
         }
-        if (slots.empty()) continue;
-        if (messages[i - 1].role != "assistant" || slots.size() != order.size() ||
-            by_id.size() != order.size()) {
-            return err("function responses do not match the preceding assistant calls");
-        }
+        if (slots.size() != order.size() || by_id.size() != order.size()) return err(mismatch);
+        if (order.empty()) continue;
         std::vector<std::size_t> source_slots;
         std::set<std::size_t> seen_slots;
         for (const auto& id : order) {
@@ -567,15 +569,16 @@ Status order_tool_results(std::vector<ir::Message>& messages) {
             if (!seen_slots.insert(it->second).second) return err("duplicate function call IDs");
             source_slots.push_back(it->second);
         }
-        auto owned = std::move(messages[i].content);
+        auto& content = message.content;
         std::vector<ir::Block> ordered;
         ordered.reserve(order.size());
-        for (auto slot : source_slots) ordered.push_back(std::move(owned[slot]));
+        for (auto slot : source_slots) ordered.push_back(std::move(content[slot]));
         for (std::size_t k = 0; k < slots.size(); ++k) {
-            owned[slots[k]] = std::move(ordered[k]);
+            content[slots[k]] = std::move(ordered[k]);
         }
-        messages[i].content = std::move(owned);
+        order.clear();
     }
+    if (!order.empty()) return err(mismatch);
     return ok_status();
 }
 

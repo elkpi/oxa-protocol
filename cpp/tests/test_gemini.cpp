@@ -42,6 +42,17 @@ void function_response_preserves_compact_source() {
     CHECK(json::serialize(encoded->value).find(R"({"output": { "2" : 1.00, "1": [1e400,{"z":"\u0061"}] }})") != std::string::npos);
 }
 
+void invalid_tool_answer_turns_are_rejected() {
+    const std::string prefix = R"({"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]})";
+    for (const auto suffix : {
+             R"(]})",
+             R"(,{"role":"user","parts":[{"text":"next"}]}]})",
+             R"(,{"role":"model","parts":[{"functionResponse":{"id":"a","name":"f","response":{"output":"ok"}}}]}]})",
+         }) {
+        CHECK_MSG(!google::gemini::decode_request(std::string_view(prefix + suffix)).ok(), suffix);
+    }
+}
+
 void cross_turn_response_is_rejected() {
     auto decoded = google::gemini::decode_request(
         R"({"model":"m","contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"fn","args":{}}}]},{"role":"user","parts":[{"text":"next"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"fn","args":{}}},{"functionCall":{"id":"b","name":"fn","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"fn","response":{"output":"A"}}},{"functionResponse":{"id":"c","name":"fn","response":{"output":"C"}}}]}]})");
@@ -58,6 +69,7 @@ void duplicate_call_ids_are_rejected() {
 
 int main() {
     tool_with_both_response_schema_dialects_is_rejected();
+    invalid_tool_answer_turns_are_rejected();
     cross_turn_response_is_rejected();
     duplicate_call_ids_are_rejected();
     function_response_preserves_compact_source();
