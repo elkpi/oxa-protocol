@@ -114,6 +114,7 @@ fn encode_parts(
     calls: &[(String, EncodedCall)],
     saw_call: &mut bool,
     losses: &mut Vec<Loss>,
+    allow_audio: bool,
 ) -> Result<Vec<Part>, Error> {
     let mut parts = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
@@ -162,6 +163,48 @@ fn encode_parts(
                     thought_signature: signature.clone(),
                     ..Part::default()
                 });
+            }
+            Block::Audio { source, .. } => {
+                if !allow_audio {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    ));
+                } else {
+                    match source {
+                        oxa_ir::AudioSource::Inline { media_type, data } => parts.push(Part {
+                            inline_data: Some(Blob {
+                                mime_type: media_type.clone(),
+                                data: data.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        }),
+                        oxa_ir::AudioSource::Reference {
+                            provider,
+                            reference_type,
+                            value,
+                            media_type,
+                        } if provider == "google" && reference_type == "file_uri" => {
+                            parts.push(Part {
+                                file_data: Some(FileData {
+                                    mime_type: media_type.clone().unwrap_or_default(),
+                                    file_uri: value.clone(),
+                                    extra: Vec::new(),
+                                }),
+                                ..Part::default()
+                            });
+                        }
+                        _ => losses.push(loss(
+                            &loc,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )),
+                    }
+                }
             }
             Block::Image {
                 media_type,
@@ -336,7 +379,7 @@ fn encode_function_response(
     native: &[NativeAnnotation],
     path: &str,
     _calls: &[(String, EncodedCall)],
-    _losses: &mut Vec<Loss>,
+    losses: &mut Vec<Loss>,
 ) -> Result<(Box<RawValue>, Vec<Part>, String), Error> {
     let key = if is_error { "error" } else { "output" };
     let mut raw_annotation = String::new();
@@ -377,6 +420,40 @@ fn encode_function_response(
                     text: Some(inner_text.clone()),
                     ..Part::default()
                 });
+            }
+            Block::Audio { source, .. } => {
+                all_text = false;
+                match source {
+                    oxa_ir::AudioSource::Inline { media_type, data } => children.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: media_type.clone(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    }),
+                    oxa_ir::AudioSource::Reference {
+                        provider,
+                        reference_type,
+                        value,
+                        media_type,
+                    } if provider == "google" && reference_type == "file_uri" => {
+                        children.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: value.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
+                    _ => losses.push(loss(
+                        &inner_path,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )),
+                }
             }
             Block::Image {
                 media_type,
@@ -536,6 +613,7 @@ pub fn encode_request(
             &calls,
             &mut saw_call,
             &mut losses,
+            message.role == oxa_ir::Role::User,
         )?;
         content.parts.extend(parts);
         out.contents.push(content);
@@ -1053,6 +1131,7 @@ pub fn encode_response(
         &empty_calls,
         &mut saw_call,
         &mut losses,
+        false,
     )?);
     let finish_reason = match response.stop_reason {
         StopReason::EndTurn | StopReason::ToolUse => "STOP",

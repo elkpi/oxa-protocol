@@ -235,7 +235,7 @@ pub fn decode_response(
     let mut calls = CallRegistry { calls: Vec::new() };
     if let Some(candidate_content) = &candidate.content {
         for (j, part) in candidate_content.parts.iter().enumerate() {
-            if let Some(block) = decode_part(part, 0, j, &mut calls, &mut losses)? {
+            if let Some(block) = decode_part(part, 0, j, &mut calls, &mut losses, "model")? {
                 content.push(block);
             }
         }
@@ -420,7 +420,7 @@ fn decode_content(
     };
     let mut blocks = Vec::new();
     for (j, part) in content.parts.iter().enumerate() {
-        if let Some(block) = decode_part(part, index, j, calls, losses)? {
+        if let Some(block) = decode_part(part, index, j, calls, losses, role)? {
             blocks.push(block);
         }
     }
@@ -436,6 +436,7 @@ fn decode_part(
     part_index: usize,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
+    role: &str,
 ) -> Result<Option<Block>, Error> {
     let path = format!("contents[{content_index}].parts[{part_index}]");
     for (key, _) in &part.extra {
@@ -498,12 +499,25 @@ fn decode_part(
                 "gemini: {path} media part must not carry a signature"
             )));
         }
+        if inline.mime_type.to_ascii_lowercase().starts_with("audio/") {
+            for (key, _) in &inline.extra {
+                if key == "displayName" {
+                    losses.push(loss(
+                        &format!("{path}.inlineData.displayName"),
+                        "displayName",
+                        LossReason::UnmappedField,
+                        "Gemini displayName has no IR equivalent",
+                    ));
+                }
+            }
+        }
         return media_block(
             &inline.mime_type,
             Some(inline.data.clone()),
             None,
             &path,
             losses,
+            role,
         );
     }
     if let Some(file) = &part.file_data {
@@ -523,6 +537,7 @@ fn decode_part(
             Some(file.file_uri.clone()),
             &path,
             losses,
+            role,
         );
     }
     if let Some(text_value) = &part.text {
@@ -554,7 +569,29 @@ fn media_block(
     url: Option<String>,
     path: &str,
     losses: &mut Vec<Loss>,
+    role: &str,
 ) -> Result<Option<Block>, Error> {
+    if (role == "user" || role == "tool") && mime_type.to_ascii_lowercase().starts_with("audio/") {
+        return Ok(Some(if let Some(data) = data {
+            Block::Audio {
+                source: oxa_ir::AudioSource::Inline {
+                    media_type: mime_type.to_string(),
+                    data,
+                },
+                native: Vec::new(),
+            }
+        } else {
+            Block::Audio {
+                source: oxa_ir::AudioSource::Reference {
+                    provider: "google".into(),
+                    reference_type: "file_uri".into(),
+                    value: url.unwrap_or_default(),
+                    media_type: Some(mime_type.to_string()),
+                },
+                native: Vec::new(),
+            }
+        }));
+    }
     if mime_type.starts_with("image/") {
         return Ok(Some(Block::Image {
             media_type: Some(mime_type.to_string()),
@@ -657,24 +694,43 @@ fn decode_tool_result_part(
         return Ok(Some(text_block(text_value.clone())));
     }
     if let Some(inline) = &part.inline_data
-        && (inline.mime_type.starts_with("image/") || inline.mime_type == "application/pdf")
+        && (inline.mime_type.starts_with("image/")
+            || inline.mime_type == "application/pdf"
+            || inline.mime_type.to_ascii_lowercase().starts_with("audio/"))
     {
+        if inline.mime_type.to_ascii_lowercase().starts_with("audio/") {
+            for (key, _) in &inline.extra {
+                if key == "displayName" {
+                    losses.push(loss(
+                        &format!("{path}.inlineData.displayName"),
+                        "displayName",
+                        LossReason::UnmappedField,
+                        "Gemini displayName has no IR equivalent",
+                    ));
+                }
+            }
+        }
         return media_block(
             &inline.mime_type,
             Some(inline.data.clone()),
             None,
             path,
             losses,
+            "tool",
         );
     }
     if let Some(file) = &part.file_data {
-        if file.mime_type.starts_with("image/") || file.mime_type == "application/pdf" {
+        if file.mime_type.starts_with("image/")
+            || file.mime_type == "application/pdf"
+            || file.mime_type.to_ascii_lowercase().starts_with("audio/")
+        {
             return media_block(
                 &file.mime_type,
                 None,
                 Some(file.file_uri.clone()),
                 path,
                 losses,
+                "tool",
             );
         }
         if file.mime_type.is_empty() {

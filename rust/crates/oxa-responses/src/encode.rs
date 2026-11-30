@@ -660,6 +660,12 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                     refusal_msg = Some(refusal.clone());
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("content[{index}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                "response audio is not supported",
+            )),
         }
     }
     let mut output = calls;

@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use oxa_ir::{
-    Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice, ToolChoiceMode,
-    ToolType,
+    AudioSource, Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice,
+    ToolChoiceMode, ToolType,
 };
 
 use crate::error::Error;
 use crate::types::{
     CONTENT_PART_TYPE_FILE, CONTENT_PART_TYPE_IMAGE_URL, CONTENT_PART_TYPE_TEXT, ContentPart,
-    ContentValue, CustomCallWire, FileWire, FunctionWire, ImageURLWire, Message, ROLE_ASSISTANT,
-    ROLE_TOOL, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED, TOOL_TYPE_CUSTOM,
-    TOOL_TYPE_FUNCTION, ToolCall,
+    ContentValue, CustomCallWire, FileWire, FunctionWire, ImageURLWire, InputAudioWire, Message,
+    ROLE_ASSISTANT, ROLE_TOOL, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED,
+    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCall,
 };
 
 pub(crate) fn loss(
@@ -157,6 +157,54 @@ fn decode_content_part(
                 Ok(block) => (vec![block], Vec::new()),
                 Err(image_loss) => (Vec::new(), vec![image_loss]),
             }
+        }
+        "input_audio" => {
+            if !is_user {
+                return Ok((
+                    Vec::new(),
+                    vec![loss(
+                        format!("{path}[{index}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )],
+                ));
+            }
+            let Some(ref audio) = part.input_audio else {
+                return Err(Error::new(format!(
+                    "chatcompletions: {path}[{index}].input_audio is required"
+                )));
+            };
+            if audio.data.is_empty() || audio.format.is_empty() {
+                return Err(Error::new(format!(
+                    "chatcompletions: {path}[{index}].input_audio requires data and format"
+                )));
+            }
+            let media_type = match audio.format.as_str() {
+                "wav" => "audio/wav",
+                "mp3" => "audio/mpeg",
+                _ => {
+                    return Ok((
+                        Vec::new(),
+                        vec![loss(
+                            format!("{path}[{index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )],
+                    ));
+                }
+            };
+            (
+                vec![Block::Audio {
+                    source: AudioSource::Inline {
+                        media_type: media_type.into(),
+                        data: audio.data.clone(),
+                    },
+                    native: Vec::new(),
+                }],
+                Vec::new(),
+            )
         }
         CONTENT_PART_TYPE_FILE => {
             if !is_user {
@@ -750,6 +798,35 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 Err(image_loss) => losses.push(image_loss),
             },
+            Block::Audio { source, .. } => {
+                let format = match source {
+                    AudioSource::Inline { media_type, .. } => match media_type.to_ascii_lowercase().as_str() {
+                        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+                        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+                        _ => None,
+                    },
+                    AudioSource::Reference { .. } => None,
+                };
+                match (format, source) {
+                    (Some(format), AudioSource::Inline { data, .. }) => {
+                        has_image = true;
+                        parts.push(ContentPart {
+                            kind: "input_audio".into(),
+                            input_audio: Some(InputAudioWire {
+                                data: data.clone(),
+                                format: format.into(),
+                            }),
+                            ..Default::default()
+                        });
+                    }
+                    _ => losses.push(loss(
+                        format!("{path}[{index}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )),
+                }
+            }
             Block::Document { file_id, data, url, media_type, native, .. } => {
                 let mut count = 0;
                 if file_id.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
@@ -884,6 +961,12 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                     }
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("{path}[{index}]"),
+                "content",
+                LossReason::UnsupportedSemantic,
+                "audio cannot be rendered in a Chat Completions assistant message",
+            )),
             Block::Compaction { .. } => losses.push(loss(
                 format!("{path}[{index}]"),
                 "type",
@@ -1075,6 +1158,12 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                                 Err(l) => losses.push(l),
                             }
                         }
+                        Block::Audio { .. } => losses.push(loss(
+                            format!("{path}[{index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )),
                         _ => losses.push(loss(
                             format!("{path}.output[{index}]"),
                             "content",
@@ -1129,6 +1218,12 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                     losses.push(loss(format!("{path}.content[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("{path}.content[{index}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                "audio input has no representation on the target face",
+            )),
             _ => losses.push(loss(
                 format!("{path}.content[{index}]"),
                 "content",

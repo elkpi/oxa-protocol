@@ -224,6 +224,8 @@ pub struct ContentPart {
     pub image_url: Option<ImageURLWire>,
     #[serde(rename = "file", skip_serializing_if = "Option::is_none")]
     pub file: Option<FileWire>,
+    #[serde(rename = "input_audio", skip_serializing_if = "Option::is_none")]
+    pub input_audio: Option<InputAudioWire>,
     #[serde(
         rename = "prompt_cache_breakpoint",
         default,
@@ -231,6 +233,15 @@ pub struct ContentPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub prompt_cache_breakpoint: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputAudioWire {
+    #[serde(rename = "data")]
+    pub data: String,
+    #[serde(rename = "format")]
+    pub format: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

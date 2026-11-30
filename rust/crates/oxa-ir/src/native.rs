@@ -662,6 +662,7 @@ fn validate_block_native(blk: &Block, host: HostType, path: &str) -> Result<(), 
         | Block::EncryptedContent { native, .. }
         | Block::ToolUse { native, .. }
         | Block::CustomToolUse { native, .. }
+        | Block::Audio { native, .. }
         | Block::ApplyPatchToolUse { native, .. }
         | Block::ApplyPatchToolResult { native, .. } => {
             validate_annotations(native, host, path)?;
@@ -806,7 +807,8 @@ fn collect_block_omissions(
             (&EMPTY, None)
         }
         Block::Document { native, .. } => (native, None),
-        Block::RedactedThinking { .. }
+        Block::Audio { .. }
+        | Block::RedactedThinking { .. }
         | Block::EncryptedContent { .. }
         | Block::WebSearchCall { .. }
         | Block::CompactionItem { .. }

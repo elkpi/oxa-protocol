@@ -33,6 +33,7 @@ pub const PART_TYPE_INPUT_TEXT: &str = "input_text";
 pub const PART_TYPE_OUTPUT_TEXT: &str = "output_text";
 pub const PART_TYPE_INPUT_IMAGE: &str = "input_image";
 pub const PART_TYPE_INPUT_FILE: &str = "input_file";
+pub const PART_TYPE_INPUT_AUDIO: &str = "input_audio";
 
 pub const STATUS_IN_PROGRESS: &str = "in_progress";
 pub const STATUS_COMPLETED: &str = "completed";
@@ -263,6 +264,8 @@ pub struct ContentPart {
     pub image_url: String,
     #[serde(rename = "detail", default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(rename = "audio_url", default, skip_serializing_if = "Option::is_none")]
+    pub audio_url: Option<String>,
     #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
     #[serde(rename = "file_url", default, skip_serializing_if = "Option::is_none")]

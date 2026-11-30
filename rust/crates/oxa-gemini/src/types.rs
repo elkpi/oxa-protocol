@@ -306,7 +306,7 @@ pub struct Blob {
 }
 
 impl Blob {
-    const KNOWN: &'static [&'static str] = &["mimeType", "data", "displayName"];
+    const KNOWN: &'static [&'static str] = &["mimeType", "data"];
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "blob")?;

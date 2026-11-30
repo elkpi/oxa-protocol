@@ -97,6 +97,12 @@ fn check_no_document(val: &Value) -> Result<(), Error> {
                         .into(),
                 ));
             }
+            if block.get("type").and_then(Value::as_str) == Some("audio") {
+                return Err(Error::Custom(
+                    "ir: audio blocks are request-side only and forbidden in response content (spec/19)"
+                        .into(),
+                ));
+            }
         }
     }
     if let Some(events) = val.get("events").and_then(Value::as_array) {

@@ -971,6 +971,16 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
             url,
             ..
         } => encode_image_block(media_type.as_deref(), data.as_deref(), url.as_deref(), path),
+        Block::Audio { .. } => Ok((
+            BlockWire::default(),
+            vec![loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "audio input has no representation on the target face",
+            )],
+            false,
+        )),
         Block::Document {
             media_type,
             data,
@@ -1506,6 +1516,14 @@ fn encode_tool_result_block(
                     wire_content.push(image);
                 }
                 losses.extend(image_losses);
+            }
+            Block::Audio { .. } => {
+                losses.push(loss(
+                    content_path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "audio input has no representation on the target face",
+                ));
             }
             Block::Document {
                 media_type,
