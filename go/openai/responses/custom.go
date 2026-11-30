@@ -138,9 +138,9 @@ func encodeCustomOutput(out ir.CustomToolOutput, path string) (any, []ir.Loss, e
 			}
 			parts = append(parts, map[string]any{"type": PartTypeInputImage, "image_url": p.ImageURL})
 		case ir.AudioBlock:
-			p, audioLoss := encodeAudioPart(b, fmt.Sprintf("%s[%d]", path, i))
-			if audioLoss != nil {
-				losses = append(losses, *audioLoss)
+			p, audioLosses := encodeAudioPart(b, fmt.Sprintf("%s[%d]", path, i))
+			losses = append(losses, audioLosses...)
+			if p.Type == "" {
 				continue
 			}
 			part := map[string]any{"type": p.Type}

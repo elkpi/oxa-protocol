@@ -344,9 +344,9 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
 				}
 			case ir.AudioBlock:
-				part, audioLoss := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k))
-				if audioLoss != nil {
-					losses = append(losses, *audioLoss)
+				part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k))
+				losses = append(losses, audioLosses...)
+				if len(audioLosses) > 0 && part.Type == "" {
 					continue
 				}
 				hasNonText = true
@@ -459,9 +459,9 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			}
 			parts = append(parts, part)
 		case ir.AudioBlock:
-			part, audioLoss := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i))
-			if audioLoss != nil {
-				losses = append(losses, *audioLoss)
+			part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i))
+			losses = append(losses, audioLosses...)
+			if part.Type == "" {
 				continue
 			}
 			otherBlocks++

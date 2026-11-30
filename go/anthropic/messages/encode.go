@@ -233,10 +233,12 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		}
 		losses = append(losses, blockLosses...)
 		if len(blocks) == 0 {
-			blocks = []BlockWire{{Type: BlockTypeText, Text: ""}}
+			blocks = nil
 		}
-		if shorthand {
+		if shorthand && blocks != nil {
 			out.Messages = append(out.Messages, Message{Role: role, Content: blocks[0].Text})
+		} else if blocks == nil {
+			out.Messages = append(out.Messages, Message{Role: role, Content: []map[string]string{{"type": "text", "text": ""}}})
 		} else {
 			out.Messages = append(out.Messages, Message{Role: role, Content: blocks})
 		}

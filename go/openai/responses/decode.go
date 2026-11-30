@@ -720,6 +720,30 @@ func decodeOutputRun(items []InputItem, start int, decodedResults map[int]ir.Blo
 		switch value := item.Output.(type) {
 		case string:
 			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: []ir.Block{ir.TextBlock{Text: value}}})
+		case []ContentPart:
+			blocks := make([]ir.Block, 0, len(value))
+			var partLosses []ir.Loss
+			for k, part := range value {
+				partPath := fmt.Sprintf("input[%d].output[%d]", i, k)
+				switch part.Type {
+				case PartTypeInputText:
+					blocks = append(blocks, ir.TextBlock{Text: part.Text})
+				case "input_audio":
+					audio, audioLoss, err := decodeAudioPart(part, partPath)
+					if err != nil {
+						return nil, 0, nil, err
+					}
+					if audioLoss != nil {
+						partLosses = append(partLosses, *audioLoss)
+					} else {
+						blocks = append(blocks, audio)
+					}
+				default:
+					partLosses = append(partLosses, loss(partPath, "type", ir.LossUnsupportedSemantic, "function tool output content is not supported"))
+				}
+			}
+			losses = append(losses, partLosses...)
+			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: blocks})
 		case []any:
 			blocks, partLosses, err := decodeFunctionOutputParts(value, fmt.Sprintf("input[%d].output", i))
 			if err != nil {

@@ -316,7 +316,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeFunctionCall:
 				return rawObjectSchema(t, []string{"type", "call_id", "name", "namespace", "arguments"}, nil, seen)
 			case ItemTypeFunctionCallOutput:
-				return rawObjectSchema(t, []string{"type", "call_id", "output"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "call_id", "output"}, map[string]*rawJSONSchema{
+					"output": rawFunctionOutputSchema(seen),
+				}, seen)
 			case ItemTypeReasoning:
 				return rawObjectSchema(t, []string{"type", "summary", "encrypted_content"}, nil, seen)
 			case ItemTypeWebSearchCall:
@@ -535,6 +537,25 @@ func rawApplyPatchOperationSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSON
 		default:
 			return nil
 		}
+	}}
+}
+
+func rawFunctionOutputSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
+	return &rawJSONSchema{variant: func(node *rawJSONNode) *rawJSONSchema {
+		if node.kind != '[' {
+			return nil
+		}
+		return &rawJSONSchema{items: &rawJSONSchema{variant: func(item *rawJSONNode) *rawJSONSchema {
+			kind, _ := rawJSONStringField(item, "type")
+			switch kind {
+			case PartTypeInputText:
+				return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "text"}, nil, seen)
+			case "input_audio":
+				return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id"}, nil, seen)
+			default:
+				return nil
+			}
+		}}}
 	}}
 }
 

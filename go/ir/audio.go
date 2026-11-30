@@ -25,6 +25,14 @@ type AudioSource struct {
 
 func (AudioBlock) isBlock() {}
 
+func isOpenAIFileReference(s AudioSource) bool {
+	return s.Provider == "openai" && s.ReferenceType == "file_id"
+}
+
+func isGeminiFileReference(s AudioSource) bool {
+	return s.Provider == "google" && s.ReferenceType == "file_uri" && s.MediaType != ""
+}
+
 func (s AudioSource) Validate() error {
 	audioMIME := func(v string) bool { return len(v) > len("audio/") && strings.EqualFold(v[:len("audio/")], "audio/") }
 	switch s.Type {
@@ -36,7 +44,7 @@ func (s AudioSource) Validate() error {
 		if s.Value == "" || s.Data != "" || (s.MediaType != "" && !audioMIME(s.MediaType)) {
 			return fmt.Errorf("ir: invalid audio reference")
 		}
-		if !(s.Provider == "openai" && s.ReferenceType == "file_id") && !(s.Provider == "google" && s.ReferenceType == "file_uri" && s.MediaType != "") {
+		if !isOpenAIFileReference(s) && !isGeminiFileReference(s) {
 			return fmt.Errorf("ir: invalid audio reference provider or type")
 		}
 	default:

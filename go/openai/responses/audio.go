@@ -22,7 +22,7 @@ func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, er
 	}
 	raw := *part.AudioURL
 	comma := strings.IndexByte(raw, ',')
-	if comma < 0 || !strings.HasPrefix(strings.ToLower(raw), "data:") {
+	if comma < 0 || len(raw) < len("data:") || !strings.EqualFold(raw[:len("data:")], "data:") {
 		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
 	}
 	header := raw[5:comma]
@@ -71,14 +71,19 @@ func decodeFunctionOutputParts(value []any, path string) ([]ir.Block, []ir.Loss,
 	return blocks, losses, nil
 }
 
-func encodeAudioPart(block ir.AudioBlock, path string) (ContentPart, *ir.Loss) {
+func encodeAudioPart(block ir.AudioBlock, path string) (ContentPart, []ir.Loss) {
 	if block.Source.Type == "inline" {
 		url := "data:" + block.Source.MediaType + ";base64," + block.Source.Data
 		return ContentPart{Type: "input_audio", AudioURL: &url}, nil
 	}
 	if block.Source.Type == "reference" && block.Source.Provider == "openai" && block.Source.ReferenceType == "file_id" {
 		id := block.Source.Value
-		return ContentPart{Type: "input_audio", FileID: &id}, nil
+		var losses []ir.Loss
+		if block.Source.MediaType != "" {
+			losses = append(losses, loss(path, "media_type", ir.LossUnmappedField,
+				"OpenAI audio file references carry no media_type"))
+		}
+		return ContentPart{Type: "input_audio", FileID: &id}, losses
 	}
-	return ContentPart{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail))
+	return ContentPart{}, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)}
 }
