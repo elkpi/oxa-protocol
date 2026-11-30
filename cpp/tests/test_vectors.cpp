@@ -344,7 +344,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 81);
+        CHECK(r->executed == 85);
     }
 
     // 2. Anthropic nonstream
@@ -357,7 +357,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 150);
+        CHECK(r->executed == 152);
     }
 
     // 3. Responses nonstream
@@ -370,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 206);
+        CHECK(r->executed == 212);
     }
 
     // 4. SystemOne Jev nonstream
@@ -397,7 +397,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 36);
+        CHECK(r->executed == 39);
     }
 
     // 5. Cross-protocol nonstream
@@ -412,7 +412,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 151); // includes the 18 loaded Gemini cross vectors
+        CHECK(r->executed == 154); // includes the 18 loaded Gemini cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

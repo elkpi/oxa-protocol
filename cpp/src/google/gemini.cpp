@@ -116,7 +116,8 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                                CallRegistry* calls,
                                                std::vector<ir::Loss>* losses,
                                                const std::string& base_path,
-                                               const Options& opts) {
+                                               const Options& opts,
+                                               std::string_view role = "model") {
     const std::string loc = base_path;
     static const std::set<std::string_view> known = {
         "text", "thought", "thoughtSignature", "inlineData", "fileData", "functionCall",
@@ -207,6 +208,32 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         if (!media.is_object()) return err(loc + " media must be an object");
         std::string mime;
         OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
+        std::string lower_mime = mime;
+        for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) {
+            for (const auto& [key, value] : media.as_object()) {
+                if (key == "displayName") {
+                    losses->push_back(unmapped(loc + ".inlineData.displayName", "displayName"));
+                }
+            }
+            ir::AudioSource source;
+            if (inline_data != nullptr) {
+                std::string data;
+                OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
+                source.type = "inline";
+                source.media_type = mime;
+                source.data = data;
+            } else {
+                std::string url;
+                OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
+                source.type = "reference";
+                source.provider = "google";
+                source.reference_type = "file_uri";
+                source.value = url;
+                source.media_type = mime;
+            }
+            return std::optional<ir::Block>{ir::Block{ir::AudioBlock{std::move(source)}}};
+        }
         if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
             if (inline_data != nullptr) {
                 std::string data;
@@ -284,7 +311,33 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
             if (!media.is_object()) return err(loc + " media must be an object");
             std::string mime;
             OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
-            if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
+            std::string lower_mime = mime;
+            for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (lower_mime.rfind("audio/", 0) == 0) {
+                for (const auto& [key, value] : media.as_object()) {
+                    if (key == "displayName") {
+                        losses->push_back(unmapped(loc + ".inlineData.displayName", "displayName"));
+                    }
+                }
+                ir::AudioSource source;
+                if (inline_data != nullptr) {
+                    std::string data;
+                    OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
+                    source.type = "inline";
+                    source.media_type = mime;
+                    source.data = data;
+                } else {
+                    std::string url;
+                    OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
+                    source.type = "reference";
+                    source.provider = "google";
+                    source.reference_type = "file_uri";
+                    source.value = url;
+                    source.media_type = mime;
+                }
+                out.push_back(ir::Block{ir::AudioBlock{std::move(source)}});
+                continue;
+            } else if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
                 if (inline_data != nullptr) {
                     std::string data;
                     OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
@@ -652,7 +705,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
                     decode_part(parts->as_array()[j], static_cast<std::int64_t>(i),
                                 static_cast<std::int64_t>(j), &calls, &losses,
                                 "contents[" + std::to_string(i) + "].parts[" + std::to_string(j) + "]",
-                                opts));
+                                opts, role));
                 if (block.has_value()) message.content.push_back(std::move(*block));
             }
             for (const auto& [key, value] : content.as_object()) {
@@ -912,7 +965,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             OXA_ASSIGN_OR_RETURN(
                 auto block,
                 decode_part(parts->as_array()[j], 0, static_cast<std::int64_t>(j), &calls, &losses,
-                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts));
+                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts, "model"));
             if (!block.has_value()) continue;
             if (auto* text = std::get_if<ir::TextBlock>(&*block);
                 text != nullptr && text->text.empty() && text->signature.has_value() &&

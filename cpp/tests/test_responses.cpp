@@ -39,7 +39,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 206);
+    CHECK(rep_res->executed == 212);
 
     // A tool-change boundary splits the encoded request but not the source
     // indexes used by signature loss paths.

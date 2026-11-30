@@ -1598,6 +1598,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         bw.set("cache_control", std::move(*cc));
                     }
                     content_arr.push_back(std::move(bw));
+                } else if (std::holds_alternative<ir::AudioBlock>(b)) {
+                    losses.push_back(make_ant_loss(
+                        "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
+                        "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face"));
                 } else if (const auto* doc = std::get_if<ir::DocumentBlock>(&b)) {
                     const bool has_data = doc->data.has_value() && !doc->data->empty();
                     const bool has_url = doc->url.has_value() && !doc->url->empty();
@@ -1708,6 +1713,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                     ib.set("cache_control", std::move(*cc));
                                 }
                                 c_arr.push_back(std::move(ib));
+                            } else if (std::holds_alternative<ir::AudioBlock>(inner)) {
+                                losses.push_back(make_ant_loss(
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]",
+                                    "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                    "audio input has no representation on the target face"));
                             } else {
                                 losses.push_back(make_ant_loss("messages[" + std::to_string(i) + "].output[" + std::to_string(ci) + "]",
                                     "type", ir::LOSS_UNSUPPORTED_SEMANTIC, "this IR block cannot be rendered in an Anthropic tool result"));
@@ -1765,6 +1775,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 ibw.set("cache_control", std::move(*cc));
                             }
                             inner_arr.push_back(std::move(ibw));
+                        } else if (std::holds_alternative<ir::AudioBlock>(inner.block)) {
+                            losses.push_back(make_ant_loss(
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]",
+                                "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                "audio input has no representation on the target face"));
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(&inner.block)) {
                             const bool has_data = doc->data.has_value() && !doc->data->empty();
                             const bool has_url = doc->url.has_value() && !doc->url->empty();
@@ -1886,7 +1901,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             if (content_arr.as_array().empty()) {
                 json::Value empty_text = json::Value::object();
                 empty_text.set("type", json::Value::string("text"));
-                empty_text.set("text", json::Value::string(""));
                 content_arr.push_back(std::move(empty_text));
             }
             mw.set("content", std::move(content_arr));
@@ -2137,6 +2151,10 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
         } else if (std::holds_alternative<ir::ApplyPatchToolUseBlock>(b) || std::holds_alternative<ir::ApplyPatchToolResultBlock>(b)) {
             losses.push_back(make_ant_loss("content[" + std::to_string(i) + "]", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tools have no equivalent in Anthropic Messages"));
+        } else if (std::holds_alternative<ir::AudioBlock>(b)) {
+            losses.push_back(make_ant_loss("content[" + std::to_string(i) + "]", "type",
+                ir::LOSS_UNSUPPORTED_SEMANTIC,
+                "audio input has no representation on the target face"));
         } else if (std::holds_alternative<ir::DocumentBlock>(b)) {
             losses.push_back(make_ant_loss("content[" + std::to_string(i) + "]", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC,
