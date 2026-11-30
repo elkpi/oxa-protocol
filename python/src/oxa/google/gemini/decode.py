@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument
+from oxa._wire import RawDocument, compact_json
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -303,27 +303,6 @@ def _tp_nested_part(
     return None
 
 
-def _compact_source(raw: str) -> str:
-    result: list[str] = []
-    in_string = False
-    escaped = False
-    for char in raw:
-        if in_string:
-            result.append(char)
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-        elif char == '"':
-            in_string = True
-            result.append(char)
-        elif char not in " \t\r\n":
-            result.append(char)
-    return "".join(result)
-
-
 def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, bool]:
     document = RawDocument(body_text) if body_text else None
     for key, is_error in (("output", False), ("error", True)):
@@ -332,8 +311,8 @@ def _function_response_text(body: dict[str, Any], body_text: str) -> tuple[str, 
             if isinstance(inner, str):
                 return inner, is_error
             raw = document.field((key,)) if document else None
-            return _compact_source(raw) if raw is not None else _compact(inner), is_error
-    return _compact_source(body_text) if body_text else _compact(body), False
+            return compact_json(raw) if raw is not None else _compact(inner), is_error
+    return compact_json(body_text) if body_text else _compact(body), False
 
 
 def _merge_tool_result_contents(messages: list[Message]) -> list[Message]:

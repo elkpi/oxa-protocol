@@ -97,6 +97,29 @@ class RawDocument:
         return None if token is None else self.text[token[0]:token[1]]
 
 
+def compact_json(raw: str) -> str:
+    """Remove JSON whitespace outside strings while preserving the source tokens."""
+    out: list[str] = []
+    in_string = False
+    escape = False
+    for ch in raw:
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+            elif ch not in (" ", "\t", "\n", "\r"):
+                out.append(ch)
+    return "".join(out)
+
+
 def raw_field(raw: str | RawDocument, path: str) -> str | None:
     if not raw:
         return None
