@@ -3,6 +3,7 @@ package gemini
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -732,7 +733,7 @@ func orderToolResults(messages []ir.Message) error {
 	for i, message := range messages {
 		if message.Role != ir.RoleUser {
 			if len(order) > 0 || hasToolResult(message.Content) {
-				return fmt.Errorf(mismatch)
+				return errors.New(mismatch)
 			}
 			for _, block := range message.Content {
 				if call, ok := block.(ir.ToolUseBlock); ok {
@@ -750,7 +751,7 @@ func orderToolResults(messages []ir.Message) error {
 			}
 		}
 		if len(slots) != len(order) || len(byID) != len(order) {
-			return fmt.Errorf(mismatch)
+			return errors.New(mismatch)
 		}
 		if len(order) == 0 {
 			continue
@@ -778,7 +779,7 @@ func orderToolResults(messages []ir.Message) error {
 		order = order[:0]
 	}
 	if len(order) > 0 {
-		return fmt.Errorf(mismatch)
+		return errors.New(mismatch)
 	}
 	return nil
 }
