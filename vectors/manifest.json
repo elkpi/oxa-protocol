@@ -5200,6 +5200,17 @@
       "sha256": "691fe3ebf1cf5b6b1292d00cfb814ffaf4337ac629d12880e5987dd85f710b81"
     },
     {
+      "name": "gemini.nonstream.image-url-only-response-from-ir",
+      "file": "gemini/nonstream/image-url-only-response-from-ir.json",
+      "tags": [
+        "media",
+        "response",
+        "n-gm-35",
+        "encode"
+      ],
+      "sha256": "8df2124333c35235c232fd2936d576801f1c35443b571d4559df7559a7d9646e"
+    },
+    {
       "name": "gemini.nonstream.image-url-without-mime-from-ir",
       "file": "gemini/nonstream/image-url-without-mime-from-ir.json",
       "tags": [
