@@ -56,6 +56,7 @@ export function auditWire(
     shape: WireAuditSpec | undefined,
     path: string,
   ): void => {
+    if (path !== "") recordKey(keyOrder, path);
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
     if (path !== "" && droppedUnits.includes(path)) return;
@@ -67,7 +68,6 @@ export function auditWire(
       return;
     }
     const object = node as JsonObject;
-    recordKey(keyOrder, path);
     let effective = shape;
     if (shape.variant !== undefined) {
       const variant = shape.variant(object);

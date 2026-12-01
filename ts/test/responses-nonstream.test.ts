@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { chatcompletions } from "../src/index.js";
+
 import {
   decodeRequest,
   decodeRequestJSON,
@@ -8,6 +10,50 @@ import {
   encodeRequest,
   encodeResponse,
 } from "../src/openai/responses/index.js";
+
+test("dropped audio keeps its source position ahead of later fields", () => {
+  const chat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+            { type: "text", text: "go", later: true },
+          ],
+        },
+      ],
+      after: true,
+    }),
+  );
+  assert.deepEqual(
+    chat.losses.map((loss) => loss.path),
+    ["messages[0].content[0]", "messages[0].content[1].later", "after"],
+  );
+  const responses = decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "https://example.test/clip" },
+            { type: "input_text", text: "go", later: true },
+          ],
+        },
+      ],
+      after: true,
+    }),
+  );
+  assert.deepEqual(
+    responses.losses.map((loss) => loss.path),
+    ["input[0].content[0]", "input[0].content[1].later", "after"],
+  );
+});
 import {
   integer,
   parseJson,
