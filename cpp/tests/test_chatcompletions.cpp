@@ -39,7 +39,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 88);
+    CHECK(rep_res->executed == 89);
 
     // The result is hoisted on output; its signature loss still refers to
     // its original position in the IR message.
