@@ -30,6 +30,10 @@ inline std::string audit_join(std::string_view path, std::string_view key) {
 inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_view kind,
                                       const AuditProfile& profile, std::vector<ir::Loss> existing) {
     std::map<std::string, std::size_t> positions;
+    std::set<std::string> dropped;
+    for (const auto& loss : existing) {
+        if (loss.reason == ir::LOSS_UNSUPPORTED_SEMANTIC) dropped.insert(loss.path);
+    }
     std::vector<ir::Loss> extra;
     std::size_t fallback = 0;
     const auto position = [&](const json::Value& node) {
@@ -38,6 +42,7 @@ inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_vie
     const auto walk = [&](const auto& self, const json::Value& node, std::string_view name,
                           const std::string& path) -> void {
         positions[path] = position(node);
+        if (!path.empty() && dropped.contains(path)) return;
         if (name.empty()) return;
         if (name.ends_with("[]")) {
             if (!node.is_array()) return;
@@ -118,17 +123,7 @@ inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_vie
     };
     std::set<std::tuple<std::string, std::string, std::string>> seen;
     for (const auto& loss : existing) seen.emplace(loss.path, loss.field, loss.reason);
-    std::vector<std::string> dropped_units;
-    for (const auto& loss : existing) {
-        if (loss.reason == ir::LOSS_UNSUPPORTED_SEMANTIC) dropped_units.push_back(loss.path);
-    }
-    const auto inside_unit = [](const std::string& path, const std::string& unit) {
-        return path.rfind(unit + ".", 0) == 0 || path.rfind(unit + "[", 0) == 0;
-    };
     for (auto& loss : extra) {
-        const bool absorbed = std::any_of(dropped_units.begin(), dropped_units.end(),
-                                          [&](const std::string& unit) { return inside_unit(loss.path, unit); });
-        if (absorbed) continue;
         if (!seen.contains({loss.path, loss.field, loss.reason})) existing.push_back(std::move(loss));
     }
     const auto order = [&](const ir::Loss& loss) {
