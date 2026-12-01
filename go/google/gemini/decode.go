@@ -627,7 +627,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		return nil, nil, fmt.Errorf("gemini: %s functionResponse.response: %w", path, err)
 	}
 	var content []ir.Block
-	if text != "" || isErr || len(fr.Parts) == 0 {
+	if text != "" || len(fr.Parts) == 0 {
 		content = append(content, ir.TextBlock{Text: text})
 	}
 	for k := range fr.Parts {
