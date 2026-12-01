@@ -118,6 +118,16 @@ void audio_validation_tests() {
     CHECK(decoy_order->losses[1].path == "candidates[0].content.parts[0].extra");
     CHECK(decoy_order->losses[2].path == "candidates[0].content.parts[1]");
     CHECK(decoy_order->losses[2].field == "type");
+    auto image_request = json::parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","url":"https://example.test/picture"}]}]})");
+    CHECK(image_request.ok());
+    auto image_ir = ir::load_request(*image_request);
+    CHECK(image_ir.ok());
+    auto image_wire = google::gemini::encode_request(*image_ir);
+    CHECK_MSG(image_wire.ok(), image_wire.status().to_string());
+    CHECK(image_wire->losses.size() == 1);
+    CHECK(image_wire->losses[0].path == "messages[0].content[1]");
+    CHECK(image_wire->losses[0].field == "media_type");
+    CHECK(json::serialize(image_wire->value).find("\"look\"") != std::string::npos);
     auto ordered_response = google::gemini::decode_response(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]})");
     CHECK(ordered_response.ok());
     CHECK(ordered_response->losses.size() == 4);

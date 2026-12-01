@@ -191,6 +191,12 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 blob.set("data", json::Value::string(*image->data));
                 part.set("inlineData", std::move(blob));
             } else if (image->url.has_value()) {
+                if (mime.empty()) {
+                    losses->push_back(make_loss(loc, "media_type",
+                                                std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                                "Gemini image URLs require a media type"));
+                    continue;
+                }
                 json::Value blob = json::Value::object();
                 blob.set("mimeType", json::Value::string(mime));
                 blob.set("fileUri", json::Value::string(*image->url));
