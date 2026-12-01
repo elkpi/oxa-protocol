@@ -3684,7 +3684,12 @@ function decodeResponsesAudio(
     header.slice(-marker.length).toLowerCase() !== marker
   )
     return { loss: loss(path, "type", "unsupported-semantic") };
-  const media = header.slice(0, -marker.length);
+  let media: string;
+  try {
+    media = decodeURIComponent(header.slice(0, -marker.length));
+  } catch {
+    return { loss: loss(path, "type", "unsupported-semantic") };
+  }
   const data = raw.slice(comma + 1);
   if (
     media.length <= 6 ||
@@ -3705,11 +3710,16 @@ function encodeResponsesAudio(
   path: string,
   losses: Loss[],
 ): JsonValue | undefined {
-  if (block.source.type === "inline")
+  if (block.source.type === "inline") {
+    const media = encodeURIComponent(block.source.media_type)
+      .replaceAll("%2F", "/")
+      .replaceAll("%3B", ";")
+      .replaceAll("%3D", "=");
     return {
       type: "input_audio",
-      audio_url: `data:${block.source.media_type};base64,${block.source.data}`,
+      audio_url: `data:${media};base64,${block.source.data}`,
     };
+  }
   if (
     block.source.provider === "openai" &&
     block.source.reference_type === "file_id"
