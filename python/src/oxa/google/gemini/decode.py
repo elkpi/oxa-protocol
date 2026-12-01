@@ -205,6 +205,11 @@ def _decode_part(
     loc = f"contents[{content_index}].parts[{part_index}]"
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
+    media = part.get("inlineData", part.get("fileData"))
+    if role != "user" and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        losses.append(Loss(path=loc, field="type", reason=LOSS_UNSUPPORTED_SEMANTIC,
+                           detail="Gemini part has no supported IR representation"))
+        return None
     known = {
         "text",
         "thought",
@@ -274,7 +279,7 @@ def _decode_part(
         for k, item in enumerate(nested):
             nested_path = f"{loc}.functionResponse.parts[{k}]"
             nested_part = _object(item, nested_path)
-            block = _tp_nested_part(nested_part, nested_path, losses)
+            block = _tp_nested_part(nested_part, nested_path, losses, role == "user")
             if block is not None:
                 content.append(block)
         return ToolResultBlock(
@@ -306,10 +311,15 @@ def _decode_part(
 
 
 def _tp_nested_part(
-    part: dict[str, Any], loc: str, losses: list[Loss]
+    part: dict[str, Any], loc: str, losses: list[Loss], allow_audio: bool
 ) -> Any | None:
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
+    media = part.get("inlineData", part.get("fileData"))
+    if not allow_audio and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        losses.append(Loss(path=loc, field="type", reason=LOSS_UNSUPPORTED_SEMANTIC,
+                           detail="Gemini part has no supported IR representation"))
+        return None
     for key in part:
         if key not in {"text", "inlineData", "fileData"}:
             losses.append(_unmapped(f"{loc}.{key}", key))
@@ -895,7 +905,16 @@ def decode_request_json(
     document = RawDocument(raw_text)
     request, losses = decode_request(document.data, document.text, table)
     def position(loss: Loss) -> int:
+        # A root key can itself contain dots and brackets. Match that literal
+        # key before parsing the path, so it cannot steal a nested field's span.
+        if loss.path == loss.field:
+            literal = (loss.path,)
+            return document.key_positions.get(literal, document.tokens.get(literal, (len(raw_text),))[0])
         path = parse_path(loss.path)
+        if loss.reason != "unsupported-semantic" and loss.field:
+            field_path = path if path and path[-1] == loss.field else path + (loss.field,)
+            if field_path in document.key_positions:
+                return document.key_positions[field_path]
         return document.key_positions.get(path, document.tokens.get(path, (len(raw_text),))[0])
     losses.sort(key=position)
     return request, losses

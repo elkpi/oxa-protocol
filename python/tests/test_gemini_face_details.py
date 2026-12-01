@@ -321,7 +321,7 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             d.feed({"responseId": "r", "modelVersion": "second"})
 
     def test_audio_media_conflicts_and_nested_loss_order(self) -> None:
-        from oxa.google.gemini import decode_request_json
+        from oxa.google.gemini import decode_request_json, decode_response_json
 
         conflict = {"inlineData": {"mimeType": "audio/wav", "data": "QQ=="},
                     "fileData": {"mimeType": "audio/wav", "fileUri": "fixture"}}
@@ -336,6 +336,20 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         _, losses = decode_request_json(raw)
         self.assertEqual([loss.path for loss in losses], [
             "contents[0].parts[0].inlineData.nested", "contents[0].parts[0].sibling"])
+        dotted = raw[:-1] + ',"contents[0].parts[0].inlineData.nested":false}'
+        _, dotted_losses = decode_request_json(dotted)
+        self.assertEqual([(loss.path, loss.field) for loss in dotted_losses], [
+            ("contents[0].parts[0].inlineData.nested", "nested"),
+            ("contents[0].parts[0].sibling", "sibling"),
+            ("contents[0].parts[0].inlineData.nested", "contents[0].parts[0].inlineData.nested")])
+        dropped = '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}'
+        _, dropped_losses = decode_request_json(dropped)
+        self.assertEqual([(loss.path, loss.reason) for loss in dropped_losses], [
+            ("contents[1].parts[0]", "unsupported-semantic")])
+        response = '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}'
+        decoded, response_losses = decode_response_json(response)
+        self.assertEqual([block.type for block in decoded.content[1].content], [])
+        self.assertEqual(len(response_losses), 1)
 
     def test_function_response_parts_decode_to_additional_blocks(self) -> None:
         raw = json.dumps(
