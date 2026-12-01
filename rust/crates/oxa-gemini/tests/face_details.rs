@@ -53,6 +53,33 @@ fn response_audio_is_dropped_and_dotted_fields_keep_source_order() {
 }
 
 #[test]
+fn function_object_members_and_response_native() {
+    let request = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(request, &config()).unwrap();
+    let paths: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.field.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("contents[1].parts[0].functionCall.callInner", "callInner"),
+            (
+                "contents[2].parts[0].functionResponse.respInner",
+                "respInner"
+            ),
+        ]
+    );
+    let response = r#"{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}"#;
+    let (decoded, response_losses) = oxa_gemini::decode_response_json(response, &config()).unwrap();
+    assert!(response_losses.is_empty());
+    let oxa_ir::Block::ToolResult { native, .. } = &decoded.content[1] else {
+        panic!("expected tool result");
+    };
+    assert!(native.is_empty());
+}
+
+#[test]
 fn image_media_metadata_reports_losses_at_exact_paths() {
     let raw = r#"{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}"#;
     let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();

@@ -562,6 +562,9 @@ fn decode_part(
             call.id.clone()
         };
         calls.add(&id, &call.name, &call.id);
+        for (key, _) in &call.extra {
+            losses.push(unmapped_field(&format!("{path}.functionCall.{key}"), key));
+        }
         return Ok(Some(Block::ToolUse {
             id,
             name: call.name.clone(),
@@ -746,7 +749,7 @@ fn decode_function_response(
     path: &str,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
-    allow_audio: bool,
+    request_side: bool,
 ) -> Result<Block, Error> {
     if response.name.is_empty() {
         return Err(Error::new(format!(
@@ -767,6 +770,12 @@ fn decode_function_response(
         )));
     }
     let call_id = calls.resolve(&response.id, &response.name)?;
+    for (key, _) in &response.extra {
+        losses.push(unmapped_field(
+            &format!("{path}.functionResponse.{key}"),
+            key,
+        ));
+    }
     let (text, is_error) = function_response_text(&parsed, trimmed);
     // An empty response projection is dropped when nested parts carry the
     // content, mirroring N-GM-9 on encode.
@@ -776,21 +785,28 @@ fn decode_function_response(
     }
     for (k, part) in response.parts.iter().enumerate() {
         let part_path = format!("{path}.functionResponse.parts[{k}]");
-        if let Some(block) = decode_tool_result_part(part, &part_path, losses, allow_audio)? {
+        if let Some(block) = decode_tool_result_part(part, &part_path, losses, request_side)? {
             content.push(block);
         }
     }
-    Ok(Block::ToolResult {
-        tool_use_id: call_id,
-        content,
-        is_error: if is_error { Some(true) } else { None },
-        native: vec![NativeAnnotation {
+    // Response content cannot carry native annotations (spec/15 §2), so the
+    // original response text is remembered only on request decode.
+    let native = if request_side {
+        vec![NativeAnnotation {
             source: "google".into(),
             kind: "function_response".into(),
             value: trimmed.to_string(),
             omission: None,
             projection: None,
-        }],
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok(Block::ToolResult {
+        tool_use_id: call_id,
+        content,
+        is_error: if is_error { Some(true) } else { None },
+        native,
     })
 }
 
