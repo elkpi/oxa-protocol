@@ -855,7 +855,7 @@ fn decode_function_response(
     // An empty response projection is dropped when nested parts carry the
     // content, mirroring N-GM-9 on encode.
     let mut content = Vec::new();
-    if !text.is_empty() || response.parts.is_empty() || is_error {
+    if !text.is_empty() || response.parts.is_empty() {
         content.push(text_block(text));
     }
     for (k, part) in response.parts.iter().enumerate() {
