@@ -239,11 +239,15 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 			losses = append(losses, unsupportedAudioInput(path))
 		}
 	case ir.ImageBlock:
-		if b.Data != "" {
+		switch {
+		case b.Data != "":
 			parts = append(parts, Part{InlineData: &Blob{MimeType: b.MediaType, Data: b.Data}})
-		} else if b.URL != "" {
+		case b.URL != "" && b.MediaType != "":
 			parts = append(parts, Part{FileData: &FileData{MimeType: b.MediaType, FileURI: b.URL}})
-		} else {
+		case b.URL != "":
+			losses = append(losses, loss(path, "media_type", ir.LossUnsupportedSemantic,
+				"Gemini image URLs require a media type"))
+		default:
 			return nil, nil, fmt.Errorf("gemini: %s image carries neither data nor url", path)
 		}
 	case ir.DocumentBlock:
@@ -381,8 +385,11 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			switch {
 			case v.Data != "":
 				parts = append(parts, Part{InlineData: &Blob{MimeType: v.MediaType, Data: v.Data}})
-			case v.URL != "":
+			case v.URL != "" && v.MediaType != "":
 				parts = append(parts, Part{FileData: &FileData{MimeType: v.MediaType, FileURI: v.URL}})
+			case v.URL != "":
+				losses = append(losses, loss(innerPath, "media_type", ir.LossUnsupportedSemantic,
+					"Gemini image URLs require a media type"))
 			default:
 				return nil, nil, "", nil, fmt.Errorf("gemini: %s image carries neither data nor url", innerPath)
 			}
