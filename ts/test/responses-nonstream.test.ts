@@ -11,6 +11,58 @@ import {
   encodeResponse,
 } from "../src/openai/responses/index.js";
 
+test("literal root keys do not steal a dropped unit's position", () => {
+  const chat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      "messages[0].content[1]": false,
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "go", earlier: true },
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    chat.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["messages[0].content[1]", "messages[0].content[1]"],
+      ["messages[0].content[0].earlier", "earlier"],
+      ["messages[0].content[1]", "type"],
+    ],
+  );
+  const responses = decodeRequestJSON(
+    JSON.stringify({
+      "input[0].content[1]": false,
+      model: "m",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "go", earlier: true },
+            { type: "input_audio", audio_url: "https://example.test/clip" },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    responses.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["input[0].content[1]", "input[0].content[1]"],
+      ["input[0].content[0].earlier", "earlier"],
+      ["input[0].content[1]", "type"],
+    ],
+  );
+});
+
 test("dropped audio keeps its source position ahead of later fields", () => {
   const chat = chatcompletions.decodeRequestJSON(
     JSON.stringify({
