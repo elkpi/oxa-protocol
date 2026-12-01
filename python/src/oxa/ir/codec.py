@@ -986,6 +986,10 @@ def load_request_block(data: dict[str, Any]) -> Block:
         if not isinstance(source, dict):
             raise CodecError("audio block requires a source object")
         source_type = source.get("type")
+        allowed = ({"type", "media_type", "data"} if source_type == "inline" else
+                   {"type", "provider", "reference_type", "value", "media_type"})
+        if source.keys() - allowed:
+            raise CodecError("audio source has unexpected fields")
         if source_type == "inline":
             media = source.get("media_type")
             payload = source.get("data")

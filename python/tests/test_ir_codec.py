@@ -332,6 +332,16 @@ class CodecTest(unittest.TestCase):
                 load_request(raw)
         with self.assertRaises(CodecError):
             dump_request(Request(model="m", messages=[Message(role="assistant", content=[audio])]))
+        mixed = {
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "audio", "source": {
+                "type": "inline", "media_type": "audio/wav", "data": "QQ==",
+                "provider": "openai", "reference_type": "file_id", "value": "fixture",
+            }}]}],
+        }
+        with self.assertRaises(CodecError):
+            load_request(mixed)
 
     def test_audio_reference_rejects_empty_mime_subtype(self) -> None:
         for source in (
