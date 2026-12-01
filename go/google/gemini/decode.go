@@ -526,7 +526,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.InlineData.MimeType
-		if !p.InlineData.mimeTypePresent {
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
 		}
 		if role != ir.RoleUser && isAudioMIME(media) {
@@ -551,7 +551,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.FileData.MimeType
-		if !p.FileData.mimeTypePresent {
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
 		if role != ir.RoleUser && isAudioMIME(media) {
@@ -670,7 +670,7 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 	}
 	if p.InlineData != nil {
 		media := p.InlineData.MimeType
-		if !p.InlineData.mimeTypePresent {
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
 		}
 		switch {
@@ -690,7 +690,7 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 	}
 	if p.FileData != nil {
 		media := p.FileData.MimeType
-		if !p.FileData.mimeTypePresent {
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
 		switch {

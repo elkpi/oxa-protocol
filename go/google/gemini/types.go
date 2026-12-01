@@ -37,16 +37,14 @@ type Blob struct {
 	Data               string                     `json:"data,omitempty"`
 	DisplayName        *string                    `json:"displayName,omitempty"`
 	displayNamePresent bool                       `json:"-"`
-	mimeTypePresent    bool                       `json:"-"`
 	Extra              map[string]json.RawMessage `json:"-"`
 }
 
 // FileData references provider-hosted media.
 type FileData struct {
-	MimeType        string                     `json:"mimeType,omitempty"`
-	FileURI         string                     `json:"fileUri,omitempty"`
-	mimeTypePresent bool                       `json:"-"`
-	Extra           map[string]json.RawMessage `json:"-"`
+	MimeType string                     `json:"mimeType,omitempty"`
+	FileURI  string                     `json:"fileUri,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
 }
 
 // FunctionCall is a model tool invocation.
@@ -244,6 +242,19 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 	return captureExtra(data, &c.Extra, "role", "parts")
 }
 
+// parseMimeType reads a media mimeType member. Absence yields an empty string;
+// a non-string or null value is a structural error.
+func parseMimeType(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var mime string
+	if err := json.Unmarshal(raw, &mime); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", fmt.Errorf("gemini: mimeType must be a string")
+	}
+	return mime, nil
+}
+
 func (b *Blob) UnmarshalJSON(data []byte) error {
 	type plain Blob
 	var v plain
@@ -255,15 +266,12 @@ func (b *Blob) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if len(wire.MimeType) != 0 {
-		var mime string
-		if err := json.Unmarshal(wire.MimeType, &mime); err != nil || bytes.Equal(bytes.TrimSpace(wire.MimeType), []byte("null")) {
-			return fmt.Errorf("gemini: mimeType must be a string")
-		}
-		v.MimeType = mime
+	mime, err := parseMimeType(wire.MimeType)
+	if err != nil {
+		return err
 	}
+	v.MimeType = mime
 	*b = Blob(v)
-	b.mimeTypePresent = len(wire.MimeType) != 0
 	b.displayNamePresent = len(wire.DisplayName) != 0
 	var name string
 	if b.displayNamePresent && json.Unmarshal(wire.DisplayName, &name) == nil && !bytes.Equal(bytes.TrimSpace(wire.DisplayName), []byte("null")) {
@@ -282,15 +290,12 @@ func (f *FileData) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if len(wire.MimeType) != 0 {
-		var mime string
-		if err := json.Unmarshal(wire.MimeType, &mime); err != nil || bytes.Equal(bytes.TrimSpace(wire.MimeType), []byte("null")) {
-			return fmt.Errorf("gemini: mimeType must be a string")
-		}
-		v.MimeType = mime
+	mime, err := parseMimeType(wire.MimeType)
+	if err != nil {
+		return err
 	}
+	v.MimeType = mime
 	*f = FileData(v)
-	f.mimeTypePresent = len(wire.MimeType) != 0
 	return captureExtra(data, &f.Extra, "mimeType", "fileUri")
 }
 

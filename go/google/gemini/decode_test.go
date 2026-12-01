@@ -389,12 +389,28 @@ func TestImageMediaMetadataReportsLosses(t *testing.T) {
 	}
 }
 
+func TestTypedMediaDecoderAcceptsConstructedParts(t *testing.T) {
+	wire := &Request{Model: "m", Contents: []Content{{
+		Role: "user",
+		Parts: []Part{
+			{InlineData: &Blob{MimeType: "audio/wav", Data: "QQ=="}},
+			{InlineData: &Blob{MimeType: "image/png", Data: "QQ=="}},
+			{FileData: &FileData{MimeType: "audio/wav", FileURI: "fixture"}},
+		},
+	}}}
+	if _, _, err := DecodeRequest(wire); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMediaRequiresStringMimeType(t *testing.T) {
 	for _, part := range []string{
 		`{"inlineData":{"data":"QQ=="}}`,
 		`{"inlineData":{"mimeType":42,"data":"QQ=="}}`,
 		`{"inlineData":{"mimeType":null,"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":"","data":"QQ=="}}`,
 		`{"fileData":{"fileUri":"fixture"}}`,
+		`{"fileData":{"mimeType":"","fileUri":"fixture"}}`,
 	} {
 		body := `{"model":"m","contents":[{"role":"user","parts":[` + part + `]}]}`
 		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
