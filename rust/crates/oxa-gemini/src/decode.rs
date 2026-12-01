@@ -289,6 +289,11 @@ pub fn decode_request_json(
     let wire: Request =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
     let (request, mut losses) = decode_request(&wire, config)?;
+    order_json_losses(raw, &mut losses)?;
+    Ok((request, losses))
+}
+
+fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
     let root: &serde_json::value::RawValue =
         serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
     let mut positions = std::collections::HashMap::new();
@@ -306,7 +311,7 @@ pub fn decode_request_json(
             .copied()
             .unwrap_or(usize::MAX)
     });
-    Ok((request, losses))
+    Ok(())
 }
 
 fn collect_source_positions(
@@ -347,7 +352,9 @@ pub fn decode_response_json(
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
     let wire: Response =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: response: {err}")))?;
-    decode_response(&wire, config)
+    let (response, mut losses) = decode_response(&wire, config)?;
+    order_json_losses(raw, &mut losses)?;
+    Ok((response, losses))
 }
 
 fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>) {
@@ -505,6 +512,7 @@ fn decode_part(
     let path = path_override
         .map(str::to_string)
         .unwrap_or_else(|| format!("contents[{content_index}].parts[{part_index}]"));
+    let loss_start = losses.len();
     if part.inline_data.is_some() && part.file_data.is_some() {
         return Err(Error::new(format!(
             "gemini: {path} carries multiple media sources"
@@ -527,6 +535,7 @@ fn decode_part(
         || part.executable_code.is_some()
         || part.code_execution_result.is_some()
     {
+        losses.truncate(loss_start);
         losses.push(loss(
             &path,
             "type",
@@ -577,7 +586,13 @@ fn decode_part(
         return decode_function_response(response, &path, calls, losses, role == "user").map(Some);
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
-        return decode_media(part, &path, losses, role);
+        let block = decode_media(part, &path, losses, role)?;
+        if block.is_none() && losses.len() > loss_start {
+            let whole = losses.pop().expect("whole-part loss");
+            losses.truncate(loss_start);
+            losses.push(whole);
+        }
+        return Ok(block);
     }
     if let Some(text_value) = &part.text {
         let thought = part.thought.unwrap_or(false);
@@ -624,22 +639,27 @@ fn decode_media(
         )));
     }
     if let Some(inline) = &part.inline_data {
-        for (key, _) in &inline.extra {
-            losses.push(loss(
-                &format!("{path}.inlineData.{key}"),
-                key,
-                LossReason::UnmappedField,
-                &format!("Gemini {key} has no IR equivalent"),
-            ));
-        }
-        return media_block(
+        let block = media_block(
             &inline.mime_type,
             Some(inline.data.clone()),
             None,
             path,
             losses,
             role,
-        );
+        )?;
+        // A dropped media part reports one whole-part loss and absorbs its
+        // own unmapped members, so audit them only when the block is kept.
+        if block.is_some() {
+            for (key, _) in &inline.extra {
+                losses.push(loss(
+                    &format!("{path}.inlineData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return Ok(block);
     }
     if let Some(file) = &part.file_data {
         if file.mime_type.is_empty() {
@@ -647,22 +667,25 @@ fn decode_media(
                 "gemini: {path} fileData requires mimeType"
             )));
         }
-        for (key, _) in &file.extra {
-            losses.push(loss(
-                &format!("{path}.fileData.{key}"),
-                key,
-                LossReason::UnmappedField,
-                &format!("Gemini {key} has no IR equivalent"),
-            ));
-        }
-        return media_block(
+        let block = media_block(
             &file.mime_type,
             None,
             Some(file.file_uri.clone()),
             path,
             losses,
             role,
-        );
+        )?;
+        if block.is_some() {
+            for (key, _) in &file.extra {
+                losses.push(loss(
+                    &format!("{path}.fileData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return Ok(block);
     }
     Err(Error::new(format!("gemini: {path} carries no media")))
 }
@@ -816,6 +839,7 @@ fn decode_tool_result_part(
     losses: &mut Vec<Loss>,
     allow_audio: bool,
 ) -> Result<Option<Block>, Error> {
+    let loss_start = losses.len();
     if part.inline_data.is_some() && part.file_data.is_some() {
         return Err(Error::new(format!(
             "gemini: {path} carries multiple media sources"
@@ -842,8 +866,15 @@ fn decode_tool_result_part(
         return Ok(Some(text_block(text_value.clone())));
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
-        return decode_media(part, path, losses, "tool");
+        let block = decode_media(part, path, losses, "tool")?;
+        if block.is_none() && losses.len() > loss_start {
+            let whole = losses.pop().expect("whole-part loss");
+            losses.truncate(loss_start);
+            losses.push(whole);
+        }
+        return Ok(block);
     }
+    losses.truncate(loss_start);
     losses.push(loss(
         path,
         "type",

@@ -53,6 +53,17 @@ fn response_audio_is_dropped_and_dotted_fields_keep_source_order() {
 }
 
 #[test]
+fn response_losses_follow_source_order() {
+    let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}"#;
+    let (_, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    let fields: Vec<_> = losses.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(
+        fields,
+        ["callExtra", "partExtra", "nestedExtra", "afterParts"]
+    );
+}
+
+#[test]
 fn function_object_members_and_response_native() {
     let request = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}"#;
     let (_, losses) = oxa_gemini::decode_request_json(request, &config()).unwrap();
