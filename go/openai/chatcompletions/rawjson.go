@@ -66,7 +66,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
 	return req, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -85,7 +85,7 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
 	return resp, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -98,12 +98,13 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err := json.Unmarshal(raw, &chunk); err != nil {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
-	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "")
 	before := len(d.losses)
 	events, err := d.Feed(&chunk)
 	if err != nil {
 		return nil, err
 	}
+	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "",
+		droppedUnits(d.losses[before:]))
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
 	d.losses = append(d.losses[:before], ordered...)
 	return events, nil
@@ -492,7 +493,22 @@ func rawObjectSchema(t reflect.Type, allowed []string, overrides map[string]*raw
 	return schema
 }
 
-func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]rawJSONLoss, rawJSONLocations) {
+// droppedUnits lists whole units the converter already reported as
+// unsupported; the audit walk does not descend into them (spec/02 §4).
+func droppedUnits(losses []ir.Loss) map[string]bool {
+	var dropped map[string]bool
+	for _, loss := range losses {
+		if loss.Reason == ir.LossUnsupportedSemantic {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[loss.Path] = true
+		}
+	}
+	return dropped
+}
+
+func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
 	locations := rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
@@ -501,6 +517,9 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 			return
 		}
 		locations.values[currentPath] = current.start
+		if dropped[currentPath] {
+			return
+		}
 		if shape == nil {
 			return
 		}
@@ -583,17 +602,6 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 		appendLoss(loss, findOffset(loss))
 	}
 	for _, loss := range audited {
-		absorbed := false
-		for _, parent := range existing {
-			if parent.Reason == ir.LossUnsupportedSemantic &&
-				(strings.HasPrefix(loss.loss.Path, parent.Path+".") || strings.HasPrefix(loss.loss.Path, parent.Path+"[")) {
-				absorbed = true
-				break
-			}
-		}
-		if absorbed {
-			continue
-		}
 		key := lossKey{loss.loss.Path, loss.loss.Field, loss.loss.Reason}
 		if seen[key] {
 			continue
