@@ -518,3 +518,43 @@ test("Gemini request rejects a missing role after the first content", () => {
   ) as JsonObject;
   assert.throws(() => decodeRequest(body));
 });
+
+test("Gemini rejects empty audio source values", () => {
+  for (const part of [
+    { inlineData: { mimeType: "audio/wav", data: "" } },
+    { fileData: { mimeType: "audio/wav", fileUri: "" } },
+  ]) {
+    assert.throws(
+      () =>
+        decodeRequest(
+          parseJson(
+            JSON.stringify({
+              model: "m",
+              contents: [{ role: "user", parts: [part] }],
+            }),
+          ) as JsonObject,
+        ),
+      /must not be empty/,
+    );
+  }
+});
+
+test("Gemini audits nested audio media fields in source order", () => {
+  const { value, losses } = decodeRequest(
+    parseJson(
+      '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]}',
+    ) as JsonObject,
+  );
+  assert.deepEqual(
+    value.messages[0]?.content.map((block) => block.type),
+    ["audio", "audio"],
+  );
+  assert.deepEqual(
+    losses.map(({ path, reason }) => [path, reason]),
+    [
+      ["contents[0].parts[0].inlineData.extension", "unmapped-field"],
+      ["contents[0].parts[0].inlineData.displayName", "unmapped-field"],
+      ["contents[0].parts[1].fileData.extension", "unmapped-field"],
+    ],
+  );
+});

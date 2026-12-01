@@ -10,6 +10,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
+import { sourceKeysOf } from "../../json/value.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { CallRegistry } from "./call-registry.js";
 
@@ -209,36 +210,36 @@ export function decodePart(
       (role === "user" || role === "tool") &&
       mime.toLowerCase().startsWith("audio/")
     ) {
-      if (part.inlineData !== undefined) {
-        if (data.displayName !== undefined)
+      const inline = part.inlineData !== undefined;
+      const mediaPath = `${path}.${inline ? "inlineData" : "fileData"}`;
+      const sourceKey = inline ? "data" : "fileUri";
+      const value = text(data[sourceKey], `${mediaPath}.${sourceKey}`);
+      if (value === "" || mime.length === "audio/".length)
+        throw new OxaError(
+          "type-violation",
+          `gemini: ${mediaPath} audio source and MIME subtype must not be empty`,
+        );
+      for (const key of sourceKeysOf(data)) {
+        if (key !== "mimeType" && key !== sourceKey)
           losses.push({
-            path: `${path}.inlineData.displayName`,
-            field: "displayName",
+            path: `${mediaPath}.${key}`,
+            field: key,
             reason: "unmapped-field",
-            detail: "Gemini displayName has no IR equivalent",
+            detail: `Gemini ${key} has no IR equivalent`,
           });
-        return {
-          value: {
-            type: "audio",
-            source: {
-              type: "inline",
-              media_type: mime,
-              data: text(data.data, `${path}.data`),
-            },
-          },
-          losses,
-        };
       }
       return {
         value: {
           type: "audio",
-          source: {
-            type: "reference",
-            provider: "google",
-            reference_type: "file_uri",
-            value: text(data.fileUri, `${path}.fileUri`),
-            media_type: mime,
-          },
+          source: inline
+            ? { type: "inline", media_type: mime, data: value }
+            : {
+                type: "reference",
+                provider: "google",
+                reference_type: "file_uri",
+                value,
+                media_type: mime,
+              },
         },
         losses,
       };
