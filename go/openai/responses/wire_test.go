@@ -32,6 +32,26 @@ func TestDecodeRequestJSONReportsPresentFalseUnknownField(t *testing.T) {
 	}
 }
 
+func TestDecodeRequestLiteralRootKeyKeepsSourceOrder(t *testing.T) {
+	_, losses, err := DecodeRequestJSON([]byte(`{"input[0].content[1]":false,"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"go","earlier":true},{"type":"input_audio","audio_url":"https://example.test/clip"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ path, field string }{
+		{"input[0].content[1]", "input[0].content[1]"},
+		{"input[0].content[0].earlier", "earlier"},
+		{"input[0].content[1]", "type"},
+	}
+	if len(losses) != len(want) {
+		t.Fatalf("losses = %+v", losses)
+	}
+	for i := range want {
+		if losses[i].Path != want[i].path || losses[i].Field != want[i].field {
+			t.Fatalf("losses = %+v", losses)
+		}
+	}
+}
+
 func TestDecodeRequestJSONPreservesSourceOrderForUnknownFieldLosses(t *testing.T) {
 	raw := []byte(`{"model":"m","input":"hi","store":false,"previous_response_id":"resp_1"}`)
 	_, losses, err := DecodeRequestJSON(raw)
