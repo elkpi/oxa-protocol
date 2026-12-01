@@ -5144,6 +5144,29 @@
       "sha256": "81c708de2891d84466f3f9e8e5c67ad1a866430393a06bb1bebeb4a5b9a6a27a"
     },
     {
+      "name": "gemini.nonstream.function-field-losses-request-to-ir",
+      "file": "gemini/nonstream/function-field-losses-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-7",
+        "n-gm-8",
+        "n-gm-9"
+      ],
+      "sha256": "a7210e051f8f07743eca3a713a7317acaad66279a3502bcdcb37539024002dc1"
+    },
+    {
+      "name": "gemini.nonstream.function-response-response-to-ir",
+      "file": "gemini/nonstream/function-response-response-to-ir.json",
+      "tags": [
+        "tools",
+        "response",
+        "n-gm-9",
+        "spec15"
+      ],
+      "sha256": "691fe3ebf1cf5b6b1292d00cfb814ffaf4337ac629d12880e5987dd85f710b81"
+    },
+    {
       "name": "gemini.nonstream.interleaved-media-tool-results-request-to-ir",
       "file": "gemini/nonstream/interleaved-media-tool-results-request-to-ir.json",
       "tags": [
