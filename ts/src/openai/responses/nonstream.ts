@@ -2171,7 +2171,7 @@ function encodeUserMessage(
   losses: Loss[],
   offset = 0,
 ): void {
-  const normal: Block[] = [];
+  const normal: { block: Block; index: number }[] = [];
   const results: {
     readonly block:
       | ToolResultBlock
@@ -2192,7 +2192,7 @@ function encodeUserMessage(
       lastResult = index;
     } else {
       if (firstNormal < 0) firstNormal = index;
-      normal.push(block);
+      normal.push({ block, index: index + offset });
     }
   }
   if (firstNormal >= 0 && firstNormal < lastResult)
@@ -2594,7 +2594,7 @@ function decodeContent(
 }
 
 function encodeUserContent(
-  blocks: readonly Block[],
+  blocks: readonly { block: Block; index: number }[],
   path: string,
   losses: Loss[],
 ): JsonValue {
@@ -2602,8 +2602,7 @@ function encodeUserContent(
   let textBlocks = 0;
   let otherBlocks = 0;
   const parts: JsonValue[] = [];
-  for (let index = 0; index < blocks.length; index += 1) {
-    const block = blocks[index]!;
+  for (const { block, index } of blocks) {
     if (block.type === "text") {
       text += block.text;
       if (block.signature !== undefined)
