@@ -12,6 +12,16 @@ import {
 } from "../src/ir/index.js";
 import { parseJson } from "../src/json/index.js";
 
+test("rejects an inline audio source that also carries a reference", () => {
+  assert.throws(() =>
+    decodeRequest(
+      parseJson(
+        '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ==","provider":"openai","reference_type":"file_id","value":"fixture"}}]}]}',
+      ),
+    ),
+  );
+});
+
 test("rejects audio outside user request content", () => {
   const audio =
     '{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}';

@@ -1232,6 +1232,12 @@ function decodeBlockBase(
     case "audio": {
       const source = object(block.source, "block.source");
       const kind = string(source.type, "block.source.type");
+      const allowed =
+        kind === "inline"
+          ? ["type", "media_type", "data"]
+          : ["type", "provider", "reference_type", "value", "media_type"];
+      if (Object.keys(source).some((key) => !allowed.includes(key)))
+        fail("ir: invalid audio source fields");
       if (kind === "inline") {
         const audioSource = {
           type: "inline" as const,
