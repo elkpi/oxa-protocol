@@ -344,7 +344,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 86);
+        CHECK(r->executed == 87);
     }
 
     // 2. Anthropic nonstream
@@ -397,7 +397,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 41);
+        CHECK(r->executed == 43);
     }
 
     // 5. Cross-protocol nonstream
