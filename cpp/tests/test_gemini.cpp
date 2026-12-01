@@ -108,6 +108,16 @@ void audio_validation_tests() {
     CHECK(media->losses[0].path == "contents[0].parts[0].inlineData.displayName");
     CHECK(media->losses[1].path == "contents[0].parts[0].inlineData.mediaExtra");
     CHECK(media->losses[2].path == "contents[0].parts[1].fileData.fileExtra");
+    auto function_fields = google::gemini::decode_request(R"({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]})");
+    CHECK(function_fields.ok());
+    CHECK(function_fields->losses.size() == 2);
+    CHECK(function_fields->losses[0].path == "contents[1].parts[0].functionCall.callInner");
+    CHECK(function_fields->losses[1].path == "contents[2].parts[0].functionResponse.respInner");
+    auto response_function = google::gemini::decode_response(R"({"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}})");
+    CHECK(response_function.ok());
+    CHECK(response_function->losses.empty());
+    CHECK(std::holds_alternative<ir::ToolResultBlock>(response_function->value.content.at(1)));
+    CHECK(std::get<ir::ToolResultBlock>(response_function->value.content.at(1)).native.empty());
     auto candidate_audio = google::gemini::decode_response(R"({"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}})");
     CHECK(candidate_audio.ok());
     CHECK(candidate_audio->losses.size() == 1);

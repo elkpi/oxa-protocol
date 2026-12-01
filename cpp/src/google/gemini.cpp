@@ -252,6 +252,10 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                    std::to_string(part_index)
                              : native_id;
         calls->add(id, name, native_id);
+        for (const auto& [key, value] : call_value->as_object()) {
+            if (key != "id" && key != "name" && key != "args")
+                losses->push_back(unmapped(loc + ".functionCall." + key, key));
+        }
         ir::ToolUseBlock block;
         block.id = id;
         block.name = name;
@@ -279,6 +283,10 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         }
         std::string id;
         OXA_RETURN_IF_ERROR(string_field(*response_value, "id", &id));
+        for (const auto& [key, value] : response_value->as_object()) {
+            if (key != "id" && key != "name" && key != "response" && key != "parts")
+                losses->push_back(unmapped(loc + ".functionResponse." + key, key));
+        }
         OXA_ASSIGN_OR_RETURN(std::string call_id, calls->resolve(id, name));
         ir::ToolResultBlock result;
         result.tool_use_id = std::move(call_id);
@@ -295,8 +303,12 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
             for (auto& block : nested) content.push_back(std::move(block));
         }
         for (auto& block : content) result.content.push_back(ir::BlockHolder{std::move(block)});
-        result.native.push_back(ir::NativeAnnotation{
-            "google", "function_response", raw_text(*body), std::nullopt, std::nullopt});
+        // Response content cannot carry native annotations (spec/15 §2), so
+        // the original response text is remembered only on request decode.
+        if (role == "user") {
+            result.native.push_back(ir::NativeAnnotation{
+                "google", "function_response", raw_text(*body), std::nullopt, std::nullopt});
+        }
         return std::optional<ir::Block>{ir::Block{std::move(result)}};
     }
     const Value* inline_data = member(part, "inlineData");
