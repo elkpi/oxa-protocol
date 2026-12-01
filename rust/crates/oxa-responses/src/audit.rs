@@ -259,6 +259,11 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
             )
         })
         .collect();
+    let dropped_units: Vec<String> = losses
+        .iter()
+        .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
+        .map(|loss| loss.path.clone())
+        .collect();
     let mut entries: Vec<_> = losses
         .into_iter()
         .map(|loss| {
@@ -281,12 +286,20 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
             loss.path.clone(),
             loss.field.clone(),
             format!("{:?}", loss.reason),
-        )) {
+        )) && !dropped_units
+            .iter()
+            .any(|unit| inside_unit(&loss.path, unit))
+        {
             entries.push((loss, position));
         }
     }
     entries.sort_by_key(|(_, position)| *position);
     Ok(entries.into_iter().map(|(loss, _)| loss).collect())
+}
+
+/// True when `path` names a property inside a dropped unit's path.
+fn inside_unit(path: &str, unit: &str) -> bool {
+    path.starts_with(&format!("{unit}.")) || path.starts_with(&format!("{unit}["))
 }
 
 fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, &'static str)]> {
