@@ -497,6 +497,18 @@ fn prompt_cache_options_rejects_invalid_values() {
 }
 
 #[test]
+fn content_part_with_file_id_round_trips_equal() {
+    let part = oxa_responses::ContentPart {
+        kind: "input_file".into(),
+        file_id: Some("fixture".into()),
+        ..Default::default()
+    };
+    let encoded = serde_json::to_string(&part).unwrap();
+    let decoded: oxa_responses::ContentPart = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(part, decoded);
+}
+
+#[test]
 fn explicit_null_audio_sources_are_rejected_with_path_context() {
     for source in [r#""audio_url":null"#, r#""file_id":null"#] {
         let raw = format!(

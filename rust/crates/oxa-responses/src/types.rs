@@ -281,11 +281,10 @@ pub struct ContentPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub prompt_cache_breakpoint: Option<Value>,
-    /// Presence of an `audio_url` key, distinguishing an explicit `null` from
-    /// an absent field without changing the shared wire shape.
+    /// Whether `audio_url` was explicitly null in the input.
     #[serde(skip)]
     pub audio_url_present: bool,
-    /// Presence of a `file_id` key; see `audio_url_present`.
+    /// Whether `file_id` was explicitly null in the input.
     #[serde(skip)]
     pub file_id_present: bool,
 }
@@ -330,8 +329,8 @@ impl<'de> Deserialize<'de> for ContentPart {
             .as_object()
             .map(|object| {
                 (
-                    object.contains_key("audio_url"),
-                    object.contains_key("file_id"),
+                    object.get("audio_url").is_some_and(Value::is_null),
+                    object.get("file_id").is_some_and(Value::is_null),
                 )
             })
             .unwrap_or((false, false));
