@@ -1131,6 +1131,11 @@ func MarshalRequest(req *Request) ([]byte, error) {
 	}
 	messages := make([]wireMessage, 0, len(req.Messages))
 	for i, m := range req.Messages {
+		if m.Role != RoleUser {
+			if err := rejectAudioBlocks(m.Content, fmt.Sprintf("messages[%d].content", i)); err != nil {
+				return nil, err
+			}
+		}
 		content, err := marshalRequestBlocks(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("messages[%d]: %w", i, err)
@@ -1237,6 +1242,11 @@ func UnmarshalRequest(data []byte) (*Request, error) {
 		content, err := unmarshalRequestBlocks(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("messages[%d]: %w", i, err)
+		}
+		if m.Role != RoleUser {
+			if err := rejectAudioBlocks(content, fmt.Sprintf("messages[%d].content", i)); err != nil {
+				return nil, err
+			}
 		}
 		req.Messages = append(req.Messages, Message{Role: m.Role, Content: content})
 	}

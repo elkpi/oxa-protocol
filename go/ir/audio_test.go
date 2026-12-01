@@ -62,3 +62,16 @@ func TestAudioBlockIsRequestOnly(t *testing.T) {
 		t.Fatal("response block union accepted audio")
 	}
 }
+
+func TestAudioRequestRejectsAssistantContent(t *testing.T) {
+	input := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}`)
+	if _, err := UnmarshalRequest(input); err == nil {
+		t.Error("decoded audio in an assistant message")
+	}
+	req := &Request{Model: "m", Messages: []Message{{Role: RoleAssistant, Content: []Block{
+		AudioBlock{Source: AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="}},
+	}}}}
+	if _, err := MarshalRequest(req); err == nil {
+		t.Error("encoded audio in an assistant message")
+	}
+}

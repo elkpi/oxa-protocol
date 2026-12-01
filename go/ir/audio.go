@@ -52,3 +52,21 @@ func (s AudioSource) Validate() error {
 	}
 	return nil
 }
+
+func rejectAudioBlocks(blocks []Block, path string) error {
+	for i, block := range blocks {
+		switch b := block.(type) {
+		case AudioBlock:
+			return fmt.Errorf("ir: %s[%d]: audio is permitted only in user request content", path, i)
+		case ToolResultBlock:
+			if err := rejectAudioBlocks(b.Content, fmt.Sprintf("%s[%d].content", path, i)); err != nil {
+				return err
+			}
+		case CustomToolResultBlock:
+			if err := rejectAudioBlocks(b.Output.Content, fmt.Sprintf("%s[%d].output", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
