@@ -38,14 +38,21 @@ func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, er
 	return ir.AudioBlock{Source: s}, nil, nil
 }
 
-func decodeFunctionOutputParts(value []any, path string) ([]ir.Block, []ir.Loss, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, nil, err
-	}
+func decodeFunctionOutputParts(value any, path string) ([]ir.Block, []ir.Loss, error) {
 	var parts []ContentPart
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return nil, nil, fmt.Errorf("responses: %s: malformed function output part: %w", path, err)
+	switch value := value.(type) {
+	case []ContentPart:
+		parts = value
+	case []any:
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := json.Unmarshal(raw, &parts); err != nil {
+			return nil, nil, fmt.Errorf("responses: %s: malformed function output part: %w", path, err)
+		}
+	default:
+		return nil, nil, fmt.Errorf("responses: %s: function output must be a string or array", path)
 	}
 	blocks := make([]ir.Block, 0, len(parts))
 	var losses []ir.Loss

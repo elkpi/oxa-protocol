@@ -78,3 +78,21 @@ func TestAudioFunctionOutputUnknownFieldLoss(t *testing.T) {
 		t.Fatalf("losses = %+v", losses)
 	}
 }
+
+func TestAudioLossUsesOriginalIndexAfterToolResult(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "go"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{ir.ToolUseBlock{ID: "f", Name: "rec", Input: json.RawMessage(`"{}"`)}}},
+		{Role: ir.RoleUser, Content: []ir.Block{
+			ir.ToolResultBlock{ToolUseID: "f", Content: []ir.Block{ir.TextBlock{Text: "keep"}}},
+			ir.AudioBlock{Source: ir.AudioSource{Type: "reference", Provider: "openai", ReferenceType: "file_id", Value: "fixture", MediaType: "audio/wav"}},
+		}},
+	}}
+	_, losses, err := EncodeRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Path != "messages[2].content[1]" || losses[0].Field != "media_type" {
+		t.Fatalf("losses = %+v", losses)
+	}
+}

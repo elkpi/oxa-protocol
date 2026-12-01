@@ -255,6 +255,12 @@ func (c ContentPart) MarshalJSON() ([]byte, error) {
 		})
 	}
 	type shadow ContentPart
+	if c.Type == PartTypeInputText && c.Text == "" {
+		return json.Marshal(struct {
+			shadow
+			Text string `json:"text"`
+		}{shadow: shadow(c), Text: c.Text})
+	}
 	return json.Marshal(shadow(c))
 }
 
