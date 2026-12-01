@@ -193,17 +193,12 @@ export function decodePart(
       }
       const decoded = decodePart(
         child,
-        { contentIndex, partIndex, path },
+        { contentIndex, partIndex, path: nestedPath },
         calls,
         role === "user" ? "tool" : "model",
       );
       if (decoded.value !== undefined) content.push(decoded.value);
-      losses.push(
-        ...decoded.losses.map((item) => ({
-          ...item,
-          path: item.path.replace(path, nestedPath),
-        })),
-      );
+      losses.push(...decoded.losses);
     });
     for (const key of sourceKeysOf(response))
       if (

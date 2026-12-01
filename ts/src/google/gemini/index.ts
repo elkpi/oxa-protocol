@@ -6,6 +6,7 @@ import {
   type JsonObject,
 } from "../../json/index.js";
 import { sourceKeysOf } from "../../json/value.js";
+import type { Loss } from "../../loss.js";
 import { decodeRequest, type GeminiOptions } from "./request.js";
 import { decodeResponse } from "./response.js";
 
@@ -21,9 +22,7 @@ function parseObject(raw: string): JsonObject {
   return value;
 }
 
-export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
-  const wire = parseObject(raw);
-  const result = decodeRequest(wire, options);
+function orderLosses(wire: JsonObject, losses: readonly Loss[]): Loss[] {
   const positions = new Map<string, number>();
   const fields = new Map<string, number>();
   let order = 0;
@@ -46,19 +45,23 @@ export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
     }
   };
   visit(wire, "");
-  const position = (loss: (typeof result.losses)[number]): number =>
+  const position = (loss: Loss): number =>
     (loss.reason === "unsupported-semantic"
       ? undefined
       : fields.get(JSON.stringify([loss.path, loss.field]))) ??
     positions.get(loss.path) ??
     Number.MAX_SAFE_INTEGER;
-  return {
-    ...result,
-    losses: [...result.losses].sort((a, b) => position(a) - position(b)),
-  };
+  return [...losses].sort((a, b) => position(a) - position(b));
+}
+export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
+  const wire = parseObject(raw);
+  const result = decodeRequest(wire, options);
+  return { ...result, losses: orderLosses(wire, result.losses) };
 }
 export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {
-  return decodeResponse(parseObject(raw), options);
+  const wire = parseObject(raw);
+  const result = decodeResponse(wire, options);
+  return { ...result, losses: orderLosses(wire, result.losses) };
 }
 export { decodeRequest, decodeResponse, type GeminiOptions };
 export { encodeRequest, encodeResponse } from "./encode.js";

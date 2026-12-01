@@ -77,6 +77,24 @@ test("Gemini rejects explicit null media members", () => {
     );
 });
 
+test("Gemini response losses follow source order", () => {
+  const raw =
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}';
+  assert.deepEqual(
+    api.gemini.decodeResponseJSON(raw).losses.map((loss) => loss.field),
+    ["callExtra", "partExtra", "nestedExtra", "afterParts"],
+  );
+});
+
+test("Gemini reports nested media errors at the nested path", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}}]},{"role":"user","parts":[{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"text":"keep"},{"inlineData":null}]}}]}]}';
+  assert.throws(
+    () => api.gemini.decodeRequestJSON(raw),
+    /functionResponse\.parts\[1\]/,
+  );
+});
+
 test("Gemini audits functionCall and functionResponse members", () => {
   const request =
     '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}';
