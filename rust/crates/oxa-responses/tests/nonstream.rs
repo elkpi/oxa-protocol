@@ -497,6 +497,19 @@ fn prompt_cache_options_rejects_invalid_values() {
 }
 
 #[test]
+fn explicit_null_audio_sources_are_rejected() {
+    for source in [r#""audio_url":null"#, r#""file_id":null"#] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio",{source}}}]}}]}}"#
+        );
+        assert!(
+            oxa_responses::decode_request_json(&raw, &Config::default()).is_err(),
+            "accepted {source}"
+        );
+    }
+}
+
+#[test]
 fn system_breakpoint_emits_items_not_instructions() {
     let req: IrRequest = oxa_ir::from_json(
         r#"{"specVersion":"0.2.0","model":"gpt-4o","system":[{"type":"text","text":"policy","native":[{"source":"openai","kind":"prompt_cache_breakpoint","value":"{\"mode\":\"explicit\"}"}]}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#,

@@ -108,8 +108,8 @@ StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
     const json::Value& part, const std::string& path, std::vector<ir::Loss>& losses) {
     const auto* audio_url = part.find("audio_url");
     const auto* file_id = part.find("file_id");
-    const bool has_url = audio_url != nullptr && !audio_url->is_null();
-    const bool has_file = file_id != nullptr && !file_id->is_null();
+    const bool has_url = audio_url != nullptr;
+    const bool has_file = file_id != nullptr;
     if (has_url == has_file) {
         return invalid_argument("responses: " + path + ": input_audio requires exactly one source");
     }

@@ -666,6 +666,18 @@ test("audits unknown fields inside additional_tools declarations", () => {
   );
 });
 
+test("rejects explicit null audio sources", () => {
+  for (const source of ['"audio_url":null', '"file_id":null']) {
+    assert.throws(
+      () =>
+        decodeRequestJSON(
+          `{"model":"m","input":[{"role":"user","content":[{"type":"input_audio",${source}}]}]}`,
+        ),
+      /input_audio|must be a string|must be a non-empty string/,
+    );
+  }
+});
+
 test("response custom output rejects request-only audio", () => {
   const decoded = decodeResponse({
     id: "resp_audio",

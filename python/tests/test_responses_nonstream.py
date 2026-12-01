@@ -419,6 +419,14 @@ class ResponsesNonstreamTest(unittest.TestCase):
         self.assertTrue(any(l.reason == LOSS_UNSUPPORTED_SEMANTIC for l in losses_unknown))
         self.assertIsNone(req_unknown.tools[0].format)
 
+    def test_rejects_explicit_null_audio_sources(self) -> None:
+        for source in ('"audio_url":null', '"file_id":null'):
+            with self.assertRaises((ValueError, TypeError)):
+                decode_request_json(
+                    '{"model":"m","input":[{"role":"user","content":['
+                    '{"type":"input_audio",' + source + "}]}]}"
+                )
+
     def test_encoding_ir_stop_other_is_a_structural_error(self) -> None:
         resp = Response(
             id="resp_1",

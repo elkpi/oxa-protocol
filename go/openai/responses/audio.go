@@ -11,14 +11,22 @@ import (
 const audioLossDetail = "audio input has no representation on the target face"
 
 func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, error) {
-	if (part.AudioURL == nil) == (part.FileID == nil) {
+	hasURL := part.AudioURL != nil || part.audioURLPresent
+	hasFile := part.FileID != nil || part.fileIDPresent
+	if hasURL == hasFile {
 		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s input_audio requires exactly one source", path)
 	}
-	if part.FileID != nil {
+	if hasFile {
+		if part.FileID == nil {
+			return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s file_id must be a non-empty string", path)
+		}
 		if *part.FileID == "" {
 			return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s file_id is empty", path)
 		}
 		return ir.AudioBlock{Source: ir.AudioSource{Type: "reference", Provider: "openai", ReferenceType: "file_id", Value: *part.FileID}}, nil, nil
+	}
+	if part.AudioURL == nil {
+		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s audio_url must be a string", path)
 	}
 	raw := *part.AudioURL
 	comma := strings.IndexByte(raw, ',')

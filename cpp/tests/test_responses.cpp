@@ -333,6 +333,12 @@ int main() {
         CHECK(!bad_enc.ok());
     }
 
+    // Explicit null audio sources are present but structurally invalid.
+    for (const char* source : {R"("audio_url":null)", R"("file_id":null)"}) {
+        std::string wire = std::string(R"({"model":"m","input":[{"role":"user","content":[{"type":"input_audio",)") + source + "}]}]}";
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(wire)).ok());
+    }
+
     std::printf("test_responses: all %zu vectors passed\n", rep_res->executed);
     return 0;
 }

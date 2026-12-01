@@ -11,6 +11,8 @@ func TestDecodeAudioRequiresExactlyOneSource(t *testing.T) {
 	for _, body := range []string{
 		`{"model":"m","input":[{"role":"user","content":[{"type":"input_audio"}]}]}`,
 		`{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ==","file_id":"f"}]}]}`,
+		`{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":null}]}]}`,
+		`{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","file_id":null}]}]}`,
 	} {
 		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
 			t.Fatalf("expected structural error for %s", body)

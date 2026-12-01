@@ -1347,8 +1347,8 @@ def content_system(blocks: list[Block], path: str) -> tuple[list[SystemBlock], l
 def _decode_audio_part(
     part: dict[str, Any], path: str
 ) -> tuple[list[Block], list[Loss]]:
-    has_url = part.get("audio_url") is not None
-    has_file = part.get("file_id") is not None
+    has_url = "audio_url" in part
+    has_file = "file_id" in part
     if has_url == has_file:
         raise ValueError(f"responses: {path}: input_audio requires exactly one source")
     if has_file:

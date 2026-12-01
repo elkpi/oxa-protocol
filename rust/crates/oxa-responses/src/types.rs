@@ -79,6 +79,17 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
+/// Distinguishes a missing field from an explicit `null`: the latter is present
+/// but structurally invalid for a string-typed source field.
+fn deserialize_present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("field must be a string"))
+}
+
 /// A Responses request.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -264,9 +275,19 @@ pub struct ContentPart {
     pub image_url: String,
     #[serde(rename = "detail", default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(rename = "audio_url", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "audio_url",
+        default,
+        deserialize_with = "deserialize_present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub audio_url: Option<String>,
-    #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "file_id",
+        default,
+        deserialize_with = "deserialize_present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub file_id: Option<String>,
     #[serde(rename = "file_url", default, skip_serializing_if = "Option::is_none")]
     pub file_url: Option<String>,

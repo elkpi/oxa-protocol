@@ -242,6 +242,9 @@ type ContentPart struct {
 	Filename              *string         `json:"filename,omitempty"`
 	Detail                *string         `json:"detail,omitempty"`
 	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
+
+	audioURLPresent bool
+	fileIDPresent   bool
 }
 
 func (c ContentPart) MarshalJSON() ([]byte, error) {
@@ -292,6 +295,8 @@ func (c *ContentPart) UnmarshalJSON(data []byte) error {
 		}
 		s.Refusal = str
 	}
+	_, s.audioURLPresent = raw["audio_url"]
+	_, s.fileIDPresent = raw["file_id"]
 	*c = ContentPart(s)
 	return nil
 }
