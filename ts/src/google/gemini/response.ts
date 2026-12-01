@@ -192,6 +192,8 @@ export function decodeResponse(
         0,
         index,
         calls,
+        "model",
+        `candidates[0].content.parts[${index}]`,
       );
       if (part.value !== undefined) {
         const last = blocks[blocks.length - 1];

@@ -45,6 +45,38 @@ test("Gemini omits response audio and absorbs fields on a dropped part", () => {
   assert.equal(decoded.losses.length, 1);
 });
 
+test("Gemini audits media metadata at exact paths and uses candidate paths", () => {
+  const request =
+    '{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}';
+  assert.deepEqual(
+    api.gemini
+      .decodeRequestJSON(request)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["contents[0].parts[0].inlineData.displayName", "displayName"],
+      ["contents[0].parts[0].inlineData.mediaExtra", "mediaExtra"],
+      ["contents[0].parts[1].fileData.fileExtra", "fileExtra"],
+    ],
+  );
+  const response =
+    '{"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}';
+  assert.deepEqual(
+    api.gemini.decodeResponseJSON(response).losses.map((loss) => loss.path),
+    ["candidates[0].content.parts[1]"],
+  );
+});
+
+test("Gemini rejects explicit null media members", () => {
+  for (const raw of [
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":null}]}]}',
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"f","id":"c"}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"c","response":{"output":""},"parts":[{"fileData":null}]}}]}]}',
+  ])
+    assert.throws(
+      () => api.gemini.decodeRequestJSON(raw),
+      /media must be an object/,
+    );
+});
+
 test("Gemini rejects conflicting audio sources in messages and tool results", () => {
   const conflict = {
     inlineData: { mimeType: "audio/wav", data: "QQ==" },

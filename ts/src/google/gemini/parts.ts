@@ -41,8 +41,9 @@ export function decodePart(
   partIndex: number,
   calls: CallRegistry,
   role: "user" | "model" | "tool" = "model",
+  basePath = `contents[${contentIndex}].parts[${partIndex}]`,
 ): ConversionResult<Block | undefined> {
-  const path = `contents[${contentIndex}].parts[${partIndex}]`;
+  const path = basePath;
   const losses: Loss[] = [];
   const kinds = [
     "text",
@@ -181,6 +182,7 @@ export function decodePart(
         partIndex,
         calls,
         role === "user" ? "tool" : "model",
+        path,
       );
       if (decoded.value !== undefined) content.push(decoded.value);
       losses.push(
@@ -203,37 +205,41 @@ export function decodePart(
       losses,
     };
   }
-  const media = part.inlineData ?? part.fileData;
-  if (media !== undefined) {
+  const inline = part.inlineData !== undefined;
+  if (inline || part.fileData !== undefined) {
+    if (part.inlineData === null || part.fileData === null)
+      throw new OxaError(
+        "type-violation",
+        `gemini: ${path} media must be an object`,
+      );
     if (signature !== undefined)
       throw new OxaError(
         "type-violation",
         `gemini: ${path} media must not carry a signature`,
       );
-    const data = object(media, path);
-    const mime = text(data.mimeType, `${path}.mimeType`);
+    const mediaObject = object(inline ? part.inlineData : part.fileData, path);
+    const mediaPath = `${path}.${inline ? "inlineData" : "fileData"}`;
+    const sourceKey = inline ? "data" : "fileUri";
+    const mime = text(mediaObject.mimeType, `${mediaPath}.mimeType`);
+    for (const key of sourceKeysOf(mediaObject)) {
+      if (key !== "mimeType" && key !== sourceKey)
+        losses.push({
+          path: `${mediaPath}.${key}`,
+          field: key,
+          reason: "unmapped-field",
+          detail: `Gemini ${key} has no IR equivalent`,
+        });
+    }
     if (
       (role === "user" || role === "tool") &&
       mime.toLowerCase().startsWith("audio/")
     ) {
-      const inline = part.inlineData !== undefined;
-      const mediaPath = `${path}.${inline ? "inlineData" : "fileData"}`;
-      const sourceKey = inline ? "data" : "fileUri";
-      const value = text(data[sourceKey], `${mediaPath}.${sourceKey}`);
+      const value = text(mediaObject[sourceKey], `${mediaPath}.${sourceKey}`);
       if (value === "" || mime.length === "audio/".length)
         throw new OxaError(
           "type-violation",
           `gemini: ${mediaPath} audio source and MIME subtype must not be empty`,
         );
-      for (const key of sourceKeysOf(data)) {
-        if (key !== "mimeType" && key !== sourceKey)
-          losses.push({
-            path: `${mediaPath}.${key}`,
-            field: key,
-            reason: "unmapped-field",
-            detail: `Gemini ${key} has no IR equivalent`,
-          });
-      }
       return {
         value: {
           type: "audio",
@@ -251,14 +257,13 @@ export function decodePart(
       };
     }
     if (mime.startsWith("image/") || mime === "application/pdf") {
-      const location =
-        part.inlineData !== undefined
-          ? { data: text(data.data, `${path}.data`) }
-          : { url: text(data.fileUri, `${path}.fileUri`) };
+      const location = inline
+        ? { data: text(mediaObject.data, `${mediaPath}.data`) }
+        : { url: text(mediaObject.fileUri, `${mediaPath}.fileUri`) };
       return {
         value: {
           type: mime === "application/pdf" ? "document" : "image",
-          ...(mime === "application/pdf" && part.fileData !== undefined
+          ...(mime === "application/pdf" && !inline
             ? {}
             : { media_type: mime }),
           ...location,
