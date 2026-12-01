@@ -20,6 +20,31 @@ test("Gemini orders nested audio field losses by source", () => {
   );
 });
 
+test("Gemini keeps dotted unknown fields after nested audio losses", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.field),
+    ["nested", "sibling", "contents[0].parts[0].inlineData.nested"],
+  );
+});
+
+test("Gemini omits response audio and absorbs fields on a dropped part", () => {
+  const dropped =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(dropped).losses.map((loss) => loss.path),
+    ["contents[1].parts[0]"],
+  );
+  const response =
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}';
+  const decoded = api.gemini.decodeResponseJSON(response);
+  const result = decoded.value.content[1];
+  assert.equal(result?.type, "tool_result");
+  if (result?.type === "tool_result") assert.equal(result.content.length, 0);
+  assert.equal(decoded.losses.length, 1);
+});
+
 test("Gemini rejects conflicting audio sources in messages and tool results", () => {
   const conflict = {
     inlineData: { mimeType: "audio/wav", data: "QQ==" },

@@ -25,8 +25,11 @@ export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
   const wire = parseObject(raw);
   const result = decodeRequest(wire, options);
   const positions = new Map<string, number>();
+  const fields = new Map<string, number>();
+  let order = 0;
   const visit = (value: unknown, path: string): void => {
-    positions.set(path, positions.size);
+    if (!positions.has(path)) positions.set(path, order);
+    order += 1;
     if (isJsonArray(value)) {
       value.forEach((child, i) => visit(child, `${path}[${i}]`));
     } else if (
@@ -35,18 +38,23 @@ export function decodeRequestJSON(raw: string, options: GeminiOptions = {}) {
       !isJsonNumber(value)
     ) {
       const obj = value as JsonObject;
-      for (const key of sourceKeysOf(obj))
-        visit(obj[key], path === "" ? key : `${path}.${key}`);
+      for (const key of sourceKeysOf(obj)) {
+        const childPath = path === "" ? key : `${path}.${key}`;
+        fields.set(JSON.stringify([childPath, key]), order);
+        visit(obj[key], childPath);
+      }
     }
   };
   visit(wire, "");
+  const position = (loss: (typeof result.losses)[number]): number =>
+    (loss.reason === "unsupported-semantic"
+      ? undefined
+      : fields.get(JSON.stringify([loss.path, loss.field]))) ??
+    positions.get(loss.path) ??
+    Number.MAX_SAFE_INTEGER;
   return {
     ...result,
-    losses: [...result.losses].sort(
-      (a, b) =>
-        (positions.get(a.path) ?? Number.MAX_SAFE_INTEGER) -
-        (positions.get(b.path) ?? Number.MAX_SAFE_INTEGER),
-    ),
+    losses: [...result.losses].sort((a, b) => position(a) - position(b)),
   };
 }
 export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {

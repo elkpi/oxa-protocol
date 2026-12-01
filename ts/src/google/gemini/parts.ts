@@ -175,7 +175,13 @@ export function decodePart(
         });
         return;
       }
-      const decoded = decodePart(child, contentIndex, partIndex, calls, "tool");
+      const decoded = decodePart(
+        child,
+        contentIndex,
+        partIndex,
+        calls,
+        role === "user" ? "tool" : "model",
+      );
       if (decoded.value !== undefined) content.push(decoded.value);
       losses.push(
         ...decoded.losses.map((item) => ({
