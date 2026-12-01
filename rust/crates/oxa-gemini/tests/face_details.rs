@@ -7,6 +7,27 @@ fn config() -> Config {
 }
 
 #[test]
+fn audio_media_conflicts_and_source_order() {
+    let conflict = r#"{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}"#;
+    let direct = format!(r#"{{"model":"m","contents":[{{"role":"user","parts":[{conflict}]}}]}}"#);
+    let nested = format!(
+        r#"{{"model":"m","contents":[{{"role":"user","parts":[{{"text":"go"}}]}},{{"role":"model","parts":[{{"functionCall":{{"name":"f","id":"c"}}}}]}},{{"role":"user","parts":[{{"functionResponse":{{"name":"f","id":"c","response":{{"output":""}},"parts":[{conflict}]}}}}]}}]}}"#
+    );
+    assert!(oxa_gemini::decode_request_json(&direct, &config()).is_err());
+    assert!(oxa_gemini::decode_request_json(&nested, &config()).is_err());
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let paths: Vec<_> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "contents[0].parts[0].inlineData.nested",
+            "contents[0].parts[0].sibling"
+        ]
+    );
+}
+
+#[test]
 fn invalid_tool_answer_turns_are_rejected() {
     let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
     for suffix in [

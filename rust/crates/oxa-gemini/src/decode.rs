@@ -129,6 +129,11 @@ pub fn decode_request(
         messages.push(decode_content(content, i, &mut calls, &mut losses)?);
     }
     merge_scattered_tool_results(&mut messages);
+    for message in &mut messages {
+        if message.content.is_empty() {
+            message.content.push(text_block(String::new()));
+        }
+    }
     order_tool_results(&mut messages)?;
 
     let mut tools = Vec::new();
@@ -275,7 +280,63 @@ pub fn decode_request_json(
 ) -> Result<(oxa_ir::Request, Vec<Loss>), Error> {
     let wire: Request =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
-    decode_request(&wire, config)
+    let (request, mut losses) = decode_request(&wire, config)?;
+    let root: &serde_json::value::RawValue =
+        serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
+    let mut positions = std::collections::HashMap::new();
+    collect_source_positions(root, "", raw.as_ptr() as usize, &mut positions)?;
+    losses.sort_by_key(|loss| positions.get(&loss.path).copied().unwrap_or(usize::MAX));
+    Ok((request, losses))
+}
+
+fn collect_source_positions(
+    raw: &serde_json::value::RawValue,
+    path: &str,
+    base: usize,
+    positions: &mut std::collections::HashMap<String, usize>,
+) -> Result<(), Error> {
+    use serde::de::{MapAccess, Visitor};
+    use serde::{Deserialize, Deserializer};
+    struct Object<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
+    impl<'de> Deserialize<'de> for Object<'de> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ObjectVisitor;
+            impl<'de> Visitor<'de> for ObjectVisitor {
+                type Value = Object<'de>;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("a JSON object")
+                }
+                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                    let mut values = Vec::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        values.push((key, map.next_value()?));
+                    }
+                    Ok(Object(values))
+                }
+            }
+            deserializer.deserialize_map(ObjectVisitor)
+        }
+    }
+    positions.insert(path.to_string(), raw.get().as_ptr() as usize - base);
+    if raw.get().starts_with('{') {
+        let object: Object<'_> =
+            serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
+        for (key, child) in object.0 {
+            let child_path = if path.is_empty() {
+                key
+            } else {
+                format!("{path}.{key}")
+            };
+            collect_source_positions(child, &child_path, base, positions)?;
+        }
+    } else if raw.get().starts_with('[') {
+        let array: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
+        for (index, child) in array.iter().enumerate() {
+            collect_source_positions(child, &format!("{path}[{index}]"), base, positions)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn decode_response_json(
@@ -439,6 +500,11 @@ fn decode_part(
     role: &str,
 ) -> Result<Option<Block>, Error> {
     let path = format!("contents[{content_index}].parts[{part_index}]");
+    if part.inline_data.is_some() && part.file_data.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} carries multiple media sources"
+        )));
+    }
     for (key, _) in &part.extra {
         losses.push(unmapped_field(&format!("{path}.{key}"), key));
     }
@@ -716,6 +782,11 @@ fn decode_tool_result_part(
     path: &str,
     losses: &mut Vec<Loss>,
 ) -> Result<Option<Block>, Error> {
+    if part.inline_data.is_some() && part.file_data.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} carries multiple media sources"
+        )));
+    }
     for (key, _) in &part.extra {
         losses.push(loss(
             &format!("{path}.{key}"),

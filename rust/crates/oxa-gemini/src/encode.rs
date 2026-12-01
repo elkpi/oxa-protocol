@@ -77,21 +77,22 @@ fn has_tool_result(blocks: &[Block]) -> bool {
     blocks.iter().any(|b| matches!(b, Block::ToolResult { .. }))
 }
 
-fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<oxa_ir::Message> {
-    let mut out: Vec<oxa_ir::Message> = Vec::with_capacity(messages.len());
-    for message in messages {
-        let merge = match out.last() {
-            Some(last) => {
-                last.role == message.role
-                    && !(last.role == Role::User && has_tool_result(&last.content))
-            }
-            None => false,
-        };
+fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<(oxa_ir::Message, Vec<String>)> {
+    let mut out: Vec<(oxa_ir::Message, Vec<String>)> = Vec::with_capacity(messages.len());
+    for (i, message) in messages.iter().enumerate() {
+        let paths = (0..message.content.len())
+            .map(|j| format!("messages[{i}].content[{j}]"))
+            .collect::<Vec<_>>();
+        let merge = out.last().is_some_and(|(last, _)| {
+            last.role == message.role
+                && !(last.role == Role::User && has_tool_result(&last.content))
+        });
         if merge {
-            let last = out.last_mut().expect("checked");
+            let (last, last_paths) = out.last_mut().expect("checked");
             last.content.extend(message.content.clone());
+            last_paths.extend(paths);
         } else {
-            out.push(message.clone());
+            out.push((message.clone(), paths));
         }
     }
     out
@@ -110,7 +111,7 @@ fn raw_object(token: &str, what: &str) -> Result<Box<RawValue>, Error> {
 fn encode_parts(
     config: &Config,
     blocks: &[Block],
-    path: &str,
+    paths: (&str, Option<&[String]>),
     calls: &[(String, EncodedCall)],
     saw_call: &mut bool,
     losses: &mut Vec<Loss>,
@@ -118,7 +119,10 @@ fn encode_parts(
 ) -> Result<Vec<Part>, Error> {
     let mut parts = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
-        let loc = format!("{path}[{i}]");
+        let loc = paths.1.map_or_else(
+            || format!("{}[{i}]", paths.0),
+            |original| original[i].clone(),
+        );
         match block {
             Block::Text {
                 text,
@@ -594,7 +598,7 @@ pub fn encode_request(
     }
 
     let calls = index_calls(config, request)?;
-    for (i, message) in merge_same_role(&request.messages).iter().enumerate() {
+    for (message, paths) in merge_same_role(&request.messages).iter() {
         let role = if message.role == Role::Assistant {
             "model"
         } else {
@@ -609,7 +613,7 @@ pub fn encode_request(
         let parts = encode_parts(
             config,
             &message.content,
-            &format!("messages[{i}].content"),
+            ("", Some(paths)),
             &calls,
             &mut saw_call,
             &mut losses,
@@ -1127,7 +1131,7 @@ pub fn encode_response(
     parts.extend(encode_parts(
         config,
         &response.content,
-        "content",
+        ("content", None),
         &empty_calls,
         &mut saw_call,
         &mut losses,
