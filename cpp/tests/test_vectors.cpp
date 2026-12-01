@@ -344,7 +344,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 87);
+        CHECK(r->executed == 88);
     }
 
     // 2. Anthropic nonstream
@@ -370,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 216);
+        CHECK(r->executed == 217);
     }
 
     // 4. SystemOne Jev nonstream
@@ -397,7 +397,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 47);
+        CHECK(r->executed == 49);
     }
 
     // 5. Cross-protocol nonstream

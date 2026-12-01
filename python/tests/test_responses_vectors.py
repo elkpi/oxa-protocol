@@ -23,7 +23,7 @@ class ResponsesVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "responses", "nonstream")
-        self.assertEqual(len(vectors), 216, "expected 216 nonstream responses vectors")
+        self.assertEqual(len(vectors), 217, "expected 217 nonstream responses vectors")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):
