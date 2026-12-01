@@ -3,7 +3,9 @@ package responses
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
@@ -38,8 +40,11 @@ func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, er
 	if len(header) <= len(marker) || !strings.EqualFold(header[len(header)-len(marker):], marker) {
 		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
 	}
-	media, data := header[:len(header)-len(marker)], raw[comma+1:]
-	s := ir.AudioSource{Type: "inline", MediaType: media, Data: data}
+	media, err := url.PathUnescape(header[:len(header)-len(marker)])
+	if err != nil || !utf8.ValidString(media) {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
+	}
+	s := ir.AudioSource{Type: "inline", MediaType: media, Data: raw[comma+1:]}
 	if err := s.Validate(); err != nil {
 		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
 	}
@@ -86,10 +91,28 @@ func decodeFunctionOutputParts(value any, path string) ([]ir.Block, []ir.Loss, e
 	return blocks, losses, nil
 }
 
+func escapeAudioMIME(mime string) string {
+	const hex = "0123456789ABCDEF"
+	var encoded strings.Builder
+	encoded.Grow(len(mime))
+	for i := 0; i < len(mime); i++ {
+		b := mime[i]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+			strings.IndexByte("-_.!~*'()/;=", b) >= 0 {
+			encoded.WriteByte(b)
+		} else {
+			encoded.WriteByte('%')
+			encoded.WriteByte(hex[b>>4])
+			encoded.WriteByte(hex[b&15])
+		}
+	}
+	return encoded.String()
+}
+
 func encodeAudioPart(block ir.AudioBlock, path string) (ContentPart, []ir.Loss) {
 	if block.Source.Type == "inline" {
-		url := "data:" + block.Source.MediaType + ";base64," + block.Source.Data
-		return ContentPart{Type: "input_audio", AudioURL: &url}, nil
+		audioURL := "data:" + escapeAudioMIME(block.Source.MediaType) + ";base64," + block.Source.Data
+		return ContentPart{Type: "input_audio", AudioURL: &audioURL}, nil
 	}
 	if block.Source.Type == "reference" && block.Source.Provider == "openai" && block.Source.ReferenceType == "file_id" {
 		id := block.Source.Value
