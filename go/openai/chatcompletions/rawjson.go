@@ -36,8 +36,14 @@ type rawJSONLoss struct {
 	offset int
 }
 
+// rawJSONKey names an object member by its parent path and key, so a literal
+// root key containing dots cannot collide with a nested structural path.
+type rawJSONKey struct {
+	parent, key string
+}
+
 type rawJSONLocations struct {
-	keys   map[string]int
+	keys   map[rawJSONKey]int
 	values map[string]int
 }
 
@@ -509,7 +515,7 @@ func droppedUnits(losses []ir.Loss) map[string]bool {
 }
 
 func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
-	locations := rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
+	locations := rawJSONLocations{keys: make(map[rawJSONKey]int), values: make(map[string]int)}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
 	visit = func(current *rawJSONNode, shape *rawJSONSchema, currentPath string) {
@@ -526,7 +532,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 		if shape.variant != nil {
 			for _, field := range current.fields {
 				fieldPath := joinRawJSONPath(currentPath, field.name)
-				locations.keys[fieldPath] = field.keyOffset
+				locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
 				locations.values[fieldPath] = field.value.start
 			}
 			shape = shape.variant(current)
@@ -548,7 +554,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 		}
 		for _, field := range current.fields {
 			fieldPath := joinRawJSONPath(currentPath, field.name)
-			locations.keys[fieldPath] = field.keyOffset
+			locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
 			locations.values[fieldPath] = field.value.start
 			child, known := shape.fields[field.name]
 			if !known {
@@ -582,12 +588,21 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 	maxInt := int(^uint(0) >> 1)
 	findOffset := func(loss ir.Loss) int {
 		if loss.Field != "" {
-			if offset, ok := locations.keys[joinRawJSONPath(loss.Path, loss.Field)]; ok {
-				return offset
+			if loss.Path == loss.Field {
+				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
+					return offset
+				}
+			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
+				parent := loss.Path[:len(loss.Path)-len(suffix)]
+				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {
+					return offset
+				}
 			}
 		}
-		if offset, ok := locations.keys[loss.Path]; ok {
-			return offset
+		if parent, key, ok := splitRawJSONPath(loss.Path); ok {
+			if offset, ok := locations.keys[rawJSONKey{parent, key}]; ok {
+				return offset
+			}
 		}
 		if offset, ok := locations.values[loss.Path]; ok {
 			return offset
@@ -620,6 +635,19 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 		result[index] = item.loss
 	}
 	return result
+}
+
+// splitRawJSONPath separates the last object-member key of a structural path.
+// Array element paths (ending in "[i]") have no key.
+func splitRawJSONPath(path string) (parent, key string, ok bool) {
+	i := strings.LastIndexAny(path, ".[")
+	if i < 0 {
+		return "", path, path != ""
+	}
+	if path[i] == '[' {
+		return "", "", false
+	}
+	return path[:i], path[i+1:], path[i+1:] != ""
 }
 
 func joinRawJSONPath(base, key string) string {

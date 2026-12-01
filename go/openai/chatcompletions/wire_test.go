@@ -470,6 +470,26 @@ func TestEncodeRequestToolResultsAndImage(t *testing.T) {
 	}
 }
 
+func TestDecodeRequestLiteralRootKeyKeepsSourceOrder(t *testing.T) {
+	_, losses, err := DecodeRequestJSON([]byte(`{"messages[0].content[1]":false,"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go","earlier":true},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ=="}}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ path, field string }{
+		{"messages[0].content[1]", "messages[0].content[1]"},
+		{"messages[0].content[0].earlier", "earlier"},
+		{"messages[0].content[1]", "type"},
+	}
+	if len(losses) != len(want) {
+		t.Fatalf("losses = %+v", losses)
+	}
+	for i := range want {
+		if losses[i].Path != want[i].path || losses[i].Field != want[i].field {
+			t.Fatalf("losses = %+v", losses)
+		}
+	}
+}
+
 func TestEncodeRequestToolResultOrderingLoss(t *testing.T) {
 	// N-CC-9: tool messages are hoisted ahead of the trailing user content.
 	// A user turn mixing ordinary content with tool results records exactly
