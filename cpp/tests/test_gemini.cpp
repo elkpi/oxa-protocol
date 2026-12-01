@@ -108,6 +108,15 @@ void audio_validation_tests() {
     CHECK(media->losses[0].path == "contents[0].parts[0].inlineData.displayName");
     CHECK(media->losses[1].path == "contents[0].parts[0].inlineData.mediaExtra");
     CHECK(media->losses[2].path == "contents[0].parts[1].fileData.fileExtra");
+    CHECK(!google::gemini::decode_request(R"({"model":"m","contents":[{"parts":[{"inlineData":{"data":"QQ=="}}]}]})").ok());
+    auto decoy_order = google::gemini::decode_response(R"({"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]})");
+    CHECK(decoy_order.ok());
+    CHECK(decoy_order->losses.size() == 3);
+    CHECK(decoy_order->losses[0].path == "candidates[0].content.parts[1]");
+    CHECK(decoy_order->losses[0].field == "candidates[0].content.parts[1]");
+    CHECK(decoy_order->losses[1].path == "candidates[0].content.parts[0].extra");
+    CHECK(decoy_order->losses[2].path == "candidates[0].content.parts[1]");
+    CHECK(decoy_order->losses[2].field == "type");
     auto ordered_response = google::gemini::decode_response(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]})");
     CHECK(ordered_response.ok());
     CHECK(ordered_response->losses.size() == 4);

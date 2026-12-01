@@ -165,14 +165,16 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
         return err(loc + " carries multiple media sources");
     const Value& media = inline_data != nullptr ? *inline_data : *file_data;
     if (!media.is_object()) return err(loc + " media must be an object");
+    const char* key = inline_data != nullptr ? "inlineData" : "fileData";
+    const char* source_key = inline_data != nullptr ? "data" : "fileUri";
     std::string mime;
-    OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
+    std::string mime_present;
+    OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime, &mime_present));
+    if (mime_present.empty()) return err(loc + " " + key + " requires mimeType");
     std::string lower_mime = mime;
     for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (lower_mime.rfind("audio/", 0) == 0 && lower_mime.size() <= 6)
         return err(loc + " audio MIME subtype must not be empty");
-    const char* key = inline_data != nullptr ? "inlineData" : "fileData";
-    const char* source_key = inline_data != nullptr ? "data" : "fileUri";
     std::vector<std::pair<std::string, const Value*>> fields;
     fields.reserve(media.as_object().size());
     for (const auto& [field, value] : media.as_object()) fields.emplace_back(field, &value);
@@ -235,9 +237,6 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
         block.url = url;
         return std::optional<ir::Block>{ir::Block{std::move(block)}};
     }
-    if (file_data != nullptr && mime.empty()) return err(loc + " fileData requires mimeType");
-    losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                "Gemini part has no supported IR representation"));
     return std::optional<ir::Block>{};
 }
 
@@ -356,10 +355,10 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
     if (inline_data != nullptr || file_data != nullptr) {
         if (!signature.empty()) return err(loc + " media part must not carry a signature");
         OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, role, losses));
-        if (!decoded.has_value() && losses->size() > loss_start) {
-            ir::Loss whole = std::move(losses->back());
+        if (!decoded.has_value()) {
             losses->resize(loss_start);
-            losses->push_back(std::move(whole));
+            losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                        "Gemini part has no supported IR representation"));
         }
         return decoded;
     }
@@ -414,10 +413,10 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
         if (inline_data != nullptr || file_data != nullptr) {
             OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, allow_audio ? "tool" : "model", losses));
             if (decoded.has_value()) out.push_back(std::move(*decoded));
-            else if (losses->size() > loss_start) {
-                ir::Loss whole = std::move(losses->back());
+            else {
                 losses->resize(loss_start);
-                losses->push_back(std::move(whole));
+                losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                            "Gemini part has no supported IR representation"));
             }
             continue;
         }
