@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from typing import Any
 
@@ -1379,9 +1380,18 @@ def _decode_audio_part(
         return [], [
             loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
         ]
-    media = raw[5 : comma - len(marker)]
+    encoded_media = raw[5 : comma - len(marker)]
+    try:
+        media = urllib.parse.unquote_to_bytes(encoded_media).decode("utf-8")
+    except UnicodeError:
+        media = ""
     data = raw[comma + 1 :]
-    if not media.lower().startswith("audio/") or len(media) <= 6 or not data:
+    if (
+        re.search(r"%(?![0-9A-Fa-f]{2})", encoded_media)
+        or not media.lower().startswith("audio/")
+        or len(media) <= 6
+        or not data
+    ):
         return [], [
             loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
         ]
@@ -1392,9 +1402,10 @@ def _encode_audio_part(
     block: AudioBlock, path: str, losses: list[Loss]
 ) -> dict[str, Any] | None:
     if block.source.type == "inline":
+        media = urllib.parse.quote(block.source.media_type, safe="/;=!'()*")
         return {
             "type": "input_audio",
-            "audio_url": f"data:{block.source.media_type};base64,{block.source.data}",
+            "audio_url": f"data:{media};base64,{block.source.data}",
         }
     if block.source.provider == "openai" and block.source.reference_type == "file_id":
         if block.source.media_type is not None:
