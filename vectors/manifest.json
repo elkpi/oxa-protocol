@@ -6376,7 +6376,7 @@
         "loss",
         "n-aud-2"
       ],
-      "sha256": "1023f5286169b85887e333e69603f6d4be427132fe561746553756998262cdc0"
+      "sha256": "7dc67a0c2b7af4f324888d6d66c9dcf51953c993fa32fb5ac0ec02d4acaf24d2"
     },
     {
       "name": "responses.nonstream.audio-remote-url-loss-to-ir",
@@ -6398,7 +6398,7 @@
         "tool-result",
         "n-aud-2"
       ],
-      "sha256": "eb08c69064e3e08a06856086665547bb634dd7aaaebe66b427f9167482d57ad7"
+      "sha256": "07d1c1e24e99b95097f164d8fdf28a242d255868ea761dbc75b42e8920ef665b"
     },
     {
       "name": "responses.nonstream.audio-tool-results-request-to-ir",

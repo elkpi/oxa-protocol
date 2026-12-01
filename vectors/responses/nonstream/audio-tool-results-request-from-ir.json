@@ -1,13 +1,13 @@
 {
   "name": "responses.nonstream.audio-tool-results-request-from-ir",
-  "description": "IR function and custom tool result audio encodes into Codex-compatible output arrays.",
+  "description": "IR function and custom tool result audio encodes into Codex-compatible output arrays, including an explicit empty text part.",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "from-ir",
   "source": {"protocol": "responses"},
   "target": {"protocol": "responses"},
-  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"f","name":"record","input":"{}"},{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[{"type":"text","text":"clip"},{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]},{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}},{"type":"text","text":"done"}]}]}]},
-  "expected_output": {"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"record","arguments":"{}"},{"type":"custom_tool_call","call_id":"c","name":"run","input":"play"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_text","text":"clip"},{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_audio","file_id":"file_1"},{"type":"input_text","text":"done"}]}]},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"f","name":"record","input":"{}"},{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[{"type":"text","text":"clip"},{"type":"text","text":""},{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]},{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}},{"type":"text","text":"done"}]}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"record","arguments":"{}"},{"type":"custom_tool_call","call_id":"c","name":"run","input":"play"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_text","text":"clip"},{"type":"input_text","text":""},{"type":"input_audio","audio_url":"data:audio/wav;base64,QQ=="}]},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_audio","file_id":"file_1"},{"type":"input_text","text":"done"}]}]},
   "expected_losses": [],
   "tags": ["audio","request","tool-result","n-aud-2"]
 }
