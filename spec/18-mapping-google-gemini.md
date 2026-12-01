@@ -30,7 +30,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-5.** `model` resolution follows §2.
 
-**N-GM-6.** `inlineData`/`fileData` require a string `mimeType`; a missing, `null`, or non-string value is a structural error. `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Request-side audio follows [19](19-audio-input.md), N-AUD-3. Video, other document types, generated images, and response-side audio are unsupported media (`N-GM-18`).
+**N-GM-6.** `inlineData`/`fileData` require a non-empty string `mimeType`; a missing, `null`, non-string, or empty value is a structural error. `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Request-side audio follows [19](19-audio-input.md), N-AUD-3. Video, other document types, generated images, and response-side audio are unsupported media (`N-GM-18`).
 
 **N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR. `displayName` and any other unmapped member inside `inlineData` or `fileData` report at their exact source path, `contents[i].parts[j].inlineData.<field>` or `contents[i].parts[j].fileData.<field>`. Media members are audited for every media MIME, not only audio. Unknown members inside `functionCall` and `functionResponse` are audited the same way, at `contents[i].parts[j].functionCall.<field>` and `contents[i].parts[j].functionResponse.<field>`.
 
