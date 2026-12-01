@@ -61,6 +61,34 @@ test("literal root keys do not steal a dropped unit's position", () => {
       ["input[0].content[1]", "type"],
     ],
   );
+  const lateChat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "go", earlier: true },
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+          ],
+        },
+      ],
+      after: true,
+      "messages[0].content[1]": false,
+    }),
+  );
+  assert.deepEqual(
+    lateChat.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["messages[0].content[0].earlier", "earlier"],
+      ["messages[0].content[1]", "type"],
+      ["after", "after"],
+      ["messages[0].content[1]", "messages[0].content[1]"],
+    ],
+  );
 });
 
 test("dropped audio keeps its source position ahead of later fields", () => {
