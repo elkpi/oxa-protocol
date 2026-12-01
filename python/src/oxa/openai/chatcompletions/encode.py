@@ -208,14 +208,14 @@ def encode_request(
         elif message.role == IR_ROLE_USER:
             normal: list[Block] = []
             normal_positions: list[int] = []
-            results: list[Block] = []
+            results: list[tuple[int, Block]] = []
             first_normal: int | None = None
             last_result: int | None = None
 
             for pos, block in enumerate(message.content):
                 if isinstance(block, (ToolResultBlock, CustomToolResultBlock, ApplyPatchToolResultBlock)):
                     if isinstance(block, (ToolResultBlock, CustomToolResultBlock)):
-                        results.append(block)
+                        results.append((pos, block))
                     else:
                         losses.append(loss(f"messages[{index}].content[{pos}]", "type", LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tool results have no Chat Completions mapping"))
                     last_result = pos
@@ -235,7 +235,7 @@ def encode_request(
                     )
                 )
 
-            for pos, res in enumerate(results):
+            for pos, res in results:
                 if isinstance(res, CustomToolResultBlock):
                     tool_msg, tool_losses = encode_custom_tool_result(res, f"messages[{index}].content[{pos}]")
                 else:
