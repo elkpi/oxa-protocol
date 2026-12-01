@@ -12,6 +12,37 @@ import {
 } from "../src/ir/index.js";
 import { parseJson } from "../src/json/index.js";
 
+test("rejects audio outside user request content", () => {
+  const audio =
+    '{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}';
+  for (const document of [
+    `{"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[${audio}]}]}`,
+    `{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[${audio}]}]},{"role":"assistant","content":[${audio}]}]}`,
+    `{"specVersion":"0.3.0","model":"m","system":[${audio}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`,
+  ]) {
+    assert.throws(() => decodeRequest(parseJson(document)));
+  }
+  const request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "audio",
+            source: { type: "inline", media_type: "audio/wav", data: "QQ==" },
+          },
+        ],
+      },
+    ],
+  } as unknown as Parameters<typeof encodeRequest>[0];
+  assert.throws(
+    () => encodeRequest(request),
+    /audio is permitted only in user/,
+  );
+});
+
 test("IR preserves compaction replay state and tool changes", () => {
   const source = parseJson(
     '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"compaction","content":null,"signature":"","tool_changes":[{"op":"remove","ref":{"type":"tool_reference","name":"old"}}]}]}]}',

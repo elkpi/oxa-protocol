@@ -1167,6 +1167,32 @@ StatusOr<SystemBlock> load_system_block(const json::Value& v) {
     return sb;
 }
 
+Status reject_request_audio(const std::vector<Block>& blocks, const std::string& path) {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto& block = blocks[i];
+        if (std::holds_alternative<AudioBlock>(block)) {
+            return invalid_argument("ir: " + path + "[" + std::to_string(i) + "]: audio is permitted only in user request content");
+        }
+        if (const auto* tr = std::get_if<ToolResultBlock>(&block)) {
+            for (std::size_t j = 0; j < tr->content.size(); ++j) {
+                if (std::holds_alternative<AudioBlock>(tr->content[j].block)) {
+                    return invalid_argument("ir: " + path + "[" + std::to_string(i) + "].content[" + std::to_string(j) + "]: audio is permitted only in user request content");
+                }
+            }
+        }
+        if (const auto* cr = std::get_if<CustomToolResultBlock>(&block)) {
+            if (const auto* output = std::get_if<std::vector<BlockHolder>>(&cr->output)) {
+                for (std::size_t j = 0; j < output->size(); ++j) {
+                    if (std::holds_alternative<AudioBlock>((*output)[j].block)) {
+                        return invalid_argument("ir: " + path + "[" + std::to_string(i) + "].output[" + std::to_string(j) + "]: audio is permitted only in user request content");
+                    }
+                }
+            }
+        }
+    }
+    return ok_status();
+}
+
 StatusOr<Request> load_request(const json::Value& v) {
     if (!v.is_object()) return invalid_argument("request must be an object");
     OXA_RETURN_IF_ERROR(check_spec_version(v));
@@ -1209,6 +1235,9 @@ StatusOr<Request> load_request(const json::Value& v) {
         for (const auto& cb : content_val.get().as_array()) {
             OXA_ASSIGN_OR_RETURN(Block b, load_request_block(cb));
             m.content.push_back(std::move(b));
+        }
+        if (m.role != ROLE_USER) {
+            OXA_RETURN_IF_ERROR(reject_request_audio(m.content, "messages[" + std::to_string(r.messages.size()) + "].content"));
         }
         r.messages.push_back(std::move(m));
     }

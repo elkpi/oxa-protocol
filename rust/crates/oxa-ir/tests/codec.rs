@@ -459,3 +459,9 @@ fn request_codec_rejects_assistant_audio() {
     let input = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}"#;
     assert!(from_json::<Request>(input).is_err());
 }
+
+#[test]
+fn request_codec_rejects_audio_system_blocks() {
+    let input = r#"{"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#;
+    assert!(from_json::<Request>(input).is_err());
+}

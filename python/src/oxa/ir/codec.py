@@ -1418,18 +1418,34 @@ def _load_tool_change(data: dict[str, Any]) -> ToolChange:
     return change
 
 
+def _reject_request_audio(blocks: list[Block], path: str) -> None:
+    for index, block in enumerate(blocks):
+        if isinstance(block, AudioBlock):
+            raise CodecError(
+                f"ir: {path}[{index}]: audio is permitted only in user request content"
+            )
+        if isinstance(block, ToolResultBlock):
+            _reject_request_audio(block.content, f"{path}[{index}].content")
+        elif isinstance(block, CustomToolResultBlock) and isinstance(block.output, list):
+            _reject_request_audio(block.output, f"{path}[{index}].output")
+
+
 def dump_request(req: Request) -> dict[str, Any]:
     validate_tool_availability(req)
+    messages: list[dict[str, Any]] = []
+    for index, message in enumerate(req.messages):
+        if message.role != "user":
+            _reject_request_audio(message.content, f"messages[{index}].content")
+        messages.append(
+            {
+                "role": message.role,
+                "content": [dump_request_block(b) for b in message.content],
+            }
+        )
     out: dict[str, Any] = {
         "specVersion": SPEC_VERSION,
         "model": req.model,
-        "messages": [
-            {
-                "role": m.role,
-                "content": [dump_request_block(b) for b in m.content],
-            }
-            for m in req.messages
-        ],
+        "messages": messages,
     }
     if req.native:
         out["native"] = [dump_native_annotation(a) for a in req.native]
@@ -1643,13 +1659,11 @@ def load_request(data: dict[str, Any] | str) -> Request:
             system.append(load_system_block(b))
 
     messages: list[Message] = []
-    for m in raw.get("messages", []):
-        messages.append(
-            Message(
-                role=m["role"],
-                content=[load_request_block(b) for b in m["content"]],
-            )
-        )
+    for index, m in enumerate(raw.get("messages", [])):
+        content = [load_request_block(b) for b in m["content"]]
+        if m["role"] != "user":
+            _reject_request_audio(content, f"messages[{index}].content")
+        messages.append(Message(role=m["role"], content=content))
 
     tools: list[Tool] | None = None
     if "tools" in raw:

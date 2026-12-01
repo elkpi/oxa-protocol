@@ -1233,6 +1233,9 @@ func UnmarshalRequest(data []byte) (*Request, error) {
 	}
 	req := &Request{Model: w.Model, Metadata: w.Metadata, Native: w.Native}
 	for _, s := range w.System {
+		if s.Type != "" && s.Type != BlockTypeText {
+			return nil, fmt.Errorf("ir: system blocks must be text blocks")
+		}
 		if s.Role != "" && s.Role != SystemRoleDeveloper {
 			return nil, fmt.Errorf("ir: system role %q is not supported", s.Role)
 		}

@@ -529,6 +529,28 @@ void tool_strict_tests() {
     }
 }
 
+void audio_request_role_tests() {
+    for (const char* document : {
+             R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]})",
+             R"({"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]})",
+         }) {
+        auto parsed = oxa::json::parse(document);
+        CHECK(parsed.ok());
+        CHECK(!load_request(*parsed).ok());
+    }
+    Request request;
+    request.model = "m";
+    Message message;
+    message.role = ROLE_ASSISTANT;
+    AudioBlock audio;
+    audio.source.type = "inline";
+    audio.source.media_type = "audio/wav";
+    audio.source.data = "QQ==";
+    message.content.push_back(Block{std::move(audio)});
+    request.messages.push_back(std::move(message));
+    CHECK(!dump_request_checked(request).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -536,6 +558,7 @@ int main() {
     tool_strict_tests();
     part_signature_tests();
     checker_tests();
+    audio_request_role_tests();
     std::puts("test_ir: all checks passed");
     return 0;
 }

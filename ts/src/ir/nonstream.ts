@@ -404,16 +404,19 @@ export function decodeRequest(document: JsonValue): Request {
             };
           }),
         }),
-    messages: array(root.messages, "request.messages").map((value) => {
+    messages: array(root.messages, "request.messages").map((value, index) => {
       const message = object(value, "request.message");
       const role = string(message.role, "request.message.role");
       if (role !== "user" && role !== "assistant")
         fail("message.role must be user or assistant");
+      const content = array(message.content, "request.message.content").map(
+        decodeRequestBlock,
+      );
+      if (role !== "user")
+        rejectRequestAudio(content, `messages[${index}].content`);
       return {
         role,
-        content: array(message.content, "request.message.content").map(
-          decodeRequestBlock,
-        ),
+        content,
       };
     }),
     ...(root.tool_change_groups === undefined
@@ -656,6 +659,8 @@ export function validateRequest(request: Request): void {
     const message = request.messages[index]!;
     if (message.content.length === 0)
       invalid("messages[" + index + "].content must not be empty");
+    if (message.role !== "user")
+      rejectRequestAudio(message.content, `messages[${index}].content`);
     for (const block of message.content) {
       if (
         (block.type === "tool_use" ||
@@ -678,6 +683,23 @@ export function validateRequest(request: Request): void {
         invalid("tool result tool_use_id must not be empty");
     }
     validateToolTurn(request.messages, index);
+  }
+}
+
+function rejectRequestAudio(blocks: readonly Block[], path: string): void {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === "audio")
+      invalid(
+        `ir: ${path}[${index}]: audio is permitted only in user request content`,
+      );
+    else if (block.type === "tool_result")
+      rejectRequestAudio(block.content, `${path}[${index}].content`);
+    else if (
+      block.type === "custom_tool_result" &&
+      typeof block.output !== "string"
+    )
+      rejectRequestAudio(block.output, `${path}[${index}].output`);
   }
 }
 

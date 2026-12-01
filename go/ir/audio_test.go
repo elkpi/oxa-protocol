@@ -75,3 +75,10 @@ func TestAudioRequestRejectsAssistantContent(t *testing.T) {
 		t.Error("encoded audio in an assistant message")
 	}
 }
+
+func TestAudioRequestRejectsSystemContent(t *testing.T) {
+	input := []byte(`{"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
+	if _, err := UnmarshalRequest(input); err == nil {
+		t.Error("decoded audio in a system block")
+	}
+}

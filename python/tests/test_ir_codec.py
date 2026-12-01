@@ -304,6 +304,35 @@ class CodecTest(unittest.TestCase):
         self.assertEqual(request.messages[0].content[0].input, "not JSON\r\n\u0000")
         self.assertEqual(dump_delta(load_delta({"type": "custom_tool_input_delta", "text": ""})), {"type": "custom_tool_input_delta", "text": ""})
 
+    def test_request_rejects_audio_outside_user_content(self) -> None:
+        from oxa.ir import AudioBlock, AudioSource, Message, Request
+
+        audio = AudioBlock(
+            source=AudioSource(type="inline", media_type="audio/wav", data="QQ==")
+        )
+        for raw in (
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [{"role": "assistant", "content": [
+                    {"type": "audio", "source": {
+                        "type": "inline", "media_type": "audio/wav", "data": "QQ=="}}
+                ]}],
+            },
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "system": [{"type": "audio"}],
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "hi"}
+                ]}],
+            },
+        ):
+            with self.assertRaises(CodecError):
+                load_request(raw)
+        with self.assertRaises(CodecError):
+            dump_request(Request(model="m", messages=[Message(role="assistant", content=[audio])]))
+
     def test_loss_round_trip(self) -> None:
         loss = Loss(
             path="messages[0].content[1]",
