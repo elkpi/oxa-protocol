@@ -509,6 +509,9 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.InlineData.MimeType
+		if role != ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/") {
+			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
+		}
 		switch {
 		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
 			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
@@ -531,6 +534,9 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.FileData.MimeType
+		if role != ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/") {
+			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
+		}
 		switch {
 		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
 			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
@@ -608,7 +614,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 	}
 	for k := range fr.Parts {
 		partPath := fmt.Sprintf("%s.functionResponse.parts[%d]", path, k)
-		block, partLosses, err := decodeToolResultPart(&fr.Parts[k], partPath)
+		block, partLosses, err := decodeToolResultPart(&fr.Parts[k], partPath, role == ir.RoleUser)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -630,7 +636,7 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 
 // decodeToolResultPart maps one functionResponse.parts[] item. Only text and
 // media map to IR; everything else is an unsupported-semantic loss.
-func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
+func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir.Loss, error) {
 	if p.InlineData != nil && p.FileData != nil {
 		return nil, nil, fmt.Errorf("gemini: %s carries multiple media sources", path)
 	}
@@ -642,6 +648,9 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 		media := p.InlineData.MimeType
 		switch {
 		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			if !allowAudio {
+				return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
+			}
 			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			if p.InlineData.DisplayName != nil {
 				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
@@ -659,6 +668,9 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 		media := p.FileData.MimeType
 		switch {
 		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			if !allowAudio {
+				return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
+			}
 			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
 		case strings.HasPrefix(media, "image/"):

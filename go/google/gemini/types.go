@@ -262,6 +262,20 @@ func (f *FileData) UnmarshalJSON(data []byte) error {
 }
 
 func (p *Part) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{"inlineData", "fileData"} {
+		if value, present := fields[key]; present && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("gemini: %s must be an object", key)
+		}
+	}
+	if _, inline := fields["inlineData"]; inline {
+		if _, file := fields["fileData"]; file {
+			return fmt.Errorf("gemini: part carries multiple media sources")
+		}
+	}
 	type plain Part
 	var v plain
 	if err := json.Unmarshal(data, &v); err != nil {
