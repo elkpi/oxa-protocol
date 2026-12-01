@@ -5168,6 +5168,17 @@
       "sha256": "ef262468fceb85836472740ff634d98ef24cac49857e43e21cc752ecfa9036e9"
     },
     {
+      "name": "gemini.nonstream.media-metadata-losses-request-to-ir",
+      "file": "gemini/nonstream/media-metadata-losses-request-to-ir.json",
+      "tags": [
+        "media",
+        "request",
+        "n-gm-7",
+        "n-gm-18"
+      ],
+      "sha256": "d21d7afefa2e97239b33ff8a0c0de3e4a26ea541803976039c667b3de3238525"
+    },
+    {
       "name": "gemini.nonstream.multimodal-request-from-ir",
       "file": "gemini/nonstream/multimodal-request-from-ir.json",
       "tags": [
@@ -5289,6 +5300,17 @@
         "n-gm-33"
       ],
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
+    },
+    {
+      "name": "gemini.nonstream.response-audio-to-ir",
+      "file": "gemini/nonstream/response-audio-to-ir.json",
+      "tags": [
+        "audio",
+        "response",
+        "n-aud-3",
+        "spec19"
+      ],
+      "sha256": "d44e9eff178550961a681f03cadb913a605737602aef6de0d9707e468a1d258b"
     },
     {
       "name": "gemini.nonstream.response-only-id-request-to-ir",
