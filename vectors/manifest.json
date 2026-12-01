@@ -1841,6 +1841,18 @@
       "sha256": "083566e640f0a8f6d50d1174b1c0c28dfdd1d0ff950009890637ea1971ed7941"
     },
     {
+      "name": "chatcompletions.nonstream.audio-hoisted-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-hoisted-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "hoisting",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "c473fc96583d21a6abea4c719af96310e6b932eede5adf60cbf765e812c6b07d"
+    },
+    {
       "name": "chatcompletions.nonstream.audio-reference-loss-from-ir",
       "file": "chatcompletions/nonstream/audio-reference-loss-from-ir.json",
       "tags": [
@@ -4988,6 +5000,28 @@
       "sha256": "fe12c0558ebf2f3cf87092fbec6a605f8c591daa130f12bfe8630a371037771b"
     },
     {
+      "name": "gemini.nonstream.audio-file-uppercase-request-to-ir",
+      "file": "gemini/nonstream/audio-file-uppercase-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "case-insensitive",
+        "n-aud-3"
+      ],
+      "sha256": "21dd4d98ab969bc69d1d57db7dad731fea5a4ccee8bd2ba13b2760edd57a3f04"
+    },
+    {
+      "name": "gemini.nonstream.audio-only-user-loss-from-ir",
+      "file": "gemini/nonstream/audio-only-user-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "empty-message",
+        "n-aud-3"
+      ],
+      "sha256": "c8b70e157b98ba847d24b2919c941dcb4114e19d5293f815fe1780d1fb7967b7"
+    },
+    {
       "name": "gemini.nonstream.audio-tool-result-request-from-ir",
       "file": "gemini/nonstream/audio-tool-result-request-from-ir.json",
       "tags": [
@@ -6365,6 +6399,17 @@
         "n-aud-2"
       ],
       "sha256": "4bac1c49ba1c70de3e7d0c4be6d633ba052681ea85e4acf134cc5bebc20c6217"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-uppercase-request-to-ir",
+      "file": "responses/nonstream/audio-inline-uppercase-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "case-insensitive",
+        "n-aud-2"
+      ],
+      "sha256": "2b10f8576e0f3c298825be7d47cca829cca2e65d4ea4ddb74897dd2ff2929b05"
     },
     {
       "name": "responses.nonstream.audio-remote-tool-result-loss-to-ir",
