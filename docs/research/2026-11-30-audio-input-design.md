@@ -1,7 +1,7 @@
 # 音频输入内容块设计方案
 
 **日期：**2026-11-30  
-**状态：**已批准并实现（规范 3.5.0，IR 契约 0.3.0）；实现位于 `feat/audio-input` 工作区，未提交、未调用厂商 API 实测。  
+**状态：**已批准并实现（规范 3.5.0，IR 契约 0.3.0）；已在 `feat/audio-input` 分支提交并推送 PR #97，未调用厂商 API 实测。
 **范围：**oxa 的请求侧音频输入；五语言实现；Chat Completions、Codex 已实现的 Responses 音频形态、Gemini `generateContent`。本文假设各语言同步交付。  
 **关联研究：**[音频内容块可行性与成本评估](2026-11-30-audio-content-block-feasibility.md)。
 
@@ -221,7 +221,7 @@
 ## 11. 实现结果（2026-11-30）
 
 - 规范：新增 `spec/19-audio-input.md`，更新 IR schema、Chat/Responses/Anthropic/Custom Tools/Jev/Gemini 映射与能力矩阵；规范版本 3.5.0，IR 契约保持 0.3.0。
-- 共享向量：新增用户音频、Responses 普通/自定义工具结果、Gemini `functionResponse.parts`、来源/格式/远程 URL/未知字段报损、跨面报损；总数 755，manifest 校验通过。
+- 共享向量：新增用户音频、Responses 普通/自定义工具结果、Gemini `functionResponse.parts`、来源/格式/远程 URL/未知字段报损、跨面报损；总数 759，manifest 校验通过。
 - 五语言：Go、TypeScript、Python、Rust、C++ 均完成 `AudioBlock`、请求/工具结果映射与不支持目标报损；各自全量测试通过。
-- 验证：`make vectors`（755/755）、Go `go vet`/全量测试、TypeScript generate/check/fmt/408 tests、Python 268 tests、Rust fmt/全量测试、C++ 19/19 tests。
+- 验证：`make vectors`（759/759）、Go `go vet`/全量测试、TypeScript generate/check/fmt/413 tests、Python 275 tests、Rust fmt/全量测试、C++ 19/19 tests。
 - 未验证：真实 OpenAI/Gemini API 的模型兼容性、真实 `file_id`/`file_uri` 可访问性；未进行跨语言之外的独立代码审查。

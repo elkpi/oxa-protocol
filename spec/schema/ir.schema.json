@@ -148,7 +148,32 @@
         "role",
         "content"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "assistant"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "content": {
+                "items": {
+                  "not": {
+                    "$ref": "#/$defs/requestAudioBlock"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "requestBlock": {
       "description": "Sealed union of request content block types, permitted to carry native request annotations (spec/01, spec/15).",
