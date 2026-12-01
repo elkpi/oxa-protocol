@@ -205,6 +205,7 @@ def _decode_part(
     path_prefix: str | None = None,
 ) -> Any | None:
     loc = path_prefix or f"contents[{content_index}].parts[{part_index}]"
+    loss_start = len(losses)
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
@@ -232,14 +233,14 @@ def _decode_part(
         k in part
         for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
     ):
-        losses.append(
+        losses[loss_start:] = [
             Loss(
                 path=loc,
                 field="type",
                 reason=LOSS_UNSUPPORTED_SEMANTIC,
                 detail="Gemini server tool history has no IR equivalent",
             )
-        )
+        ]
         return None
     signature = part.get("thoughtSignature")
     if signature is not None:
@@ -310,7 +311,11 @@ def _decode_part(
     if "inlineData" in part or "fileData" in part:
         if signature is not None:
             raise _GeminiError(f"gemini: {loc} media part must not carry a signature")
-        return _decode_media_part(part, loc, role, losses)
+        block = _decode_media_part(part, loc, role, losses)
+        if block is None:
+            whole_loss = losses[-1]
+            losses[loss_start:] = [whole_loss]
+        return block
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
         thought = part.get("thought") is True
@@ -323,6 +328,7 @@ def _decode_part(
 def _tp_nested_part(
     part: dict[str, Any], loc: str, losses: list[Loss], allow_audio: bool
 ) -> Any | None:
+    loss_start = len(losses)
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
@@ -336,15 +342,19 @@ def _tp_nested_part(
     if "text" in part:
         return TextBlock(text=_string(part["text"], f"{loc}.text"))
     if "inlineData" in part or "fileData" in part:
-        return _decode_media_part(part, loc, "tool", losses)
-    losses.append(
+        block = _decode_media_part(part, loc, "tool", losses)
+        if block is None:
+            whole_loss = losses[-1]
+            losses[loss_start:] = [whole_loss]
+        return block
+    losses[loss_start:] = [
         Loss(
             path=loc,
             field="type",
             reason=LOSS_UNSUPPORTED_SEMANTIC,
             detail="Gemini part has no supported IR representation",
         )
-    )
+    ]
     return None
 
 
@@ -909,24 +919,28 @@ def decode_request(
     )
 
 
-def decode_request_json(
-    raw_text: str, table: Table | None = None
-) -> tuple[Request, list[Loss]]:
-    document = RawDocument(raw_text)
-    request, losses = decode_request(document.data, document.text, table)
+def _order_json_losses(document: RawDocument, losses: list[Loss]) -> None:
     def position(loss: Loss) -> int:
         # A root key can itself contain dots and brackets. Match that literal
         # key before parsing the path, so it cannot steal a nested field's span.
         if loss.path == loss.field:
             literal = (loss.path,)
-            return document.key_positions.get(literal, document.tokens.get(literal, (len(raw_text),))[0])
+            return document.key_positions.get(literal, document.tokens.get(literal, (len(document.text),))[0])
         path = parse_path(loss.path)
         if loss.reason != "unsupported-semantic" and loss.field:
             field_path = path if path and path[-1] == loss.field else path + (loss.field,)
             if field_path in document.key_positions:
                 return document.key_positions[field_path]
-        return document.key_positions.get(path, document.tokens.get(path, (len(raw_text),))[0])
+        return document.key_positions.get(path, document.tokens.get(path, (len(document.text),))[0])
     losses.sort(key=position)
+
+
+def decode_request_json(
+    raw_text: str, table: Table | None = None
+) -> tuple[Request, list[Loss]]:
+    document = RawDocument(raw_text)
+    request, losses = decode_request(document.data, document.text, table)
+    _order_json_losses(document, losses)
     return request, losses
 
 
@@ -1099,4 +1113,6 @@ def decode_response_json(
     raw_text: str, table: Table | None = None
 ) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
-    return decode_response(document.data, document.text, table)
+    response, losses = decode_response(document.data, document.text, table)
+    _order_json_losses(document, losses)
+    return response, losses

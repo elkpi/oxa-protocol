@@ -353,6 +353,14 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertEqual(response_losses[0].path,
                          "candidates[0].content.parts[1].functionResponse.parts[0]")
 
+    def test_response_losses_follow_source_order(self) -> None:
+        from oxa.google.gemini import decode_response_json
+
+        raw = '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}'
+        _, losses = decode_response_json(raw)
+        self.assertEqual([loss.field for loss in losses],
+                         ["callExtra", "partExtra", "nestedExtra", "afterParts"])
+
     def test_function_object_members_and_response_native(self) -> None:
         from oxa.google.gemini import decode_request_json, decode_response_json
 
