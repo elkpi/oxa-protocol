@@ -1864,6 +1864,19 @@
       "sha256": "35a9e7afcc4c0e1d1a5125d85a15f2e980af1cf8272a3e921399a2ddccc4ba70"
     },
     {
+      "name": "chatcompletions.nonstream.audio-result-position-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-result-position-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "hoisting",
+        "tool-result",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "2a496ae7d90c4a4521c4530878f1f506ab75b258d98b1dc994ef7e460e51fc12"
+    },
+    {
       "name": "chatcompletions.nonstream.audio-wav-alias-request-from-ir",
       "file": "chatcompletions/nonstream/audio-wav-alias-request-from-ir.json",
       "tags": [
@@ -4990,6 +5003,17 @@
       "sha256": "0224b623042c1144026643be6a2133b4c657075aaaf7e8a899f5f8eb3c1ae455"
     },
     {
+      "name": "gemini.nonstream.audio-empty-content-to-ir",
+      "file": "gemini/nonstream/audio-empty-content-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "empty-message",
+        "n-aud-3"
+      ],
+      "sha256": "dac4fdc4d13350512194f8685956507f65492be13b547e92ed76b655aaace5e0"
+    },
+    {
       "name": "gemini.nonstream.audio-file-request-to-ir",
       "file": "gemini/nonstream/audio-file-request-to-ir.json",
       "tags": [
@@ -5009,6 +5033,17 @@
         "n-aud-3"
       ],
       "sha256": "21dd4d98ab969bc69d1d57db7dad731fea5a4ccee8bd2ba13b2760edd57a3f04"
+    },
+    {
+      "name": "gemini.nonstream.audio-merged-loss-from-ir",
+      "file": "gemini/nonstream/audio-merged-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "loss",
+        "n-aud-3"
+      ],
+      "sha256": "582ef6064a43a1a4fb1565106ca2e294fdfc33c78888066b5393c0cef92e42ee"
     },
     {
       "name": "gemini.nonstream.audio-only-user-loss-from-ir",
