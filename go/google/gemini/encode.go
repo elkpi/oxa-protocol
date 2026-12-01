@@ -194,6 +194,9 @@ func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]enco
 		content.Parts = append(content.Parts, parts...)
 		losses = append(losses, bl...)
 	}
+	if content.Parts == nil {
+		content.Parts = []Part{}
+	}
 	return content, losses, nil
 }
 

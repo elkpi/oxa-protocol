@@ -45,6 +45,8 @@ func TestAudioSourceValidation(t *testing.T) {
 		{"missing google MIME", AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: "u"}, false},
 		{"mixed source", AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ==", Value: "v"}, false},
 		{"non audio", AudioSource{Type: "inline", MediaType: "image/png", Data: "QQ=="}, false},
+		{"empty subtype", AudioSource{Type: "inline", MediaType: "audio/", Data: "QQ=="}, false},
+		{"empty reference subtype", AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: "u", MediaType: "audio/"}, false},
 		{"unknown provider", AudioSource{Type: "reference", Provider: "other", ReferenceType: "file_id", Value: "f"}, false},
 	}
 	for _, tc := range cases {

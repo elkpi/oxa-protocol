@@ -628,17 +628,21 @@ func encodeImageBlock(image ir.ImageBlock, path string) (ContentPart, *ir.Loss) 
 
 // N-CC-8 renders normal user content as a string when text-only and as a
 // parts array when it contains images.
-func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
+func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir.Loss) {
 	parts := make([]ContentPart, 0, len(blocks))
 	text := ""
 	hasImage := false
 	var losses []ir.Loss
 	for i, block := range blocks {
+		blockPath := fmt.Sprintf("%s[%d]", path, i)
+		if len(indexes) == len(blocks) {
+			blockPath = fmt.Sprintf("%s[%d]", path, indexes[i])
+		}
 		switch value := block.(type) {
 		case ir.CompactionBlock:
-			losses = append(losses, loss(fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic, "Anthropic compaction block cannot be represented on the target face"))
+			losses = append(losses, loss(blockPath, "type", ir.LossUnsupportedSemantic, "Anthropic compaction block cannot be represented on the target face"))
 		case ir.ServerToolUseBlock, ir.WebSearchToolResultBlock:
-			losses = append(losses, loss(fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic, ir.WebSearchHistoryLossDetail))
+			losses = append(losses, loss(blockPath, "type", ir.LossUnsupportedSemantic, ir.WebSearchHistoryLossDetail))
 		case ir.TextBlock:
 			part := ContentPart{Type: ContentPartTypeText, Text: value.Text}
 			if pcb := ir.OpenAIBreakpointWire(value.Native); len(pcb) > 0 {
@@ -648,7 +652,7 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			parts = append(parts, part)
 			text += value.Text
 			if value.Signature != "" {
-				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.signature", blockPath)))
 			}
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
@@ -662,34 +666,34 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 				}
 				if hasAnthropic {
 					losses = append(losses, loss(
-						fmt.Sprintf("%s[%d].citations", path, i), "citations", ir.LossUnsupportedSemantic,
+						fmt.Sprintf("%s.citations", blockPath), "citations", ir.LossUnsupportedSemantic,
 						"anthropic text citations; the target face cannot preserve source locations and replay metadata",
 					))
 				}
 				if hasOpenAI {
 					losses = append(losses, loss(
-						fmt.Sprintf("%s[%d].citations", path, i), "citations", ir.LossUnsupportedSemantic,
+						fmt.Sprintf("%s.citations", blockPath), "citations", ir.LossUnsupportedSemantic,
 						"openai text annotations; the target face cannot preserve source locations and replay metadata",
 					))
 				}
 			}
 		case ir.EncryptedContentBlock:
 			losses = append(losses, loss(
-				fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic,
+				blockPath, "type", ir.LossUnsupportedSemantic,
 				ir.EncryptedContentLossDetail,
 			))
 		case ir.ToolReferenceBlock:
 			losses = append(losses, loss(
-				fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic,
+				blockPath, "type", ir.LossUnsupportedSemantic,
 				"this IR block cannot be rendered in Chat Completions",
 			))
 		case ir.RedactedThinkingBlock:
 			losses = append(losses, loss(
-				fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic,
+				blockPath, "type", ir.LossUnsupportedSemantic,
 				"anthropic encrypted thinking replay state; the target face cannot preserve this block",
 			))
 		case ir.ImageBlock:
-			part, imageLoss := encodeImageBlock(value, fmt.Sprintf("%s[%d]", path, i))
+			part, imageLoss := encodeImageBlock(value, blockPath)
 			if imageLoss != nil {
 				losses = append(losses, *imageLoss)
 				continue
@@ -710,7 +714,7 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 				}
 			}
 			if format == "" {
-				losses = append(losses, loss(fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+				losses = append(losses, loss(blockPath, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
 				continue
 			}
 			hasImage = true
@@ -728,28 +732,28 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			}
 			if sCount == 0 {
 				losses = append(losses, loss(
-					fmt.Sprintf("%s[%d]", path, i), "content", ir.LossUnsupportedSemantic,
+					blockPath, "content", ir.LossUnsupportedSemantic,
 					"IR DocumentBlock carries no supported file source",
 				))
 				continue
 			}
 			if sCount > 1 {
 				losses = append(losses, loss(
-					fmt.Sprintf("%s[%d]", path, i), "content", ir.LossUnsupportedSemantic,
+					blockPath, "content", ir.LossUnsupportedSemantic,
 					"IR DocumentBlock carries conflicting file sources",
 				))
 				continue
 			}
 			if value.URL != "" {
 				losses = append(losses, loss(
-					fmt.Sprintf("%s[%d]", path, i), "content", ir.LossUnsupportedSemantic,
+					blockPath, "content", ir.LossUnsupportedSemantic,
 					"Chat Completions file content parts do not support url sources; file dropped",
 				))
 				continue
 			}
 			if value.Data != "" && value.MediaType != "" && value.MediaType != "application/pdf" {
 				losses = append(losses, loss(
-					fmt.Sprintf("%s[%d]", path, i), "content", ir.LossUnsupportedSemantic,
+					blockPath, "content", ir.LossUnsupportedSemantic,
 					"Chat Completions file content parts do not support non-PDF media types; file dropped",
 				))
 				continue
@@ -771,7 +775,7 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			}
 		default:
 			losses = append(losses, loss(
-				fmt.Sprintf("%s[%d]", path, i), "content", ir.LossUnsupportedSemantic,
+				blockPath, "content", ir.LossUnsupportedSemantic,
 				fmt.Sprintf("IR %T cannot be rendered in a Chat Completions user message", block),
 			))
 		}

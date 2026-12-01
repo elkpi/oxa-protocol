@@ -173,6 +173,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 			losses = append(losses, messageLosses...)
 		case ir.RoleUser:
 			var normal []ir.Block
+			var normalIndexes []int
 			var toolMessages []Message
 			// N-CC-9: tool messages are hoisted ahead of the trailing user
 			// content. When ordinary content precedes a tool result in the
@@ -190,7 +191,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 							case ir.TextBlock:
 								parts = append(parts, ContentPart{Type: ContentPartTypeText, Text: pb.Text})
 							case ir.ImageBlock:
-								part, l := encodeImageBlock(pb, fmt.Sprintf("messages[%d].content[%d][%d]", i, k, pIdx))
+								part, l := encodeImageBlock(pb, fmt.Sprintf("messages[%d].content[%d].output[%d]", i, k, pIdx))
 								if l != nil {
 									losses = append(losses, *l)
 								}
@@ -224,6 +225,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 					firstNormal = k
 				}
 				normal = append(normal, block)
+				normalIndexes = append(normalIndexes, k)
 			}
 			if firstNormal >= 0 && firstNormal < lastResult {
 				losses = append(losses, loss(
@@ -236,7 +238,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 			// tool-result run as a separate user message.
 			out.Messages = append(out.Messages, toolMessages...)
 			if len(normal) > 0 || len(toolMessages) == 0 {
-				content, contentLosses := encodeUserContent(normal, fmt.Sprintf("messages[%d].content", i))
+				content, contentLosses := encodeUserContent(normal, normalIndexes, fmt.Sprintf("messages[%d].content", i))
 				out.Messages = append(out.Messages, Message{Role: RoleUser, Content: content})
 				losses = append(losses, contentLosses...)
 			}
