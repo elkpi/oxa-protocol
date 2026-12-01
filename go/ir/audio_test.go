@@ -75,6 +75,10 @@ func TestAudioRequestRejectsMalformedSourceShapes(t *testing.T) {
 	if _, err := UnmarshalRequest(valid); err != nil {
 		t.Fatalf("rejected valid audio reference: %v", err)
 	}
+	shadowed := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"fixture"},"Source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}`)
+	if _, err := UnmarshalRequest(shadowed); err == nil {
+		t.Fatal("accepted a case-variant source that overrides the validated source")
+	}
 }
 
 func TestAudioBlockIsRequestOnly(t *testing.T) {

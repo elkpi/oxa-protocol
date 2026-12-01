@@ -61,27 +61,37 @@ func (s AudioSource) Validate() error {
 // UnmarshalJSON validates the raw source shape, so explicit null or empty
 // members cannot collapse into zero values and pass Validate.
 func (a *AudioBlock) UnmarshalJSON(data []byte) error {
-	type plain AudioBlock
-	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	if err := validateAudioSourceJSON(data); err != nil {
-		return err
-	}
-	*a = AudioBlock(v)
-	return nil
-}
-
-func validateAudioSourceJSON(block []byte) error {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(block, &fields); err != nil {
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
+	}
+	for key := range fields {
+		if key != "type" && key != "source" && key != "native" {
+			return fmt.Errorf("ir: unexpected audio block field %q", key)
+		}
 	}
 	raw, ok := fields["source"]
 	if !ok {
 		return fmt.Errorf("ir: audio block requires a source object")
 	}
+	if err := validateAudioSourceJSON(raw); err != nil {
+		return err
+	}
+	var source AudioSource
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return fmt.Errorf("ir: invalid audio source")
+	}
+	var native []NativeAnnotation
+	if value, ok := fields["native"]; ok {
+		if err := json.Unmarshal(value, &native); err != nil {
+			return err
+		}
+	}
+	*a = AudioBlock{Source: source, Native: native}
+	return nil
+}
+
+func validateAudioSourceJSON(raw json.RawMessage) error {
 	var source map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &source); err != nil {
 		return fmt.Errorf("ir: invalid audio source")
