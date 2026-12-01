@@ -2033,14 +2033,19 @@ fn decode_audio_part(
     part: &ContentPart,
     path: &str,
 ) -> Result<(Option<Block>, Option<Loss>), Error> {
-    let has_url = part.audio_url.is_some();
-    let has_file = part.file_id.is_some();
+    let has_url = part.audio_url.is_some() || part.audio_url_present;
+    let has_file = part.file_id.is_some() || part.file_id_present;
     if has_url == has_file {
         return Err(Error::new(format!(
             "responses: {path}: input_audio requires exactly one source"
         )));
     }
-    if let Some(id) = &part.file_id {
+    if has_file {
+        let Some(id) = &part.file_id else {
+            return Err(Error::new(format!(
+                "responses: {path}.file_id must be a string"
+            )));
+        };
         if id.is_empty() {
             return Err(Error::new(format!("responses: {path}.file_id is empty")));
         }
@@ -2057,7 +2062,11 @@ fn decode_audio_part(
             None,
         ));
     }
-    let raw = part.audio_url.as_deref().unwrap_or_default();
+    let Some(raw) = part.audio_url.as_deref() else {
+        return Err(Error::new(format!(
+            "responses: {path}.audio_url must be a string"
+        )));
+    };
     let Some(comma) = raw.find(',') else {
         return Ok((None, Some(audio_loss(path))));
     };

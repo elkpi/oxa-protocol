@@ -79,17 +79,6 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
-/// Distinguishes a missing field from an explicit `null`: the latter is present
-/// but structurally invalid for a string-typed source field.
-fn deserialize_present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer)?
-        .map(Some)
-        .ok_or_else(|| serde::de::Error::custom("field must be a string"))
-}
-
 /// A Responses request.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -259,7 +248,7 @@ pub enum ContentValue {
 }
 
 /// One Responses input content part.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ContentPart {
     #[serde(rename = "type")]
     pub kind: String,
@@ -275,19 +264,9 @@ pub struct ContentPart {
     pub image_url: String,
     #[serde(rename = "detail", default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(
-        rename = "audio_url",
-        default,
-        deserialize_with = "deserialize_present_string",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "audio_url", default, skip_serializing_if = "Option::is_none")]
     pub audio_url: Option<String>,
-    #[serde(
-        rename = "file_id",
-        default,
-        deserialize_with = "deserialize_present_string",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
     #[serde(rename = "file_url", default, skip_serializing_if = "Option::is_none")]
     pub file_url: Option<String>,
@@ -302,6 +281,78 @@ pub struct ContentPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub prompt_cache_breakpoint: Option<Value>,
+    /// Presence of an `audio_url` key, distinguishing an explicit `null` from
+    /// an absent field without changing the shared wire shape.
+    #[serde(skip)]
+    pub audio_url_present: bool,
+    /// Presence of a `file_id` key; see `audio_url_present`.
+    #[serde(skip)]
+    pub file_id_present: bool,
+}
+
+#[derive(Deserialize)]
+struct ContentPartWire {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    refusal: Option<String>,
+    #[serde(rename = "image_url", default)]
+    image_url: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(rename = "audio_url", default)]
+    audio_url: Option<String>,
+    #[serde(rename = "file_id", default)]
+    file_id: Option<String>,
+    #[serde(rename = "file_url", default)]
+    file_url: Option<String>,
+    #[serde(rename = "file_data", default)]
+    file_data: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(
+        rename = "prompt_cache_breakpoint",
+        default,
+        deserialize_with = "deserialize_optional_value"
+    )]
+    prompt_cache_breakpoint: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for ContentPart {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let present = value
+            .as_object()
+            .map(|object| {
+                (
+                    object.contains_key("audio_url"),
+                    object.contains_key("file_id"),
+                )
+            })
+            .unwrap_or((false, false));
+        let wire: ContentPartWire = serde_json::from_value(value)
+            .map_err(|error| serde::de::Error::custom(error.to_string()))?;
+        Ok(ContentPart {
+            kind: wire.kind,
+            text: wire.text,
+            refusal: wire.refusal,
+            image_url: wire.image_url,
+            detail: wire.detail,
+            audio_url: wire.audio_url,
+            file_id: wire.file_id,
+            file_url: wire.file_url,
+            file_data: wire.file_data,
+            filename: wire.filename,
+            prompt_cache_breakpoint: wire.prompt_cache_breakpoint,
+            audio_url_present: present.0,
+            file_id_present: present.1,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

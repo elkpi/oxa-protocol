@@ -716,16 +716,21 @@ pub(crate) fn encode_image_block(
 
 /// N-CC-8 renders normal user content as a string when text-only and as a
 /// parts array when it contains images.
-pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue, Vec<Loss>) {
+pub(crate) fn encode_user_content(
+    blocks: &[Block],
+    positions: &[usize],
+    path: &str,
+) -> (ContentValue, Vec<Loss>) {
     let mut parts: Vec<ContentPart> = Vec::new();
     let mut text = String::new();
     let mut has_image = false;
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
+        let original_index = positions.get(index).copied().unwrap_or(index);
         match block {
             Block::Text { text: value, citations, native, signature, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
-                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                    losses.push(loss(format!("{path}[{original_index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
                 let pcb = oxa_ir::openai_breakpoint_wire(native);
                 if pcb.is_some() {
@@ -743,7 +748,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     let has_openai = cites.iter().any(|c| c.source == "openai");
                     if has_anthropic {
                         losses.push(loss(
-                            format!("{path}[{index}].citations"),
+                            format!("{path}[{original_index}].citations"),
                             "citations",
                             LossReason::UnsupportedSemantic,
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
@@ -751,7 +756,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     }
                     if has_openai {
                         losses.push(loss(
-                            format!("{path}[{index}].citations"),
+                            format!("{path}[{original_index}].citations"),
                             "citations",
                             LossReason::UnsupportedSemantic,
                             "openai text annotations; the target face cannot preserve source locations and replay metadata",
@@ -760,19 +765,19 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
             }
             Block::Compaction { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "Anthropic compaction block cannot be represented on the target face",
             )),
             Block::EncryptedContent { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 oxa_ir::ENCRYPTED_CONTENT_LOSS_DETAIL,
             )),
             Block::RedactedThinking { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "anthropic encrypted thinking replay state; the target face cannot preserve this block",
@@ -787,7 +792,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 media_type.as_deref(),
                 data.as_deref(),
                 url.as_deref(),
-                &format!("{path}[{index}]"),
+                &format!("{path}[{original_index}]"),
             ) {
                 Ok(mut part) => {
                     has_image = true;
@@ -820,7 +825,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                         });
                     }
                     _ => losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "type",
                         LossReason::UnsupportedSemantic,
                         "audio input has no representation on the target face",
@@ -834,7 +839,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 if data.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
                 if count == 0 {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "IR DocumentBlock carries no supported file source",
@@ -843,7 +848,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if count > 1 {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "IR DocumentBlock carries conflicting file sources",
@@ -852,7 +857,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if url.is_some() {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "Chat Completions file content parts do not support url sources; file dropped",
@@ -861,7 +866,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if data.is_some() && media_type.as_deref().is_some_and(|m| m != "application/pdf") {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "Chat Completions file content parts do not support non-PDF media types; file dropped",
@@ -895,19 +900,19 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
             }
             Block::ToolReference { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "this IR block cannot be rendered in Chat Completions",
             )),
             Block::ServerToolUse { .. } | Block::WebSearchToolResult { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 oxa_ir::WEB_SEARCH_HISTORY_LOSS_DETAIL,
             )),
             _ => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "content",
                 LossReason::UnsupportedSemantic,
                 "this IR block cannot be rendered in a Chat Completions user message",

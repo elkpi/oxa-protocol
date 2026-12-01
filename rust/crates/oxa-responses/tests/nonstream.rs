@@ -497,16 +497,42 @@ fn prompt_cache_options_rejects_invalid_values() {
 }
 
 #[test]
-fn explicit_null_audio_sources_are_rejected() {
+fn explicit_null_audio_sources_are_rejected_with_path_context() {
     for source in [r#""audio_url":null"#, r#""file_id":null"#] {
         let raw = format!(
             r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio",{source}}}]}}]}}"#
         );
+        let error = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect_err("accepted a null audio source")
+            .to_string();
         assert!(
-            oxa_responses::decode_request_json(&raw, &Config::default()).is_err(),
-            "accepted {source}"
+            error.contains("input[0].content[0]"),
+            "error lacks path: {error}"
+        );
+        assert!(
+            error.contains("must be a string"),
+            "error lacks cause: {error}"
         );
     }
+}
+
+#[test]
+fn explicit_null_file_id_stays_absent_for_input_file() {
+    let raw = r#"{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_file","file_id":null,"file_url":"https://example.test/a.pdf"}]}]}"#;
+    let (request, losses) = oxa_responses::decode_request_json(raw, &Config::default())
+        .expect("null file_id must be treated as absent for input_file");
+    assert!(losses.is_empty());
+    assert_eq!(request.messages[0].content.len(), 1);
+}
+
+#[test]
+fn null_audio_in_assistant_history_is_a_loss_not_an_error() {
+    let raw = r#"{"model":"gpt-4o","input":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"output_text","text":"keep"},{"type":"input_audio","audio_url":null}]}]}"#;
+    let (request, losses) = oxa_responses::decode_request_json(raw, &Config::default())
+        .expect("assistant history audio is a loss, not a structural error");
+    assert_eq!(request.messages[1].content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "input[1].content[1]");
 }
 
 #[test]

@@ -504,6 +504,8 @@ fn rejects_empty_audio_and_audits_nested_media_fields() {
     for part in [
         r#"{"inlineData":{"mimeType":"audio/wav","data":""}}"#,
         r#"{"fileData":{"mimeType":"audio/wav","fileUri":""}}"#,
+        r#"{"inlineData":{"mimeType":"audio/","data":"QQ=="}}"#,
+        r#"{"fileData":{"mimeType":"audio/","fileUri":"https://example.test/f"}}"#,
     ] {
         let wire = format!(r#"{{"model":"m","contents":[{{"role":"user","parts":[{part}]}}]}}"#);
         assert!(

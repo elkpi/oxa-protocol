@@ -590,7 +590,13 @@ fn media_block(
     losses: &mut Vec<Loss>,
     role: &str,
 ) -> Result<Option<Block>, Error> {
-    if (role == "user" || role == "tool") && mime_type.to_ascii_lowercase().starts_with("audio/") {
+    let lower_mime = mime_type.to_ascii_lowercase();
+    if lower_mime.starts_with("audio/") && lower_mime.len() <= "audio/".len() {
+        return Err(Error::new(format!(
+            "gemini: {path} audio MIME subtype must not be empty"
+        )));
+    }
+    if (role == "user" || role == "tool") && lower_mime.starts_with("audio/") {
         if let Some(data) = data {
             if data.is_empty() {
                 return Err(Error::new(format!(
