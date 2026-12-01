@@ -1,5 +1,4 @@
 export { parseJson } from "./parse.js";
-export { parsePath, type PathSegment } from "./path.js";
 export { canonicalJson, stringifyJson } from "./stringify.js";
 export { assertSourceMatches } from "./source-validation.js";
 export {

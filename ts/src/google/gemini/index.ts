@@ -5,7 +5,7 @@ import {
   parseJson,
   type JsonObject,
 } from "../../json/index.js";
-import { parsePath, type PathSegment } from "../../json/index.js";
+import { parsePath, type PathSegment } from "../../json/path.js";
 import { sourceKeysOf } from "../../json/value.js";
 import type { Loss } from "../../loss.js";
 import { decodeRequest, type GeminiOptions } from "./request.js";
