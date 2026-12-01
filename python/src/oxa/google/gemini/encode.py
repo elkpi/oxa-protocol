@@ -177,8 +177,17 @@ def _encode_parts(
             mime = block.media_type or ""
             if block.data is not None:
                 parts.append({"inlineData": {"mimeType": mime, "data": block.data}})
-            elif block.url is not None:
+            elif block.url is not None and mime:
                 parts.append({"fileData": {"mimeType": mime, "fileUri": block.url}})
+            elif block.url is not None:
+                losses.append(
+                    _loss(
+                        loc,
+                        "media_type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "Gemini image URLs require a media type",
+                    )
+                )
             else:
                 _fail(f"{loc} image carries neither data nor url")
         elif isinstance(block, DocumentBlock):

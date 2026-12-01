@@ -353,6 +353,29 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertEqual(response_losses[0].path,
                          "candidates[0].content.parts[1].functionResponse.parts[0]")
 
+    def test_image_url_without_mime_is_omitted(self) -> None:
+        request = load_request(
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "look"},
+                            {"type": "image", "url": "https://example.test/picture"},
+                        ],
+                    }
+                ],
+            }
+        )
+        wire, losses = encode_request(request)
+        self.assertEqual(wire, {"contents": [{"role": "user", "parts": [{"text": "look"}]}]})
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in losses],
+            [("messages[0].content[1]", "media_type", "unsupported-semantic")],
+        )
+
     def test_dotted_media_members_and_empty_mime(self) -> None:
         from oxa.google.gemini import decode_request_json
 
