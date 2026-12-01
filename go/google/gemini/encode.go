@@ -866,6 +866,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		candidate.Content.Parts = append(candidate.Content.Parts, parts...)
 		losses = append(losses, bl...)
 	}
+	if candidate.Content.Parts == nil {
+		candidate.Content.Parts = []Part{}
+	}
 	reason, rl, err := encodeFinishReason(resp.StopReason, resp.StopSequence)
 	if err != nil {
 		return nil, nil, err
