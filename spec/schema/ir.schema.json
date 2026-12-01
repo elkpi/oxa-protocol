@@ -166,7 +166,11 @@
               "content": {
                 "items": {
                   "not": {
-                    "$ref": "#/$defs/requestAudioBlock"
+                    "anyOf": [
+                      { "$ref": "#/$defs/requestAudioBlock" },
+                      { "$ref": "#/$defs/requestToolResultBlock" },
+                      { "$ref": "#/$defs/requestCustomToolResultBlock" }
+                    ]
                   }
                 }
               }
