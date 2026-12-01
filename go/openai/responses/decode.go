@@ -197,6 +197,9 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 					return nil, nil, err
 				}
 				losses = append(losses, contentLosses...)
+				if len(content) == 0 {
+					content = []ir.Block{ir.TextBlock{Text: ""}}
+				}
 				req.Messages = append(req.Messages, ir.Message{Role: ir.RoleUser, Content: content})
 				i++
 			case RoleAssistant:
