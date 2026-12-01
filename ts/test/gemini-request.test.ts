@@ -86,6 +86,21 @@ test("Gemini response losses follow source order", () => {
   );
 });
 
+test("Gemini response order ignores a root key that spells a part path", () => {
+  const raw =
+    '{"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}';
+  assert.deepEqual(
+    api.gemini
+      .decodeResponseJSON(raw)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["candidates[0].content.parts[1]", "candidates[0].content.parts[1]"],
+      ["candidates[0].content.parts[0].extra", "extra"],
+      ["candidates[0].content.parts[1]", "type"],
+    ],
+  );
+});
+
 test("Gemini reports nested media errors at the nested path", () => {
   const raw =
     '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}}]},{"role":"user","parts":[{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"text":"keep"},{"inlineData":null}]}}]}]}';
