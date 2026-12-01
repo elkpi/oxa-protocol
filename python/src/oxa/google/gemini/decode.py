@@ -281,7 +281,7 @@ def _decode_part(
         text, is_error = _function_response_text(body, body_text)
         content: list[Any] = []
         nested = _array(response.get("parts", []), f"{loc}.functionResponse.parts")
-        if text != "" or not nested or is_error:
+        if text != "" or not nested:
             content.append(TextBlock(text=text))
         for k, item in enumerate(nested):
             nested_path = f"{loc}.functionResponse.parts[{k}]"
