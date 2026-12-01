@@ -14,6 +14,15 @@ use crate::types::{
     ThinkingConfig, Tool as WireTool, ToolConfig, UsageMetadata,
 };
 
+fn loss_media_type(path: &str, losses: &mut Vec<Loss>) {
+    losses.push(loss(
+        path,
+        "media_type",
+        LossReason::UnsupportedSemantic,
+        "Gemini image URLs require a media type",
+    ));
+}
+
 fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     Loss {
         path: path.to_string(),
@@ -226,14 +235,18 @@ fn encode_parts(
                         ..Part::default()
                     });
                 } else if let Some(url) = url {
-                    parts.push(Part {
-                        file_data: Some(FileData {
-                            mime_type: media_type.clone().unwrap_or_default(),
-                            file_uri: url.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
+                    if media_type.as_deref().is_none_or(str::is_empty) {
+                        loss_media_type(&loc, losses);
+                    } else {
+                        parts.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: url.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
                 } else {
                     return Err(Error::new(format!(
                         "gemini: {loc} image carries neither data nor url"
@@ -476,14 +489,18 @@ fn encode_function_response(
                         ..Part::default()
                     });
                 } else if let Some(url) = url {
-                    children.push(Part {
-                        file_data: Some(FileData {
-                            mime_type: media_type.clone().unwrap_or_default(),
-                            file_uri: url.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
+                    if media_type.as_deref().is_none_or(str::is_empty) {
+                        loss_media_type(&inner_path, losses);
+                    } else {
+                        children.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: url.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
                 } else {
                     return Err(Error::new(format!(
                         "gemini: {inner_path} image carries neither data nor url"

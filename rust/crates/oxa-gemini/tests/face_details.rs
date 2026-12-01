@@ -85,6 +85,21 @@ fn response_order_ignores_a_root_key_that_spells_a_part_path() {
 }
 
 #[test]
+fn image_url_without_mime_is_omitted() {
+    let request: oxa_ir::Request = oxa_ir::from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","url":"https://example.test/picture"}]}]}"#,
+    )
+    .unwrap();
+    let (wire, losses) = oxa_gemini::encode_request(&request, &config()).unwrap();
+    let parts = &wire.contents[0].parts;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].text.as_deref(), Some("look"));
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "messages[0].content[1]");
+    assert_eq!(losses[0].field, "media_type");
+}
+
+#[test]
 fn dotted_media_members_keep_source_order() {
     let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}"#;
     let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
