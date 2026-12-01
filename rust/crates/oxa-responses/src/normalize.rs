@@ -2051,10 +2051,13 @@ fn decode_audio_part(
         return Ok((None, Some(audio_loss(path))));
     };
     let marker = ";base64";
-    if raw.len() < 5
-        || !raw[..5].eq_ignore_ascii_case("data:")
+    if !raw
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
         || comma <= 5 + marker.len()
-        || !raw[5..comma].to_ascii_lowercase().ends_with(marker)
+        || !raw
+            .get(comma - marker.len()..comma)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(marker))
     {
         return Ok((None, Some(audio_loss(path))));
     }

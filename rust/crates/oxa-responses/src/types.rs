@@ -470,7 +470,31 @@ pub struct OutputItem {
 #[serde(untagged)]
 pub enum OutputValue {
     Text(String),
-    Parts(Vec<ContentPart>),
+    Parts(#[serde(serialize_with = "serialize_tool_output_parts")] Vec<ContentPart>),
+}
+
+fn serialize_tool_output_parts<S>(parts: &[ContentPart], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeSeq;
+
+    #[derive(Serialize)]
+    struct EmptyTextPart<'a> {
+        #[serde(flatten)]
+        part: &'a ContentPart,
+        text: &'static str,
+    }
+
+    let mut sequence = serializer.serialize_seq(Some(parts.len()))?;
+    for part in parts {
+        if part.kind == PART_TYPE_INPUT_TEXT && part.text.is_empty() {
+            sequence.serialize_element(&EmptyTextPart { part, text: "" })?;
+        } else {
+            sequence.serialize_element(part)?;
+        }
+    }
+    sequence.end()
 }
 
 /// One Responses message-output content part.
