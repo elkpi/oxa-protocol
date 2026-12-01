@@ -207,6 +207,7 @@ def encode_request(
             losses.extend(msg_losses)
         elif message.role == IR_ROLE_USER:
             normal: list[Block] = []
+            normal_positions: list[int] = []
             results: list[Block] = []
             first_normal: int | None = None
             last_result: int | None = None
@@ -222,6 +223,7 @@ def encode_request(
                     if first_normal is None:
                         first_normal = pos
                     normal.append(block)
+                    normal_positions.append(pos)
 
             if first_normal is not None and last_result is not None and first_normal < last_result:
                 losses.append(
@@ -242,7 +244,7 @@ def encode_request(
                 losses.extend(tool_losses)
 
             if normal or not results:
-                content, content_losses = encode_user_content(normal, f"messages[{index}].content")
+                content, content_losses = encode_user_content(normal, normal_positions, f"messages[{index}].content")
                 out["messages"].append({"role": ROLE_USER, "content": content})
                 losses.extend(content_losses)
         else:

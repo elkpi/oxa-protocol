@@ -489,7 +489,7 @@ def encode_image_block(
     )
 
 
-def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]]:
+def encode_user_content(blocks: list[Block], positions: list[int], path: str) -> tuple[Any, list[Loss]]:
     """N-CC-8 renders normal user content as a string when text-only and parts array with images."""
     parts: list[dict[str, Any]] = []
     text_chunks: list[str] = []
@@ -497,11 +497,12 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
     losses: list[Loss] = []
 
     for index, block in enumerate(blocks):
+        original_index = positions[index] if index < len(positions) else index
         if isinstance(block, TextBlock):
             if block.signature:
                 losses.append(
                     loss(
-                        f"{path}[{index}].signature",
+                        f"{path}[{original_index}].signature",
                         "signature",
                         LOSS_UNMAPPED_FIELD,
                         "Chat Completions carries no signature field on "
@@ -521,7 +522,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
                 if has_anthropic:
                     losses.append(
                         loss(
-                            f"{path}[{index}].citations",
+                            f"{path}[{original_index}].citations",
                             "citations",
                             LOSS_UNSUPPORTED_SEMANTIC,
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
@@ -530,7 +531,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
                 if has_openai:
                     losses.append(
                         loss(
-                            f"{path}[{index}].citations",
+                            f"{path}[{original_index}].citations",
                             "citations",
                             LOSS_UNSUPPORTED_SEMANTIC,
                             "openai text annotations; the target face cannot preserve source locations and replay metadata",
@@ -539,7 +540,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
         elif isinstance(block, CompactionBlock):
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}[{original_index}]",
                     "type",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     "Anthropic compaction block cannot be represented on the target face",
@@ -547,11 +548,11 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             )
         elif isinstance(block, (ServerToolUseBlock, WebSearchToolResultBlock)):
             from oxa.ir import WEB_SEARCH_HISTORY_LOSS_DETAIL
-            losses.append(loss(f"{path}[{index}]", "type", LOSS_UNSUPPORTED_SEMANTIC, WEB_SEARCH_HISTORY_LOSS_DETAIL))
+            losses.append(loss(f"{path}[{original_index}]", "type", LOSS_UNSUPPORTED_SEMANTIC, WEB_SEARCH_HISTORY_LOSS_DETAIL))
         elif isinstance(block, EncryptedContentBlock):
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}[{original_index}]",
                     "type",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     ENCRYPTED_CONTENT_LOSS_DETAIL,
@@ -560,7 +561,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
         elif isinstance(block, ToolReferenceBlock):
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}[{original_index}]",
                     "type",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     "this IR block cannot be rendered in Chat Completions",
@@ -569,7 +570,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
         elif isinstance(block, RedactedThinkingBlock):
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}[{original_index}]",
                     "type",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     "anthropic encrypted thinking replay state; the target face cannot preserve this block",
@@ -577,7 +578,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             )
         elif isinstance(block, ImageBlock):
             part, img_loss = encode_image_block(
-                block.media_type, block.data, block.url, f"{path}[{index}]"
+                block.media_type, block.data, block.url, f"{path}[{original_index}]"
             )
             if img_loss is not None:
                 losses.append(img_loss)
@@ -598,7 +599,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             if fmt is None:
                 losses.append(
                     loss(
-                        f"{path}[{index}]",
+                        f"{path}[{original_index}]",
                         "type",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         "audio input has no representation on the target face",
@@ -620,7 +621,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             if s_count == 0:
                 losses.append(
                     loss(
-                        f"{path}[{index}]",
+                        f"{path}[{original_index}]",
                         "content",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         "IR DocumentBlock carries no supported file source",
@@ -630,7 +631,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             if s_count > 1:
                 losses.append(
                     loss(
-                        f"{path}[{index}]",
+                        f"{path}[{original_index}]",
                         "content",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         "IR DocumentBlock carries conflicting file sources",
@@ -640,7 +641,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             if block.url:
                 losses.append(
                     loss(
-                        f"{path}[{index}]",
+                        f"{path}[{original_index}]",
                         "content",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         "Chat Completions file content parts do not support url sources; file dropped",
@@ -650,7 +651,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
             if block.data and block.media_type and block.media_type != "application/pdf":
                 losses.append(
                     loss(
-                        f"{path}[{index}]",
+                        f"{path}[{original_index}]",
                         "content",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         "Chat Completions file content parts do not support non-PDF media types; file dropped",
@@ -666,7 +667,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
         else:
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}[{original_index}]",
                     "content",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     "this IR block cannot be rendered in a Chat Completions user message",

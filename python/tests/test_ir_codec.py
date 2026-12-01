@@ -333,6 +333,19 @@ class CodecTest(unittest.TestCase):
         with self.assertRaises(CodecError):
             dump_request(Request(model="m", messages=[Message(role="assistant", content=[audio])]))
 
+    def test_audio_reference_rejects_empty_mime_subtype(self) -> None:
+        for source in (
+            {"type": "reference", "provider": "google", "reference_type": "file_uri", "value": "u", "media_type": "audio/"},
+            {"type": "reference", "provider": "openai", "reference_type": "file_id", "value": "f", "media_type": "audio/"},
+        ):
+            raw = {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [{"role": "user", "content": [{"type": "audio", "source": source}]}],
+            }
+            with self.assertRaises(CodecError):
+                load_request(raw)
+
     def test_loss_round_trip(self) -> None:
         loss = Loss(
             path="messages[0].content[1]",

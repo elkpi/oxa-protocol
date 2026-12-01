@@ -621,6 +621,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 block.source.provider == "google"
                 and block.source.reference_type == "file_uri"
                 and isinstance(block.source.media_type, str)
+                and len(block.source.media_type) > len("audio/")
                 and block.source.media_type.lower().startswith("audio/")
             )
             if (
@@ -630,7 +631,10 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 or block.source.data is not None
                 or (
                     block.source.media_type is not None
-                    and not block.source.media_type.lower().startswith("audio/")
+                    and (
+                        len(block.source.media_type) <= len("audio/")
+                        or not block.source.media_type.lower().startswith("audio/")
+                    )
                 )
             ):
                 raise CodecError("audio block has an invalid reference source")
@@ -1006,6 +1010,7 @@ def load_request_block(data: dict[str, Any]) -> Block:
                 provider == "google"
                 and reference_type == "file_uri"
                 and isinstance(media, str)
+                and len(media) > len("audio/")
                 and media.lower().startswith("audio/")
             )
             if (
@@ -1016,6 +1021,7 @@ def load_request_block(data: dict[str, Any]) -> Block:
                     media is not None
                     and (
                         not isinstance(media, str)
+                        or len(media) <= len("audio/")
                         or not media.lower().startswith("audio/")
                     )
                 )

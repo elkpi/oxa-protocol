@@ -137,8 +137,11 @@ def _decode_media_part(
     key = "inlineData" if "inlineData" in part else "fileData"
     media = _object(part[key], f"{loc}.{key}")
     mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+    lower_mime = mime.lower()
+    if lower_mime.startswith("audio/") and len(mime) <= len("audio/"):
+        raise _GeminiError(f"gemini: {loc} audio MIME subtype must not be empty")
     source_key = "data" if key == "inlineData" else "fileUri"
-    if role in ("user", "tool") and mime.lower().startswith("audio/"):
+    if role in ("user", "tool") and lower_mime.startswith("audio/"):
         value = _string(media.get(source_key), f"{loc}.{key}.{source_key}")
         if not value:
             raise _GeminiError(

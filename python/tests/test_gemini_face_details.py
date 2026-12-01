@@ -455,6 +455,8 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         for part in (
             '{"inlineData":{"mimeType":"audio/wav","data":""}}',
             '{"fileData":{"mimeType":"audio/wav","fileUri":""}}',
+            '{"inlineData":{"mimeType":"audio/","data":"QQ=="}}',
+            '{"fileData":{"mimeType":"audio/","fileUri":"https://example.test/f"}}',
         ):
             with self.assertRaisesRegex(ValueError, "must not be empty"):
                 decode_request_json(

@@ -634,7 +634,7 @@ def encode_request_block(
                     wire_content.append(item)
                 elif isinstance(inner, ImageBlock):
                     img_wire, img_losses, mapped = encode_image_block(
-                        inner.media_type, inner.data, inner.url, f"{path}.content[{i}]", inner.native
+                        inner.media_type, inner.data, inner.url, f"{path}.output[{i}]", inner.native
                     )
                     if mapped and img_wire:
                         wire_content.append(img_wire)
