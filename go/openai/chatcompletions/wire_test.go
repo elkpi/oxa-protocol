@@ -471,21 +471,40 @@ func TestEncodeRequestToolResultsAndImage(t *testing.T) {
 }
 
 func TestDecodeRequestLiteralRootKeyKeepsSourceOrder(t *testing.T) {
-	_, losses, err := DecodeRequestJSON([]byte(`{"messages[0].content[1]":false,"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go","earlier":true},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ=="}}]}]}`))
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		raw  string
+		want []struct{ path, field string }
+	}{
+		{
+			raw: `{"messages[0].content[1]":false,"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go","earlier":true},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ=="}}]}]}`,
+			want: []struct{ path, field string }{
+				{"messages[0].content[1]", "messages[0].content[1]"},
+				{"messages[0].content[0].earlier", "earlier"},
+				{"messages[0].content[1]", "type"},
+			},
+		},
+		{
+			raw: `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go","earlier":true},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ=="}}]}],"after":true,"messages[0].content[1]":false}`,
+			want: []struct{ path, field string }{
+				{"messages[0].content[0].earlier", "earlier"},
+				{"messages[0].content[1]", "type"},
+				{"after", "after"},
+				{"messages[0].content[1]", "messages[0].content[1]"},
+			},
+		},
 	}
-	want := []struct{ path, field string }{
-		{"messages[0].content[1]", "messages[0].content[1]"},
-		{"messages[0].content[0].earlier", "earlier"},
-		{"messages[0].content[1]", "type"},
-	}
-	if len(losses) != len(want) {
-		t.Fatalf("losses = %+v", losses)
-	}
-	for i := range want {
-		if losses[i].Path != want[i].path || losses[i].Field != want[i].field {
+	for _, tc := range cases {
+		_, losses, err := DecodeRequestJSON([]byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(losses) != len(tc.want) {
 			t.Fatalf("losses = %+v", losses)
+		}
+		for i := range tc.want {
+			if losses[i].Path != tc.want[i].path || losses[i].Field != tc.want[i].field {
+				t.Fatalf("losses = %+v", losses)
+			}
 		}
 	}
 }

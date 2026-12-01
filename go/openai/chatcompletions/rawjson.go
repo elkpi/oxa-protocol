@@ -44,7 +44,7 @@ type rawJSONKey struct {
 
 type rawJSONLocations struct {
 	keys   map[rawJSONKey]int
-	values map[string]int
+	values map[rawJSONKey]int
 }
 
 var rawMessageType = reflect.TypeOf(json.RawMessage{})
@@ -515,14 +515,13 @@ func droppedUnits(losses []ir.Loss) map[string]bool {
 }
 
 func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
-	locations := rawJSONLocations{keys: make(map[rawJSONKey]int), values: make(map[string]int)}
+	locations := rawJSONLocations{keys: make(map[rawJSONKey]int), values: make(map[rawJSONKey]int)}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
 	visit = func(current *rawJSONNode, shape *rawJSONSchema, currentPath string) {
 		if current == nil {
 			return
 		}
-		locations.values[currentPath] = current.start
 		if dropped[currentPath] {
 			return
 		}
@@ -531,9 +530,8 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 		}
 		if shape.variant != nil {
 			for _, field := range current.fields {
-				fieldPath := joinRawJSONPath(currentPath, field.name)
 				locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
-				locations.values[fieldPath] = field.value.start
+				locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			}
 			shape = shape.variant(current)
 			if shape == nil {
@@ -545,6 +543,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 				return
 			}
 			for index, item := range current.items {
+				locations.values[rawJSONKey{currentPath, fmt.Sprintf("[%d]", index)}] = item.start
 				visit(item, shape.items, fmt.Sprintf("%s[%d]", currentPath, index))
 			}
 			return
@@ -555,7 +554,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 		for _, field := range current.fields {
 			fieldPath := joinRawJSONPath(currentPath, field.name)
 			locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
-			locations.values[fieldPath] = field.value.start
+			locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			child, known := shape.fields[field.name]
 			if !known {
 				losses = append(losses, rawJSONLoss{
@@ -604,8 +603,10 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 				return offset
 			}
 		}
-		if offset, ok := locations.values[loss.Path]; ok {
-			return offset
+		if parent, last, ok := splitRawJSONValuePath(loss.Path); ok {
+			if offset, ok := locations.values[rawJSONKey{parent, last}]; ok {
+				return offset
+			}
 		}
 		return maxInt
 	}
@@ -648,6 +649,23 @@ func splitRawJSONPath(path string) (parent, key string, ok bool) {
 		return "", "", false
 	}
 	return path[:i], path[i+1:], path[i+1:] != ""
+}
+
+// splitRawJSONValuePath separates the final member or array index of a path.
+func splitRawJSONValuePath(path string) (parent, last string, ok bool) {
+	if path == "" {
+		return "", "", false
+	}
+	if path[len(path)-1] == ']' {
+		if open := strings.LastIndexByte(path, '['); open > 0 {
+			return path[:open], path[open:], true
+		}
+		return "", "", false
+	}
+	if i := strings.LastIndexByte(path, '.'); i >= 0 {
+		return path[:i], path[i+1:], true
+	}
+	return "", path, true
 }
 
 func joinRawJSONPath(base, key string) string {
