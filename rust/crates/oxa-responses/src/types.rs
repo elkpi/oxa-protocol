@@ -328,9 +328,10 @@ impl<'de> Deserialize<'de> for ContentPart {
         let present = value
             .as_object()
             .map(|object| {
+                let is_audio = object.get("type").and_then(Value::as_str) == Some("input_audio");
                 (
-                    object.get("audio_url").is_some_and(Value::is_null),
-                    object.get("file_id").is_some_and(Value::is_null),
+                    is_audio && object.get("audio_url").is_some_and(Value::is_null),
+                    is_audio && object.get("file_id").is_some_and(Value::is_null),
                 )
             })
             .unwrap_or((false, false));

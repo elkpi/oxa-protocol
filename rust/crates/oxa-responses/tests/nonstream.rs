@@ -509,6 +509,15 @@ fn content_part_with_file_id_round_trips_equal() {
 }
 
 #[test]
+fn input_file_with_null_id_round_trips_equal() {
+    let raw = r#"{"type":"input_file","file_id":null,"file_url":"https://example.test/a.pdf"}"#;
+    let part: oxa_responses::ContentPart = serde_json::from_str(raw).unwrap();
+    let decoded: oxa_responses::ContentPart =
+        serde_json::from_str(&serde_json::to_string(&part).unwrap()).unwrap();
+    assert_eq!(part, decoded);
+}
+
+#[test]
 fn explicit_null_audio_sources_are_rejected_with_path_context() {
     for source in [r#""audio_url":null"#, r#""file_id":null"#] {
         let raw = format!(
