@@ -389,6 +389,20 @@ func TestImageMediaMetadataReportsLosses(t *testing.T) {
 	}
 }
 
+func TestMediaRequiresStringMimeType(t *testing.T) {
+	for _, part := range []string{
+		`{"inlineData":{"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":42,"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":null,"data":"QQ=="}}`,
+		`{"fileData":{"fileUri":"fixture"}}`,
+	} {
+		body := `{"model":"m","contents":[{"role":"user","parts":[` + part + `]}]}`
+		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+			t.Errorf("accepted media without a string mimeType: %s", part)
+		}
+	}
+}
+
 func TestDecodeRequestRejectsNullAudioSource(t *testing.T) {
 	body := `{"model":"m","contents":[{"role":"user","parts":[{"inlineData":null,"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}]}]}`
 	if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {

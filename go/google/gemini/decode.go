@@ -526,6 +526,9 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.InlineData.MimeType
+		if !p.InlineData.mimeTypePresent {
+			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
+		}
 		if role != ir.RoleUser && isAudioMIME(media) {
 			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 		}
@@ -548,6 +551,9 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.FileData.MimeType
+		if !p.FileData.mimeTypePresent {
+			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
+		}
 		if role != ir.RoleUser && isAudioMIME(media) {
 			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 		}
@@ -561,8 +567,6 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		case media == "application/pdf":
 			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
-		case media == "":
-			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
 		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
 			"Gemini part has no supported IR representation")}, nil
@@ -666,6 +670,9 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 	}
 	if p.InlineData != nil {
 		media := p.InlineData.MimeType
+		if !p.InlineData.mimeTypePresent {
+			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
+		}
 		switch {
 		case isAudioMIME(media):
 			if !allowAudio {
@@ -683,6 +690,9 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 	}
 	if p.FileData != nil {
 		media := p.FileData.MimeType
+		if !p.FileData.mimeTypePresent {
+			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
+		}
 		switch {
 		case isAudioMIME(media):
 			if !allowAudio {
@@ -696,8 +706,6 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 		case media == "application/pdf":
 			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
-		case media == "":
-			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
 	}
 	return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
