@@ -306,3 +306,15 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 		t.Fatalf("losses = %+v", losses)
 	}
 }
+
+func TestDecodeRequestRejectsMissingAudioSourceValue(t *testing.T) {
+	for _, part := range []string{
+		`{"inlineData":{"mimeType":"audio/wav"}}`,
+		`{"fileData":{"mimeType":"audio/wav"}}`,
+	} {
+		body := `{"model":"m","contents":[{"role":"user","parts":[` + part + `]}]}`
+		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+			t.Errorf("accepted audio without a source value: %s", part)
+		}
+	}
+}
