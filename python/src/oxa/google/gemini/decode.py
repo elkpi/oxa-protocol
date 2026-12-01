@@ -131,6 +131,64 @@ class _CallRegistry:
         raise _GeminiError(f"gemini: functionResponse name {name!r} has no matching call")
 
 
+def _decode_media_part(
+    part: dict[str, Any], loc: str, role: str, losses: list[Loss]
+) -> Any | None:
+    key = "inlineData" if "inlineData" in part else "fileData"
+    media = _object(part[key], f"{loc}.{key}")
+    mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+    source_key = "data" if key == "inlineData" else "fileUri"
+    if role in ("user", "tool") and mime.lower().startswith("audio/"):
+        value = _string(media.get(source_key), f"{loc}.{key}.{source_key}")
+        if not value:
+            raise _GeminiError(
+                f"gemini: {loc}.{key}.{source_key} must not be empty"
+            )
+        for field in media:
+            if field not in ("mimeType", source_key):
+                losses.append(_unmapped(f"{loc}.{key}.{field}", field))
+        if key == "inlineData":
+            return AudioBlock(
+                source=AudioSource(type="inline", media_type=mime, data=value)
+            )
+        return AudioBlock(
+            source=AudioSource(
+                type="reference",
+                provider="google",
+                reference_type="file_uri",
+                value=value,
+                media_type=mime,
+            )
+        )
+    if mime.startswith("image/"):
+        if key == "inlineData":
+            return ImageBlock(
+                media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+            )
+        return ImageBlock(
+            media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
+        )
+    if mime == "application/pdf":
+        if key == "fileData":
+            return DocumentBlock(
+                url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
+        return DocumentBlock(
+            media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+        )
+    if key == "fileData" and not mime:
+        raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
+    losses.append(
+        Loss(
+            path=loc,
+            field="type",
+            reason=LOSS_UNSUPPORTED_SEMANTIC,
+            detail="Gemini part has no supported IR representation",
+        )
+    )
+    return None
+
+
 def _decode_part(
     part: dict[str, Any],
     content_index: int,
@@ -232,51 +290,7 @@ def _decode_part(
     if "inlineData" in part or "fileData" in part:
         if signature is not None:
             raise _GeminiError(f"gemini: {loc} media part must not carry a signature")
-        key = "inlineData" if "inlineData" in part else "fileData"
-        media = _object(part[key], f"{loc}.{key}")
-        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
-        location = (
-            {"data": _string(media.get("data"), f"{loc}.data")}
-            if key == "inlineData"
-            else {"url": _string(media.get("fileUri"), f"{loc}.fileUri")}
-        )
-        if role in ("user", "tool") and mime.lower().startswith("audio/"):
-            if key == "inlineData":
-                if "displayName" in media:
-                    losses.append(
-                        _unmapped(f"{loc}.inlineData.displayName", "displayName")
-                    )
-                return AudioBlock(
-                    source=AudioSource(
-                        type="inline",
-                        media_type=mime,
-                        data=_string(media.get("data"), f"{loc}.data"),
-                    )
-                )
-            return AudioBlock(
-                source=AudioSource(
-                    type="reference",
-                    provider="google",
-                    reference_type="file_uri",
-                    value=_string(media.get("fileUri"), f"{loc}.fileUri"),
-                    media_type=mime,
-                )
-            )
-        if mime.startswith("image/"):
-            return ImageBlock(media_type=mime, **location)
-        if mime == "application/pdf":
-            if key == "fileData":
-                return DocumentBlock(**location)
-            return DocumentBlock(media_type=mime, **location)
-        losses.append(
-            Loss(
-                path=loc,
-                field="type",
-                reason=LOSS_UNSUPPORTED_SEMANTIC,
-                detail="Gemini part has no supported IR representation",
-            )
-        )
-        return None
+        return _decode_media_part(part, loc, role, losses)
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
         thought = part.get("thought") is True
@@ -294,51 +308,8 @@ def _tp_nested_part(
             losses.append(_unmapped(f"{loc}.{key}", key))
     if "text" in part:
         return TextBlock(text=_string(part["text"], f"{loc}.text"))
-    for key in ("inlineData", "fileData"):
-        if key not in part:
-            continue
-        media = _object(part[key], f"{loc}.{key}")
-        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
-        if mime.lower().startswith("audio/"):
-            if key == "inlineData":
-                if "displayName" in media:
-                    losses.append(
-                        _unmapped(f"{loc}.inlineData.displayName", "displayName")
-                    )
-                return AudioBlock(
-                    source=AudioSource(
-                        type="inline",
-                        media_type=mime,
-                        data=_string(media.get("data"), f"{loc}.data"),
-                    )
-                )
-            return AudioBlock(
-                source=AudioSource(
-                    type="reference",
-                    provider="google",
-                    reference_type="file_uri",
-                    value=_string(media.get("fileUri"), f"{loc}.fileUri"),
-                    media_type=mime,
-                )
-            )
-        if mime.startswith("image/"):
-            if key == "inlineData":
-                return ImageBlock(
-                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
-                )
-            return ImageBlock(
-                media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
-            )
-        if mime == "application/pdf":
-            if key == "inlineData":
-                return DocumentBlock(
-                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
-                )
-            return DocumentBlock(
-                url=_string(media.get("fileUri"), f"{loc}.fileUri")
-            )
-        if key == "fileData" and not mime:
-            raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
+    if "inlineData" in part or "fileData" in part:
+        return _decode_media_part(part, loc, "tool", losses)
     losses.append(
         Loss(
             path=loc,

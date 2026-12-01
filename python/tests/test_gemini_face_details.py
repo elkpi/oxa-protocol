@@ -449,6 +449,33 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertNotIn("id", part["functionCall"])
         self.assertEqual(part["thoughtSignature"], "SIG")
 
+    def test_rejects_empty_audio_and_audits_nested_media_fields(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        for part in (
+            '{"inlineData":{"mimeType":"audio/wav","data":""}}',
+            '{"fileData":{"mimeType":"audio/wav","fileUri":""}}',
+        ):
+            with self.assertRaisesRegex(ValueError, "must not be empty"):
+                decode_request_json(
+                    '{"model":"m","contents":[{"role":"user","parts":[' + part + "]}]}"
+                )
+        _, losses = decode_request_json(
+            '{"model":"m","contents":[{"role":"user","parts":['
+            '{"inlineData":{"mimeType":"audio/wav","extension":true,'
+            '"displayName":"clip","data":"QQ=="}},'
+            '{"fileData":{"mimeType":"audio/wav","fileUri":"fixture",'
+            '"extension":false}}]}]}'
+        )
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in losses],
+            [
+                ("contents[0].parts[0].inlineData.extension", "unmapped-field"),
+                ("contents[0].parts[0].inlineData.displayName", "unmapped-field"),
+                ("contents[0].parts[1].fileData.extension", "unmapped-field"),
+            ],
+        )
+
     def test_thinking_start_signature_reports_at_block_path(self) -> None:
         encoder = ChatStreamEncoder()
         encoder.apply(MessageStart(id="r", model="m"))

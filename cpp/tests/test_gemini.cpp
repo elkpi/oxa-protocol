@@ -1,5 +1,6 @@
 // Focused Gemini face behaviors that the golden vectors do not pin.
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,29 @@ void duplicate_call_ids_are_rejected() {
     CHECK(!decoded.ok());
 }
 
+void audio_validation_tests() {
+    for (const char* part : {
+             R"({"inlineData":{"mimeType":"audio/wav","data":""}})",
+             R"({"fileData":{"mimeType":"audio/wav","fileUri":""}})",
+         }) {
+        std::string wire = std::string(R"({"model":"m","contents":[{"role":"user","parts":[)") + part + "]}]}";
+        CHECK_MSG(!google::gemini::decode_request(wire).ok(), part);
+    }
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    CHECK(decoded->losses.size() == 3);
+    std::vector<std::string> paths;
+    for (const auto& loss : decoded->losses) paths.push_back(loss.path);
+    std::sort(paths.begin(), paths.end());
+    const std::vector<std::string> expected_paths{
+        "contents[0].parts[0].inlineData.displayName",
+        "contents[0].parts[0].inlineData.extension",
+        "contents[0].parts[1].fileData.extension",
+    };
+    CHECK(paths == expected_paths);
+}
+
 }  // namespace
 
 int main() {
@@ -73,6 +97,7 @@ int main() {
     cross_turn_response_is_rejected();
     duplicate_call_ids_are_rejected();
     function_response_preserves_compact_source();
+    audio_validation_tests();
     std::printf("test_gemini: all checks passed\n");
     return 0;
 }

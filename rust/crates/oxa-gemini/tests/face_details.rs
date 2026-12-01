@@ -500,6 +500,43 @@ fn encoder_rejects_terminal_event_with_open_block() {
 }
 
 #[test]
+fn rejects_empty_audio_and_audits_nested_media_fields() {
+    for part in [
+        r#"{"inlineData":{"mimeType":"audio/wav","data":""}}"#,
+        r#"{"fileData":{"mimeType":"audio/wav","fileUri":""}}"#,
+    ] {
+        let wire = format!(r#"{{"model":"m","contents":[{{"role":"user","parts":[{part}]}}]}}"#);
+        assert!(
+            oxa_gemini::decode_request_json(&wire, &config()).is_err(),
+            "{part}"
+        );
+    }
+    let wire = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(wire, &config()).expect("decode");
+    let got: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.reason))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "contents[0].parts[0].inlineData.extension",
+                oxa_ir::LossReason::UnmappedField
+            ),
+            (
+                "contents[0].parts[0].inlineData.displayName",
+                oxa_ir::LossReason::UnmappedField
+            ),
+            (
+                "contents[0].parts[1].fileData.extension",
+                oxa_ir::LossReason::UnmappedField
+            ),
+        ]
+    );
+}
+
+#[test]
 fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
     // The part-level path rule (spec/20 §9) applies to thinking blocks too.
     let mut cc = oxa_chatcompletions::StreamEncoder::new(&oxa_chatcompletions::Config::default());

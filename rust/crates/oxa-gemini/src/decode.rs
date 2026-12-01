@@ -493,52 +493,8 @@ fn decode_part(
     if let Some(response) = &part.function_response {
         return decode_function_response(response, &path, calls, losses).map(Some);
     }
-    if let Some(inline) = &part.inline_data {
-        if part.thought_signature.is_some() {
-            return Err(Error::new(format!(
-                "gemini: {path} media part must not carry a signature"
-            )));
-        }
-        if inline.mime_type.to_ascii_lowercase().starts_with("audio/") {
-            for (key, _) in &inline.extra {
-                if key == "displayName" {
-                    losses.push(loss(
-                        &format!("{path}.inlineData.displayName"),
-                        "displayName",
-                        LossReason::UnmappedField,
-                        "Gemini displayName has no IR equivalent",
-                    ));
-                }
-            }
-        }
-        return media_block(
-            &inline.mime_type,
-            Some(inline.data.clone()),
-            None,
-            &path,
-            losses,
-            role,
-        );
-    }
-    if let Some(file) = &part.file_data {
-        if part.thought_signature.is_some() {
-            return Err(Error::new(format!(
-                "gemini: {path} media part must not carry a signature"
-            )));
-        }
-        if file.mime_type.is_empty() {
-            return Err(Error::new(format!(
-                "gemini: {path} fileData requires mimeType"
-            )));
-        }
-        return media_block(
-            &file.mime_type,
-            None,
-            Some(file.file_uri.clone()),
-            &path,
-            losses,
-            role,
-        );
+    if part.inline_data.is_some() || part.file_data.is_some() {
+        return decode_media(part, &path, losses, role);
     }
     if let Some(text_value) = &part.text {
         let thought = part.thought.unwrap_or(false);
@@ -563,6 +519,69 @@ fn decode_part(
     Err(Error::new(format!("gemini: {path} carries no content")))
 }
 
+fn decode_media(
+    part: &Part,
+    path: &str,
+    losses: &mut Vec<Loss>,
+    role: &str,
+) -> Result<Option<Block>, Error> {
+    if part.thought_signature.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} media part must not carry a signature"
+        )));
+    }
+    if let Some(inline) = &part.inline_data {
+        if (role == "user" || role == "tool")
+            && inline.mime_type.to_ascii_lowercase().starts_with("audio/")
+        {
+            for (key, _) in &inline.extra {
+                losses.push(loss(
+                    &format!("{path}.inlineData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return media_block(
+            &inline.mime_type,
+            Some(inline.data.clone()),
+            None,
+            path,
+            losses,
+            role,
+        );
+    }
+    if let Some(file) = &part.file_data {
+        if file.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} fileData requires mimeType"
+            )));
+        }
+        if (role == "user" || role == "tool")
+            && file.mime_type.to_ascii_lowercase().starts_with("audio/")
+        {
+            for (key, _) in &file.extra {
+                losses.push(loss(
+                    &format!("{path}.fileData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return media_block(
+            &file.mime_type,
+            None,
+            Some(file.file_uri.clone()),
+            path,
+            losses,
+            role,
+        );
+    }
+    Err(Error::new(format!("gemini: {path} carries no media")))
+}
+
 fn media_block(
     mime_type: &str,
     data: Option<String>,
@@ -572,24 +591,33 @@ fn media_block(
     role: &str,
 ) -> Result<Option<Block>, Error> {
     if (role == "user" || role == "tool") && mime_type.to_ascii_lowercase().starts_with("audio/") {
-        return Ok(Some(if let Some(data) = data {
-            Block::Audio {
+        if let Some(data) = data {
+            if data.is_empty() {
+                return Err(Error::new(format!(
+                    "gemini: {path} audio data must not be empty"
+                )));
+            }
+            return Ok(Some(Block::Audio {
                 source: oxa_ir::AudioSource::Inline {
                     media_type: mime_type.to_string(),
                     data,
                 },
                 native: Vec::new(),
-            }
-        } else {
-            Block::Audio {
-                source: oxa_ir::AudioSource::Reference {
-                    provider: "google".into(),
-                    reference_type: "file_uri".into(),
-                    value: url.unwrap_or_default(),
-                    media_type: Some(mime_type.to_string()),
-                },
-                native: Vec::new(),
-            }
+            }));
+        }
+        if url.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::new(format!(
+                "gemini: {path} audio fileUri must not be empty"
+            )));
+        }
+        return Ok(Some(Block::Audio {
+            source: oxa_ir::AudioSource::Reference {
+                provider: "google".into(),
+                reference_type: "file_uri".into(),
+                value: url.unwrap_or_default(),
+                media_type: Some(mime_type.to_string()),
+            },
+            native: Vec::new(),
         }));
     }
     if mime_type.starts_with("image/") {
@@ -693,51 +721,8 @@ fn decode_tool_result_part(
     if let Some(text_value) = &part.text {
         return Ok(Some(text_block(text_value.clone())));
     }
-    if let Some(inline) = &part.inline_data
-        && (inline.mime_type.starts_with("image/")
-            || inline.mime_type == "application/pdf"
-            || inline.mime_type.to_ascii_lowercase().starts_with("audio/"))
-    {
-        if inline.mime_type.to_ascii_lowercase().starts_with("audio/") {
-            for (key, _) in &inline.extra {
-                if key == "displayName" {
-                    losses.push(loss(
-                        &format!("{path}.inlineData.displayName"),
-                        "displayName",
-                        LossReason::UnmappedField,
-                        "Gemini displayName has no IR equivalent",
-                    ));
-                }
-            }
-        }
-        return media_block(
-            &inline.mime_type,
-            Some(inline.data.clone()),
-            None,
-            path,
-            losses,
-            "tool",
-        );
-    }
-    if let Some(file) = &part.file_data {
-        if file.mime_type.starts_with("image/")
-            || file.mime_type == "application/pdf"
-            || file.mime_type.to_ascii_lowercase().starts_with("audio/")
-        {
-            return media_block(
-                &file.mime_type,
-                None,
-                Some(file.file_uri.clone()),
-                path,
-                losses,
-                "tool",
-            );
-        }
-        if file.mime_type.is_empty() {
-            return Err(Error::new(format!(
-                "gemini: {path} fileData requires mimeType"
-            )));
-        }
+    if part.inline_data.is_some() || part.file_data.is_some() {
+        return decode_media(part, path, losses, "tool");
     }
     losses.push(loss(
         path,

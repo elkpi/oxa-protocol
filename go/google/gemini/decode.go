@@ -417,16 +417,6 @@ func partFieldLosses(path string, p *Part) []ir.Loss {
 	for key := range p.Extra {
 		losses = append(losses, unmappedField(path+"."+key, key))
 	}
-	if p.InlineData != nil {
-		for key := range p.InlineData.Extra {
-			losses = append(losses, unmappedField(path+".inlineData."+key, key))
-		}
-	}
-	if p.FileData != nil {
-		for key := range p.FileData.Extra {
-			losses = append(losses, unmappedField(path+".fileData."+key, key))
-		}
-	}
 	if p.FunctionCall != nil {
 		for key := range p.FunctionCall.Extra {
 			losses = append(losses, unmappedField(path+".functionCall."+key, key))
@@ -436,6 +426,19 @@ func partFieldLosses(path string, p *Part) []ir.Loss {
 		for key := range p.FunctionResponse.Extra {
 			losses = append(losses, unmappedField(path+".functionResponse."+key, key))
 		}
+	}
+	return losses
+}
+
+func mediaExtraLosses(path, member string, extra map[string]json.RawMessage) []ir.Loss {
+	keys := make([]string, 0, len(extra))
+	for key := range extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	losses := make([]ir.Loss, 0, len(keys))
+	for _, key := range keys {
+		losses = append(losses, unmappedField(path+"."+member+"."+key, key))
 	}
 	return losses
 }
@@ -503,13 +506,16 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		media := p.InlineData.MimeType
 		switch {
 		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			if p.InlineData.DisplayName != nil {
 				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
 			}
 			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
 		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
@@ -522,10 +528,13 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		media := p.FileData.MimeType
 		switch {
 		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
 		case media == "":
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
@@ -625,13 +634,16 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 		media := p.InlineData.MimeType
 		switch {
 		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			if p.InlineData.DisplayName != nil {
 				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
 			}
 			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
 	}
@@ -639,10 +651,13 @@ func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
 		media := p.FileData.MimeType
 		switch {
 		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
 		case media == "":
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
