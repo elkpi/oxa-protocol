@@ -66,8 +66,8 @@ from oxa.openai.responses.constants import (
 
 
 def test_ir_constants_values() -> None:
-    assert SPEC_VERSION == "0.2.0"
-    assert SUPPORTED_SPEC_VERSIONS == ("0.1.0", "0.2.0")
+    assert SPEC_VERSION == "0.3.0"
+    assert SUPPORTED_SPEC_VERSIONS == ("0.1.0", "0.2.0", "0.3.0")
     effort: ReasoningEffort = "high"
     assert effort == "high"
     role: Role = ROLE_USER
