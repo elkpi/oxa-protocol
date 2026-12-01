@@ -307,6 +307,27 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 	}
 }
 
+func TestResponseLossesFollowSourceOrder(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}`
+	_, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"callExtra", "partExtra", "nestedExtra", "afterParts"}
+	got := make([]string, len(losses))
+	for i, loss := range losses {
+		got[i] = loss.Field
+	}
+	if len(got) != len(want) {
+		t.Fatalf("fields = %#v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("fields = %#v", got)
+		}
+	}
+}
+
 func TestResponseFunctionResultHasNoNative(t *testing.T) {
 	body := `{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}`
 	resp, losses, err := DecodeResponseJSON([]byte(body))

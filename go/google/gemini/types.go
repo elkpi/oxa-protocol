@@ -33,10 +33,11 @@ type Content struct {
 
 // Blob is inline base64 media.
 type Blob struct {
-	MimeType    string                     `json:"mimeType,omitempty"`
-	Data        string                     `json:"data,omitempty"`
-	DisplayName *string                    `json:"displayName,omitempty"`
-	Extra       map[string]json.RawMessage `json:"-"`
+	MimeType           string                     `json:"mimeType,omitempty"`
+	Data               string                     `json:"data,omitempty"`
+	DisplayName        *string                    `json:"displayName,omitempty"`
+	displayNamePresent bool                       `json:"-"`
+	Extra              map[string]json.RawMessage `json:"-"`
 }
 
 // FileData references provider-hosted media.
@@ -244,10 +245,19 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 func (b *Blob) UnmarshalJSON(data []byte) error {
 	type plain Blob
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
+	wire := struct {
+		*plain
+		DisplayName json.RawMessage `json:"displayName"`
+	}{plain: &v}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	*b = Blob(v)
+	b.displayNamePresent = len(wire.DisplayName) != 0
+	var name string
+	if b.displayNamePresent && json.Unmarshal(wire.DisplayName, &name) == nil && !bytes.Equal(bytes.TrimSpace(wire.DisplayName), []byte("null")) {
+		b.DisplayName = &name
+	}
 	return captureExtra(data, &b.Extra, "mimeType", "data", "displayName")
 }
 

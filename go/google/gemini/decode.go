@@ -460,7 +460,7 @@ func isAudioMIME(media string) bool {
 // reported at its exact source path.
 func inlineMediaLosses(path string, blob *Blob) []ir.Loss {
 	losses := mediaExtraLosses(path, "inlineData", blob.Extra)
-	if blob.DisplayName != nil {
+	if blob.DisplayName != nil || blob.displayNamePresent {
 		losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
 	}
 	return losses
@@ -540,8 +540,8 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini part has no supported IR representation")), nil
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini part has no supported IR representation")}, nil
 	}
 	if p.FileData != nil {
 		if p.ThoughtSignature != nil {
@@ -564,12 +564,12 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		case media == "":
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini part has no supported IR representation")), nil
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini part has no supported IR representation")}, nil
 	}
 	if len(p.ExecutableCode) > 0 || len(p.CodeExecutionResult) > 0 || len(p.ToolCall) > 0 || len(p.ToolResponse) > 0 {
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini server tool history has no IR equivalent")), nil
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini server tool history has no IR equivalent")}, nil
 	}
 	if p.FunctionCall != nil {
 		call := p.FunctionCall
@@ -700,8 +700,8 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
 	}
-	return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-		"Gemini part has no supported IR representation")), nil
+	return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+		"Gemini part has no supported IR representation")}, nil
 }
 
 func decodeAudioSource(source ir.AudioSource, path string, losses []ir.Loss) (ir.Block, []ir.Loss, error) {
