@@ -32,7 +32,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-6.** `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Request-side audio follows [19](19-audio-input.md), N-AUD-3. Video, other document types, generated images, and response-side audio are unsupported media (`N-GM-18`).
 
-**N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `displayName`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR.
+**N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR. `displayName` and any other unmapped member inside `inlineData` or `fileData` report at their exact source path, `contents[i].parts[j].inlineData.<field>` or `contents[i].parts[j].fileData.<field>`. Media members are audited for every media MIME, not only audio.
 
 **N-GM-8.** A `functionCall` part maps to `ToolUseBlock`. `name` is required. `args`, when present, must be a JSON object and becomes the block's raw `input` text; an absent `args` becomes `"{}"`. `thoughtSignature` maps to the block signature. A missing `id` is synthesized as `gemini_call_<contentIndex>_<partIndex>`; `WithToolUseIDGenerator(prefix, gen)` replaces the suffix and the prefix.
 
@@ -178,6 +178,8 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L23 | `stop_sequence` (E) | `stop_reason` | `stop_reason` | `unmapped-value` | `Gemini has no stop sequence name` |
 | L24 | streamed argument preview (SD) | `candidates[0].content.parts[j]` | `functionCall` | `unsupported-semantic` | `streamed function call arguments are not supported` |
 | L25 | unowned stream signature (SD) | the part path | `thoughtSignature` | `unsupported-semantic` | `stream part signature has no open block` |
+
+L1–L3 and L25 name `contents[i].parts[j]` because they apply to request decode and stream input. For response decode the same losses use the candidate source path `candidates[0].content.parts[j]`, and nested ordinary tool-result parts append `.functionResponse.parts[k]`. Stream decode also uses the candidate path for part losses.
 | L26 | safety settings on another face | `native[i]` | `safety_settings` | `unsupported-semantic` | `Gemini safety settings have no target equivalent` |
 | L27 | thinking budget on another face | `native[i]` | `thinking_budget` | `degraded` / `unmapped-field` | L19 / L20 detail |
 | L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
