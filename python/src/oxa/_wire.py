@@ -207,9 +207,19 @@ def _source_path_tuple(p_tuple: tuple[str | int, ...], positions: dict[tuple[str
     return p_tuple
 
 
+def _inside_unit(path: str, unit: str) -> bool:
+    return path.startswith(unit + ".") or path.startswith(unit + "[")
+
+
 def _merge(existing: list[Loss], audit: list[Loss], positions: dict[tuple[str | int, ...], int]) -> list[Loss]:
     seen = {(loss.path, loss.field, loss.reason) for loss in existing}
-    combined = list(existing) + [loss for loss in audit if (loss.path, loss.field, loss.reason) not in seen]
+    dropped = [loss.path for loss in existing if loss.reason == "unsupported-semantic"]
+    combined = list(existing) + [
+        loss
+        for loss in audit
+        if (loss.path, loss.field, loss.reason) not in seen
+        and not any(_inside_unit(loss.path, unit) for unit in dropped)
+    ]
 
     def order(loss: Loss) -> int:
         p_tuple = parse_path(loss.path)
