@@ -136,7 +136,8 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	if candidate.Content != nil {
 		calls := &callRegistry{}
 		for j := range candidate.Content.Parts {
-			block, l, err := decodePart(o, &candidate.Content.Parts[j], 0, j, ir.RoleAssistant, calls, len(out.Content))
+			block, l, err := decodePart(o, &candidate.Content.Parts[j], 0, j, ir.RoleAssistant, calls, len(out.Content),
+				fmt.Sprintf("candidates[0].content.parts[%d]", j))
 			if err != nil {
 				return nil, nil, err
 			}
@@ -402,7 +403,8 @@ func decodeContent(o *options, c *Content, index int, calls *callRegistry) (ir.M
 	msg := ir.Message{Role: irRole}
 	var losses []ir.Loss
 	for j := range c.Parts {
-		block, l, err := decodePart(o, &c.Parts[j], index, j, irRole, calls, len(msg.Content))
+		block, l, err := decodePart(o, &c.Parts[j], index, j, irRole, calls, len(msg.Content),
+			fmt.Sprintf("contents[%d].parts[%d]", index, j))
 		if err != nil {
 			return ir.Message{}, nil, err
 		}
@@ -448,8 +450,23 @@ func mediaExtraLosses(path, member string, extra map[string]json.RawMessage) []i
 	return losses
 }
 
-func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, calls *callRegistry, msgPos int) (ir.Block, []ir.Loss, error) {
-	path := fmt.Sprintf("contents[%d].parts[%d]", contentIndex, partIndex)
+// isAudioMIME reports whether a media MIME type names audio, ignoring ASCII case.
+func isAudioMIME(media string) bool {
+	return strings.HasPrefix(strings.ToLower(media), "audio/")
+}
+
+// inlineMediaLosses audits members of an inlineData object: displayName is a
+// known field that has no IR equivalent, and every other unmapped member is
+// reported at its exact source path.
+func inlineMediaLosses(path string, blob *Blob) []ir.Loss {
+	losses := mediaExtraLosses(path, "inlineData", blob.Extra)
+	if blob.DisplayName != nil {
+		losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
+	}
+	return losses
+}
+
+func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, calls *callRegistry, msgPos int, path string) (ir.Block, []ir.Loss, error) {
 	losses := partFieldLosses(path, p)
 	isThought := p.Thought != nil && *p.Thought
 	kindCount := 0
@@ -509,21 +526,18 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.InlineData.MimeType
-		if role != ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/") {
+		if role != ir.RoleUser && isAudioMIME(media) {
 			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 		}
 		switch {
-		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
-			if p.InlineData.DisplayName != nil {
-				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
-			}
+		case role == ir.RoleUser && isAudioMIME(media):
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
 		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
@@ -534,11 +548,11 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.FileData.MimeType
-		if role != ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/") {
+		if role != ir.RoleUser && isAudioMIME(media) {
 			return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 		}
 		switch {
-		case role == ir.RoleUser && strings.HasPrefix(strings.ToLower(media), "audio/"):
+		case role == ir.RoleUser && isAudioMIME(media):
 			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
 			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
 		case strings.HasPrefix(media, "image/"):
@@ -647,27 +661,24 @@ func decodeToolResultPart(p *Part, path string, allowAudio bool) (ir.Block, []ir
 	if p.InlineData != nil {
 		media := p.InlineData.MimeType
 		switch {
-		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+		case isAudioMIME(media):
 			if !allowAudio {
 				return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 			}
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
-			if p.InlineData.DisplayName != nil {
-				losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
-			}
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
-			losses = append(losses, mediaExtraLosses(path, "inlineData", p.InlineData.Extra)...)
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
 	}
 	if p.FileData != nil {
 		media := p.FileData.MimeType
 		switch {
-		case strings.HasPrefix(strings.ToLower(media), "audio/"):
+		case isAudioMIME(media):
 			if !allowAudio {
 				return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")}, nil
 			}
