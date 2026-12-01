@@ -293,21 +293,70 @@ pub fn decode_request_json(
     Ok((request, losses))
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PathSeg {
+    Key(String),
+    Index(usize),
+}
+
+/// Splits a loss path into segments; a root key containing dots stays one segment.
+fn parse_path_segs(path: &str) -> Vec<PathSeg> {
+    let chars: Vec<char> = path.chars().collect();
+    let mut segments = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '.' => i += 1,
+            '[' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != ']' {
+                    j += 1;
+                }
+                let digits: String = chars[i + 1..j].iter().collect();
+                if let Ok(index) = digits.parse::<usize>() {
+                    segments.push(PathSeg::Index(index));
+                }
+                i = if j < chars.len() { j + 1 } else { j };
+            }
+            _ => {
+                let start = i;
+                while i < chars.len() && chars[i] != '.' && chars[i] != '[' {
+                    i += 1;
+                }
+                segments.push(PathSeg::Key(chars[start..i].iter().collect()));
+            }
+        }
+    }
+    segments
+}
+
+fn loss_field_key(loss: &Loss) -> (Vec<PathSeg>, String) {
+    if loss.path == loss.field {
+        return (Vec::new(), loss.field.clone());
+    }
+    let mut segments = parse_path_segs(&loss.path);
+    if matches!(segments.last(), Some(PathSeg::Key(key)) if *key == loss.field) {
+        let field = loss.field.clone();
+        segments.pop();
+        return (segments, field);
+    }
+    (segments, loss.field.clone())
+}
+
 fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
     let root: &serde_json::value::RawValue =
         serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
-    let mut positions = std::collections::HashMap::new();
-    collect_source_positions(root, "", raw.as_ptr() as usize, &mut positions)?;
+    let mut nodes = std::collections::HashMap::new();
+    let mut fields = std::collections::HashMap::new();
+    collect_source_positions(root, &[], raw.as_ptr() as usize, &mut nodes, &mut fields)?;
     losses.sort_by_key(|loss| {
-        let field_key = (loss.path.clone(), loss.field.clone());
-        let node_key = (loss.path.clone(), String::new());
-        let position = if loss.reason == LossReason::UnsupportedSemantic {
-            None
-        } else {
-            positions.get(&field_key)
-        };
-        position
-            .or_else(|| positions.get(&node_key))
+        if loss.reason != LossReason::UnsupportedSemantic
+            && let Some(position) = fields.get(&loss_field_key(loss))
+        {
+            return *position;
+        }
+        nodes
+            .get(&parse_path_segs(&loss.path))
             .copied()
             .unwrap_or(usize::MAX)
     });
@@ -316,31 +365,30 @@ fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
 
 fn collect_source_positions(
     raw: &serde_json::value::RawValue,
-    path: &str,
+    segments: &[PathSeg],
     base: usize,
-    positions: &mut std::collections::HashMap<(String, String), usize>,
+    nodes: &mut std::collections::HashMap<Vec<PathSeg>, usize>,
+    fields: &mut std::collections::HashMap<(Vec<PathSeg>, String), usize>,
 ) -> Result<(), Error> {
-    positions
-        .entry((path.to_string(), String::new()))
+    nodes
+        .entry(segments.to_vec())
         .or_insert(raw.get().as_ptr() as usize - base);
     if raw.get().starts_with('{') {
         for (key, child) in crate::types::borrowed_pairs(raw.get(), "source positions")? {
-            let child_path = if path.is_empty() {
-                key.clone()
-            } else {
-                format!("{path}.{key}")
-            };
-            positions.insert(
-                (child_path.clone(), key),
-                child.get().as_ptr() as usize - base,
-            );
-            collect_source_positions(child, &child_path, base, positions)?;
+            let mut child_segments = segments.to_vec();
+            child_segments.push(PathSeg::Key(key.clone()));
+            fields
+                .entry((segments.to_vec(), key))
+                .or_insert(child.get().as_ptr() as usize - base);
+            collect_source_positions(child, &child_segments, base, nodes, fields)?;
         }
     } else if raw.get().starts_with('[') {
         let array: Vec<&serde_json::value::RawValue> =
             serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
         for (index, child) in array.iter().enumerate() {
-            collect_source_positions(child, &format!("{path}[{index}]"), base, positions)?;
+            let mut child_segments = segments.to_vec();
+            child_segments.push(PathSeg::Index(index));
+            collect_source_positions(child, &child_segments, base, nodes, fields)?;
         }
     }
     Ok(())
@@ -587,10 +635,9 @@ fn decode_part(
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
         let block = decode_media(part, &path, losses, role)?;
-        if block.is_none() && losses.len() > loss_start {
-            let whole = losses.pop().expect("whole-part loss");
+        if block.is_none() {
             losses.truncate(loss_start);
-            losses.push(whole);
+            losses.push(unsupported_part(&path));
         }
         return Ok(block);
     }
@@ -615,6 +662,15 @@ fn decode_part(
         return Ok(Some(block));
     }
     Err(Error::new(format!("gemini: {path} carries no content")))
+}
+
+fn unsupported_part(path: &str) -> Loss {
+    loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "Gemini part has no supported IR representation",
+    )
 }
 
 fn is_audio_part(part: &Part) -> bool {
@@ -644,7 +700,6 @@ fn decode_media(
             Some(inline.data.clone()),
             None,
             path,
-            losses,
             role,
         )?;
         // A dropped media part reports one whole-part loss and absorbs its
@@ -662,17 +717,11 @@ fn decode_media(
         return Ok(block);
     }
     if let Some(file) = &part.file_data {
-        if file.mime_type.is_empty() {
-            return Err(Error::new(format!(
-                "gemini: {path} fileData requires mimeType"
-            )));
-        }
         let block = media_block(
             &file.mime_type,
             None,
             Some(file.file_uri.clone()),
             path,
-            losses,
             role,
         )?;
         if block.is_some() {
@@ -695,7 +744,6 @@ fn media_block(
     data: Option<String>,
     url: Option<String>,
     path: &str,
-    losses: &mut Vec<Loss>,
     role: &str,
 ) -> Result<Option<Block>, Error> {
     let lower_mime = mime_type.to_ascii_lowercase();
@@ -758,12 +806,6 @@ fn media_block(
             native: Vec::new(),
         }));
     }
-    losses.push(loss(
-        path,
-        "type",
-        LossReason::UnsupportedSemantic,
-        "Gemini part has no supported IR representation",
-    ));
     Ok(None)
 }
 
@@ -867,10 +909,9 @@ fn decode_tool_result_part(
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
         let block = decode_media(part, path, losses, "tool")?;
-        if block.is_none() && losses.len() > loss_start {
-            let whole = losses.pop().expect("whole-part loss");
+        if block.is_none() {
             losses.truncate(loss_start);
-            losses.push(whole);
+            losses.push(unsupported_part(path));
         }
         return Ok(block);
     }

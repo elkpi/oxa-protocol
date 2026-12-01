@@ -64,6 +64,43 @@ fn response_losses_follow_source_order() {
 }
 
 #[test]
+fn response_order_ignores_a_root_key_that_spells_a_part_path() {
+    let raw = r#"{"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}"#;
+    let (_, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    let keys: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.field.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (
+                "candidates[0].content.parts[1]",
+                "candidates[0].content.parts[1]"
+            ),
+            ("candidates[0].content.parts[0].extra", "extra"),
+            ("candidates[0].content.parts[1]", "type"),
+        ]
+    );
+}
+
+#[test]
+fn media_requires_a_string_mime_type() {
+    for inline in [
+        r#"{"data":"QQ=="}"#,
+        r#"{"mimeType":42,"data":"QQ=="}"#,
+        r#"{"mimeType":null,"data":"QQ=="}"#,
+    ] {
+        let raw =
+            format!(r#"{{"model":"m","contents":[{{"parts":[{{"inlineData":{inline}}}]}}]}}"#);
+        assert!(
+            oxa_gemini::decode_request_json(&raw, &config()).is_err(),
+            "accepted media without a string mimeType: {inline}"
+        );
+    }
+}
+
+#[test]
 fn function_object_members_and_response_native() {
     let request = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}"#;
     let (_, losses) = oxa_gemini::decode_request_json(request, &config()).unwrap();

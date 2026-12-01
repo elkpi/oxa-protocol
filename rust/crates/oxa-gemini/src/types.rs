@@ -113,6 +113,20 @@ fn opt_vec_of<T: FromText>(pairs: &Extra, key: &str, what: &str) -> Result<Vec<T
     }
 }
 
+/// Reads a required member that must be a JSON string. A missing member,
+/// `null`, or any other type is an error.
+fn required_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String, Error> {
+    let Some(raw) = member(pairs, key) else {
+        return Err(Error::new(format!("gemini: {what}.{key} is required")));
+    };
+    let value: Value =
+        serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(Error::new(format!("gemini: {what}.{key} must be a string"))),
+    }
+}
+
 fn string_of(raw: &RawValue) -> String {
     serde_json::from_str::<Value>(raw.get())
         .ok()
@@ -317,9 +331,7 @@ impl Blob {
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "blob")?;
         Ok(Blob {
-            mime_type: member(&pairs, "mimeType")
-                .map(string_of)
-                .unwrap_or_default(),
+            mime_type: required_string_member(&pairs, "mimeType", "blob")?,
             data: member(&pairs, "data").map(string_of).unwrap_or_default(),
             extra: unknown_pairs(pairs, Self::KNOWN),
         })
@@ -351,9 +363,7 @@ impl FileData {
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "fileData")?;
         Ok(FileData {
-            mime_type: member(&pairs, "mimeType")
-                .map(string_of)
-                .unwrap_or_default(),
+            mime_type: required_string_member(&pairs, "mimeType", "fileData")?,
             file_uri: member(&pairs, "fileUri").map(string_of).unwrap_or_default(),
             extra: unknown_pairs(pairs, Self::KNOWN),
         })
