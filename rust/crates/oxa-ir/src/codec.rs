@@ -97,12 +97,6 @@ fn check_no_document(val: &Value) -> Result<(), Error> {
                         .into(),
                 ));
             }
-            if block.get("type").and_then(Value::as_str) == Some("audio") {
-                return Err(Error::Custom(
-                    "ir: audio blocks are request-side only and forbidden in response content (spec/19)"
-                        .into(),
-                ));
-            }
         }
     }
     if let Some(events) = val.get("events").and_then(Value::as_array) {
@@ -124,17 +118,45 @@ fn check_no_document(val: &Value) -> Result<(), Error> {
 
 /// Rejects `tool_reference` blocks with an empty `tool_name`: the IR shape
 /// requires a non-empty string (spec/01 s3.4, since 2.5.3).
+fn check_audio_source(source: Option<&Value>) -> Result<(), Error> {
+    let invalid = || Error::Custom("ir: invalid audio source (spec/19)".into());
+    let source = source.and_then(Value::as_object).ok_or_else(invalid)?;
+    let field = |key| source.get(key).and_then(Value::as_str);
+    let media_ok = field("media_type").is_some_and(|media| {
+        media.len() > 6 && media.as_bytes()[..6].eq_ignore_ascii_case(b"audio/")
+    });
+    let allowed = match field("type") {
+        Some("inline") if media_ok && field("data").is_some_and(|v| !v.is_empty()) => {
+            &["type", "media_type", "data"][..]
+        }
+        Some("reference") if field("value").is_some_and(|v| !v.is_empty()) => {
+            match (field("provider"), field("reference_type")) {
+                (Some("openai"), Some("file_id"))
+                    if !source.contains_key("media_type") || media_ok => {}
+                (Some("google"), Some("file_uri")) if media_ok => {}
+                _ => return Err(invalid()),
+            }
+            &["type", "provider", "reference_type", "value", "media_type"][..]
+        }
+        _ => return Err(invalid()),
+    };
+    if source.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn check_block_shapes(document: &Value) -> Result<(), Error> {
-    fn check_blocks(blocks: &Value) -> Result<(), Error> {
+    fn check_blocks(blocks: &Value, allow_audio: bool) -> Result<(), Error> {
         if let Some(blocks) = blocks.as_array() {
             for block in blocks {
-                check_block(block)?;
+                check_block(block, allow_audio)?;
             }
         }
         Ok(())
     }
 
-    fn check_block(block: &Value) -> Result<(), Error> {
+    fn check_block(block: &Value, allow_audio: bool) -> Result<(), Error> {
         match block.get("type").and_then(Value::as_str) {
             Some("compaction") => {
                 if block
@@ -169,14 +191,22 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
                     ));
                 }
             }
+            Some("audio") => {
+                if !allow_audio {
+                    return Err(Error::Custom(
+                        "ir: audio is permitted only in user request content (spec/19)".into(),
+                    ));
+                }
+                check_audio_source(block.get("source"))?;
+            }
             Some("tool_result") => {
                 if let Some(content) = block.get("content") {
-                    check_blocks(content)?;
+                    check_blocks(content, allow_audio)?;
                 }
             }
             Some("custom_tool_result") => {
                 if let Some(output) = block.get("output") {
-                    check_blocks(output)?;
+                    check_blocks(output, allow_audio)?;
                 }
             }
             _ => {}
@@ -187,19 +217,22 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
     if let Some(messages) = document.get("messages").and_then(Value::as_array) {
         for message in messages {
             if let Some(content) = message.get("content") {
-                check_blocks(content)?;
+                check_blocks(
+                    content,
+                    message.get("role").and_then(Value::as_str) == Some("user"),
+                )?;
             }
         }
     }
     if let Some(content) = document.get("content") {
-        check_blocks(content)?;
+        check_blocks(content, false)?;
     }
     if let Some(events) = document.get("events").and_then(Value::as_array) {
         for event in events {
             if event.get("type").and_then(Value::as_str) == Some("content_block_start")
                 && let Some(block) = event.get("block")
             {
-                check_block(block)?;
+                check_block(block, false)?;
             }
         }
     }
