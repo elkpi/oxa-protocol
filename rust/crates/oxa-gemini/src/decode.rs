@@ -285,7 +285,19 @@ pub fn decode_request_json(
         serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
     let mut positions = std::collections::HashMap::new();
     collect_source_positions(root, "", raw.as_ptr() as usize, &mut positions)?;
-    losses.sort_by_key(|loss| positions.get(&loss.path).copied().unwrap_or(usize::MAX));
+    losses.sort_by_key(|loss| {
+        let field_key = (loss.path.clone(), loss.field.clone());
+        let node_key = (loss.path.clone(), String::new());
+        let position = if loss.reason == LossReason::UnsupportedSemantic {
+            None
+        } else {
+            positions.get(&field_key)
+        };
+        position
+            .or_else(|| positions.get(&node_key))
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
     Ok((request, losses))
 }
 
@@ -293,40 +305,22 @@ fn collect_source_positions(
     raw: &serde_json::value::RawValue,
     path: &str,
     base: usize,
-    positions: &mut std::collections::HashMap<String, usize>,
+    positions: &mut std::collections::HashMap<(String, String), usize>,
 ) -> Result<(), Error> {
-    use serde::de::{MapAccess, Visitor};
-    use serde::{Deserialize, Deserializer};
-    struct Object<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
-    impl<'de> Deserialize<'de> for Object<'de> {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct ObjectVisitor;
-            impl<'de> Visitor<'de> for ObjectVisitor {
-                type Value = Object<'de>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    formatter.write_str("a JSON object")
-                }
-                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                    let mut values = Vec::new();
-                    while let Some(key) = map.next_key::<String>()? {
-                        values.push((key, map.next_value()?));
-                    }
-                    Ok(Object(values))
-                }
-            }
-            deserializer.deserialize_map(ObjectVisitor)
-        }
-    }
-    positions.insert(path.to_string(), raw.get().as_ptr() as usize - base);
+    positions
+        .entry((path.to_string(), String::new()))
+        .or_insert(raw.get().as_ptr() as usize - base);
     if raw.get().starts_with('{') {
-        let object: Object<'_> =
-            serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
-        for (key, child) in object.0 {
+        for (key, child) in crate::types::borrowed_pairs(raw.get(), "source positions")? {
             let child_path = if path.is_empty() {
-                key
+                key.clone()
             } else {
                 format!("{path}.{key}")
             };
+            positions.insert(
+                (child_path.clone(), key),
+                child.get().as_ptr() as usize - base,
+            );
             collect_source_positions(child, &child_path, base, positions)?;
         }
     } else if raw.get().starts_with('[') {
@@ -505,6 +499,15 @@ fn decode_part(
             "gemini: {path} carries multiple media sources"
         )));
     }
+    if role != "user" && is_audio_part(part) {
+        losses.push(loss(
+            &path,
+            "type",
+            LossReason::UnsupportedSemantic,
+            "Gemini part has no supported IR representation",
+        ));
+        return Ok(None);
+    }
     for (key, _) in &part.extra {
         losses.push(unmapped_field(&format!("{path}.{key}"), key));
     }
@@ -557,7 +560,7 @@ fn decode_part(
         }));
     }
     if let Some(response) = &part.function_response {
-        return decode_function_response(response, &path, calls, losses).map(Some);
+        return decode_function_response(response, &path, calls, losses, role == "user").map(Some);
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
         return decode_media(part, &path, losses, role);
@@ -583,6 +586,16 @@ fn decode_part(
         return Ok(Some(block));
     }
     Err(Error::new(format!("gemini: {path} carries no content")))
+}
+
+fn is_audio_part(part: &Part) -> bool {
+    part.inline_data
+        .as_ref()
+        .is_some_and(|data| data.mime_type.to_ascii_lowercase().starts_with("audio/"))
+        || part
+            .file_data
+            .as_ref()
+            .is_some_and(|data| data.mime_type.to_ascii_lowercase().starts_with("audio/"))
 }
 
 fn decode_media(
@@ -730,6 +743,7 @@ fn decode_function_response(
     path: &str,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
+    allow_audio: bool,
 ) -> Result<Block, Error> {
     if response.name.is_empty() {
         return Err(Error::new(format!(
@@ -759,7 +773,7 @@ fn decode_function_response(
     }
     for (k, part) in response.parts.iter().enumerate() {
         let part_path = format!("{path}.functionResponse.parts[{k}]");
-        if let Some(block) = decode_tool_result_part(part, &part_path, losses)? {
+        if let Some(block) = decode_tool_result_part(part, &part_path, losses, allow_audio)? {
             content.push(block);
         }
     }
@@ -781,11 +795,21 @@ fn decode_tool_result_part(
     part: &Part,
     path: &str,
     losses: &mut Vec<Loss>,
+    allow_audio: bool,
 ) -> Result<Option<Block>, Error> {
     if part.inline_data.is_some() && part.file_data.is_some() {
         return Err(Error::new(format!(
             "gemini: {path} carries multiple media sources"
         )));
+    }
+    if !allow_audio && is_audio_part(part) {
+        losses.push(loss(
+            path,
+            "type",
+            LossReason::UnsupportedSemantic,
+            "Gemini part has no supported IR representation",
+        ));
+        return Ok(None);
     }
     for (key, _) in &part.extra {
         losses.push(loss(

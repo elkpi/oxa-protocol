@@ -27,7 +27,10 @@ pub(crate) fn object_text(raw: &RawValue, what: &str) -> Result<String, Error> {
 /// Parses an object into ordered `(key, raw)` pairs, keeping the source
 /// member order. Borrowed `RawValue` values work under `arbitrary_precision`;
 /// owned ones do not, so ownership is taken afterwards.
-pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
+pub(crate) fn borrowed_pairs<'a>(
+    text: &'a str,
+    what: &str,
+) -> Result<Vec<(String, &'a RawValue)>, Error> {
     struct OrderedObject<'a>(Vec<(String, &'a RawValue)>);
 
     impl<'de> serde::Deserialize<'de> for OrderedObject<'de> {
@@ -55,8 +58,11 @@ pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
 
     let parsed: OrderedObject =
         serde_json::from_str(text).map_err(|err| Error::new(format!("gemini: {what}: {err}")))?;
-    Ok(parsed
-        .0
+    Ok(parsed.0)
+}
+
+pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
+    Ok(borrowed_pairs(text, what)?
         .into_iter()
         .map(|(key, value)| (key, raw_of(value)))
         .collect())

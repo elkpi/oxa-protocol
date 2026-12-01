@@ -28,6 +28,31 @@ fn audio_media_conflicts_and_source_order() {
 }
 
 #[test]
+fn response_audio_is_dropped_and_dotted_fields_keep_source_order() {
+    let response = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}"#;
+    let (decoded, losses) = oxa_gemini::decode_response_json(response, &config()).unwrap();
+    let oxa_ir::Block::ToolResult { content, .. } = &decoded.content[1] else {
+        panic!("expected tool result");
+    };
+    assert!(content.is_empty());
+    assert_eq!(losses.len(), 1);
+    let dropped = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}"#;
+    let (_, dropped_losses) = oxa_gemini::decode_request_json(dropped, &config()).unwrap();
+    assert_eq!(dropped_losses.len(), 1);
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false}"#;
+    let (_, ordered) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let fields: Vec<_> = ordered.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(
+        fields,
+        [
+            "nested",
+            "sibling",
+            "contents[0].parts[0].inlineData.nested"
+        ]
+    );
+}
+
+#[test]
 fn invalid_tool_answer_turns_are_rejected() {
     let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
     for suffix in [
