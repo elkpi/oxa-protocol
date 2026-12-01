@@ -2081,7 +2081,9 @@ fn decode_audio_part(
     {
         return Ok((None, Some(audio_loss(path))));
     }
-    let media = &raw[5..comma - marker.len()];
+    let Some(media) = unescape_audio_mime(&raw[5..comma - marker.len()]) else {
+        return Ok((None, Some(audio_loss(path))));
+    };
     let data = &raw[comma + 1..];
     if !media.to_ascii_lowercase().starts_with("audio/") || media.len() <= 6 || data.is_empty() {
         return Ok((None, Some(audio_loss(path))));
@@ -2089,13 +2091,43 @@ fn decode_audio_part(
     Ok((
         Some(Block::Audio {
             source: AudioSource::Inline {
-                media_type: media.to_string(),
+                media_type: media,
                 data: data.to_string(),
             },
             native: Vec::new(),
         }),
         None,
     ))
+}
+
+fn unescape_audio_mime(media: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(media.len());
+    let mut bytes = media.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)? as u8;
+            let low = char::from(bytes.next()?).to_digit(16)? as u8;
+            decoded.push(high << 4 | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn escape_audio_mime(media: &str) -> String {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(media.len());
+    for byte in media.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()/;=".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[(byte >> 4) as usize]));
+            encoded.push(char::from(HEX[(byte & 15) as usize]));
+        }
+    }
+    encoded
 }
 
 fn audio_loss(path: &str) -> Loss {
@@ -2114,7 +2146,10 @@ fn encode_audio_part(block: &Block, path: &str, losses: &mut Vec<Loss>) -> Optio
     match source {
         AudioSource::Inline { media_type, data } => Some(ContentPart {
             kind: PART_TYPE_INPUT_AUDIO.to_string(),
-            audio_url: Some(format!("data:{media_type};base64,{data}")),
+            audio_url: Some(format!(
+                "data:{};base64,{data}",
+                escape_audio_mime(media_type)
+            )),
             ..Default::default()
         }),
         AudioSource::Reference {
