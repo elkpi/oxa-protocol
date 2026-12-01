@@ -108,6 +108,13 @@ void audio_validation_tests() {
     CHECK(media->losses[0].path == "contents[0].parts[0].inlineData.displayName");
     CHECK(media->losses[1].path == "contents[0].parts[0].inlineData.mediaExtra");
     CHECK(media->losses[2].path == "contents[0].parts[1].fileData.fileExtra");
+    auto ordered_response = google::gemini::decode_response(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]})");
+    CHECK(ordered_response.ok());
+    CHECK(ordered_response->losses.size() == 4);
+    const std::vector<std::string> ordered_fields{"callExtra", "partExtra", "nestedExtra", "afterParts"};
+    for (std::size_t index = 0; index < ordered_fields.size(); ++index) {
+        CHECK(ordered_response->losses[index].field == ordered_fields[index]);
+    }
     auto function_fields = google::gemini::decode_request(R"({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]})");
     CHECK(function_fields.ok());
     CHECK(function_fields->losses.size() == 2);

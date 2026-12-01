@@ -27,6 +27,38 @@ ir::Loss unmapped(const std::string& path, const std::string& field) {
                      "Gemini " + field + " has no IR equivalent");
 }
 
+// Places losses at their source locations (spec/02 §4). Losses without a
+// source span keep their collection order.
+void order_losses_by_source(const Value& wire, std::vector<ir::Loss>& losses) {
+    if (!wire.source()) return;
+    std::map<std::pair<std::string, std::string>, std::size_t> positions;
+    const auto visit = [&](const auto& self, const Value& node, const std::string& path) -> void {
+        positions.emplace(std::make_pair(path, std::string{}), node.span_begin());
+        if (node.is_object()) {
+            for (const auto& [key, child] : node.as_object()) {
+                const std::string child_path = path.empty() ? key : path + "." + key;
+                positions.emplace(std::make_pair(child_path, key), child.span_begin());
+                self(self, child, child_path);
+            }
+        } else if (node.is_array()) {
+            for (std::size_t i = 0; i < node.as_array().size(); ++i)
+                self(self, node.as_array()[i], path + "[" + std::to_string(i) + "]");
+        }
+    };
+    visit(visit, wire, "");
+    std::stable_sort(losses.begin(), losses.end(), [&](const ir::Loss& left, const ir::Loss& right) {
+        const auto position = [&](const ir::Loss& loss) {
+            if (loss.reason != ir::LOSS_UNSUPPORTED_SEMANTIC) {
+                auto field = positions.find({loss.path, loss.field});
+                if (field != positions.end()) return field->second;
+            }
+            auto node = positions.find({loss.path, ""});
+            return node == positions.end() ? std::numeric_limits<std::size_t>::max() : node->second;
+        };
+        return position(left) < position(right);
+    });
+}
+
 const Value* member(const Value& object, std::string_view key) {
     return object.is_object() ? object.find(key) : nullptr;
 }
@@ -147,10 +179,16 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
     std::stable_sort(fields.begin(), fields.end(), [](const auto& left, const auto& right) {
         return left.second->span_begin() < right.second->span_begin();
     });
-    for (const auto& [field, value] : fields) {
-        (void)value;
-        if (field != "mimeType" && field != source_key) {
-            losses->push_back(unmapped(loc + "." + key + "." + field, field));
+    // A dropped media part reports one whole-part loss and absorbs its own
+    // unmapped members, so audit them only when the block is kept.
+    const bool retained = ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) ||
+                          lower_mime.rfind("image/", 0) == 0 || lower_mime == "application/pdf";
+    if (retained) {
+        for (const auto& [field, value] : fields) {
+            (void)value;
+            if (field != "mimeType" && field != source_key) {
+                losses->push_back(unmapped(loc + "." + key + "." + field, field));
+            }
         }
     }
     if ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) {
@@ -212,6 +250,7 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                                const Options& opts,
                                                std::string_view role = "model") {
     const std::string loc = base_path;
+    const std::size_t loss_start = losses->size();
     if (role != "user" && part_is_audio(part) &&
         !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
         losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
@@ -226,6 +265,7 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
     }
     if (member(part, "toolCall") || member(part, "toolResponse") ||
         member(part, "executableCode") || member(part, "codeExecutionResult")) {
+        losses->resize(loss_start);
         losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                     "Gemini server tool history has no IR equivalent"));
         return std::optional<ir::Block>{};
@@ -315,7 +355,13 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
     const Value* file_data = member(part, "fileData");
     if (inline_data != nullptr || file_data != nullptr) {
         if (!signature.empty()) return err(loc + " media part must not carry a signature");
-        return decode_media_part(part, loc, role, losses);
+        OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, role, losses));
+        if (!decoded.has_value() && losses->size() > loss_start) {
+            ir::Loss whole = std::move(losses->back());
+            losses->resize(loss_start);
+            losses->push_back(std::move(whole));
+        }
+        return decoded;
     }
     if (const Value* text = member(part, "text")) {
         if (!text->is_string()) return err(loc + " text must be a string");
@@ -345,6 +391,7 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
     for (std::size_t i = 0; i < parts.as_array().size(); ++i) {
         const Value& part = parts.as_array()[i];
         const std::string loc = path + "[" + std::to_string(i) + "]";
+        const std::size_t loss_start = losses->size();
         if (!part.is_object()) return err(loc + " must be an object");
         if (!allow_audio && part_is_audio(part) &&
             !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
@@ -367,8 +414,14 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
         if (inline_data != nullptr || file_data != nullptr) {
             OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, allow_audio ? "tool" : "model", losses));
             if (decoded.has_value()) out.push_back(std::move(*decoded));
+            else if (losses->size() > loss_start) {
+                ir::Loss whole = std::move(losses->back());
+                losses->resize(loss_start);
+                losses->push_back(std::move(whole));
+            }
             continue;
         }
+        losses->resize(loss_start);
         losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                     "Gemini part has no supported IR representation"));
     }
@@ -893,34 +946,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
     for (const auto& [key, value] : wire.as_object()) {
         if (known.count(key) == 0) losses.push_back(unmapped(key, key));
     }
-    if (wire.source()) {
-        std::map<std::pair<std::string, std::string>, std::size_t> positions;
-        const auto visit = [&](const auto& self, const Value& node, const std::string& path) -> void {
-            positions.emplace(std::make_pair(path, std::string{}), node.span_begin());
-            if (node.is_object()) {
-                for (const auto& [key, child] : node.as_object()) {
-                    const std::string child_path = path.empty() ? key : path + "." + key;
-                    positions.emplace(std::make_pair(child_path, key), child.span_begin());
-                    self(self, child, child_path);
-                }
-            } else if (node.is_array()) {
-                for (std::size_t i = 0; i < node.as_array().size(); ++i)
-                    self(self, node.as_array()[i], path + "[" + std::to_string(i) + "]");
-            }
-        };
-        visit(visit, wire, "");
-        std::stable_sort(losses.begin(), losses.end(), [&](const ir::Loss& left, const ir::Loss& right) {
-            const auto position = [&](const ir::Loss& loss) {
-                if (loss.reason != ir::LOSS_UNSUPPORTED_SEMANTIC) {
-                    auto field = positions.find({loss.path, loss.field});
-                    if (field != positions.end()) return field->second;
-                }
-                auto node = positions.find({loss.path, ""});
-                return node == positions.end() ? std::numeric_limits<std::size_t>::max() : node->second;
-            };
-            return position(left) < position(right);
-        });
-    }
+    order_losses_by_source(wire, losses);
     return Conversion<ir::Request>{std::move(request), std::move(losses)};
 }
 
@@ -973,6 +999,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
                     }
                 }
                 response.stop_reason = std::string(ir::STOP_REFUSAL);
+                order_losses_by_source(wire, losses);
                 return Conversion<ir::Response>{std::move(response), std::move(losses)};
             }
         }
@@ -1054,6 +1081,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             losses.push_back(unmapped(key, key));
         }
     }
+    order_losses_by_source(wire, losses);
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 
