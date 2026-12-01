@@ -334,13 +334,13 @@ fn loss_field_key(loss: &Loss) -> (Vec<PathSeg>, String) {
     if loss.path == loss.field {
         return (Vec::new(), loss.field.clone());
     }
-    let mut segments = parse_path_segs(&loss.path);
-    if matches!(segments.last(), Some(PathSeg::Key(key)) if *key == loss.field) {
-        let field = loss.field.clone();
-        segments.pop();
-        return (segments, field);
+    // Peel the full field name before parsing, so a member that itself
+    // contains dots or brackets stays one segment.
+    let suffix = format!(".{}", loss.field);
+    if let Some(parent) = loss.path.strip_suffix(&suffix) {
+        return (parse_path_segs(parent), loss.field.clone());
     }
-    (segments, loss.field.clone())
+    (parse_path_segs(&loss.path), loss.field.clone())
 }
 
 fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
@@ -695,6 +695,11 @@ fn decode_media(
         )));
     }
     if let Some(inline) = &part.inline_data {
+        if inline.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} inlineData requires mimeType"
+            )));
+        }
         let block = media_block(
             &inline.mime_type,
             Some(inline.data.clone()),
@@ -717,6 +722,11 @@ fn decode_media(
         return Ok(block);
     }
     if let Some(file) = &part.file_data {
+        if file.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} fileData requires mimeType"
+            )));
+        }
         let block = media_block(
             &file.mime_type,
             None,

@@ -85,11 +85,20 @@ fn response_order_ignores_a_root_key_that_spells_a_part_path() {
 }
 
 #[test]
+fn dotted_media_members_keep_source_order() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let fields: Vec<_> = losses.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(fields, ["x.y", "after"]);
+}
+
+#[test]
 fn media_requires_a_string_mime_type() {
     for inline in [
         r#"{"data":"QQ=="}"#,
         r#"{"mimeType":42,"data":"QQ=="}"#,
         r#"{"mimeType":null,"data":"QQ=="}"#,
+        r#"{"mimeType":"","data":"QQ=="}"#,
     ] {
         let raw =
             format!(r#"{{"model":"m","contents":[{{"parts":[{{"inlineData":{inline}}}]}}]}}"#);

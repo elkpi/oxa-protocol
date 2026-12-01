@@ -122,7 +122,10 @@ fn required_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String
     let value: Value =
         serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
     match value {
-        Value::String(text) => Ok(text),
+        Value::String(text) if !text.is_empty() => Ok(text),
+        Value::String(_) => Err(Error::new(format!(
+            "gemini: {what}.{key} must not be empty"
+        ))),
         _ => Err(Error::new(format!("gemini: {what}.{key} must be a string"))),
     }
 }
