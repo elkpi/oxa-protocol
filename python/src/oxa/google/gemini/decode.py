@@ -131,6 +131,15 @@ class _CallRegistry:
         raise _GeminiError(f"gemini: functionResponse name {name!r} has no matching call")
 
 
+def _unsupported_part(loc: str) -> Loss:
+    return Loss(
+        path=loc,
+        field="type",
+        reason=LOSS_UNSUPPORTED_SEMANTIC,
+        detail="Gemini part has no supported IR representation",
+    )
+
+
 def _decode_media_part(
     part: dict[str, Any], loc: str, role: str, losses: list[Loss]
 ) -> Any | None:
@@ -180,16 +189,6 @@ def _decode_media_part(
         return DocumentBlock(
             media_type=mime, data=_string(media.get("data"), f"{loc}.data")
         )
-    if key == "fileData" and not mime:
-        raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
-    losses.append(
-        Loss(
-            path=loc,
-            field="type",
-            reason=LOSS_UNSUPPORTED_SEMANTIC,
-            detail="Gemini part has no supported IR representation",
-        )
-    )
     return None
 
 
@@ -313,8 +312,7 @@ def _decode_part(
             raise _GeminiError(f"gemini: {loc} media part must not carry a signature")
         block = _decode_media_part(part, loc, role, losses)
         if block is None:
-            whole_loss = losses[-1]
-            losses[loss_start:] = [whole_loss]
+            losses[loss_start:] = [_unsupported_part(loc)]
         return block
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
@@ -344,8 +342,7 @@ def _tp_nested_part(
     if "inlineData" in part or "fileData" in part:
         block = _decode_media_part(part, loc, "tool", losses)
         if block is None:
-            whole_loss = losses[-1]
-            losses[loss_start:] = [whole_loss]
+            losses[loss_start:] = [_unsupported_part(loc)]
         return block
     losses[loss_start:] = [
         Loss(
