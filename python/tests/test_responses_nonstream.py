@@ -440,5 +440,48 @@ class ResponsesNonstreamTest(unittest.TestCase):
         self.assertIn("no Responses equivalent", str(cm.exception))
 
 
+def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
+    from oxa.openai.responses import decode_request_json
+
+    content = [
+        {"type": "input_text", "text": "go", "earlier": True},
+        {"type": "input_audio", "audio_url": "https://example.test/clip"},
+    ]
+    key = "input[0].content[1]"
+    first = json.dumps(
+        {key: False, "model": "m", "input": [{"role": "user", "content": content}]}
+    )
+    last = json.dumps(
+        {
+            "model": "m",
+            "input": [{"role": "user", "content": content}],
+            "after": True,
+            key: False,
+        }
+    )
+    cases = [
+        (
+            first,
+            [
+                (key, key, "unmapped-field"),
+                ("input[0].content[0].earlier", "earlier", "unmapped-field"),
+                ("input[0].content[1]", "type", "unsupported-semantic"),
+            ],
+        ),
+        (
+            last,
+            [
+                ("input[0].content[0].earlier", "earlier", "unmapped-field"),
+                ("input[0].content[1]", "type", "unsupported-semantic"),
+                ("after", "after", "unmapped-field"),
+                (key, key, "unmapped-field"),
+            ],
+        ),
+    ]
+    for raw, expected in cases:
+        _, losses = decode_request_json(raw)
+        assert [(loss.path, loss.field, loss.reason) for loss in losses] == expected
+
+
 if __name__ == "__main__":
     unittest.main()

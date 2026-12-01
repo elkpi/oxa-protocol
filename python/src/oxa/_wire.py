@@ -140,10 +140,17 @@ def _audit(
     if document:
         positions.update(document.key_positions)
     dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
+    fallback = 1 << 60
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
+        nonlocal fallback
+        if document is not None:
+            token = document.tokens.get(path)
+            if token is not None and path not in positions:
+                positions[path] = token[0]
         if path not in positions:
-            positions[path] = len(positions)
+            positions[path] = fallback
+            fallback += 1
         if path and format_path(path) in dropped:
             return
         if not shape:
@@ -223,9 +230,24 @@ def _merge(existing: list[Loss], audit: list[Loss], positions: dict[tuple[str | 
     ]
 
     def order(loss: Loss) -> int:
+        # A root key can itself contain dots and brackets. Match that literal
+        # key before parsing the path, so it cannot steal a nested position.
+        if loss.path == loss.field:
+            literal = (loss.path,)
+            if literal in positions:
+                return positions[literal]
         p_tuple = parse_path(loss.path)
-        if loss.reason != "unsupported-semantic":
-            f_tuple = p_tuple if (p_tuple and p_tuple[-1] == loss.field) else p_tuple + (loss.field,)
+        if loss.reason != "unsupported-semantic" and loss.field:
+            # Peel the full field name before parsing the parent path.
+            suffix = "." + loss.field
+            if loss.path.endswith(suffix):
+                f_tuple = parse_path(loss.path[: -len(suffix)]) + (loss.field,)
+            else:
+                f_tuple = (
+                    p_tuple
+                    if (p_tuple and p_tuple[-1] == loss.field)
+                    else p_tuple + (loss.field,)
+                )
             if f_tuple in positions:
                 return positions[f_tuple]
         if p_tuple in positions:

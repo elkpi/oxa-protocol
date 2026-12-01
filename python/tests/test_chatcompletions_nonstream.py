@@ -1,5 +1,6 @@
 """Nonstream behavior tests beyond golden vectors: structural error boundaries, loss details, and modelmap."""
 
+import json
 import unittest
 
 from oxa.ir import (
@@ -156,6 +157,45 @@ class ChatCompletionsNonstreamTest(unittest.TestCase):
         }
         _, losses = decode_request(wire)
         self.assertTrue(any(l.field == "tool_choice" for l in losses))
+
+
+def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
+        from oxa.openai.chatcompletions import decode_request_json
+
+        message = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "go", "earlier": True},
+                {"type": "input_audio", "input_audio": {"format": "ogg", "data": "QQ=="}},
+            ],
+        }
+        key = "messages[0].content[1]"
+        first = json.dumps({key: False, "model": "m", "messages": [message]})
+        last = json.dumps(
+            {"model": "m", "messages": [message], "after": True, key: False}
+        )
+        cases = [
+            (
+                first,
+                [
+                    (key, key, "unmapped-field"),
+                    ("messages[0].content[0].earlier", "earlier", "unmapped-field"),
+                    ("messages[0].content[1]", "type", "unsupported-semantic"),
+                ],
+            ),
+            (
+                last,
+                [
+                    ("messages[0].content[0].earlier", "earlier", "unmapped-field"),
+                    ("messages[0].content[1]", "type", "unsupported-semantic"),
+                    ("after", "after", "unmapped-field"),
+                    (key, key, "unmapped-field"),
+                ],
+            ),
+        ]
+        for raw, expected in cases:
+            _, losses = decode_request_json(raw)
+            assert [(loss.path, loss.field, loss.reason) for loss in losses] == expected
 
 
 if __name__ == "__main__":
