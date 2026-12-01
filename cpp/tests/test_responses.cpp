@@ -41,6 +41,17 @@ int main() {
     CHECK(rep_res->failures.empty());
     CHECK(rep_res->executed == 215);
 
+    // Audio in assistant history is not a request audio input.
+    {
+        auto request = oxa::openai::responses::decode_request(std::string_view(
+            R"({"model":"m","input":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"output_text","text":"keep"},{"type":"input_audio","file_id":"fixture"}]}]})"));
+        CHECK_MSG(request.ok(), request.status().to_string());
+        CHECK(request->value.messages.back().content.size() == 1);
+        CHECK(request->losses.size() == 1);
+        CHECK(request->losses[0].path == "input[1].content[1]");
+        CHECK(request->losses[0].reason == "unsupported-semantic");
+    }
+
     // A tool-change boundary splits the encoded request but not the source
     // indexes used by signature loss paths.
     {

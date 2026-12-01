@@ -1269,7 +1269,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 std::string role = role_val && role_val->is_string() ? role_val->as_string() : "";
                 if (role == ROLE_SYSTEM || role == ROLE_DEVELOPER) {
                     std::string path = "input[" + std::to_string(index) + "].content";
-                    OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(item.find("content"), path));
+                    OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(item.find("content"), path, false));
                     auto [blocks, bl_losses] = std::move(c_res);
                     losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                     for (std::size_t child = 0; child < blocks.size(); ++child) {
@@ -1347,7 +1347,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                             std::string crole = cr && cr->is_string() ? cr->as_string() : "";
                             if (crole == "assistant") {
                                 std::string path = "input[" + std::to_string(index) + "].content";
-                                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path));
+                                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                                 auto [blocks, bl_losses] = std::move(c_res);
                                 losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                                 text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
@@ -1426,7 +1426,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         std::string crole = cr && cr->is_string() ? cr->as_string() : "";
                         if (crole == "assistant") {
                             std::string path = "input[" + std::to_string(index) + "].content";
-                            OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path));
+                            OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                             auto [blocks, bl_losses] = std::move(c_res);
                             losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                             text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
