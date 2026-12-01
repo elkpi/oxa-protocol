@@ -11,6 +11,46 @@ import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/inde
 import { encodeRequest as encodeChat } from "../src/openai/chatcompletions/index.js";
 import * as api from "../src/index.js";
 
+test("Gemini orders nested audio field losses by source", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.path),
+    ["contents[0].parts[0].inlineData.nested", "contents[0].parts[0].sibling"],
+  );
+});
+
+test("Gemini rejects conflicting audio sources in messages and tool results", () => {
+  const conflict = {
+    inlineData: { mimeType: "audio/wav", data: "QQ==" },
+    fileData: { mimeType: "audio/wav", fileUri: "fixture" },
+  };
+  const inputs = [
+    [{ role: "user", parts: [conflict] }],
+    [
+      { role: "user", parts: [{ text: "go" }] },
+      { role: "model", parts: [{ functionCall: { name: "f", id: "c" } }] },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              name: "f",
+              id: "c",
+              response: { output: "" },
+              parts: [conflict],
+            },
+          },
+        ],
+      },
+    ],
+  ];
+  for (const contents of inputs)
+    assert.throws(() =>
+      api.gemini.decodeRequestJSON(JSON.stringify({ model: "m", contents })),
+    );
+});
+
 test("Gemini rejects unanswered calls and results in model content", () => {
   const prefix = `{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}`;
   for (const suffix of [
