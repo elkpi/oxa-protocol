@@ -109,6 +109,7 @@ void audio_validation_tests() {
     CHECK(media->losses[1].path == "contents[0].parts[0].inlineData.mediaExtra");
     CHECK(media->losses[2].path == "contents[0].parts[1].fileData.fileExtra");
     CHECK(!google::gemini::decode_request(R"({"model":"m","contents":[{"parts":[{"inlineData":{"data":"QQ=="}}]}]})").ok());
+    CHECK(!google::gemini::decode_request(R"({"model":"m","contents":[{"parts":[{"inlineData":{"mimeType":"","data":"QQ=="}}]}]})").ok());
     auto decoy_order = google::gemini::decode_response(R"({"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]})");
     CHECK(decoy_order.ok());
     CHECK(decoy_order->losses.size() == 3);

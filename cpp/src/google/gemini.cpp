@@ -168,9 +168,8 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
     const char* key = inline_data != nullptr ? "inlineData" : "fileData";
     const char* source_key = inline_data != nullptr ? "data" : "fileUri";
     std::string mime;
-    std::string mime_present;
-    OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime, &mime_present));
-    if (mime_present.empty()) return err(loc + " " + key + " requires mimeType");
+    OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
+    if (mime.empty()) return err(loc + " " + key + " requires mimeType");
     std::string lower_mime = mime;
     for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (lower_mime.rfind("audio/", 0) == 0 && lower_mime.size() <= 6)
