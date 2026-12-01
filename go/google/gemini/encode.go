@@ -35,7 +35,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	}
 	merged := mergeSameRole(req.Messages)
 	for i := range merged {
-		content, cl, err := encodeMessage(o, &merged[i], i, calls)
+		content, cl, err := encodeMessage(o, &merged[i].message, merged[i].paths, calls)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -151,18 +151,28 @@ func indexCalls(o *options, messages []ir.Message) (map[string]encodedCall, erro
 
 // mergeSameRole merges adjacent same-role messages, except a user message that
 // carries a tool result (spec/18 N-GM-20).
-func mergeSameRole(messages []ir.Message) []ir.Message {
-	if len(messages) == 0 {
-		return messages
-	}
-	out := []ir.Message{messages[0]}
-	for _, msg := range messages[1:] {
-		last := &out[len(out)-1]
-		if msg.Role == last.Role && (last.Role != ir.RoleUser || !hasToolResult(last.Content)) {
-			last.Content = append(last.Content, msg.Content...)
-			continue
+type mergedMessage struct {
+	message ir.Message
+	paths   []string
+}
+
+func mergeSameRole(messages []ir.Message) []mergedMessage {
+	var out []mergedMessage
+	for i, msg := range messages {
+		paths := make([]string, len(msg.Content))
+		for j := range msg.Content {
+			paths[j] = fmt.Sprintf("messages[%d].content[%d]", i, j)
 		}
-		out = append(out, msg)
+		if len(out) > 0 {
+			last := &out[len(out)-1]
+			if msg.Role == last.message.Role && (msg.Role != ir.RoleUser || !hasToolResult(last.message.Content)) {
+				last.message.Content = append(last.message.Content, msg.Content...)
+				last.paths = append(last.paths, paths...)
+				continue
+			}
+		}
+		content := append([]ir.Block(nil), msg.Content...)
+		out = append(out, mergedMessage{message: ir.Message{Role: msg.Role, Content: content}, paths: paths})
 	}
 	return out
 }
@@ -176,7 +186,7 @@ func hasToolResult(blocks []ir.Block) bool {
 	return false
 }
 
-func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]encodedCall) (Content, []ir.Loss, error) {
+func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string]encodedCall) (Content, []ir.Loss, error) {
 	role := "user"
 	if msg.Role == ir.RoleAssistant {
 		role = "model"
@@ -186,7 +196,7 @@ func encodeMessage(o *options, msg *ir.Message, index int, calls map[string]enco
 	sawCall := false
 	for j := range msg.Content {
 		block := msg.Content[j]
-		path := fmt.Sprintf("messages[%d].content[%d]", index, j)
+		path := paths[j]
 		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role, len(msg.Content) == 1)
 		if err != nil {
 			return Content{}, nil, err

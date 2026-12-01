@@ -307,6 +307,13 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 	}
 }
 
+func TestDecodeRequestRejectsConflictingToolAudioSources(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"f","id":"c"}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"c","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}]}}]}]}`
+	if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+		t.Fatal("accepted conflicting tool audio sources")
+	}
+}
+
 func TestDecodeRequestRejectsMissingAudioSourceValue(t *testing.T) {
 	for _, part := range []string{
 		`{"inlineData":{"mimeType":"audio/wav"}}`,

@@ -51,6 +51,11 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		losses = append(losses, l...)
 	}
 	out.Messages = mergeScatteredToolResults(out.Messages)
+	for i := range out.Messages {
+		if len(out.Messages[i].Content) == 0 {
+			out.Messages[i].Content = []ir.Block{ir.TextBlock{Text: ""}}
+		}
+	}
 	if err := orderToolResults(out.Messages); err != nil {
 		return nil, nil, err
 	}
@@ -626,6 +631,9 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 // decodeToolResultPart maps one functionResponse.parts[] item. Only text and
 // media map to IR; everything else is an unsupported-semantic loss.
 func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
+	if p.InlineData != nil && p.FileData != nil {
+		return nil, nil, fmt.Errorf("gemini: %s carries multiple media sources", path)
+	}
 	losses := partFieldLosses(path, p)
 	if p.Text != nil {
 		return ir.TextBlock{Text: *p.Text}, losses, nil
