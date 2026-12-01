@@ -330,12 +330,13 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         result.tool_use_id = std::move(call_id);
         result.is_error = is_error;
         const Value* parts = member(*response_value, "parts");
+        if (parts != nullptr && !parts->is_array())
+            return err(loc + " functionResponse.parts must be an array");
         std::vector<ir::Block> content;
-        if (text != "" || parts == nullptr || is_error) {
+        if (!text.empty() || parts == nullptr || parts->as_array().empty()) {
             content.push_back(ir::Block{ir::TextBlock{text}});
         }
         if (parts != nullptr) {
-            if (!parts->is_array()) return err(loc + " functionResponse.parts must be an array");
             OXA_ASSIGN_OR_RETURN(auto nested,
                                  decode_tool_result_parts(*parts, loc + ".functionResponse.parts", losses, role == "user"));
             for (auto& block : nested) content.push_back(std::move(block));
