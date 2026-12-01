@@ -5,6 +5,7 @@ import {
   parseJson,
   type JsonObject,
 } from "../../json/index.js";
+import { parsePath, type PathSegment } from "../../json/index.js";
 import { sourceKeysOf } from "../../json/value.js";
 import type { Loss } from "../../loss.js";
 import { decodeRequest, type GeminiOptions } from "./request.js";
@@ -20,17 +21,6 @@ function parseObject(raw: string): JsonObject {
   )
     throw new OxaError("type-violation", "gemini: payload must be an object");
   return value;
-}
-
-type PathSegment = string | number;
-const PATH_PART = /([^.[\]]+)|\[(\d+)\]/g;
-
-/** Splits a loss path into segments; a root key containing dots stays one segment. */
-function parsePath(path: string): PathSegment[] {
-  const segments: PathSegment[] = [];
-  for (const match of path.matchAll(PATH_PART))
-    segments.push(match[1] !== undefined ? match[1] : Number(match[2]));
-  return segments;
 }
 
 function orderLosses(wire: JsonObject, losses: readonly Loss[]): Loss[] {

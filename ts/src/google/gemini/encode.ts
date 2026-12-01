@@ -138,8 +138,15 @@ function encodeParts(
             : (block.media_type ?? "");
         if (block.data !== undefined)
           parts.push({ inlineData: { mimeType, data: block.data } });
-        else if (block.url !== undefined)
+        else if (block.url !== undefined && mimeType !== "")
           parts.push({ fileData: { mimeType, fileUri: block.url } });
+        else if (block.url !== undefined)
+          losses.push({
+            path: loc,
+            field: "media_type",
+            reason: "unsupported-semantic",
+            detail: "Gemini image URLs require a media type",
+          });
         else fail(`${loc} media has no data or URL`);
         break;
       }

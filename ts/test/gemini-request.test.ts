@@ -126,6 +126,30 @@ test("Gemini reports nested media errors at the nested path", () => {
   );
 });
 
+test("Gemini omits an image URL without a media type", () => {
+  const request = api.ir.decodeRequest({
+    specVersion: "0.3.0",
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look" },
+          { type: "image", url: "https://example.test/picture" },
+        ],
+      },
+    ],
+  });
+  const encoded = encodeRequest(request);
+  assert.deepEqual(encoded.value, {
+    contents: [{ role: "user", parts: [{ text: "look" }] }],
+  });
+  assert.deepEqual(
+    encoded.losses.map((loss) => [loss.path, loss.field, loss.reason]),
+    [["messages[0].content[1]", "media_type", "unsupported-semantic"]],
+  );
+});
+
 test("Gemini audits functionCall and functionResponse members", () => {
   const request =
     '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}';
