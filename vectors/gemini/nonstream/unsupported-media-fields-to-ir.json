@@ -1,0 +1,13 @@
+{
+  "name": "gemini.nonstream.unsupported-media-fields-to-ir",
+  "description": "A dropped video part absorbs unknown fields in the media object and the part.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"m","contents":[{"role":"user","parts":[{"text":"go"},{"inlineData":{"mimeType":"video/mp4","data":"QQ==","extra":false},"partExtra":null}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]},
+  "expected_losses": [{"path":"contents[0].parts[1]","field":"type","reason":"unsupported-semantic","detail":"Gemini part has no supported IR representation"}],
+  "tags": ["media", "request", "n-gm-18", "loss"]
+}

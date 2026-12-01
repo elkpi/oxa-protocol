@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-unsupported-fields-to-ir",
+  "description": "An unsupported audio format absorbs unknown fields on its dropped part and audio object.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ==","extra":false},"partExtra":null}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]},
+  "expected_losses": [{"path":"messages[0].content[1]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio", "request", "n-aud-1", "loss"]
+}

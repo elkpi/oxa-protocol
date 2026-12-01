@@ -1,0 +1,13 @@
+{
+  "name": "gemini.nonstream.audio-display-name-null-to-ir",
+  "description": "A present null displayName is reported without validating its value.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","displayName":null}}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]},
+  "expected_losses": [{"path":"contents[0].parts[0].inlineData.displayName","field":"displayName","reason":"unmapped-field","detail":"Gemini displayName has no IR equivalent"}],
+  "tags": ["audio", "request", "n-gm-7", "loss"]
+}

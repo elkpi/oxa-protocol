@@ -1877,6 +1877,17 @@
       "sha256": "2a496ae7d90c4a4521c4530878f1f506ab75b258d98b1dc994ef7e460e51fc12"
     },
     {
+      "name": "chatcompletions.nonstream.audio-unsupported-fields-to-ir",
+      "file": "chatcompletions/nonstream/audio-unsupported-fields-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1",
+        "loss"
+      ],
+      "sha256": "cf539fb2445006d1d9f0da509882a5d899ad6a6c9ab86e6fd6e8cf4ac53f10de"
+    },
+    {
       "name": "chatcompletions.nonstream.audio-wav-alias-request-from-ir",
       "file": "chatcompletions/nonstream/audio-wav-alias-request-from-ir.json",
       "tags": [
@@ -5003,6 +5014,17 @@
       "sha256": "0224b623042c1144026643be6a2133b4c657075aaaf7e8a899f5f8eb3c1ae455"
     },
     {
+      "name": "gemini.nonstream.audio-display-name-null-to-ir",
+      "file": "gemini/nonstream/audio-display-name-null-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-gm-7",
+        "loss"
+      ],
+      "sha256": "6f890c7bffd24c02a139aeec33131f2cbd5687fcd364e9b5a8caa40525c3529e"
+    },
+    {
       "name": "gemini.nonstream.audio-empty-content-to-ir",
       "file": "gemini/nonstream/audio-empty-content-to-ir.json",
       "tags": [
@@ -5518,6 +5540,17 @@
         "inv-1"
       ],
       "sha256": "c23e432e9108d24d7d0e2446f161852066f84f96d2dc29e38f63f58995bc831b"
+    },
+    {
+      "name": "gemini.nonstream.unsupported-media-fields-to-ir",
+      "file": "gemini/nonstream/unsupported-media-fields-to-ir.json",
+      "tags": [
+        "media",
+        "request",
+        "n-gm-18",
+        "loss"
+      ],
+      "sha256": "073c20a114526b45aad24faaaf0e423966ea376bb03a942547e265b390f95aaf"
     },
     {
       "name": "gemini.nonstream.unwrapped-tool-result-from-ir",
@@ -6535,6 +6568,17 @@
         "n-aud-2"
       ],
       "sha256": "41439a9b8f063a0f5c128d09625758db9d1bf96035a09caad7772fb428b65071"
+    },
+    {
+      "name": "responses.nonstream.audio-unsupported-fields-to-ir",
+      "file": "responses/nonstream/audio-unsupported-fields-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "loss"
+      ],
+      "sha256": "57157e56fb5b4800c3ed8c718622e83cda3377547547271433d5880d2dac6086"
     },
     {
       "name": "responses.nonstream.compaction-item-request-from-ir",
