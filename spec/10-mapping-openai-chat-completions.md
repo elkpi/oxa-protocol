@@ -335,7 +335,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `messages[i].content[j]`, `content[i]` | unsupported-semantic | IR → request/response | `web_search_call` omitted; not rewritten as a function call (N-R-16) |
 | `reasoning_effort` unknown value | unmapped-value | request → IR | unknown effort values are dropped (N-CC-12) |
 | `tools[i].type` ∉ {`function`,`custom`} | unsupported-semantic | request → IR | tool variant has no IR equivalent |
-| content part `type` ∉ {`text`,`image_url`,`file`} | unsupported-semantic | request → IR | part has no IR equivalent |
+| content part `type` outside {`text`,`image_url`,`file`} or the audio input positions allowed by [19](19-audio-input.md) | unsupported-semantic | request → IR | part has no IR equivalent |
 | `part.file.filename` | unmapped-field | request → IR | Chat Completions file filename has no IR equivalent (N-CC-14) |
 | `IR DocumentBlock with url source` | unsupported-semantic | IR → request | Chat Completions file content parts do not support url sources; file dropped (N-CC-14) |
 | malformed https/data `image_url`, non-image data URL | unsupported-semantic | request → IR | only valid https and `data:image/*;base64` URLs are supported |

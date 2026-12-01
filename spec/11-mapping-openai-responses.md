@@ -489,7 +489,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `tools[i].type` ≠ `function` | unsupported-semantic | request → IR | tool variant has no IR equivalent |
 | unknown `input[i].type` | unsupported-semantic | request → IR | item type has no IR equivalent |
 | instruction-only `input` | degraded | request → IR | one empty user message is added to satisfy the IR request shape (N-R-1) |
-| content part `type` ∉ {`input_text`,`output_text`,`input_image`,`input_file`} | unsupported-semantic | request → IR | part has no IR equivalent |
+| content part `type` outside {`input_text`,`output_text`,`input_image`,`input_file`} or the audio input positions allowed by [19](19-audio-input.md) | unsupported-semantic | request → IR | part has no IR equivalent |
 | `input_file.filename` | unmapped-field | request → IR | Responses input_file filename has no IR equivalent (N-R-19) |
 | `input_file.detail` | unmapped-field | request → IR | Responses input_file detail has no IR equivalent (N-R-19) |
 | malformed https/data `image_url`, non-image data URL | unsupported-semantic | request → IR | only valid https and `data:image/*;base64` URLs are supported |
