@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "oxa/google/gemini.hpp"
@@ -86,6 +87,21 @@ void audio_validation_tests() {
     CHECK(ordered->losses.size() == 2);
     CHECK(ordered->losses[0].path == "contents[0].parts[0].inlineData.nested");
     CHECK(ordered->losses[1].path == "contents[0].parts[0].sibling");
+    auto dotted = google::gemini::decode_request(R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false})");
+    CHECK(dotted.ok());
+    CHECK(dotted->losses.size() == 3);
+    CHECK(dotted->losses[0].field == "nested");
+    CHECK(dotted->losses[1].field == "sibling");
+    CHECK(dotted->losses[2].field == "contents[0].parts[0].inlineData.nested");
+    auto dropped = google::gemini::decode_request(R"({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]})");
+    CHECK(dropped.ok());
+    CHECK(dropped->losses.size() == 1);
+    CHECK(dropped->losses[0].path == "contents[1].parts[0]");
+    auto response = google::gemini::decode_response(R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}}]},"finishReason":"STOP"}]})");
+    CHECK(response.ok());
+    CHECK(std::holds_alternative<ir::ToolResultBlock>(response->value.content.at(1)));
+    CHECK(std::get<ir::ToolResultBlock>(response->value.content.at(1)).content.empty());
+    CHECK(response->losses.size() == 1);
     auto decoded = google::gemini::decode_request(
         R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]})");
     CHECK_MSG(decoded.ok(), decoded.status().to_string());
