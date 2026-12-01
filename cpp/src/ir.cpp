@@ -649,6 +649,13 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         if (source == nullptr || !source->is_object()) return invalid_argument("audio block requires a source object");
         OXA_ASSIGN_OR_RETURN(auto type, require_string(*source, "type", "audio source"));
         audio.source.type = std::move(type);
+        for (const auto& [key, ignored] : source->as_object()) {
+            const bool allowed = audio.source.type == "inline"
+                ? (key == "type" || key == "media_type" || key == "data")
+                : (key == "type" || key == "provider" || key == "reference_type" ||
+                   key == "value" || key == "media_type");
+            if (!allowed) return invalid_argument("audio source has unexpected fields");
+        }
         if (audio.source.type == "inline") {
             OXA_ASSIGN_OR_RETURN(auto mt, require_string(*source, "media_type", "inline audio source"));
             OXA_ASSIGN_OR_RETURN(auto data, require_string(*source, "data", "inline audio source"));

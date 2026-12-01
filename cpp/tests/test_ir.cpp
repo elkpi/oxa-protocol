@@ -547,6 +547,9 @@ void audio_request_role_tests() {
         CHECK(parsed.ok());
         CHECK(!load_request(*parsed).ok());
     }
+    auto mixed = oxa::json::parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ==","provider":"openai","reference_type":"file_id","value":"fixture"}}]}]})");
+    CHECK(mixed.ok());
+    CHECK(!load_request(*mixed).ok());
     Request request;
     request.model = "m";
     Message message;
