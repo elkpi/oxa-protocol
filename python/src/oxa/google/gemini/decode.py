@@ -141,15 +141,16 @@ def _decode_media_part(
     if lower_mime.startswith("audio/") and len(mime) <= len("audio/"):
         raise _GeminiError(f"gemini: {loc} audio MIME subtype must not be empty")
     source_key = "data" if key == "inlineData" else "fileUri"
+    media_path = f"{loc}.{key}"
+    for field in media:
+        if field not in ("mimeType", source_key):
+            losses.append(_unmapped(f"{media_path}.{field}", field))
     if role in ("user", "tool") and lower_mime.startswith("audio/"):
-        value = _string(media.get(source_key), f"{loc}.{key}.{source_key}")
+        value = _string(media.get(source_key), f"{media_path}.{source_key}")
         if not value:
             raise _GeminiError(
-                f"gemini: {loc}.{key}.{source_key} must not be empty"
+                f"gemini: {media_path}.{source_key} must not be empty"
             )
-        for field in media:
-            if field not in ("mimeType", source_key):
-                losses.append(_unmapped(f"{loc}.{key}.{field}", field))
         if key == "inlineData":
             return AudioBlock(
                 source=AudioSource(type="inline", media_type=mime, data=value)
@@ -201,8 +202,9 @@ def _decode_part(
     document: RawDocument | None,
     path: tuple[str | int, ...],
     role: str = "model",
+    path_prefix: str | None = None,
 ) -> Any | None:
-    loc = f"contents[{content_index}].parts[{part_index}]"
+    loc = path_prefix or f"contents[{content_index}].parts[{part_index}]"
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
@@ -1002,6 +1004,7 @@ def decode_response(
                 losses,
                 document,
                 ("candidates", 0, "content", "parts", j),
+                path_prefix=f"candidates[0].content.parts[{j}]",
             )
             if block is None:
                 continue

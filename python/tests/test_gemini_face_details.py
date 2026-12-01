@@ -350,6 +350,19 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         decoded, response_losses = decode_response_json(response)
         self.assertEqual([block.type for block in decoded.content[1].content], [])
         self.assertEqual(len(response_losses), 1)
+        self.assertEqual(response_losses[0].path,
+                         "candidates[0].content.parts[1].functionResponse.parts[0]")
+
+    def test_image_media_metadata_reports_losses_at_exact_paths(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        raw = '{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([(loss.path, loss.field) for loss in losses], [
+            ("contents[0].parts[0].inlineData.displayName", "displayName"),
+            ("contents[0].parts[0].inlineData.mediaExtra", "mediaExtra"),
+            ("contents[0].parts[1].fileData.fileExtra", "fileExtra"),
+        ])
 
     def test_function_response_parts_decode_to_additional_blocks(self) -> None:
         raw = json.dumps(
