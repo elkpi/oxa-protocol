@@ -122,13 +122,22 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
     OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
     std::string lower_mime = mime;
     for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (lower_mime.rfind("audio/", 0) == 0 && lower_mime.size() <= 6)
+        return err(loc + " audio MIME subtype must not be empty");
     const char* key = inline_data != nullptr ? "inlineData" : "fileData";
     const char* source_key = inline_data != nullptr ? "data" : "fileUri";
     if ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) {
         std::string value;
         OXA_RETURN_IF_ERROR(string_field(media, source_key, &value));
         if (value.empty()) return err(loc + "." + key + "." + source_key + " must not be empty");
-        for (const auto& [field, ignored] : media.as_object()) {
+        std::vector<std::pair<std::string, const Value*>> fields;
+        fields.reserve(media.as_object().size());
+        for (const auto& [field, value] : media.as_object()) fields.emplace_back(field, &value);
+        std::stable_sort(fields.begin(), fields.end(), [](const auto& left, const auto& right) {
+            return left.second->span_begin() < right.second->span_begin();
+        });
+        for (const auto& [field, value] : fields) {
+            (void)value;
             if (field != "mimeType" && field != source_key) {
                 losses->push_back(unmapped(loc + "." + key + "." + field, field));
             }

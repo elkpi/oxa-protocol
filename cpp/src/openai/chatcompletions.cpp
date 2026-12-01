@@ -1251,6 +1251,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             // User turn: split tool results and normal blocks (N-CC-9 hoisting)
             std::vector<const ir::Block*> results;
             std::vector<const ir::Block*> normal;
+            std::vector<std::size_t> normal_indexes;
             // Original content indexes of `results`, kept so signature losses
             // name the source block rather than the hoisted position.
             std::vector<std::size_t> result_indexes;
@@ -1300,6 +1301,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     } else {
                         if (!first_normal.has_value()) first_normal = bi;
                         normal.push_back(&b);
+                        normal_indexes.push_back(bi);
                     }
                 } else if (std::holds_alternative<ir::WebSearchCallBlock>(b)) {
                     losses.push_back(make_cc_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, "Responses web_search_call has no Chat Completions equivalent"));
@@ -1346,6 +1348,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     }
                     if (!first_normal.has_value()) first_normal = bi;
                     normal.push_back(&b);
+                    normal_indexes.push_back(bi);
                 }
             }
 
@@ -1469,10 +1472,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     std::string u_txt;
                     for (std::size_t nbi = 0; nbi < normal.size(); ++nbi) {
                         const auto* b = normal[nbi];
+                        const std::size_t normal_index = normal_indexes[nbi];
                         if (const auto* tb = std::get_if<ir::TextBlock>(b)) u_txt += tb->text;
                         else if (std::holds_alternative<ir::AudioBlock>(*b)) {
                             losses.push_back(make_cc_loss(
-                                "messages[" + std::to_string(i) + "].content[" + std::to_string(nbi) + "]",
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(normal_index) + "]",
                                 "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                 "audio input has no representation on the target face"));
                         }
@@ -1482,6 +1486,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     json::Value parts = json::Value::array();
                     for (std::size_t ni = 0; ni < normal.size(); ++ni) {
                         const auto* b = normal[ni];
+                        const std::size_t normal_index = normal_indexes[ni];
                         if (const auto* tb = std::get_if<ir::TextBlock>(b)) {
                             json::Value part = json::Value::object();
                             part.set("type", json::Value::string("text"));
@@ -1515,7 +1520,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             }
                             if (fmt.empty()) {
                                 losses.push_back(make_cc_loss(
-                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(ni) + "]",
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(normal_index) + "]",
                                     "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                     "audio input has no representation on the target face"));
                             } else {
@@ -1547,7 +1552,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 parts.push_back(std::move(part));
                             } else {
                                 losses.push_back(make_cc_loss(
-                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(ni) + "]",
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(normal_index) + "]",
                                     "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                     "IR DocumentBlock carries no supported file source"));
                             }

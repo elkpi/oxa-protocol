@@ -70,6 +70,8 @@ void audio_validation_tests() {
     for (const char* part : {
              R"({"inlineData":{"mimeType":"audio/wav","data":""}})",
              R"({"fileData":{"mimeType":"audio/wav","fileUri":""}})",
+             R"({"inlineData":{"mimeType":"audio/","data":"QQ=="}})",
+             R"({"fileData":{"mimeType":"audio/","fileUri":"https://example.test/f"}})",
          }) {
         std::string wire = std::string(R"({"model":"m","contents":[{"role":"user","parts":[)") + part + "]}]}";
         CHECK_MSG(!google::gemini::decode_request(wire).ok(), part);
@@ -78,15 +80,14 @@ void audio_validation_tests() {
         R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]})");
     CHECK_MSG(decoded.ok(), decoded.status().to_string());
     CHECK(decoded->losses.size() == 3);
-    std::vector<std::string> paths;
-    for (const auto& loss : decoded->losses) paths.push_back(loss.path);
-    std::sort(paths.begin(), paths.end());
     const std::vector<std::string> expected_paths{
-        "contents[0].parts[0].inlineData.displayName",
         "contents[0].parts[0].inlineData.extension",
+        "contents[0].parts[0].inlineData.displayName",
         "contents[0].parts[1].fileData.extension",
     };
-    CHECK(paths == expected_paths);
+    for (std::size_t index = 0; index < expected_paths.size(); ++index) {
+        CHECK(decoded->losses[index].path == expected_paths[index]);
+    }
 }
 
 }  // namespace

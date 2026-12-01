@@ -530,6 +530,15 @@ void tool_strict_tests() {
 }
 
 void audio_request_role_tests() {
+    for (const char* source : {
+             R"({"type":"reference","provider":"google","reference_type":"file_uri","value":"u","media_type":"audio/"})",
+             R"({"type":"reference","provider":"openai","reference_type":"file_id","value":"f","media_type":"audio/"})",
+         }) {
+        std::string raw = std::string(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":)") + source + "}]}]}";
+        auto parsed = oxa::json::parse(raw);
+        CHECK(parsed.ok());
+        CHECK(!load_request(*parsed).ok());
+    }
     for (const char* document : {
              R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]})",
              R"({"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]})",

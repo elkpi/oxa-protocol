@@ -669,7 +669,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
                 mediaType = media->as_string();
                 std::string lower = mediaType;
                 for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                if (lower.rfind("audio/", 0) != 0) return invalid_argument("audio reference media_type must be audio/*");
+                if (lower.rfind("audio/", 0) != 0 || lower.size() <= 6)
+                    return invalid_argument("audio reference media_type must be audio/*");
             }
             const bool valid = (provider == "openai" && refType == "file_id") ||
                                (provider == "google" && refType == "file_uri" && !mediaType.empty());
