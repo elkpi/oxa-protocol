@@ -370,7 +370,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 218);
+        CHECK(r->executed == 221);
     }
 
     // 4. SystemOne Jev nonstream
@@ -397,7 +397,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 51);
+        CHECK(r->executed == 53);
     }
 
     // 5. Cross-protocol nonstream

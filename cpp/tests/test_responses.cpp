@@ -39,7 +39,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 218);
+    CHECK(rep_res->executed == 221);
 
     // Audio in assistant history is not a request audio input.
     {

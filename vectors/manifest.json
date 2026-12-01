@@ -5047,6 +5047,30 @@
       "sha256": "dac4fdc4d13350512194f8685956507f65492be13b547e92ed76b655aaace5e0"
     },
     {
+      "name": "gemini.nonstream.audio-error-tool-result-request-from-ir",
+      "file": "gemini/nonstream/audio-error-tool-result-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3",
+        "n-gm-9"
+      ],
+      "sha256": "962ea49a039880082b2687e0b2709bf87c83d18b45bf16e9cb7c53abddb3f944"
+    },
+    {
+      "name": "gemini.nonstream.audio-error-tool-result-request-to-ir",
+      "file": "gemini/nonstream/audio-error-tool-result-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3",
+        "n-gm-9"
+      ],
+      "sha256": "20f32b519dd95d1608baaeef4ce76305d053e7cc773fd3d198e528e3ffed872c"
+    },
+    {
       "name": "gemini.nonstream.audio-file-request-to-ir",
       "file": "gemini/nonstream/audio-file-request-to-ir.json",
       "tags": [
@@ -6491,6 +6515,26 @@
       "sha256": "8574e4349981376d7f60721eaedfc5346228d6dacd64519e03d36c144ba3e33f"
     },
     {
+      "name": "responses.nonstream.audio-escaped-mime-request-from-ir",
+      "file": "responses/nonstream/audio-escaped-mime-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "5e11a08524b2e3aa766d81809ddfd4a1c929395b0b500da10eb012fe38811834"
+    },
+    {
+      "name": "responses.nonstream.audio-escaped-mime-request-to-ir",
+      "file": "responses/nonstream/audio-escaped-mime-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "c43e14984fc58fcad08243f9d509350b77915ca92f2d74d11bb809ac676e3535"
+    },
+    {
       "name": "responses.nonstream.audio-file-reference-media-loss-from-ir",
       "file": "responses/nonstream/audio-file-reference-media-loss-from-ir.json",
       "tags": [
@@ -6556,6 +6600,17 @@
         "n-aud-2"
       ],
       "sha256": "2b10f8576e0f3c298825be7d47cca829cca2e65d4ea4ddb74897dd2ff2929b05"
+    },
+    {
+      "name": "responses.nonstream.audio-invalid-mime-escapes-request-loss-to-ir",
+      "file": "responses/nonstream/audio-invalid-mime-escapes-request-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "loss"
+      ],
+      "sha256": "2fa962731cc074d6b889c5d4246ba49d085761a533d6acd6b618b05d06da6ced"
     },
     {
       "name": "responses.nonstream.audio-remote-tool-result-loss-to-ir",

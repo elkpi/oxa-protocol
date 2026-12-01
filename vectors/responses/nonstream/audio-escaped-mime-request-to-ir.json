@@ -1,0 +1,25 @@
+{
+  "name": "responses.nonstream.audio-escaped-mime-request-to-ir",
+  "description": "Percent-decode the MIME parameters after locating the data delimiter and leave the payload opaque.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "responses" },
+  "input": {
+    "model": "m",
+    "input": [{ "role": "user", "content": [{
+      "type": "input_audio",
+      "audio_url": "data:audio/wav;name=%22caf%C3%A9%2C50%25%2B%22;base64,QQ%2B=="
+    }] }]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{
+      "type": "audio",
+      "source": { "type": "inline", "media_type": "audio/wav;name=\"café,50%+\"", "data": "QQ%2B==" }
+    }] }]
+  },
+  "expected_losses": [],
+  "tags": ["audio", "request", "n-aud-2"]
+}
