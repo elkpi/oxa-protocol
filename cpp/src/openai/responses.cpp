@@ -2351,7 +2351,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         } else if (const auto* audio = std::get_if<ir::AudioBlock>(b)) {
                             OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
                                 *audio,
-                                "messages[" + std::to_string(i) + "].content[" + std::to_string(start + nbi) + "]",
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(start + static_cast<std::size_t>(b - m.content.data())) + "]",
                                 losses));
                             if (encoded.has_value()) parts.push_back(std::move(*encoded));
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(b)) {
