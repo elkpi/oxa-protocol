@@ -847,14 +847,14 @@ def encode_image_block(
     )
 
 
-def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]]:
+def encode_user_content(blocks: list[Block], positions: list[int], path: str) -> tuple[Any, list[Loss]]:
     parts: list[dict[str, Any]] = []
     text_chunks: list[str] = []
     has_image = False
     other_blocks = 0
     losses: list[Loss] = []
 
-    for index, block in enumerate(blocks):
+    for index, block in zip(positions, blocks, strict=True):
         if isinstance(block, TextBlock):
             if block.signature:
                 losses.append(
@@ -1009,6 +1009,7 @@ def encode_user_content(blocks: list[Block], path: str) -> tuple[Any, list[Loss]
 def encode_user_message(
     message: IrMessage,
     path: str,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
     normal: list[Block] = []
     normal_positions: list[int] = []
@@ -1018,7 +1019,7 @@ def encode_user_message(
     last_result: int | None = None
     losses: list[Loss] = []
 
-    for pos, block in enumerate(message.content):
+    for pos, block in enumerate(message.content, offset):
         if isinstance(block, (ToolResultBlock, CustomToolResultBlock, ApplyPatchToolResultBlock)):
             results.append(block)
             result_positions.append(pos)
@@ -1040,7 +1041,7 @@ def encode_user_message(
         )
 
     items: list[dict[str, Any]] = []
-    for index, res in enumerate(results):
+    for index, res in zip(result_positions, results, strict=True):
         if isinstance(res, ApplyPatchToolResultBlock):
             item_out: dict[str, Any] = {
                 "type": "apply_patch_call_output",
@@ -1081,7 +1082,7 @@ def encode_user_message(
                 if inner.signature:
                     losses.append(
                         loss(
-                            f"{path}.content[{result_positions[index]}].content[{c_idx}].signature",
+                            f"{path}.content[{index}].content[{c_idx}].signature",
                             "signature",
                             LOSS_UNMAPPED_FIELD,
                             "Responses carries no signature on message content parts "
@@ -1124,21 +1125,14 @@ def encode_user_message(
         )
 
     if normal or not results:
-        content, c_losses = encode_user_content(normal, f"{path}.content")
+        content, c_losses = encode_user_content(normal, normal_positions, f"{path}.content")
         items.append(
             {
                 "role": ROLE_USER,
                 "content": content,
             }
         )
-        for item in c_losses:
-            if item.field == "signature":
-                for filtered_index, original_index in enumerate(normal_positions):
-                    filtered_path = f"{path}.content[{filtered_index}].signature"
-                    if item.path == filtered_path:
-                        item = replace(item, path=f"{path}.content[{original_index}].signature")
-                        break
-            losses.append(item)
+        losses.extend(c_losses)
 
     return items, losses
 
