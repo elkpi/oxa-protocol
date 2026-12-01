@@ -353,6 +353,17 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertEqual(response_losses[0].path,
                          "candidates[0].content.parts[1].functionResponse.parts[0]")
 
+    def test_dotted_media_members_and_empty_mime(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        raw = '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([loss.field for loss in losses], ["x.y", "after"])
+        with self.assertRaisesRegex(ValueError, "mimeType must not be empty"):
+            decode_request_json(
+                '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"","data":"QQ=="}}]}]}'
+            )
+
     def test_response_losses_follow_source_order(self) -> None:
         from oxa.google.gemini import decode_response_json
 

@@ -146,6 +146,8 @@ def _decode_media_part(
     key = "inlineData" if "inlineData" in part else "fileData"
     media = _object(part[key], f"{loc}.{key}")
     mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+    if not mime:
+        raise _GeminiError(f"gemini: {loc}.{key}.mimeType must not be empty")
     lower_mime = mime.lower()
     if lower_mime.startswith("audio/") and len(mime) <= len("audio/"):
         raise _GeminiError(f"gemini: {loc} audio MIME subtype must not be empty")
@@ -925,7 +927,15 @@ def _order_json_losses(document: RawDocument, losses: list[Loss]) -> None:
             return document.key_positions.get(literal, document.tokens.get(literal, (len(document.text),))[0])
         path = parse_path(loss.path)
         if loss.reason != "unsupported-semantic" and loss.field:
-            field_path = path if path and path[-1] == loss.field else path + (loss.field,)
+            # Peel the full field name before parsing, so a member that itself
+            # contains dots or brackets stays one segment.
+            suffix = "." + loss.field
+            parent = (
+                parse_path(loss.path[: -len(suffix)])
+                if loss.path.endswith(suffix)
+                else path
+            )
+            field_path = parent + (loss.field,)
             if field_path in document.key_positions:
                 return document.key_positions[field_path]
         return document.key_positions.get(path, document.tokens.get(path, (len(document.text),))[0])
