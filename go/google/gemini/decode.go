@@ -637,13 +637,19 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		}
 		losses = append(losses, partLosses...)
 	}
+	// Response content cannot carry native annotations (spec/15 §2), so the
+	// original response text is remembered only on request decode.
+	var native []ir.NativeAnnotation
+	if role == ir.RoleUser {
+		native = []ir.NativeAnnotation{{
+			Source: "google", Kind: "function_response", Value: string(trimmed),
+		}}
+	}
 	b := ir.ToolResultBlock{
 		ToolUseID: callID,
 		Content:   content,
 		IsError:   isErr,
-		Native: []ir.NativeAnnotation{{
-			Source: "google", Kind: "function_response", Value: string(trimmed),
-		}},
+		Native:    native,
 	}
 	return b, losses, nil
 }

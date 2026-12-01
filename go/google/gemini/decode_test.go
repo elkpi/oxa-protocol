@@ -307,6 +307,24 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 	}
 }
 
+func TestResponseFunctionResultHasNoNative(t *testing.T) {
+	body := `{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}`
+	resp, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	result, ok := resp.Content[1].(ir.ToolResultBlock)
+	if !ok {
+		t.Fatalf("content = %+v", resp.Content)
+	}
+	if len(result.Native) != 0 {
+		t.Fatalf("response tool result carried native: %+v", result.Native)
+	}
+}
+
 func TestResponseToolAudioIsOmitted(t *testing.T) {
 	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}`
 	resp, losses, err := DecodeResponseJSON([]byte(body))
