@@ -30,6 +30,10 @@ func orderTypedLosses(losses []ir.Loss) {
 func orderJSONLosses(raw []byte, losses []ir.Loss) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
+	// A loss is keyed by both its node path and, for field losses, the member
+	// name that produced it. The pair keeps a dotted source key (for example
+	// "contents[0].parts[0].inlineData.nested" appearing literally at the root)
+	// from colliding with the nested path of the same spelling.
 	type sourceKey struct {
 		path  string
 		field string
