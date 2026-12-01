@@ -1,6 +1,8 @@
 package ir
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -33,8 +35,11 @@ func isGeminiFileReference(s AudioSource) bool {
 	return s.Provider == "google" && s.ReferenceType == "file_uri" && s.MediaType != ""
 }
 
+func audioMIME(v string) bool {
+	return len(v) > len("audio/") && strings.EqualFold(v[:len("audio/")], "audio/")
+}
+
 func (s AudioSource) Validate() error {
-	audioMIME := func(v string) bool { return len(v) > len("audio/") && strings.EqualFold(v[:len("audio/")], "audio/") }
 	switch s.Type {
 	case "inline":
 		if !audioMIME(s.MediaType) || s.Data == "" || s.Provider != "" || s.ReferenceType != "" || s.Value != "" {
@@ -49,6 +54,94 @@ func (s AudioSource) Validate() error {
 		}
 	default:
 		return fmt.Errorf("ir: invalid audio source type")
+	}
+	return nil
+}
+
+// UnmarshalJSON validates the raw source shape, so explicit null or empty
+// members cannot collapse into zero values and pass Validate.
+func (a *AudioBlock) UnmarshalJSON(data []byte) error {
+	type plain AudioBlock
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if err := validateAudioSourceJSON(data); err != nil {
+		return err
+	}
+	*a = AudioBlock(v)
+	return nil
+}
+
+func validateAudioSourceJSON(block []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(block, &fields); err != nil {
+		return err
+	}
+	raw, ok := fields["source"]
+	if !ok {
+		return fmt.Errorf("ir: audio block requires a source object")
+	}
+	var source map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return fmt.Errorf("ir: invalid audio source")
+	}
+	text := func(key string) (string, bool) {
+		value, ok := source[key]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return "", false
+		}
+		var s string
+		if json.Unmarshal(value, &s) != nil {
+			return "", false
+		}
+		return s, true
+	}
+	kind, ok := text("type")
+	if !ok {
+		return fmt.Errorf("ir: invalid audio source type")
+	}
+	allowed := map[string]bool{"type": true}
+	switch kind {
+	case "inline":
+		for _, key := range []string{"media_type", "data"} {
+			allowed[key] = true
+		}
+	case "reference":
+		for _, key := range []string{"provider", "reference_type", "value", "media_type"} {
+			allowed[key] = true
+		}
+	default:
+		return fmt.Errorf("ir: invalid audio source type")
+	}
+	for key := range source {
+		if !allowed[key] {
+			return fmt.Errorf("ir: invalid audio source")
+		}
+	}
+	switch kind {
+	case "inline":
+		media, okMedia := text("media_type")
+		payload, okData := text("data")
+		if !okMedia || !audioMIME(media) || !okData || payload == "" {
+			return fmt.Errorf("ir: invalid inline audio source")
+		}
+	case "reference":
+		provider, okProvider := text("provider")
+		referenceType, okRef := text("reference_type")
+		value, okValue := text("value")
+		if !okProvider || !okRef || !okValue || value == "" {
+			return fmt.Errorf("ir: invalid audio reference")
+		}
+		media, hasMedia := text("media_type")
+		if _, present := source["media_type"]; present && (!hasMedia || !audioMIME(media)) {
+			return fmt.Errorf("ir: invalid audio reference")
+		}
+		if (provider == "openai" && referenceType == "file_id") ||
+			(provider == "google" && referenceType == "file_uri" && hasMedia) {
+			return nil
+		}
+		return fmt.Errorf("ir: invalid audio reference provider or type")
 	}
 	return nil
 }

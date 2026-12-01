@@ -59,6 +59,24 @@ func TestAudioSourceValidation(t *testing.T) {
 	}
 }
 
+func TestAudioRequestRejectsMalformedSourceShapes(t *testing.T) {
+	for _, source := range []string{
+		`{"type":"reference","provider":"openai","reference_type":"file_id","value":"fixture","media_type":null}`,
+		`{"type":"reference","provider":"openai","reference_type":"file_id","value":"fixture","media_type":""}`,
+		`{"type":"reference","provider":"openai","reference_type":"file_id","value":"fixture","data":""}`,
+		`{"type":"inline","media_type":"audio/wav","data":"QQ==","provider":null}`,
+	} {
+		input := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":` + source + `}]}]}`)
+		if _, err := UnmarshalRequest(input); err == nil {
+			t.Errorf("decoded malformed audio source: %s", source)
+		}
+	}
+	valid := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"fixture"}}]}]}`)
+	if _, err := UnmarshalRequest(valid); err != nil {
+		t.Fatalf("rejected valid audio reference: %v", err)
+	}
+}
+
 func TestAudioBlockIsRequestOnly(t *testing.T) {
 	if _, err := MarshalBlock(AudioBlock{Source: AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="}}); err == nil {
 		t.Fatal("response block union accepted audio")
