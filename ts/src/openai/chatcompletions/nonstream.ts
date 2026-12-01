@@ -721,6 +721,7 @@ export function encodeRequest(
       continue;
     }
     const normal: Block[] = [];
+    const normalPositions: number[] = [];
     const results: {
       readonly block: ToolResultBlock | CustomToolResultBlock;
       readonly index: number;
@@ -747,6 +748,7 @@ export function encodeRequest(
       } else {
         if (firstNormal < 0) firstNormal = blockIndex;
         normal.push(block);
+        normalPositions.push(blockIndex);
       }
     }
     if (firstNormal >= 0 && firstNormal < lastResult)
@@ -775,6 +777,7 @@ export function encodeRequest(
         role: "user",
         content: encodeUserContent(
           normal,
+          normalPositions,
           `messages[${index}].content`,
           losses,
         ),
@@ -1310,6 +1313,7 @@ function decodeToolCalls(
 
 function encodeUserContent(
   blocks: readonly Block[],
+  positions: readonly number[],
   path: string,
   losses: Loss[],
 ): JsonValue {
@@ -1318,11 +1322,16 @@ function encodeUserContent(
   const parts: JsonValue[] = [];
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index]!;
+    const originalIndex = positions[index] ?? index;
     if (block.type === "text") {
       text += block.text;
       if (block.signature !== undefined)
         losses.push(
-          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+          loss(
+            `${path}[${originalIndex}].signature`,
+            "signature",
+            "unmapped-field",
+          ),
         );
       const pcb = getPromptCacheBreakpoint(block);
       if (pcb !== undefined) hasImage = true;
@@ -1340,7 +1349,7 @@ function encodeUserContent(
         }
         if (hasAnthropic) {
           losses.push({
-            path: `${path}[${index}].citations`,
+            path: `${path}[${originalIndex}].citations`,
             field: "citations",
             reason: "unsupported-semantic",
             detail:
@@ -1349,7 +1358,7 @@ function encodeUserContent(
         }
         if (hasOpenAI) {
           losses.push({
-            path: `${path}[${index}].citations`,
+            path: `${path}[${originalIndex}].citations`,
             field: "citations",
             reason: "unsupported-semantic",
             detail:
@@ -1359,7 +1368,7 @@ function encodeUserContent(
       }
     } else if (block.type === "compaction") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail:
@@ -1367,36 +1376,42 @@ function encodeUserContent(
       });
     } else if (block.type === "encrypted_content") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail: ENCRYPTED_CONTENT_LOSS_DETAIL,
       });
     } else if (block.type === "tool_reference") {
-      losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+      losses.push(
+        loss(`${path}[${originalIndex}]`, "type", "unsupported-semantic"),
+      );
     } else if (
       block.type === "server_tool_use" ||
       block.type === "web_search_tool_result"
     ) {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail: WEB_SEARCH_HISTORY_LOSS_DETAIL,
       });
     } else if (block.type === "redacted_thinking") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail:
           "anthropic encrypted thinking replay state; the target face cannot preserve this block",
       });
     } else if (block.type === "image") {
-      const image = encodeImage(block, `${path}[${index}]`);
+      const image = encodeImage(block, `${path}[${originalIndex}]`);
       if (image === undefined)
         losses.push(
-          loss(`${path}[${index}]`, "media_type", "unsupported-semantic"),
+          loss(
+            `${path}[${originalIndex}]`,
+            "media_type",
+            "unsupported-semantic",
+          ),
         );
       else {
         hasImage = true;
@@ -1424,7 +1439,9 @@ function encodeUserContent(
           format = "mp3";
       }
       if (format === undefined || inlineSource === undefined)
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push(
+          loss(`${path}[${originalIndex}]`, "type", "unsupported-semantic"),
+        );
       else {
         hasImage = true;
         parts.push({
@@ -1439,7 +1456,7 @@ function encodeUserContent(
       if (block.data !== undefined && block.data !== "") sCount++;
       if (sCount === 0) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail: "IR DocumentBlock carries no supported file source",
@@ -1448,7 +1465,7 @@ function encodeUserContent(
       }
       if (sCount > 1) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail: "IR DocumentBlock carries conflicting file sources",
@@ -1457,7 +1474,7 @@ function encodeUserContent(
       }
       if (block.url !== undefined && block.url !== "") {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail:
@@ -1471,7 +1488,7 @@ function encodeUserContent(
         block.media_type !== "application/pdf"
       ) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail:
@@ -1495,7 +1512,9 @@ function encodeUserContent(
         });
       }
     } else {
-      losses.push(loss(`${path}[${index}]`, "content", "unsupported-semantic"));
+      losses.push(
+        loss(`${path}[${originalIndex}]`, "content", "unsupported-semantic"),
+      );
     }
   }
   return !hasImage ? text : parts;
