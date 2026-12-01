@@ -583,6 +583,17 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 		appendLoss(loss, findOffset(loss))
 	}
 	for _, loss := range audited {
+		absorbed := false
+		for _, parent := range existing {
+			if parent.Reason == ir.LossUnsupportedSemantic &&
+				(strings.HasPrefix(loss.loss.Path, parent.Path+".") || strings.HasPrefix(loss.loss.Path, parent.Path+"[")) {
+				absorbed = true
+				break
+			}
+		}
+		if absorbed {
+			continue
+		}
 		key := lossKey{loss.loss.Path, loss.loss.Field, loss.loss.Reason}
 		if seen[key] {
 			continue
