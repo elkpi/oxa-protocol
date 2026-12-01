@@ -101,7 +101,9 @@ NOT be validated or recursively inspected. Opaque values (including tool
 arguments and JSON Schema payloads) are not traversed. When an entire
 unsupported item/block/event unit is already represented by one
 `unsupported-semantic` loss, properties inside that dropped unit MUST NOT
-produce additional losses.
+produce additional losses. Absorption follows the source structure: a
+property whose name merely spells the dropped unit's path is not inside
+that unit and still reports its own loss.
 
 A JSON decoding entrypoint MUST retain enough source structure to report
 unrecognized fields before a typed representation discards them. A typed
