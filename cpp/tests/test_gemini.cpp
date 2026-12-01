@@ -76,6 +76,16 @@ void audio_validation_tests() {
         std::string wire = std::string(R"({"model":"m","contents":[{"role":"user","parts":[)") + part + "]}]}";
         CHECK_MSG(!google::gemini::decode_request(wire).ok(), part);
     }
+    const std::string conflict = R"({"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}})";
+    const std::string direct = R"({"model":"m","contents":[{"role":"user","parts":[)" + conflict + "]}]}";
+    const std::string nested = R"({"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"f","id":"c"}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"c","response":{"output":""},"parts":[)" + conflict + "]}}]}]}";
+    CHECK(!google::gemini::decode_request(direct).ok());
+    CHECK(!google::gemini::decode_request(nested).ok());
+    auto ordered = google::gemini::decode_request(R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]})");
+    CHECK(ordered.ok());
+    CHECK(ordered->losses.size() == 2);
+    CHECK(ordered->losses[0].path == "contents[0].parts[0].inlineData.nested");
+    CHECK(ordered->losses[1].path == "contents[0].parts[0].sibling");
     auto decoded = google::gemini::decode_request(
         R"({"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]})");
     CHECK_MSG(decoded.ok(), decoded.status().to_string());

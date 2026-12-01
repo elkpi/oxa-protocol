@@ -60,14 +60,24 @@ bool tool_choice_dropped(const ir::Request& req) {
     return true;
 }
 
-std::vector<ir::Message> merge_same_role(const std::vector<ir::Message>& messages) {
-    std::vector<ir::Message> out;
-    for (const auto& message : messages) {
-        if (!out.empty() && out.back().role == message.role &&
-            !(out.back().role == "user" && has_tool_result(out.back().content))) {
-            for (const auto& block : message.content) out.back().content.push_back(block);
+struct MergedMessage {
+    ir::Message message;
+    std::vector<std::string> paths;
+};
+
+std::vector<MergedMessage> merge_same_role(const std::vector<ir::Message>& messages) {
+    std::vector<MergedMessage> out;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const auto& message = messages[i];
+        std::vector<std::string> paths;
+        for (std::size_t j = 0; j < message.content.size(); ++j)
+            paths.push_back("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]");
+        if (!out.empty() && out.back().message.role == message.role &&
+            !(out.back().message.role == "user" && has_tool_result(out.back().message.content))) {
+            for (const auto& block : message.content) out.back().message.content.push_back(block);
+            for (auto& path : paths) out.back().paths.push_back(std::move(path));
         } else {
-            out.push_back(message);
+            out.push_back(MergedMessage{message, std::move(paths)});
         }
     }
     return out;
@@ -105,7 +115,8 @@ StatusOr<json::Value> parse_object_text(std::string_view text, std::string_view 
 StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
-    std::vector<ir::Loss>* losses, bool allow_audio = false);
+    std::vector<ir::Loss>* losses, bool allow_audio = false,
+    const std::vector<std::string>* original_paths = nullptr);
 
 std::vector<ir::Block> content_of(const ir::ToolResultBlock& result) {
     std::vector<ir::Block> content;
@@ -116,10 +127,11 @@ std::vector<ir::Block> content_of(const ir::ToolResultBlock& result) {
 StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
-    std::vector<ir::Loss>* losses, bool allow_audio) {
+    std::vector<ir::Loss>* losses, bool allow_audio,
+    const std::vector<std::string>* original_paths) {
     std::vector<json::Value> parts;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
-        const std::string loc = path + "[" + std::to_string(i) + "]";
+        const std::string loc = original_paths ? (*original_paths)[i] : path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
             if (blocks.size() > 1 && text->text.empty() && !text->signature.has_value() &&
@@ -555,12 +567,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
     json::Value contents = json::Value::array();
     const auto merged = merge_same_role(req.messages);
     for (std::size_t i = 0; i < merged.size(); ++i) {
-        const std::string role = merged[i].role == "assistant" ? "model" : "user";
+        const std::string role = merged[i].message.role == "assistant" ? "model" : "user";
         bool saw_call = false;
         OXA_ASSIGN_OR_RETURN(auto parts,
-                             encode_parts(merged[i].content,
-                                          "messages[" + std::to_string(i) + "].content", calls,
-                                          opts, &saw_call, &losses, role == "user"));
+                             encode_parts(merged[i].message.content, "", calls,
+                                          opts, &saw_call, &losses, role == "user", &merged[i].paths));
         json::Value content = json::Value::object();
         content.set("role", json::Value::string(role));
         json::Value array = json::Value::array();

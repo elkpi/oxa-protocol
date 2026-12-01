@@ -2,6 +2,7 @@
 #include "gemini_json.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -116,6 +117,8 @@ StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
                                                      std::vector<ir::Loss>* losses) {
     const Value* inline_data = member(part, "inlineData");
     const Value* file_data = member(part, "fileData");
+    if (inline_data != nullptr && file_data != nullptr)
+        return err(loc + " carries multiple media sources");
     const Value& media = inline_data != nullptr ? *inline_data : *file_data;
     if (!media.is_object()) return err(loc + " media must be an object");
     std::string mime;
@@ -677,6 +680,9 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
         }
     }
     merge_scattered_tool_results(request.messages);
+    for (auto& message : request.messages) {
+        if (message.content.empty()) message.content.push_back(ir::TextBlock{""});
+    }
     OXA_RETURN_IF_ERROR(order_tool_results(request.messages));
 
     if (const Value* tools = member(wire, "tools")) {
@@ -849,6 +855,27 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
                                                      "safetySettings"};
     for (const auto& [key, value] : wire.as_object()) {
         if (known.count(key) == 0) losses.push_back(unmapped(key, key));
+    }
+    if (wire.source()) {
+        std::map<std::string, std::size_t> positions;
+        const auto visit = [&](const auto& self, const Value& node, const std::string& path) -> void {
+            positions[path] = node.span_begin();
+            if (node.is_object()) {
+                for (const auto& [key, child] : node.as_object())
+                    self(self, child, path.empty() ? key : path + "." + key);
+            } else if (node.is_array()) {
+                for (std::size_t i = 0; i < node.as_array().size(); ++i)
+                    self(self, node.as_array()[i], path + "[" + std::to_string(i) + "]");
+            }
+        };
+        visit(visit, wire, "");
+        std::stable_sort(losses.begin(), losses.end(), [&](const ir::Loss& left, const ir::Loss& right) {
+            const auto position = [&](const ir::Loss& loss) {
+                auto it = positions.find(loss.path);
+                return it == positions.end() ? std::numeric_limits<std::size_t>::max() : it->second;
+            };
+            return position(left) < position(right);
+        });
     }
     return Conversion<ir::Request>{std::move(request), std::move(losses)};
 }
