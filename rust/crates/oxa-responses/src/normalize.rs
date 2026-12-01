@@ -1322,7 +1322,11 @@ pub(crate) fn encode_image_block(
 
 /// N-R-3 and N-R-4 render user content as string shorthand only for exactly
 /// one text block; otherwise the supported content parts array is used.
-pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue, Vec<Loss>) {
+fn encode_user_content(
+    blocks: &[Block],
+    positions: &[usize],
+    path: &str,
+) -> (ContentValue, Vec<Loss>) {
     let has_pcb = blocks.iter().any(|b| match b {
         Block::Text { native, .. }
         | Block::Image { native, .. }
@@ -1340,9 +1344,10 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
         ] = blocks
     {
         let mut losses = Vec::new();
+        let index = positions[0];
         if signature.as_ref().is_some_and(|s| !s.is_empty()) {
             losses.push(loss(
-                format!("{path}[0].signature"),
+                format!("{path}[{index}].signature"),
                 "signature",
                 LossReason::UnmappedField,
                 "Responses carries no signature on message content parts or function_call items",
@@ -1355,7 +1360,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
             let has_openai = cites.iter().any(|c| c.source == "openai");
             if has_anthropic {
                 losses.push(loss(
-                    format!("{path}[0].citations"),
+                    format!("{path}[{index}].citations"),
                     "citations",
                     LossReason::UnsupportedSemantic,
                     "anthropic text citations; the target face cannot preserve source locations and replay metadata",
@@ -1363,7 +1368,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
             }
             if has_openai {
                 losses.push(loss(
-                    format!("{path}[0].citations"),
+                    format!("{path}[{index}].citations"),
                     "citations",
                     LossReason::UnsupportedSemantic,
                     "openai text annotations; the target face cannot preserve source locations and replay metadata",
@@ -1375,7 +1380,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
     let mut parts = Vec::new();
     let mut losses = Vec::new();
     let mut has_non_text = false;
-    for (index, block) in blocks.iter().enumerate() {
+    for (&index, block) in positions.iter().zip(blocks) {
         match block {
             Block::Text { text, citations, native, signature, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
@@ -1522,8 +1527,13 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
 }
 
 /// N-R-10 hoists function_call_output items ahead of regular user content.
-pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<InputItem>, Vec<Loss>) {
+pub(crate) fn encode_user_message(
+    message: &IrMessage,
+    path: &str,
+    offset: usize,
+) -> (Vec<InputItem>, Vec<Loss>) {
     let mut normal = Vec::new();
+    let mut normal_positions = Vec::new();
     let mut results = Vec::new();
     let mut first = None;
     let mut last = None;
@@ -1534,11 +1544,12 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
                 | Block::CustomToolResult { .. }
                 | Block::ApplyPatchToolResult { .. }
         ) {
-            results.push(b.clone());
+            results.push((i + offset, b));
             last = Some(i);
         } else {
             first.get_or_insert(i);
             normal.push(b.clone());
+            normal_positions.push(i + offset);
         }
     }
     let mut losses = Vec::new();
@@ -1553,7 +1564,7 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
         ));
     }
     let mut items = Vec::new();
-    for (i, b) in results.iter().enumerate() {
+    for &(i, b) in &results {
         match b {
             Block::ToolResult {
                 tool_use_id,
@@ -1706,7 +1717,7 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
         }
     }
     if !normal.is_empty() || results.is_empty() {
-        let (c, l) = encode_user_content(&normal, &format!("{path}.content"));
+        let (c, l) = encode_user_content(&normal, &normal_positions, &format!("{path}.content"));
         items.push(InputItem {
             role: ROLE_USER.to_string(),
             content: Some(c),

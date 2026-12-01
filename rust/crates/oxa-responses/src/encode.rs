@@ -965,7 +965,7 @@ fn encode_message_segment(
         content: message.content[start..end].to_vec(),
     };
     let (output, new_losses) = match message.role {
-        oxa_ir::Role::User => encode_user_message(&segment, &format!("messages[{index}]")),
+        oxa_ir::Role::User => encode_user_message(&segment, &format!("messages[{index}]"), start),
         oxa_ir::Role::Assistant => {
             encode_assistant_message(&segment.content, &format!("messages[{index}].content"))
         }
