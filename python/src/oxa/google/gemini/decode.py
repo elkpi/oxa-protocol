@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, compact_json
+from oxa._wire import RawDocument, compact_json, parse_path
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -203,6 +203,8 @@ def _decode_part(
     role: str = "model",
 ) -> Any | None:
     loc = f"contents[{content_index}].parts[{part_index}]"
+    if "inlineData" in part and "fileData" in part:
+        raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     known = {
         "text",
         "thought",
@@ -306,6 +308,8 @@ def _decode_part(
 def _tp_nested_part(
     part: dict[str, Any], loc: str, losses: list[Loss]
 ) -> Any | None:
+    if "inlineData" in part and "fileData" in part:
+        raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     for key in part:
         if key not in {"text", "inlineData", "fileData"}:
             losses.append(_unmapped(f"{loc}.{key}", key))
@@ -831,6 +835,9 @@ def decode_request(
         role_name = "assistant" if role == "model" else "user"
         messages.append(Message(role=role_name, content=blocks))
     messages = _merge_tool_result_contents(messages)
+    for message in messages:
+        if not message.content:
+            message.content.append(TextBlock(text=""))
     _order_tool_results(messages)
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
@@ -886,7 +893,12 @@ def decode_request_json(
     raw_text: str, table: Table | None = None
 ) -> tuple[Request, list[Loss]]:
     document = RawDocument(raw_text)
-    return decode_request(document.data, document.text, table)
+    request, losses = decode_request(document.data, document.text, table)
+    def position(loss: Loss) -> int:
+        path = parse_path(loss.path)
+        return document.key_positions.get(path, document.tokens.get(path, (len(raw_text),))[0])
+    losses.sort(key=position)
+    return request, losses
 
 
 def decode_response(

@@ -320,6 +320,23 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.feed({"responseId": "r", "modelVersion": "second"})
 
+    def test_audio_media_conflicts_and_nested_loss_order(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        conflict = {"inlineData": {"mimeType": "audio/wav", "data": "QQ=="},
+                    "fileData": {"mimeType": "audio/wav", "fileUri": "fixture"}}
+        for parts in ([conflict], [{"functionResponse": {"name": "f", "id": "c",
+                      "response": {"output": ""}, "parts": [conflict]}}]):
+            contents = [{"role": "user", "parts": [{"text": "go"}]},
+                        {"role": "model", "parts": [{"functionCall": {"name": "f", "id": "c"}}]},
+                        {"role": "user", "parts": parts}]
+            with self.assertRaisesRegex(ValueError, "multiple media sources"):
+                decode_request_json(json.dumps({"model": "m", "contents": contents}))
+        raw = '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([loss.path for loss in losses], [
+            "contents[0].parts[0].inlineData.nested", "contents[0].parts[0].sibling"])
+
     def test_function_response_parts_decode_to_additional_blocks(self) -> None:
         raw = json.dumps(
             {
