@@ -261,6 +261,9 @@ def _decode_part(
             native_id = _string(native_id, f"{loc}.functionCall.id")
         call_id = native_id or f"{DEFAULT_TOOL_ID_PREFIX}{content_index}_{part_index}"
         calls.add(call_id, name, native_id)
+        for key in call:
+            if key not in {"id", "name", "args"}:
+                losses.append(_unmapped(f"{loc}.functionCall.{key}", key))
         return ToolUseBlock(
             id=call_id, name=name, input=input_text, signature=signature
         )
@@ -284,6 +287,9 @@ def _decode_part(
             block = _tp_nested_part(nested_part, nested_path, losses, role == "user")
             if block is not None:
                 content.append(block)
+        for key in response:
+            if key not in {"id", "name", "response", "parts"}:
+                losses.append(_unmapped(f"{loc}.functionResponse.{key}", key))
         return ToolResultBlock(
             tool_use_id=calls.resolve(
                 _string(response["id"], f"{loc}.functionResponse.id")
@@ -297,7 +303,9 @@ def _decode_part(
                 NativeAnnotation(
                     source="google", kind="function_response", value=body_text
                 ),
-            ),
+            )
+            if role == "user"
+            else (),
         )
     if "inlineData" in part or "fileData" in part:
         if signature is not None:

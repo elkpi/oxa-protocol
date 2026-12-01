@@ -353,6 +353,20 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertEqual(response_losses[0].path,
                          "candidates[0].content.parts[1].functionResponse.parts[0]")
 
+    def test_function_object_members_and_response_native(self) -> None:
+        from oxa.google.gemini import decode_request_json, decode_response_json
+
+        request = '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}'
+        _, losses = decode_request_json(request)
+        self.assertEqual([(loss.path, loss.field) for loss in losses], [
+            ("contents[1].parts[0].functionCall.callInner", "callInner"),
+            ("contents[2].parts[0].functionResponse.respInner", "respInner"),
+        ])
+        response = '{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}'
+        decoded, response_losses = decode_response_json(response)
+        self.assertEqual(response_losses, [])
+        self.assertEqual(decoded.content[1].native, ())
+
     def test_image_media_metadata_reports_losses_at_exact_paths(self) -> None:
         from oxa.google.gemini import decode_request_json
 
