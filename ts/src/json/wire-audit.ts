@@ -120,9 +120,13 @@ export function mergeWireLosses(
   for (const entry of entries) {
     seen.add(lossKey(entry.loss));
   }
+  const droppedUnits = converterLosses
+    .filter((loss) => loss.reason === "unsupported-semantic")
+    .map((loss) => loss.path);
   for (const loss of audit.losses) {
     const key = lossKey(loss);
     if (seen.has(key)) continue;
+    if (droppedUnits.some((unit) => isInsideUnit(loss.path, unit))) continue;
     seen.add(key);
     entries.push({
       loss,
@@ -136,6 +140,10 @@ export function mergeWireLosses(
       : left.order - right.order,
   );
   return entries.map((entry) => entry.loss);
+}
+
+function isInsideUnit(path: string, unit: string): boolean {
+  return path.startsWith(`${unit}.`) || path.startsWith(`${unit}[`);
 }
 
 function lossKeyOrder(
