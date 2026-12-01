@@ -1071,7 +1071,7 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
                     let mut losses = Vec::new();
                     for (i, inner) in blocks.iter().enumerate() {
                         let (mut w, l, mapped) =
-                            encode_request_block(inner, &format!("{path}.content[{i}]"))?;
+                            encode_request_block(inner, &format!("{path}.output[{i}]"))?;
                         if mapped {
                             if let Some(cc) = crate::native::get_block_cache_control(inner.native())
                             {

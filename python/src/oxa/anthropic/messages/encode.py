@@ -642,7 +642,7 @@ def encode_request_block(
                 elif isinstance(inner, AudioBlock):
                     losses.append(
                         loss(
-                            f"{path}.content[{i}]",
+                            f"{path}.output[{i}]",
                             "type",
                             LOSS_UNSUPPORTED_SEMANTIC,
                             "audio input has no representation on the target face",

@@ -2120,7 +2120,7 @@ function encodeContent(
               });
           } else if (nested.type === "audio")
             losses.push({
-              path: `${path}[${index}].content[${child}]`,
+              path: `${path}[${index}].output[${child}]`,
               field: "type",
               reason: "unsupported-semantic",
               detail: "audio input has no representation on the target face",

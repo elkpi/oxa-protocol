@@ -1715,11 +1715,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 c_arr.push_back(std::move(ib));
                             } else if (std::holds_alternative<ir::AudioBlock>(inner)) {
                                 losses.push_back(make_ant_loss(
-                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]",
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].output[" + std::to_string(ci) + "]",
                                     "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                     "audio input has no representation on the target face"));
                             } else {
-                                losses.push_back(make_ant_loss("messages[" + std::to_string(i) + "].output[" + std::to_string(ci) + "]",
+                                losses.push_back(make_ant_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].output[" + std::to_string(ci) + "]",
                                     "type", ir::LOSS_UNSUPPORTED_SEMANTIC, "this IR block cannot be rendered in an Anthropic tool result"));
                             }
                         }

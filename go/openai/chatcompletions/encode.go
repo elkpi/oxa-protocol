@@ -196,7 +196,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 								}
 								parts = append(parts, part)
 							case ir.AudioBlock:
-								losses = append(losses, loss(fmt.Sprintf("messages[%d].content[%d][%d]", i, k, pIdx), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+								losses = append(losses, loss(fmt.Sprintf("messages[%d].content[%d].output[%d]", i, k, pIdx), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
 							}
 						}
 						content = parts

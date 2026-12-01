@@ -1159,7 +1159,7 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                             }
                         }
                         Block::Audio { .. } => losses.push(loss(
-                            format!("{path}[{index}]"),
+                            format!("{path}.output[{index}]"),
                             "type",
                             LossReason::UnsupportedSemantic,
                             "audio input has no representation on the target face",

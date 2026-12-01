@@ -937,7 +937,7 @@ def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[
         elif isinstance(inner, AudioBlock):
             losses.append(
                 loss(
-                    f"{path}[{index}]",
+                    f"{path}.output[{index}]",
                     "type",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     "audio input has no representation on the target face",

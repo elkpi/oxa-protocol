@@ -1390,12 +1390,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 parts.push_back(std::move(part));
                             } else if (std::holds_alternative<ir::AudioBlock>(inner)) {
                                 losses.push_back(make_cc_loss(
-                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "][" + std::to_string(bi) + "]",
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(bi) + "]",
                                     "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                     "audio input has no representation on the target face"));
                             } else {
                                 losses.push_back(make_cc_loss(
-                                    "messages[" + std::to_string(i) + "].output[" + std::to_string(bi) + "]", "content",
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(bi) + "]", "content",
                                     ir::LOSS_UNSUPPORTED_SEMANTIC, "this IR block cannot be rendered in a Chat Completions tool result"));
                             }
                         }

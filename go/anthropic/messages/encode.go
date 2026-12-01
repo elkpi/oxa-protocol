@@ -511,7 +511,7 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		content := make([]BlockWire, 0, len(b.Output.Content))
 		var losses []ir.Loss
 		for j, inner := range b.Output.Content {
-			innerPath := fmt.Sprintf("%s.content[%d]", path, j)
+			innerPath := fmt.Sprintf("%s.output[%d]", path, j)
 			switch ib := inner.(type) {
 			case ir.TextBlock:
 				bw := BlockWire{Type: BlockTypeText, Text: ib.Text}

@@ -23,7 +23,7 @@
         "loss",
         "n-aud-4"
       ],
-      "sha256": "f5ad4d84cbdf677829ec51808fcbde474ab3dcae9060908690d9e1f88827bfe9"
+      "sha256": "dfa4dbe1904ddf4c4f7afc954984cf53fe8c04aba1f6b7b143bed3eb64ce151f"
     },
     {
       "name": "anthropic.nonstream.audio-user-loss-from-ir",
@@ -1838,7 +1838,7 @@
         "loss",
         "n-aud-1"
       ],
-      "sha256": "edc8ac81aa0a46f4f6ec857b515118d945452c880bed97cfe7632b7d074ee77b"
+      "sha256": "083566e640f0a8f6d50d1174b1c0c28dfdd1d0ff950009890637ea1971ed7941"
     },
     {
       "name": "chatcompletions.nonstream.audio-reference-loss-from-ir",

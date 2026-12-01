@@ -1679,7 +1679,9 @@ function encodeCustomToolResult(
           parts.push({ type: "image_url", image_url: image });
         }
       } else if (block.type === "audio") {
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push(
+          loss(`${path}.output[${index}]`, "type", "unsupported-semantic"),
+        );
       } else {
         losses.push(
           loss(`${path}.output[${index}]`, "content", "unsupported-semantic"),
