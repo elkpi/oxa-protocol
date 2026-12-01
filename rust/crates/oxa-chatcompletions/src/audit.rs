@@ -57,6 +57,7 @@ fn walk(
     path: &str,
     base: usize,
     audit: &mut Audit,
+    dropped: &BTreeSet<String>,
 ) -> Result<(), Error> {
     audit
         .positions
@@ -64,12 +65,22 @@ fn walk(
     if name.is_empty() {
         return Ok(());
     }
+    if !path.is_empty() && dropped.contains(path) {
+        return Ok(());
+    }
     if let Some(item_kind) = name.strip_suffix("[]") {
         if raw.get().starts_with('[') {
             let items: Vec<&RawValue> =
                 serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
             for (index, item) in items.iter().enumerate() {
-                walk(item, item_kind, &format!("{path}[{index}]"), base, audit)?;
+                walk(
+                    item,
+                    item_kind,
+                    &format!("{path}[{index}]"),
+                    base,
+                    audit,
+                    dropped,
+                )?;
             }
         }
         return Ok(());
@@ -87,7 +98,7 @@ fn walk(
         let position = value.get().as_ptr() as usize - base;
         audit.positions.insert(field_path.clone(), position);
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit)?;
+            walk(value, child, &field_path, base, audit, dropped)?;
         } else {
             audit.losses.push((
                 Loss {
@@ -222,7 +233,19 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    walk(root, name, "", root.get().as_ptr() as usize, &mut audit)?;
+    let dropped: BTreeSet<String> = losses
+        .iter()
+        .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
+        .map(|loss| loss.path.clone())
+        .collect();
+    walk(
+        root,
+        name,
+        "",
+        root.get().as_ptr() as usize,
+        &mut audit,
+        &dropped,
+    )?;
     let existing: BTreeSet<_> = losses
         .iter()
         .map(|loss| {
@@ -232,11 +255,6 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
                 format!("{:?}", loss.reason),
             )
         })
-        .collect();
-    let dropped_units: Vec<String> = losses
-        .iter()
-        .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
-        .map(|loss| loss.path.clone())
         .collect();
     let mut entries: Vec<_> = losses
         .into_iter()
@@ -260,20 +278,12 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
             loss.path.clone(),
             loss.field.clone(),
             format!("{:?}", loss.reason),
-        )) && !dropped_units
-            .iter()
-            .any(|unit| inside_unit(&loss.path, unit))
-        {
+        )) {
             entries.push((loss, position));
         }
     }
     entries.sort_by_key(|(_, position)| *position);
     Ok(entries.into_iter().map(|(loss, _)| loss).collect())
-}
-
-/// True when `path` names a property inside a dropped unit's path.
-fn inside_unit(path: &str, unit: &str) -> bool {
-    path.starts_with(&format!("{unit}.")) || path.starts_with(&format!("{unit}["))
 }
 
 fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, &'static str)]> {
