@@ -172,7 +172,7 @@ export function decodePart(
         ? []
         : (response.parts as readonly JsonValue[]);
     const content: Block[] =
-      projection !== "" || nested.length === 0 || isError
+      projection !== "" || nested.length === 0
         ? [{ type: "text", text: projection }]
         : [];
     nested.forEach((value, index) => {
