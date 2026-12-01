@@ -1,8 +1,9 @@
 #include "oxa/openai/responses.hpp"
 #include "responses_audit.hpp"
 
-#include <cstdio>
 #include <algorithm>
+#include <charconv>
+#include <cstdio>
 #include <unordered_set>
 
 namespace oxa::openai::responses {
@@ -104,6 +105,66 @@ bool is_valid_https_url(std::string_view raw) {
     return !host.empty();
 }
 
+bool is_valid_utf8(std::string_view text) {
+    for (std::size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i++]);
+        if (lead < 0x80) continue;
+        if (lead < 0xC2 || lead > 0xF4) return false;
+        const std::size_t count = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (count > text.size() - i) return false;
+        const auto first = static_cast<unsigned char>(text[i]);
+        // Reject overlong encodings, surrogates, and values above U+10FFFF.
+        if ((lead == 0xE0 && first < 0xA0) || (lead == 0xED && first > 0x9F) ||
+            (lead == 0xF0 && first < 0x90) || (lead == 0xF4 && first > 0x8F)) {
+            return false;
+        }
+        const auto end = i + count;
+        while (i < end) {
+            const auto byte = static_cast<unsigned char>(text[i++]);
+            if (byte < 0x80 || byte > 0xBF) return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string> unescape_audio_mime(std::string_view media) {
+    std::string decoded;
+    decoded.reserve(media.size());
+    for (std::size_t i = 0; i < media.size(); ++i) {
+        if (media[i] != '%') {
+            decoded.push_back(media[i]);
+            continue;
+        }
+        if (media.size() - i < 3) return std::nullopt;
+        unsigned int byte = 0;
+        const auto end = media.data() + i + 3;
+        const auto result = std::from_chars(media.data() + i + 1, end, byte, 16);
+        if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
+        decoded.push_back(static_cast<char>(byte));
+        i += 2;
+    }
+    if (!is_valid_utf8(decoded)) return std::nullopt;
+    return decoded;
+}
+
+std::string escape_audio_mime(std::string_view media) {
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    constexpr std::string_view safe = "-_.!~*'()/;=";
+    std::string encoded;
+    encoded.reserve(media.size());
+    for (const unsigned char byte : media) {
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= '0' && byte <= '9') || safe.find(static_cast<char>(byte)) != safe.npos) {
+            encoded.push_back(static_cast<char>(byte));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hex[byte >> 4]);
+            encoded.push_back(hex[byte & 15]);
+        }
+    }
+    return encoded;
+}
+
 StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
     const json::Value& part, const std::string& path, std::vector<ir::Loss>& losses) {
     const auto* audio_url = part.find("audio_url");
@@ -145,7 +206,9 @@ StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
     std::string media;
     std::string data;
     if (valid) {
-        media = raw.substr(prefix.size(), comma - prefix.size() - marker.size());
+        auto decoded = unescape_audio_mime(
+            std::string_view(raw).substr(prefix.size(), comma - prefix.size() - marker.size()));
+        media = decoded.value_or("");
         data = raw.substr(comma + 1);
         std::string lower_media = media;
         for (char& c : lower_media) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -168,7 +231,7 @@ StatusOr<std::optional<json::Value>> encode_resp_audio(
     json::Value part = json::Value::object();
     part.set("type", json::Value::string("input_audio"));
     if (audio.source.type == "inline") {
-        part.set("audio_url", json::Value::string("data:" + audio.source.media_type.value_or("") +
+        part.set("audio_url", json::Value::string("data:" + escape_audio_mime(audio.source.media_type.value_or("")) +
                                                   ";base64," + audio.source.data.value_or("")));
         return std::optional<json::Value>{std::move(part)};
     }
