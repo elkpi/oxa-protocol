@@ -34,16 +34,23 @@ function raw(value: JsonValue): string {
   return sourceTextOf(value) ?? stringifyJson(value);
 }
 
+/** Where a part sits: request indexes and, for responses, its source path. */
+export interface PartLocation {
+  readonly contentIndex: number;
+  readonly partIndex: number;
+  /** Source path for losses; defaults to `contents[i].parts[j]`. */
+  readonly path?: string;
+}
+
 /** Decode a Gemini request/response part; tool calls share a conversation registry. */
 export function decodePart(
   part: JsonObject,
-  contentIndex: number,
-  partIndex: number,
+  location: PartLocation,
   calls: CallRegistry,
   role: "user" | "model" | "tool" = "model",
-  basePath = `contents[${contentIndex}].parts[${partIndex}]`,
 ): ConversionResult<Block | undefined> {
-  const path = basePath;
+  const { contentIndex, partIndex } = location;
+  const path = location.path ?? `contents[${contentIndex}].parts[${partIndex}]`;
   const losses: Loss[] = [];
   const kinds = [
     "text",
@@ -120,6 +127,14 @@ export function decodePart(
         : text(call.id, `${path}.functionCall.id`);
     const id = nativeId || `gemini_call_${contentIndex}_${partIndex}`;
     calls.add(id, name, nativeId);
+    for (const key of sourceKeysOf(call))
+      if (key !== "id" && key !== "name" && key !== "args")
+        losses.push({
+          path: `${path}.functionCall.${key}`,
+          field: key,
+          reason: "unmapped-field",
+          detail: `Gemini ${key} has no IR equivalent`,
+        });
     return {
       value: {
         type: "tool_use",
@@ -178,11 +193,9 @@ export function decodePart(
       }
       const decoded = decodePart(
         child,
-        contentIndex,
-        partIndex,
+        { contentIndex, partIndex, path },
         calls,
         role === "user" ? "tool" : "model",
-        path,
       );
       if (decoded.value !== undefined) content.push(decoded.value);
       losses.push(
@@ -192,15 +205,36 @@ export function decodePart(
         })),
       );
     });
+    for (const key of sourceKeysOf(response))
+      if (
+        key !== "id" &&
+        key !== "name" &&
+        key !== "response" &&
+        key !== "parts"
+      )
+        losses.push({
+          path: `${path}.functionResponse.${key}`,
+          field: key,
+          reason: "unmapped-field",
+          detail: `Gemini ${key} has no IR equivalent`,
+        });
     return {
       value: {
         type: "tool_result",
         tool_use_id: calls.resolve(id, name),
         content,
         ...(isError ? { is_error: true } : {}),
-        native: [
-          { source: "google", kind: "function_response", value: raw(body) },
-        ],
+        ...(role === "user"
+          ? {
+              native: [
+                {
+                  source: "google",
+                  kind: "function_response",
+                  value: raw(body),
+                },
+              ],
+            }
+          : {}),
       },
       losses,
     };

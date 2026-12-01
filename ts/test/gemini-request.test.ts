@@ -77,6 +77,27 @@ test("Gemini rejects explicit null media members", () => {
     );
 });
 
+test("Gemini audits functionCall and functionResponse members", () => {
+  const request =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}';
+  assert.deepEqual(
+    api.gemini
+      .decodeRequestJSON(request)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["contents[1].parts[0].functionCall.callInner", "callInner"],
+      ["contents[2].parts[0].functionResponse.respInner", "respInner"],
+    ],
+  );
+  const response =
+    '{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}';
+  const decoded = api.gemini.decodeResponseJSON(response);
+  assert.deepEqual(decoded.losses, []);
+  const result = decoded.value.content[1];
+  assert.equal(result?.type, "tool_result");
+  if (result?.type === "tool_result") assert.equal(result.native, undefined);
+});
+
 test("Gemini rejects conflicting audio sources in messages and tool results", () => {
   const conflict = {
     inlineData: { mimeType: "audio/wav", data: "QQ==" },

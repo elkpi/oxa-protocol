@@ -382,8 +382,7 @@ export function decodeRequest(
     ).entries()) {
       const result = decodePart(
         object(item, `contents[${i}].parts[${j}]`),
-        i,
-        j,
+        { contentIndex: i, partIndex: j },
         calls,
         role,
       );
