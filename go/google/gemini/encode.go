@@ -219,12 +219,11 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
 			ThoughtSignature: optString(b.Signature)})
 	case ir.AudioBlock:
-		if role == ir.RoleUser && b.Source.Type == "inline" {
-			parts = append(parts, Part{InlineData: &Blob{MimeType: b.Source.MediaType, Data: b.Source.Data}})
-		} else if role == ir.RoleUser && b.Source.Type == "reference" && b.Source.Provider == "google" && b.Source.ReferenceType == "file_uri" {
-			parts = append(parts, Part{FileData: &FileData{MimeType: b.Source.MediaType, FileURI: b.Source.Value}})
+		part, ok := encodeAudioPart(b.Source)
+		if role == ir.RoleUser && ok {
+			parts = append(parts, part)
 		} else {
-			losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+			losses = append(losses, unsupportedAudioInput(path))
 		}
 	case ir.ImageBlock:
 		if b.Data != "" {
@@ -294,6 +293,20 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 	return parts, losses, nil
 }
 
+func encodeAudioPart(source ir.AudioSource) (Part, bool) {
+	if source.Type == "inline" {
+		return Part{InlineData: &Blob{MimeType: source.MediaType, Data: source.Data}}, true
+	}
+	if source.Type == "reference" && source.Provider == "google" && source.ReferenceType == "file_uri" {
+		return Part{FileData: &FileData{MimeType: source.MediaType, FileURI: source.Value}}, true
+	}
+	return Part{}, false
+}
+
+func unsupportedAudioInput(path string) ir.Loss {
+	return loss(path, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face")
+}
+
 // functionArgsFromIR unwraps the IR JSON string token without reserializing its contents.
 func functionArgsFromIR(token json.RawMessage) (json.RawMessage, error) {
 	var args string
@@ -345,12 +358,10 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			parts = append(parts, Part{Text: stringPtr(v.Text)})
 		case ir.AudioBlock:
 			allText = false
-			if v.Source.Type == "inline" {
-				parts = append(parts, Part{InlineData: &Blob{MimeType: v.Source.MediaType, Data: v.Source.Data}})
-			} else if v.Source.Type == "reference" && v.Source.Provider == "google" && v.Source.ReferenceType == "file_uri" {
-				parts = append(parts, Part{FileData: &FileData{MimeType: v.Source.MediaType, FileURI: v.Source.Value}})
+			if part, ok := encodeAudioPart(v.Source); ok {
+				parts = append(parts, part)
 			} else {
-				losses = append(losses, loss(innerPath, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+				losses = append(losses, unsupportedAudioInput(innerPath))
 			}
 		case ir.ImageBlock:
 			allText = false
