@@ -101,6 +101,22 @@ test("Gemini response order ignores a root key that spells a part path", () => {
   );
 });
 
+test("Gemini orders dotted media members by their full field name", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.field),
+    ["x.y", "after"],
+  );
+  assert.throws(
+    () =>
+      api.gemini.decodeRequestJSON(
+        '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"","data":"QQ=="}}]}]}',
+      ),
+    /mimeType must not be empty/,
+  );
+});
+
 test("Gemini reports nested media errors at the nested path", () => {
   const raw =
     '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}}]},{"role":"user","parts":[{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"text":"keep"},{"inlineData":null}]}}]}]}';

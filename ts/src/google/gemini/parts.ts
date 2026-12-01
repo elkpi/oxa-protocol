@@ -250,6 +250,11 @@ export function decodePart(
     const mediaPath = `${path}.${inline ? "inlineData" : "fileData"}`;
     const sourceKey = inline ? "data" : "fileUri";
     const mime = text(mediaObject.mimeType, `${mediaPath}.mimeType`);
+    if (mime === "")
+      throw new OxaError(
+        "type-violation",
+        `gemini: ${mediaPath}.mimeType must not be empty`,
+      );
     for (const key of sourceKeysOf(mediaObject)) {
       if (key !== "mimeType" && key !== sourceKey)
         losses.push({

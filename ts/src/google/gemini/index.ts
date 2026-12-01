@@ -58,11 +58,13 @@ function orderLosses(wire: JsonObject, losses: readonly Loss[]): Loss[] {
   visit(wire, []);
   const fieldKey = (loss: Loss): string => {
     if (loss.path === loss.field) return JSON.stringify([[], loss.field]);
-    const segments = parsePath(loss.path);
-    const last = segments[segments.length - 1];
-    if (last !== undefined && String(last) === loss.field)
-      return JSON.stringify([segments.slice(0, -1), loss.field]);
-    return JSON.stringify([segments, loss.field]);
+    const suffix = `.${loss.field}`;
+    if (loss.path.endsWith(suffix))
+      return JSON.stringify([
+        parsePath(loss.path.slice(0, -suffix.length)),
+        loss.field,
+      ]);
+    return JSON.stringify([parsePath(loss.path), loss.field]);
   };
   const position = (loss: Loss): number => {
     if (loss.reason !== "unsupported-semantic") {
