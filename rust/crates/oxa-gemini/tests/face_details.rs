@@ -53,6 +53,30 @@ fn response_audio_is_dropped_and_dotted_fields_keep_source_order() {
 }
 
 #[test]
+fn image_media_metadata_reports_losses_at_exact_paths() {
+    let raw = r#"{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let paths: Vec<_> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "contents[0].parts[0].inlineData.displayName",
+            "contents[0].parts[0].inlineData.mediaExtra",
+            "contents[0].parts[1].fileData.fileExtra",
+        ]
+    );
+}
+
+#[test]
+fn response_audio_uses_the_candidate_source_path() {
+    let raw = r#"{"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}"#;
+    let (value, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    assert_eq!(value.content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "candidates[0].content.parts[1]");
+}
+
+#[test]
 fn invalid_tool_answer_turns_are_rejected() {
     let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
     for suffix in [

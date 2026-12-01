@@ -240,7 +240,15 @@ pub fn decode_response(
     let mut calls = CallRegistry { calls: Vec::new() };
     if let Some(candidate_content) = &candidate.content {
         for (j, part) in candidate_content.parts.iter().enumerate() {
-            if let Some(block) = decode_part(part, 0, j, &mut calls, &mut losses, "model")? {
+            if let Some(block) = decode_part(
+                part,
+                0,
+                j,
+                &mut calls,
+                &mut losses,
+                "model",
+                Some(&format!("candidates[0].content.parts[{j}]")),
+            )? {
                 content.push(block);
             }
         }
@@ -475,7 +483,7 @@ fn decode_content(
     };
     let mut blocks = Vec::new();
     for (j, part) in content.parts.iter().enumerate() {
-        if let Some(block) = decode_part(part, index, j, calls, losses, role)? {
+        if let Some(block) = decode_part(part, index, j, calls, losses, role, None)? {
             blocks.push(block);
         }
     }
@@ -492,8 +500,11 @@ fn decode_part(
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
     role: &str,
+    path_override: Option<&str>,
 ) -> Result<Option<Block>, Error> {
-    let path = format!("contents[{content_index}].parts[{part_index}]");
+    let path = path_override
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("contents[{content_index}].parts[{part_index}]"));
     if part.inline_data.is_some() && part.file_data.is_some() {
         return Err(Error::new(format!(
             "gemini: {path} carries multiple media sources"
@@ -610,17 +621,13 @@ fn decode_media(
         )));
     }
     if let Some(inline) = &part.inline_data {
-        if (role == "user" || role == "tool")
-            && inline.mime_type.to_ascii_lowercase().starts_with("audio/")
-        {
-            for (key, _) in &inline.extra {
-                losses.push(loss(
-                    &format!("{path}.inlineData.{key}"),
-                    key,
-                    LossReason::UnmappedField,
-                    &format!("Gemini {key} has no IR equivalent"),
-                ));
-            }
+        for (key, _) in &inline.extra {
+            losses.push(loss(
+                &format!("{path}.inlineData.{key}"),
+                key,
+                LossReason::UnmappedField,
+                &format!("Gemini {key} has no IR equivalent"),
+            ));
         }
         return media_block(
             &inline.mime_type,
@@ -637,17 +644,13 @@ fn decode_media(
                 "gemini: {path} fileData requires mimeType"
             )));
         }
-        if (role == "user" || role == "tool")
-            && file.mime_type.to_ascii_lowercase().starts_with("audio/")
-        {
-            for (key, _) in &file.extra {
-                losses.push(loss(
-                    &format!("{path}.fileData.{key}"),
-                    key,
-                    LossReason::UnmappedField,
-                    &format!("Gemini {key} has no IR equivalent"),
-                ));
-            }
+        for (key, _) in &file.extra {
+            losses.push(loss(
+                &format!("{path}.fileData.{key}"),
+                key,
+                LossReason::UnmappedField,
+                &format!("Gemini {key} has no IR equivalent"),
+            ));
         }
         return media_block(
             &file.mime_type,
