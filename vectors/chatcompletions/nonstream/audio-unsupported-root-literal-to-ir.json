@@ -1,0 +1,16 @@
+{
+  "name": "chatcompletions.nonstream.audio-unsupported-root-literal-to-ir",
+  "description": "A dropped audio part absorbs its own members but not a root property whose name spells its path.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"},{"type":"input_audio","input_audio":{"format":"ogg","data":"QQ=="}}]}],"messages[0].content[1].literal":null},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]},
+  "expected_losses": [
+    {"path":"messages[0].content[1]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"},
+    {"path":"messages[0].content[1].literal","field":"messages[0].content[1].literal","reason":"unmapped-field","detail":"unknown request field"}
+  ],
+  "tags": ["audio", "request", "n-aud-1", "spec02"]
+}

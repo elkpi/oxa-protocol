@@ -1888,6 +1888,17 @@
       "sha256": "cf539fb2445006d1d9f0da509882a5d899ad6a6c9ab86e6fd6e8cf4ac53f10de"
     },
     {
+      "name": "chatcompletions.nonstream.audio-unsupported-root-literal-to-ir",
+      "file": "chatcompletions/nonstream/audio-unsupported-root-literal-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1",
+        "spec02"
+      ],
+      "sha256": "6ce6f3d0aab86a3c1e29223d3185247b8311b5f4f4cbc21009154afa76267b11"
+    },
+    {
       "name": "chatcompletions.nonstream.audio-wav-alias-request-from-ir",
       "file": "chatcompletions/nonstream/audio-wav-alias-request-from-ir.json",
       "tags": [
@@ -6579,6 +6590,17 @@
         "loss"
       ],
       "sha256": "57157e56fb5b4800c3ed8c718622e83cda3377547547271433d5880d2dac6086"
+    },
+    {
+      "name": "responses.nonstream.audio-unsupported-root-literal-to-ir",
+      "file": "responses/nonstream/audio-unsupported-root-literal-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "spec02"
+      ],
+      "sha256": "b8443091dde26e699dab540a6c3d6e3087f80dbcb2733f95b086f6963b1ec6bd"
     },
     {
       "name": "responses.nonstream.compaction-item-request-from-ir",
