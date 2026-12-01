@@ -44,7 +44,11 @@ export interface WireAudit {
  * type-checked or recursed into for unknown keys. Array elements and object
  * members are visited in source encounter order.
  */
-export function auditWire(root: unknown, spec: WireAuditSpec): WireAudit {
+export function auditWire(
+  root: unknown,
+  spec: WireAuditSpec,
+  droppedUnits: readonly string[] = [],
+): WireAudit {
   const losses: Loss[] = [];
   const keyOrder = new Map<string, number>();
   const visit = (
@@ -54,6 +58,7 @@ export function auditWire(root: unknown, spec: WireAuditSpec): WireAudit {
   ): void => {
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
+    if (path !== "" && droppedUnits.includes(path)) return;
     if (Array.isArray(node)) {
       if (shape.items === undefined) return;
       node.forEach((item, index) =>
@@ -95,6 +100,13 @@ function recordKey(keyOrder: Map<string, number>, path: string): void {
   if (!keyOrder.has(path)) keyOrder.set(path, keyOrder.size);
 }
 
+/** Paths of whole units a converter reported as unsupported (spec/02 §4). */
+export function droppedUnits(losses: readonly Loss[]): string[] {
+  return losses
+    .filter((loss) => loss.reason === "unsupported-semantic")
+    .map((loss) => loss.path);
+}
+
 const lossKey = (loss: Loss): string =>
   `${loss.path}\u0000${loss.field}\u0000${loss.reason}`;
 
@@ -120,13 +132,9 @@ export function mergeWireLosses(
   for (const entry of entries) {
     seen.add(lossKey(entry.loss));
   }
-  const droppedUnits = converterLosses
-    .filter((loss) => loss.reason === "unsupported-semantic")
-    .map((loss) => loss.path);
   for (const loss of audit.losses) {
     const key = lossKey(loss);
     if (seen.has(key)) continue;
-    if (droppedUnits.some((unit) => isInsideUnit(loss.path, unit))) continue;
     seen.add(key);
     entries.push({
       loss,
@@ -140,10 +148,6 @@ export function mergeWireLosses(
       : left.order - right.order,
   );
   return entries.map((entry) => entry.loss);
-}
-
-function isInsideUnit(path: string, unit: string): boolean {
-  return path.startsWith(`${unit}.`) || path.startsWith(`${unit}[`);
 }
 
 function lossKeyOrder(

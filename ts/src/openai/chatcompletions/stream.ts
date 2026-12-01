@@ -21,6 +21,7 @@ import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   auditWire,
+  droppedUnits,
   mergeWireLosses,
   parseWireEvent,
 } from "../../json/wire-audit.js";
@@ -98,10 +99,11 @@ export class ChatCompletionsStreamDecoder {
   }
 
   Feed(chunk: ChatCompletionsChunk): readonly Event[] {
-    const audit = auditWire(chunk, CHAT_CHUNK);
     const before = this.#losses.length;
     const events = this.#feed(chunk);
-    const produced = mergeWireLosses(this.#losses.slice(before), audit);
+    const added = this.#losses.slice(before);
+    const audit = auditWire(chunk, CHAT_CHUNK, droppedUnits(added));
+    const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
     return events;
   }

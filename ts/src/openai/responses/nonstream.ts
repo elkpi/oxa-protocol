@@ -35,7 +35,11 @@ import {
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
   type NativeAnnotation,
 } from "../../ir/index.js";
-import { auditWire, mergeWireLosses } from "../../json/wire-audit.js";
+import {
+  auditWire,
+  droppedUnits,
+  mergeWireLosses,
+} from "../../json/wire-audit.js";
 import { stringMetadata } from "../../json/metadata.js";
 import { RESPONSES_REQUEST, RESPONSES_RESPONSE } from "./audit.js";
 import type {
@@ -119,8 +123,8 @@ export function decodeRequest(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Request> {
-  const audit = auditWire(wire, RESPONSES_REQUEST);
   const result = decodeRequestObject(wire, options);
+  const audit = auditWire(wire, RESPONSES_REQUEST, droppedUnits(result.losses));
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -997,8 +1001,12 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const audit = auditWire(wire, RESPONSES_RESPONSE);
   const result = decodeResponseObject(wire, options);
+  const audit = auditWire(
+    wire,
+    RESPONSES_RESPONSE,
+    droppedUnits(result.losses),
+  );
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 

@@ -23,7 +23,11 @@ import {
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
 } from "../../ir/index.js";
-import { auditWire, mergeWireLosses } from "../../json/wire-audit.js";
+import {
+  auditWire,
+  droppedUnits,
+  mergeWireLosses,
+} from "../../json/wire-audit.js";
 import { ANTHROPIC_REQUEST, ANTHROPIC_RESPONSE } from "./audit.js";
 import {
   decodeRequestNative,
@@ -290,8 +294,8 @@ export function decodeRequest(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Request> {
-  const audit = auditWire(wire, ANTHROPIC_REQUEST);
   const result = decodeRequestObject(wire, options);
+  const audit = auditWire(wire, ANTHROPIC_REQUEST, droppedUnits(result.losses));
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -693,8 +697,12 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const audit = auditWire(wire, ANTHROPIC_RESPONSE);
   const result = decodeResponseObject(wire, options);
+  const audit = auditWire(
+    wire,
+    ANTHROPIC_RESPONSE,
+    droppedUnits(result.losses),
+  );
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
