@@ -1,0 +1,278 @@
+//! Interactions SSE events ↔ IR events (spec/22 §6).
+
+use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
+use serde_json::{Map, Value, json};
+
+use crate::Error;
+
+const SERVERS: &[&str] = &[
+    "google_search_call", "google_search_result", "code_execution_call", "code_execution_result",
+    "file_search_call", "file_search_result", "url_context_call", "url_context_result",
+    "google_maps_call", "google_maps_result", "mcp_server_tool_call", "mcp_server_tool_result",
+    "retrieval_call", "retrieval_result", "processing_call", "processing_result",
+];
+
+fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
+    Loss { path: path.into(), field: field.into(), reason, detail: detail.into() }
+}
+
+fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, Error> {
+    value.as_object().ok_or_else(|| Error::new(format!("interactions: {path} must be an object")))
+}
+
+fn required_str(value: Option<&Value>, path: &str) -> Result<String, Error> {
+    match value.and_then(Value::as_str) {
+        Some(text) if !text.is_empty() => Ok(text.to_string()),
+        _ => Err(Error::new(format!("interactions: {path} is required"))),
+    }
+}
+
+fn usage_of(value: Option<&Value>, losses: &mut Vec<Loss>) -> Result<Usage, Error> {
+    let Some(value) = value else { return Ok(Usage::default()); };
+    let fields = object(value, "usage")?;
+    let mut usage = Usage::default();
+    let mut keys: Vec<_> = fields.keys().cloned().collect();
+    keys.sort();
+    for key in keys {
+        match key.as_str() {
+            "total_input_tokens" | "total_output_tokens" => {
+                let count = fields[&key].as_i64().ok_or_else(|| Error::new(format!("interactions: usage {key} must be an integer")))?;
+                if key == "total_input_tokens" { usage.input_tokens = count; } else { usage.output_tokens = count; }
+            }
+            "total_thought_tokens" => losses.push(loss("usage.total_thought_tokens", "total_thought_tokens", LossReason::UnmappedField, "Interactions total_thought_tokens has no confirmed IR equivalent")),
+            other => losses.push(loss(&format!("usage.{other}"), other, LossReason::UnmappedField, &format!("Interactions {other} has no IR equivalent"))),
+        }
+    }
+    Ok(usage)
+}
+
+/// Incrementally converts parsed Interactions events into IR events.
+#[derive(Debug, Default)]
+pub struct StreamDecoder {
+    id: String,
+    model: String,
+    started: bool,
+    completed: bool,
+    flushed: bool,
+    next: i64,
+    open: String,
+    tool_id: String,
+    tool_name: String,
+    args: Vec<String>,
+    pending: Vec<Event>,
+    losses: Vec<Loss>,
+}
+
+impl StreamDecoder {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn losses(&self) -> &[Loss] { &self.losses }
+
+    pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
+        self.feed(&serde_json::from_str(raw)?)
+    }
+
+    pub fn feed(&mut self, event: &Value) -> Result<Vec<Event>, Error> {
+        if self.flushed { return Err(Error::new("interactions: event after Flush")); }
+        if self.completed { return Err(Error::new("interactions: event after completion")); }
+        let payload = object(event, "stream event")?;
+        let kind = payload.get("event_type").or_else(|| payload.get("type")).and_then(Value::as_str).filter(|kind| !kind.is_empty())
+            .ok_or_else(|| Error::new("interactions: stream event type is required"))?;
+        match kind {
+            "interaction.created" => self.created(payload.get("interaction").unwrap_or(&Value::Null)),
+            "interaction.status_update" => Ok(Vec::new()),
+            "step.start" => self.start(payload),
+            "step.delta" => self.delta(payload),
+            "step.stop" => self.stop(),
+            "interaction.completed" => self.complete(payload.get("interaction").unwrap_or(&Value::Null)),
+            other => {
+                self.losses.push(loss("event_type", "event_type", LossReason::UnsupportedSemantic, &format!("Interactions stream event {other} has no IR equivalent")));
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    pub fn flush(&mut self) -> Result<Vec<Event>, Error> {
+        if self.flushed { return Err(Error::new("interactions: Flush called twice")); }
+        self.flushed = true;
+        if !self.completed { return Err(Error::new("interactions: stream ended before interaction.completed")); }
+        Ok(Vec::new())
+    }
+
+    fn created(&mut self, raw: &Value) -> Result<Vec<Event>, Error> {
+        let interaction = object(raw, "interaction")?;
+        let id = required_str(interaction.get("id"), "interaction.id")?;
+        let model = required_str(interaction.get("model"), "interaction.model")?;
+        if self.started && (id != self.id || model != self.model) {
+            return Err(Error::new("interactions: stream identity changed"));
+        }
+        if self.started { return Ok(Vec::new()); }
+        self.started = true;
+        self.id = id.clone();
+        self.model = model.clone();
+        Ok(vec![Event::MessageStart { id, model }])
+    }
+
+    fn start(&mut self, event: &Map<String, Value>) -> Result<Vec<Event>, Error> {
+        if !self.started { return Err(Error::new("interactions: step before interaction.created")); }
+        if !self.open.is_empty() { return Err(Error::new("interactions: step.start before step.stop")); }
+        let step = object(event.get("step").unwrap_or(&Value::Null), "step")?;
+        let kind = required_str(step.get("type"), "step.type")?;
+        let block = match kind.as_str() {
+            "model_output" => { self.open = "text".into(); Block::Text { text: String::new(), citations: None, logprobs: None, signature: None, native: Vec::new() } }
+            "thought" => { self.open = "thinking".into(); Block::Thinking { thinking: String::new(), signature: None, native: Vec::new() } }
+            "function_call" => {
+                self.tool_id = required_str(step.get("id"), "function_call.id")?;
+                self.tool_name = required_str(step.get("name"), "function_call.name")?;
+                self.open = "tool".into();
+                self.args.clear();
+                self.pending.clear();
+                return Ok(Vec::new());
+            }
+            other => {
+                let detail = if SERVERS.contains(&other) { "Interactions server tool step has no IR equivalent".to_string() } else { format!("Interactions stream step {other} has no IR equivalent") };
+                self.losses.push(loss("step", "type", LossReason::UnsupportedSemantic, &detail));
+                self.open = "drop".into();
+                return Ok(Vec::new());
+            }
+        };
+        Ok(vec![Event::ContentBlockStart { index: self.next, block }])
+    }
+
+    fn delta(&mut self, event: &Map<String, Value>) -> Result<Vec<Event>, Error> {
+        if self.open.is_empty() { return Err(Error::new("interactions: step.delta without an open step")); }
+        if self.open == "drop" { return Ok(Vec::new()); }
+        let delta = object(event.get("delta").unwrap_or(&Value::Null), "delta")?;
+        let kind = required_str(delta.get("type"), "delta.type")?;
+        let body = match kind.as_str() {
+            "text" => {
+                if self.open != "text" { return Err(Error::new("interactions: text delta outside model_output")); }
+                Delta::TextDelta { text: delta.get("text").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: text delta must be a string"))?.to_string() }
+            }
+            "thought_summary" => {
+                if self.open != "thinking" { return Err(Error::new("interactions: thought summary outside thought")); }
+                let text = delta.get("content").and_then(Value::as_object).and_then(|content| content.get("text")).and_then(Value::as_str).unwrap_or("").to_string();
+                Delta::ThinkingDelta { text }
+            }
+            "thought_signature" => {
+                if self.open != "thinking" && self.open != "text" && self.open != "tool" { return Err(Error::new("interactions: signature has no open block")); }
+                let signature = delta.get("signature").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: signature must be a string"))?.to_string();
+                let event = Event::ContentBlockDelta { index: self.next, delta: Delta::SignatureDelta { signature } };
+                if self.open == "tool" { self.pending.push(event); return Ok(Vec::new()); }
+                return Ok(vec![event]);
+            }
+            "arguments_delta" => {
+                if self.open != "tool" { return Err(Error::new("interactions: arguments delta outside function_call")); }
+                self.args.push(delta.get("arguments").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: arguments delta must be a string"))?.to_string());
+                return Ok(Vec::new());
+            }
+            other => {
+                self.losses.push(loss("delta.type", "type", LossReason::UnsupportedSemantic, &format!("Interactions stream delta {other} has no IR equivalent")));
+                return Ok(Vec::new());
+            }
+        };
+        Ok(vec![Event::ContentBlockDelta { index: self.next, delta: body }])
+    }
+
+    fn stop(&mut self) -> Result<Vec<Event>, Error> {
+        if self.open.is_empty() { return Err(Error::new("interactions: step.stop without an open step")); }
+        if self.open == "drop" { self.open.clear(); return Ok(Vec::new()); }
+        let mut events = Vec::new();
+        if self.open == "tool" {
+            let frags = if self.args.is_empty() { vec!["{}".to_string()] } else { self.args.clone() };
+            events.push(Event::ContentBlockStart { index: self.next, block: Block::ToolUse { id: self.tool_id.clone(), name: self.tool_name.clone(), input: frags.concat(), signature: None, native: Vec::new() } });
+            for frag in &frags {
+                events.push(Event::ContentBlockDelta { index: self.next, delta: Delta::InputJsonDelta { partial_json: frag.clone() } });
+            }
+            events.append(&mut self.pending);
+        }
+        events.push(Event::ContentBlockStop { index: self.next });
+        self.next += 1;
+        self.open.clear();
+        Ok(events)
+    }
+
+    fn complete(&mut self, raw: &Value) -> Result<Vec<Event>, Error> {
+        if !self.started { return Err(Error::new("interactions: completion before interaction.created")); }
+        let mut events = Vec::new();
+        if !self.open.is_empty() { events.extend(self.stop()?); }
+        let interaction = object(raw, "interaction")?;
+        let status = required_str(interaction.get("status"), "status")?;
+        let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
+        let stop_reason = match status.as_str() {
+            "completed" => StopReason::EndTurn,
+            "requires_action" => StopReason::ToolUse,
+            other => {
+                self.losses.push(loss("status", "status", LossReason::UnmappedValue, &format!("unmapped interaction status {other}")));
+                StopReason::Other
+            }
+        };
+        self.completed = true;
+        events.push(Event::MessageDelta { stop_reason, stop_sequence: None, usage });
+        events.push(Event::MessageDone {});
+        Ok(events)
+    }
+}
+
+/// Renders IR events as parsed Interactions SSE payloads.
+#[derive(Debug, Default)]
+pub struct StreamEncoder {
+    id: String,
+    model: String,
+    next: i64,
+    open: String,
+    done: bool,
+}
+
+impl StreamEncoder {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn apply(&mut self, event: &Event) -> Result<(Vec<Value>, Vec<Loss>), Error> {
+        if self.done { return Err(Error::new("interactions: event after message_done")); }
+        match event {
+            Event::MessageStart { id, model } => {
+                self.id = id.clone();
+                self.model = model.clone();
+                Ok((vec![json!({"event_type":"interaction.created","interaction":{"id":self.id,"model":self.model,"status":"in_progress","object":"interaction"}})], Vec::new()))
+            }
+            Event::ContentBlockStart { block, .. } => {
+                if !self.open.is_empty() { return Err(Error::new("interactions: content block started before the previous block stopped")); }
+                match block {
+                    Block::Text { .. } => self.open = "model_output".into(),
+                    Block::Thinking { .. } => self.open = "thought".into(),
+                    Block::ToolUse { id, name, .. } => {
+                        self.open = "function_call".into();
+                        return Ok((vec![json!({"event_type":"step.start","index":self.next,"step":{"type":"function_call","id":id,"name":name,"arguments":{}}})], Vec::new()));
+                    }
+                    _ => return Ok((Vec::new(), vec![loss("block", "type", LossReason::UnsupportedSemantic, "Interactions has no representation for this block")])),
+                }
+                Ok((vec![json!({"event_type":"step.start","index":self.next,"step":{"type":self.open}})], Vec::new()))
+            }
+            Event::ContentBlockDelta { delta, .. } => {
+                let payload = match delta {
+                    Delta::TextDelta { text } => json!({"type":"text","text":text}),
+                    Delta::ThinkingDelta { text } => json!({"type":"thought_summary","content":{"type":"text","text":text}}),
+                    Delta::SignatureDelta { signature } => json!({"type":"thought_signature","signature":signature}),
+                    Delta::InputJsonDelta { partial_json } => json!({"type":"arguments_delta","arguments":partial_json}),
+                    _ => return Ok((Vec::new(), vec![loss("delta", "type", LossReason::UnsupportedSemantic, "Interactions has no representation for this delta")])),
+                };
+                Ok((vec![json!({"event_type":"step.delta","index":self.next,"delta":payload})], Vec::new()))
+            }
+            Event::ContentBlockStop { .. } => {
+                let raw = json!({"event_type":"step.stop","index":self.next});
+                self.next += 1;
+                self.open.clear();
+                Ok((vec![raw], Vec::new()))
+            }
+            Event::MessageDelta { stop_reason, usage, .. } => {
+                let status = match stop_reason {
+                    StopReason::ToolUse => "requires_action",
+                    StopReason::EndTurn => "completed",
+                    other => return Err(Error::new(format!("interactions: stop reason {other:?} cannot be encoded"))),
+                };
+                Ok((vec![json!({"event_type":"interaction.completed","interaction":{"id":self.id,"status":status,"usage":{"total_input_tokens":usage.input_tokens,"total_output_tokens":usage.output_tokens}}})], Vec::new()))
+            }
+            Event::MessageDone {} => { self.done = true; Ok((Vec::new(), Vec::new())) }
+        }
+    }
+}

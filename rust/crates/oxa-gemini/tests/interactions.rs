@@ -74,6 +74,41 @@ impl oxa_vectest::Converter for InteractionsConverter {
     }
 }
 
+struct StreamVectorConverter {
+    decoder: interactions::StreamDecoder,
+    encoder: interactions::StreamEncoder,
+}
+
+impl oxa_vectest::StreamConverter for StreamVectorConverter {
+    fn face(&self) -> &'static str { "interactions" }
+    fn decode_native_event(&mut self, event: &str) -> Result<Vec<oxa_ir::Event>, String> {
+        self.decoder.feed_json(event).map_err(|err| err.to_string())
+    }
+    fn flush_decoder(&mut self) -> Result<Vec<oxa_ir::Event>, String> {
+        self.decoder.flush().map_err(|err| err.to_string())
+    }
+    fn decoder_losses(&self) -> Vec<oxa_ir::Loss> { self.decoder.losses().to_vec() }
+    fn apply_ir_event(&mut self, event: &oxa_ir::Event) -> Result<(Vec<serde_json::Value>, Vec<oxa_ir::Loss>), String> {
+        self.encoder.apply(event).map_err(|err| err.to_string())
+    }
+    fn reset_stream_vector(&mut self) {
+        self.decoder = interactions::StreamDecoder::new();
+        self.encoder = interactions::StreamEncoder::new();
+    }
+}
+
+#[test]
+fn shared_stream_vectors_match_the_public_converter() {
+    let mut conv = StreamVectorConverter { decoder: interactions::StreamDecoder::new(), encoder: interactions::StreamEncoder::new() };
+    match oxa_vectest::run_stream_in(Path::new(env!("CARGO_MANIFEST_DIR")), &mut conv) {
+        Ok(oxa_vectest::Outcome::Ran(report)) => {
+            assert_eq!(report.executed, 3, "{:#?}", report.failures);
+            assert!(report.failures.is_empty(), "{:#?}", report.failures);
+        }
+        other => panic!("stream vector run failed: {other:?}"),
+    }
+}
+
 #[test]
 fn shared_nonstream_vectors_match_the_public_converter() {
     match oxa_vectest::run_in(Path::new(env!("CARGO_MANIFEST_DIR")), &InteractionsConverter) {

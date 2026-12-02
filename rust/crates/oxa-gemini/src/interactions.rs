@@ -1,4 +1,8 @@
-//! Interactions API conversion (spec/19); currently supports string requests.
+//! Interactions API conversion (spec/22).
+
+#[path = "interactions_stream.rs"]
+mod stream_impl;
+pub use stream_impl::{StreamDecoder, StreamEncoder};
 
 use crate::{Config, Error};
 use oxa_ir::{Loss, LossReason, Request, Response};
