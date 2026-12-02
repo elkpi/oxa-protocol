@@ -68,7 +68,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - `safetySettings[]` maps to the `safety_settings` native kind with the original array text.
 - A request-level field not listed in §2 reports one `unmapped-field` loss at its own path.
 
-**N-GM-15.** Only `candidates[0]` maps to the IR response. Each further candidate reports one `unsupported-semantic` loss at `candidates[i]`.
+**N-GM-15.** Only `candidates[0]` maps to the IR response. Each further candidate reports one `unsupported-semantic` loss at `candidates[i]`. Conversion does not validate discarded candidate contents and preserves the retained candidate's original opaque tokens. This selection is a conversion rule; public wire-object deserialization preserves valid additional candidates.
 
 **N-GM-16.** `responseId` → `Response.ID`; `modelVersion` → `Response.Model`. Both are envelopes and report no loss when absent.
 
