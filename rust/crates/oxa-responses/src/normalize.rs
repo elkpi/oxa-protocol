@@ -2162,18 +2162,23 @@ fn split_mime_parameters(mime: &str) -> Vec<&str> {
     segments
 }
 
+/// Remove ASCII padding around MIME separators (spec/19).
+fn trim_mime_space(value: &str) -> &str {
+    value.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
 fn escape_audio_mime(mime: &str) -> String {
     let segments = split_mime_parameters(mime);
-    let mut encoded = escape_mime_token(segments[0], "/");
+    let mut encoded = escape_mime_token(trim_mime_space(segments[0]), "/");
     for segment in &segments[1..] {
         encoded.push(';');
-        match segment.split_once('=') {
+        match trim_mime_space(segment).split_once('=') {
             Some((name, value)) => {
-                encoded.push_str(&escape_mime_token(name, ""));
+                encoded.push_str(&escape_mime_token(trim_mime_space(name), ""));
                 encoded.push('=');
-                encoded.push_str(&escape_mime_token(value, "/="));
+                encoded.push_str(&escape_mime_token(trim_mime_space(value), "/="));
             }
-            None => encoded.push_str(&escape_mime_token(segment, "")),
+            None => encoded.push_str(&escape_mime_token(trim_mime_space(segment), "")),
         }
     }
     encoded
