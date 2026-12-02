@@ -7,8 +7,10 @@ import {
   encodeResponse as encodeIrResponse,
 } from "../src/ir/index.js";
 import {
+  integer,
   isJsonArray,
   isJsonNumber,
+  jsonText,
   parseJson,
   stringifyJson,
   type JsonArray,
@@ -28,6 +30,8 @@ import {
   encodeRequest,
   encodeResponse,
 } from "../src/google/interactions/convert.js";
+import { InteractionsStreamEncoder } from "../src/google/interactions/stream.js";
+import type { Event } from "../src/ir/index.js";
 
 test("preserves raw function arguments in request and response encoding", () => {
   const argumentsText = '{ "city": "P\\u0061ris", "n": 1e+01 }';
@@ -50,13 +54,150 @@ test("preserves raw function arguments in request and response encoding", () => 
   assert.ok(stringifyJson(responseResult.value).includes(argumentsText));
 });
 
+test("parsed objects without source text report degraded function arguments", () => {
+  const request: JsonObject = {
+    model: "m",
+    input: [
+      {
+        type: "function_call",
+        id: "c1",
+        name: "f",
+        arguments: { a: integer(1n) },
+      },
+      { type: "function_result", call_id: "c1", result: "ok" },
+    ],
+  };
+  const result = decodeRequest(request);
+  assert.equal(result.value.messages[0]!.content[0]!.type, "tool_use");
+  assert.equal(
+    result.losses.some(
+      (loss) =>
+        loss.path === "input[0]" &&
+        loss.field === "arguments" &&
+        loss.reason === "degraded",
+    ),
+    true,
+  );
+});
+
+test("function tools require object parameters", () => {
+  assert.throws(() =>
+    decodeRequest({
+      model: "m",
+      input: "hi",
+      tools: [{ type: "function", name: "f" }],
+    }),
+  );
+});
+
+test("named tool_choice reports a loss and empty thinking is an error", () => {
+  const request = decodeIrRequest(
+    object(
+      parseJson(
+        '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tool_choice":{"mode":"tool","name":"f","tool_type":"function"}}',
+      ),
+      "request",
+    ),
+  );
+  const encoded = encodeRequest(request);
+  assert.equal(encoded.value.generation_config, undefined);
+  assert.equal(
+    encoded.losses.some(
+      (loss) =>
+        loss.path === "tool_choice" &&
+        loss.field === "tool_choice" &&
+        loss.reason === "unmapped-field",
+    ),
+    true,
+  );
+  assert.throws(() =>
+    encodeRequest(
+      decodeIrRequest(
+        object(
+          parseJson(
+            '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":[{"type":"thinking","thinking":""}]}]}',
+          ),
+          "request",
+        ),
+      ),
+    ),
+  );
+});
+
+test("stream encoder rejects out-of-grammar IR", () => {
+  const start: Event = { type: "message_start", id: "s", model: "m" };
+  const text = (index: number): Event => ({
+    type: "content_block_start",
+    index,
+    block: { type: "text", text: "" },
+  });
+  const tool = (index: number): Event => ({
+    type: "content_block_start",
+    index,
+    block: { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+  });
+  const textDelta = (index: number): Event => ({
+    type: "content_block_delta",
+    index,
+    delta: { type: "text_delta", text: "a" },
+  });
+  const inputDelta = (index: number): Event => ({
+    type: "content_block_delta",
+    index,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  const stop = (index: number): Event => ({
+    type: "content_block_stop",
+    index,
+  });
+  const messageDelta: Event = {
+    type: "message_delta",
+    stop_reason: "end_turn",
+    usage: { input_tokens: 0n, output_tokens: 0n },
+  };
+  const done: Event = { type: "message_done" };
+  const cases: readonly (readonly Event[])[] = [
+    [textDelta(0), messageDelta, done],
+    [text(0), stop(0), messageDelta, done],
+    [start, start, messageDelta, done],
+    [start, text(1), messageDelta, done],
+    [start, textDelta(0), messageDelta, done],
+    [start, text(0), inputDelta(0), stop(0), messageDelta, done],
+    [start, tool(0), textDelta(0), stop(0), messageDelta, done],
+    [start, text(0), textDelta(1), stop(0), messageDelta, done],
+    [start, text(0), stop(1), messageDelta, done],
+    [start, text(0), messageDelta],
+    [start, done],
+    [start, messageDelta, messageDelta, done],
+  ];
+  for (const events of cases) {
+    const encoder = new InteractionsStreamEncoder();
+    assert.throws(() => {
+      for (const event of events) encoder.Apply(event);
+    });
+  }
+  const encoder = new InteractionsStreamEncoder();
+  for (const event of [
+    start,
+    text(0),
+    textDelta(0),
+    stop(0),
+    tool(1),
+    inputDelta(1),
+    stop(1),
+    messageDelta,
+    done,
+  ])
+    encoder.Apply(event);
+});
+
 test("runs all nonstream Interactions vectors", () => {
   const root = findRepoRoot(process.cwd());
   assert.ok(root);
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 16);
+  assert.equal(vectors.length, 21);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(

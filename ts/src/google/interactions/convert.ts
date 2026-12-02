@@ -407,7 +407,7 @@ function requestStep(
     return;
   }
   if (kind === "function_call") {
-    const block = call(step, path);
+    const block = call(step, path, losses);
     const last = messages.at(-1);
     if (last?.role === "assistant")
       messages[messages.length - 1] = {
@@ -457,7 +457,8 @@ function responseStep(
     const block = thought(step, path, losses);
     return { blocks: block ? [block] : [], calls: 0 };
   }
-  if (kind === "function_call") return { blocks: [call(step, path)], calls: 1 };
+  if (kind === "function_call")
+    return { blocks: [call(step, path, losses)], calls: 1 };
   losses.push(
     loss(
       path,
@@ -576,17 +577,27 @@ function thought(
     fail(`interactions: ${path} thought requires summary text or a signature`);
   return { type: "thinking", thinking, ...(signature ? { signature } : {}) };
 }
-function call(step: JsonObject, path: string): Block {
+function call(step: JsonObject, path: string, losses: Loss[]): Block {
   const id = text(step.id, `${path}.id`),
     name = text(step.name, `${path}.name`);
   if (!id || !name)
     fail(`interactions: ${path} function_call requires id and name`);
   const args = obj(step.arguments, `${path}.arguments`);
+  const source = sourceTextOf(args);
+  if (source === undefined)
+    losses.push(
+      loss(
+        path,
+        "arguments",
+        "degraded",
+        "Interactions function_call arguments have no source JSON text",
+      ),
+    );
   return {
     type: "tool_use",
     id,
     name,
-    input: sourceTextOf(args) ?? jsonText(JSON.stringify(args)),
+    input: source ?? jsonText(JSON.stringify(args)),
   };
 }
 function result(
@@ -964,6 +975,8 @@ function encodeContent(
 function encodeThought(
   block: Extract<Block, { type: "thinking" }>,
 ): JsonObject {
+  if (!block.thinking && !block.signature)
+    fail("interactions: thought is empty");
   return {
     type: "thought",
     ...(block.thinking
@@ -1020,13 +1033,23 @@ function encodeGeneration(request: Request, losses: Loss[]): JsonObject {
         "Interactions has no reasoning_effort field",
       ),
     );
-  if (
-    request.tool_choice &&
-    (request.tool_choice.mode === "auto" ||
+  if (request.tool_choice) {
+    if (
+      request.tool_choice.mode === "auto" ||
       request.tool_choice.mode === "any" ||
-      request.tool_choice.mode === "none")
-  )
-    out.tool_choice = request.tool_choice.mode;
+      request.tool_choice.mode === "none"
+    )
+      out.tool_choice = request.tool_choice.mode;
+    else
+      losses.push(
+        loss(
+          "tool_choice",
+          "tool_choice",
+          "unmapped-field",
+          "Interactions has no equivalent tool choice",
+        ),
+      );
+  }
   return out as JsonObject;
 }
 function encodeFormat(

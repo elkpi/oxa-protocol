@@ -351,11 +351,19 @@ export class InteractionsStreamEncoder {
   #next = 0;
   #open = "";
   #signature = "";
+  #signatureSeen = false;
+  #started = false;
+  #finished = false;
   #done = false;
 
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
-    if (this.#done) fail("interactions: event after message_done");
+    if (this.#done || (this.#finished && event.type !== "message_done"))
+      fail("interactions: event after stream termination");
+    if (!this.#started && event.type !== "message_start")
+      fail("interactions: stream must start with message_start");
     if (event.type === "message_start") {
+      if (this.#started) fail("interactions: duplicate message_start");
+      this.#started = true;
       this.#id = event.id;
       this.#model = event.model;
       return {
@@ -378,6 +386,11 @@ export class InteractionsStreamEncoder {
         fail(
           "interactions: content block started before the previous block stopped",
         );
+      if (event.index !== this.#next)
+        fail(
+          `interactions: content block index ${event.index}, want ${this.#next}`,
+        );
+      this.#signatureSeen = false;
       const block = event.block as Block;
       if (
         block.type === "text" ||
@@ -406,6 +419,7 @@ export class InteractionsStreamEncoder {
           losses: [],
         };
       } else {
+        this.#open = "drop";
         return {
           value: [],
           losses: [
@@ -430,21 +444,32 @@ export class InteractionsStreamEncoder {
       };
     }
     if (event.type === "content_block_delta") {
+      if (this.#open === "" || event.index !== this.#next)
+        fail("interactions: delta does not match open block");
+      if (this.#open === "drop") return { value: [], losses: [] };
+      if (this.#signatureSeen) fail("interactions: delta after signature");
       const delta = event.delta;
       let payload: JsonObject;
-      if (delta.type === "text_delta")
+      if (delta.type === "text_delta") {
+        if (this.#open !== "model_output")
+          fail(`interactions: text delta on ${this.#open} block`);
         payload = { type: "text", text: delta.text };
-      else if (delta.type === "thinking_delta")
+      } else if (delta.type === "thinking_delta") {
+        if (this.#open !== "thought")
+          fail(`interactions: thinking delta on ${this.#open} block`);
         payload = {
           type: "thought_summary",
           content: { type: "text", text: delta.text },
         };
-      else if (delta.type === "signature_delta") {
+      } else if (delta.type === "signature_delta") {
         this.#signature = "";
+        this.#signatureSeen = true;
         payload = { type: "thought_signature", signature: delta.signature };
-      } else if (delta.type === "input_json_delta")
+      } else if (delta.type === "input_json_delta") {
+        if (this.#open !== "function_call")
+          fail(`interactions: input delta on ${this.#open} block`);
         payload = { type: "arguments_delta", arguments: delta.partial_json };
-      else
+      } else
         return {
           value: [],
           losses: [
@@ -468,6 +493,15 @@ export class InteractionsStreamEncoder {
       };
     }
     if (event.type === "content_block_stop") {
+      if (this.#open === "" || event.index !== this.#next)
+        fail("interactions: stop does not match open block");
+      if (this.#open === "drop") {
+        this.#next += 1;
+        this.#open = "";
+        this.#signature = "";
+        this.#signatureSeen = false;
+        return { value: [], losses: [] };
+      }
       const events: JsonObject[] = [];
       if (this.#signature !== "") {
         events.push({
@@ -483,9 +517,13 @@ export class InteractionsStreamEncoder {
       this.#next += 1;
       this.#open = "";
       this.#signature = "";
+      this.#signatureSeen = false;
       return { value: events, losses: [] };
     }
     if (event.type === "message_delta") {
+      if (this.#open !== "")
+        fail("interactions: message_delta with an open block");
+      if (this.#finished) fail("interactions: duplicate message_delta");
       const status =
         event.stop_reason === "tool_use"
           ? "requires_action"
@@ -496,6 +534,7 @@ export class InteractionsStreamEncoder {
         fail(
           `interactions: stop reason ${event.stop_reason} cannot be encoded`,
         );
+      this.#finished = true;
       return {
         value: [
           {
@@ -514,6 +553,8 @@ export class InteractionsStreamEncoder {
       };
     }
     if (event.type === "message_done") {
+      if (!this.#finished)
+        fail("interactions: message_done before message_delta");
       this.#done = true;
       return { value: [], losses: [] };
     }
