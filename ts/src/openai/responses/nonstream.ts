@@ -2366,7 +2366,7 @@ function decodeCustomOutput(
       continue;
     }
     if (part.type === "input_audio") {
-      losses.push(loss(`${path}[${i}]`, "type", "unsupported-semantic"));
+      losses.push(audioLoss(`${path}[${i}]`));
       continue;
     }
     losses.push({
@@ -2392,7 +2392,7 @@ function encodeCustomOutput(
       return encoded === undefined ? [] : [encoded];
     }
     if (part.type === "audio") {
-      losses.push(loss(`${path}[${i}]`, "type", "unsupported-semantic"));
+      losses.push(audioLoss(`${path}[${i}]`));
       return [];
     }
     const image = encodeImage(part);
@@ -2467,7 +2467,7 @@ function decodeContent(
       else blocks.push(pcbAnn ? { ...image, native: [pcbAnn] } : image);
     } else if (part.type === "input_audio") {
       if (!isUser) {
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push(audioLoss(`${path}[${index}]`));
         continue;
       }
       const audio = decodeResponsesAudio(part, `${path}[${index}]`);
@@ -3642,6 +3642,15 @@ class ReasoningBuilder {
 const AUDIO_LOSS_DETAIL =
   "audio input has no representation on the target face";
 
+function audioLoss(path: string): Loss {
+  return {
+    path,
+    field: "type",
+    reason: "unsupported-semantic",
+    detail: AUDIO_LOSS_DETAIL,
+  };
+}
+
 function decodeResponsesAudio(
   part: JsonObject,
   path: string,
@@ -3683,12 +3692,12 @@ function decodeResponsesAudio(
     header.length <= marker.length ||
     header.slice(-marker.length).toLowerCase() !== marker
   )
-    return { loss: loss(path, "type", "unsupported-semantic") };
+    return { loss: audioLoss(path) };
   let media: string;
   try {
     media = decodeURIComponent(header.slice(0, -marker.length));
   } catch {
-    return { loss: loss(path, "type", "unsupported-semantic") };
+    return { loss: audioLoss(path) };
   }
   const data = raw.slice(comma + 1);
   if (
@@ -3696,7 +3705,7 @@ function decodeResponsesAudio(
     media.slice(0, 6).toLowerCase() !== "audio/" ||
     data.length === 0
   )
-    return { loss: loss(path, "type", "unsupported-semantic") };
+    return { loss: audioLoss(path) };
   return {
     block: {
       type: "audio",
