@@ -2001,11 +2001,19 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
     if (!delta || !delta->is_object()) return std::vector<ir::Event>{};
 
     const auto* role_val = delta->find("role");
-    if (started_ && role_val && role_val->is_string() && !role_val->as_string().empty()) {
-        if (finish_seen_) {
-            return invalid_argument("chatcompletions: chunk stream restarted after finish_reason");
+    // delta.role is envelope metadata (spec/20 §3): a repeated (or first-seen)
+    // role is tolerated, while a conflicting non-empty role after start is
+    // structural.
+    if (role_val && role_val->is_string() && !role_val->as_string().empty()) {
+        const std::string role = role_val->as_string();
+        if (role_.empty()) {
+            role_ = role;
+        } else if (role != role_) {
+            if (finish_seen_) {
+                return invalid_argument("chatcompletions: chunk stream restarted after finish_reason");
+            }
+            return invalid_argument("chatcompletions: chunk stream already started");
         }
-        return invalid_argument("chatcompletions: chunk stream already started");
     }
 
     std::vector<ir::Event> events;

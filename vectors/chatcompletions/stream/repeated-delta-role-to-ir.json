@@ -1,0 +1,27 @@
+{
+  "name": "chatcompletions.stream.repeated-delta-role-to-ir",
+  "description": "A Chat Completions chunk stream that repeats delta.role on every chunk, including the finish_reason chunk, is decoded without error: repeated identical roles are redundant envelope metadata and add no loss (N-S-5).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "events": [
+      { "id": "chatcmpl-role", "object": "chat.completion.chunk", "created": 0, "model": "gemini-1.5-pro", "choices": [{ "index": 0, "delta": { "content": "1 2 3", "role": "assistant" }, "finish_reason": null }] },
+      { "id": "chatcmpl-role", "object": "chat.completion.chunk", "created": 0, "model": "gemini-1.5-pro", "choices": [{ "index": 0, "delta": { "role": "assistant" }, "finish_reason": "stop" }] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "chatcmpl-role", "model": "gemini-1.5-pro" },
+      { "type": "content_block_start", "index": 0, "block": { "type": "text", "text": "" } },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "1 2 3" } },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "message_delta", "stop_reason": "end_turn", "usage": { "input_tokens": 0, "output_tokens": 0 } },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "role", "n-s-5", "envelope"]
+}

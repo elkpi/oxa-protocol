@@ -72,6 +72,7 @@ private:
     Options opts_;
     std::vector<ir::Loss> losses_;
     bool started_ = false;
+    std::string role_;
     bool thinking_open_ = false;
     std::int64_t thinking_index_ = 0;
     std::string id_;

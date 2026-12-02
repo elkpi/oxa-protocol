@@ -2831,6 +2831,17 @@
       "sha256": "b4f013bea1fefa99cc1595e0e7973fff519218960f802c6d2a4d429d922ebab8"
     },
     {
+      "name": "chatcompletions.stream.repeated-delta-role-to-ir",
+      "file": "chatcompletions/stream/repeated-delta-role-to-ir.json",
+      "tags": [
+        "stream",
+        "role",
+        "n-s-5",
+        "envelope"
+      ],
+      "sha256": "019a8ebc9a7191a157f15cf3865a5a78322d60f0232b57d85faee8909315522c"
+    },
+    {
       "name": "chatcompletions.stream.unknown-event-field-to-ir",
       "file": "chatcompletions/stream/unknown-event-field-to-ir.json",
       "tags": [
