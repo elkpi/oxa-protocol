@@ -63,8 +63,12 @@ func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
 
 // FeedJSON parses a chunk and pushes it.
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
+	masked, err := maskExtraCandidates(raw)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: chunk: %w", err)
+	}
 	var chunk Response
-	if err := json.Unmarshal(raw, &chunk); err != nil {
+	if err := json.Unmarshal(masked, &chunk); err != nil {
 		return nil, fmt.Errorf("gemini: chunk: %w", err)
 	}
 	before := len(d.losses)

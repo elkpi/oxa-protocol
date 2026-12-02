@@ -168,3 +168,18 @@ func TestStreamDecodeUsageTakesLastCumulative(t *testing.T) {
 		t.Fatalf("usage = %+v", delta.Usage)
 	}
 }
+
+func TestStreamDecodeMalformedExtraCandidateDoesNotFailFirst(t *testing.T) {
+	d := NewStreamDecoder()
+	events, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"content":{"role":"model","parts":[{"inlineData":{"mimeType":null}}]}}]}`))
+	if err != nil {
+		t.Fatalf("FeedJSON: %v", err)
+	}
+	if len(events) == 0 {
+		t.Fatal("no events emitted")
+	}
+	losses := d.Losses()
+	if len(losses) != 1 || losses[0].Path != "candidates[1]" {
+		t.Fatalf("losses = %+v", losses)
+	}
+}

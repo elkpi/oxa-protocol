@@ -197,45 +197,48 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	return out, losses, nil
 }
 
+// maskExtraCandidates replaces candidates[1:] with empty objects before
+// unmarshaling. N-GM-15 maps only candidates[0]; a malformed dropped candidate
+// must not fail the retained one. The original raw bytes still drive loss
+// ordering and extra-field reporting.
+func maskExtraCandidates(raw []byte) ([]byte, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	rawCandidates, ok := root["candidates"]
+	if !ok {
+		return raw, nil
+	}
+	var candidates []json.RawMessage
+	if err := json.Unmarshal(rawCandidates, &candidates); err != nil {
+		return nil, fmt.Errorf("candidates: %w", err)
+	}
+	if len(candidates) <= 1 {
+		return raw, nil
+	}
+	masked := make([]json.RawMessage, len(candidates))
+	masked[0] = candidates[0]
+	for i := 1; i < len(masked); i++ {
+		masked[i] = json.RawMessage("{}")
+	}
+	encoded, err := json.Marshal(masked)
+	if err != nil {
+		return nil, err
+	}
+	root["candidates"] = encoded
+	return json.Marshal(root)
+}
+
 // DecodeResponseJSON parses a response body and converts it.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
-	// Two-phase decode: read the candidate envelope first, then only fully
-	// decode candidates[0]. Additional candidates are reported as losses per
-	// N-GM-15 and their content is never validated, so a malformed non-first
-	// candidate must not fail the entire response.
-	var envelope struct {
-		ResponseID     string            `json:"responseId,omitempty"`
-		ModelVersion   string            `json:"modelVersion,omitempty"`
-		Candidates     []json.RawMessage `json:"candidates,omitempty"`
-		PromptFeedback *PromptFeedback   `json:"promptFeedback,omitempty"`
-		UsageMetadata  *UsageMetadata    `json:"usageMetadata,omitempty"`
-		ModelStatus    string            `json:"modelStatus,omitempty"`
-		ServiceTier    json.RawMessage   `json:"serviceTier,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	masked, err := maskExtraCandidates(raw)
+	if err != nil {
 		return nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	var wire Response
-	wire.ResponseID = envelope.ResponseID
-	wire.ModelVersion = envelope.ModelVersion
-	wire.PromptFeedback = envelope.PromptFeedback
-	wire.UsageMetadata = envelope.UsageMetadata
-	wire.ModelStatus = envelope.ModelStatus
-	wire.ServiceTier = envelope.ServiceTier
-	// Preserve top-level extra fields for loss reporting.
-	var rawObj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawObj); err == nil && rawObj != nil {
-		wire.Extra = unknownKeys(rawObj, "responseId", "modelVersion", "candidates", "promptFeedback", "usageMetadata", "modelStatus", "serviceTier")
-	}
-	if len(envelope.Candidates) > 0 {
-		var first Candidate
-		if err := json.Unmarshal(envelope.Candidates[0], &first); err != nil {
-			return nil, nil, fmt.Errorf("gemini: response: candidates[0]: %w", err)
-		}
-		// Append placeholder candidates so DecodeResponse can report the
-		// additional-candidate losses without touching their content.
-		wire.Candidates = make([]Candidate, len(envelope.Candidates))
-		wire.Candidates[0] = first
+	if err := json.Unmarshal(masked, &wire); err != nil {
+		return nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	resp, losses, err := DecodeResponse(&wire, opts...)
 	if err == nil {
