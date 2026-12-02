@@ -162,7 +162,7 @@ def _request_step(
         if block:
             messages.append(Message("assistant", [block]))
     elif kind == "function_call":
-        block = _call(step, path, document)
+        block = _call(step, path, document, losses)
         if messages and messages[-1].role == "assistant":
             messages[-1].content.append(block)
         else:
@@ -191,7 +191,7 @@ def _response_step(
         block = _thought(step, path, losses)
         return ([] if block is None else [block]), 0
     if kind == "function_call":
-        return [_call(step, path, document)], 1
+        return [_call(step, path, document, losses)], 1
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions server tool step has no IR equivalent" if kind in _SERVER else "Interactions step has no supported IR representation"))
     return [], 0
 
@@ -239,12 +239,15 @@ def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlo
     return ThinkingBlock(thinking=text, signature=signature or None)
 
 
-def _call(step: dict[str, Any], path: str, document: RawDocument | None) -> ToolUseBlock:
+def _call(
+    step: dict[str, Any], path: str, document: RawDocument | None, losses: list[Loss]
+) -> ToolUseBlock:
     if not isinstance(step.get("id"), str) or not step["id"] or not isinstance(step.get("name"), str) or not step["name"] or not isinstance(step.get("arguments"), dict):
         raise InteractionsError(f"interactions: {path} function_call requires id, name, and object arguments")
     arguments = document.field(f"{path}.arguments") if document is not None else None
     if arguments is None:
         arguments = json.dumps(step["arguments"], separators=(",", ":"), ensure_ascii=False)
+        losses.append(Loss(path, "arguments", "degraded", "Interactions function_call arguments have no source JSON text"))
     return ToolUseBlock(id=step["id"], name=step["name"], input=arguments)
 
 
@@ -272,6 +275,8 @@ def _tools(value: Any, losses: list[Loss]) -> list[Tool]:
 def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoice | None]:
     if value is None:
         return None, None
+    if not isinstance(value, dict):
+        raise InteractionsError("interactions: generation_config must be an object")
     temperature = float(value["temperature"]) if "temperature" in value else None
     top_p = float(value["top_p"]) if "top_p" in value else None
     max_tokens = int(value["max_output_tokens"]) if "max_output_tokens" in value else None
@@ -326,6 +331,8 @@ def _status(status: str, calls: int, losses: list[Loss]) -> str:
 def _usage(value: Any, losses: list[Loss]) -> Usage:
     if value is None:
         return Usage()
+    if not isinstance(value, dict):
+        raise InteractionsError("interactions: usage must be an object")
     for key in value:
         if key == "total_thought_tokens":
             losses.append(Loss("usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"))

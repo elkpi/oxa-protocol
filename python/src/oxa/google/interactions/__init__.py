@@ -7,10 +7,15 @@ from oxa.google.interactions.encode import (
     encode_response,
     encode_response_json,
 )
-from oxa.google.interactions.stream import StreamDecoder, StreamEncoder
+from oxa.google.interactions.stream import (
+    InteractionsStreamError,
+    StreamDecoder,
+    StreamEncoder,
+)
 
 __all__ = [
     "InteractionsError",
+    "InteractionsStreamError",
     "StreamDecoder",
     "StreamEncoder",
     "decode_request",

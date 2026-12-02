@@ -317,12 +317,20 @@ class StreamEncoder:
         self._next = 0
         self._open = ""
         self._signature = ""
+        self._signature_seen = False
+        self._started = False
+        self._finished = False
         self._done = False
 
     def apply(self, event: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
-        if self._done:
-            raise InteractionsStreamError("interactions: event after message_done")
+        if self._done or (self._finished and not isinstance(event, MessageDone)):
+            raise InteractionsStreamError("interactions: event after stream termination")
+        if not self._started and not isinstance(event, MessageStart):
+            raise InteractionsStreamError("interactions: stream must start with message_start")
         if isinstance(event, MessageStart):
+            if self._started:
+                raise InteractionsStreamError("interactions: duplicate message_start")
+            self._started = True
             self._id, self._model = event.id, event.model
             return [
                 {
@@ -338,6 +346,11 @@ class StreamEncoder:
         if isinstance(event, ContentBlockStart):
             if self._open:
                 raise InteractionsStreamError("interactions: content block started before the previous block stopped")
+            if event.index != self._next:
+                raise InteractionsStreamError(
+                    f"interactions: content block index {event.index}, want {self._next}"
+                )
+            self._signature_seen = False
             block = event.block
             if isinstance(block, (TextBlock, ThinkingBlock, ToolUseBlock)):
                 self._signature = block.signature or ""
@@ -355,38 +368,61 @@ class StreamEncoder:
                     }
                 ], []
             else:
+                self._open = "drop"
                 return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
             return [{"event_type": "step.start", "index": self._next, "step": {"type": self._open}}], []
         if isinstance(event, ContentBlockDelta):
+            if not self._open or event.index != self._next:
+                raise InteractionsStreamError("interactions: delta does not match open block")
+            if self._open == "drop":
+                return [], []
+            if self._signature_seen:
+                raise InteractionsStreamError("interactions: delta after signature")
             delta = event.delta
             if isinstance(delta, TextDelta):
+                if self._open != "model_output":
+                    raise InteractionsStreamError(f"interactions: text delta on {self._open} block")
                 payload: dict[str, Any] = {"type": "text", "text": delta.text}
             elif isinstance(delta, ThinkingDelta):
+                if self._open != "thought":
+                    raise InteractionsStreamError(f"interactions: thinking delta on {self._open} block")
                 payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
             elif isinstance(delta, SignatureDelta):
-                self._signature = ""
+                self._signature, self._signature_seen = "", True
                 payload = {"type": "thought_signature", "signature": delta.signature}
             elif isinstance(delta, InputJsonDelta):
+                if self._open != "function_call":
+                    raise InteractionsStreamError(f"interactions: input delta on {self._open} block")
                 payload = {"type": "arguments_delta", "arguments": delta.partial_json}
             else:
                 return [], [Loss("delta", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this delta")]
             return [{"event_type": "step.delta", "index": self._next, "delta": payload}], []
         if isinstance(event, ContentBlockStop):
+            if not self._open or event.index != self._next:
+                raise InteractionsStreamError("interactions: stop does not match open block")
+            if self._open == "drop":
+                self._next += 1
+                self._open, self._signature, self._signature_seen = "", "", False
+                return [], []
             events = []
             if self._signature:
                 events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_signature", "signature": self._signature}})
             events.append({"event_type": "step.stop", "index": self._next})
             self._next += 1
-            self._open = ""
-            self._signature = ""
+            self._open, self._signature, self._signature_seen = "", "", False
             return events, []
         if isinstance(event, MessageDelta):
+            if self._open:
+                raise InteractionsStreamError("interactions: message_delta with an open block")
+            if self._finished:
+                raise InteractionsStreamError("interactions: duplicate message_delta")
             if event.stop_reason == STOP_TOOL_USE:
                 status = "requires_action"
             elif event.stop_reason == STOP_END_TURN:
                 status = "completed"
             else:
                 raise InteractionsStreamError(f"interactions: stop reason {event.stop_reason} cannot be encoded")
+            self._finished = True
             return [
                 {
                     "event_type": "interaction.completed",
@@ -401,6 +437,8 @@ class StreamEncoder:
                 }
             ], []
         if isinstance(event, MessageDone):
+            if not self._finished:
+                raise InteractionsStreamError("interactions: message_done before message_delta")
             self._done = True
             return [], []
         raise InteractionsStreamError("interactions: unsupported IR stream event")

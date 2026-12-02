@@ -4,7 +4,28 @@ import json
 import unittest
 
 from oxa.google import interactions
-from oxa.google.interactions import decode_request, decode_response, encode_request, encode_response
+from oxa.google.interactions import (
+    StreamDecoder,
+    StreamEncoder,
+    decode_request,
+    decode_response,
+    encode_request,
+    encode_response,
+)
+from oxa.ir import (
+    ContentBlockDelta,
+    ContentBlockStart,
+    ContentBlockStop,
+    InputJsonDelta,
+    MessageDelta,
+    MessageDone,
+    MessageStart,
+    TextBlock,
+    TextDelta,
+    ThinkingBlock,
+    ToolUseBlock,
+    Usage,
+)
 from oxa.vectest import find_repo_root, load_vectors, run_nonstream_vector
 
 
@@ -39,13 +60,99 @@ class InteractionsVectorsTest(unittest.TestCase):
         self.assertIn(arguments, encode_req(request)[0])
         self.assertIn(arguments, encode_resp(response)[0])
 
+    def test_tool_requires_parameters_and_generation_config_is_an_object(self) -> None:
+        with self.assertRaises(interactions.InteractionsError):
+            decode_request(
+                {"model": "m", "input": "hi", "tools": [{"type": "function", "name": "f"}]}
+            )
+        with self.assertRaises(interactions.InteractionsError):
+            decode_request({"model": "m", "input": "hi", "generation_config": "x"})
+
+    def test_parsed_object_without_source_reports_degraded_arguments(self) -> None:
+        request, losses = decode_request(
+            {
+                "model": "m",
+                "input": [
+                    {"type": "function_call", "id": "c1", "name": "f", "arguments": {"a": 1}},
+                    {"type": "function_result", "call_id": "c1", "result": "ok"},
+                ],
+            }
+        )
+        self.assertEqual(request.messages[0].content[0].input, '{"a":1}')
+        self.assertIn(("input[0]", "arguments", "degraded"), [(loss.path, loss.field, loss.reason) for loss in losses])
+
+    def test_named_tool_choice_reports_a_loss_and_empty_thought_is_an_error(self) -> None:
+        from oxa.ir import Message, Request, ToolChoice
+
+        request, losses = encode_request(
+            Request(
+                model="m",
+                messages=[],
+                tool_choice=ToolChoice(mode="tool", name="f", tool_type="function"),
+            )
+        )
+        self.assertNotIn("generation_config", request)
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in losses],
+            [("tool_choice", "tool_choice", "unmapped-field")],
+        )
+        with self.assertRaises(interactions.InteractionsError):
+            encode_request(
+                Request(
+                    model="m",
+                    messages=[Message("assistant", [ThinkingBlock(thinking="")])],
+                )
+            )
+
+    def test_stream_encoder_rejects_out_of_grammar_ir(self) -> None:
+        start = MessageStart(id="s", model="m")
+        text = ContentBlockStart(index=0, block=TextBlock(text=""))
+        tool = ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="{}"))
+        delta = lambda index, value: ContentBlockDelta(index=index, delta=value)  # noqa: E731
+        stop = lambda index: ContentBlockStop(index=index)  # noqa: E731
+        message_delta = MessageDelta(stop_reason="end_turn", usage=Usage())
+        done = MessageDone()
+        cases = [
+            [delta(0, TextDelta(text="a")), message_delta, done],
+            [text, stop(0), message_delta, done],
+            [start, start, message_delta, done],
+            [start, ContentBlockStart(index=1, block=TextBlock(text="")), message_delta, done],
+            [start, delta(0, TextDelta(text="a")), message_delta, done],
+            [start, text, delta(0, InputJsonDelta(partial_json="{}")), stop(0), message_delta, done],
+            [start, tool, delta(0, TextDelta(text="a")), stop(0), message_delta, done],
+            [start, text, delta(1, TextDelta(text="a")), stop(0), message_delta, done],
+            [start, text, stop(1), message_delta, done],
+            [start, text, message_delta],
+            [start, done],
+            [start, message_delta, message_delta, done],
+        ]
+        for events in cases:
+            with self.subTest(events=[type(event).__name__ for event in events]):
+                encoder = StreamEncoder()
+                with self.assertRaises(interactions.InteractionsStreamError):
+                    for event in events:
+                        encoder.apply(event)
+        encoder = StreamEncoder()
+        for event in [
+            start,
+            text,
+            delta(0, TextDelta(text="a")),
+            stop(0),
+            ContentBlockStart(index=1, block=ToolUseBlock(id="c", name="f", input="{}")),
+            delta(1, InputJsonDelta(partial_json="{}")),
+            stop(1),
+            message_delta,
+            done,
+        ]:
+            encoder.apply(event)
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 16)
+        self.assertEqual(len(vectors), 21)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

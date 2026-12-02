@@ -98,8 +98,11 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             generation["stop_sequences"] = req.params.stop_sequences
         if req.params.response_format is not None:
             out["response_format"] = _format(req.params.response_format)
-    if req.tool_choice is not None and req.tool_choice.mode in ("auto", "any", "none"):
-        generation["tool_choice"] = req.tool_choice.mode
+    if req.tool_choice is not None:
+        if req.tool_choice.mode in ("auto", "any", "none"):
+            generation["tool_choice"] = req.tool_choice.mode
+        else:
+            losses.append(Loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"))
     if generation:
         out["generation_config"] = generation
     for index, annotation in enumerate(req.native):
@@ -193,6 +196,8 @@ def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None
 
 
 def _thought(block: ThinkingBlock) -> dict[str, Any]:
+    if not block.thinking and not block.signature:
+        raise InteractionsError("interactions: thought is empty")
     step: dict[str, Any] = {"type": "thought"}
     if block.thinking:
         step["summary"] = [{"type": "text", "text": block.thinking}]
