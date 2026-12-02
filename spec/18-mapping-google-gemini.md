@@ -178,13 +178,13 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L23 | `stop_sequence` (E) | `stop_reason` | `stop_reason` | `unmapped-value` | `Gemini has no stop sequence name` |
 | L24 | streamed argument preview (SD) | `candidates[0].content.parts[j]` | `functionCall` | `unsupported-semantic` | `streamed function call arguments are not supported` |
 | L25 | unowned stream signature (SD) | the part path | `thoughtSignature` | `unsupported-semantic` | `stream part signature has no open block` |
-
-L1–L3 and L25 name `contents[i].parts[j]` because they apply to request decode and stream input. For response decode the same losses use the candidate source path `candidates[0].content.parts[j]`, and nested ordinary tool-result parts append `.functionResponse.parts[k]`. Stream decode also uses the candidate path for part losses.
 | L26 | safety settings on another face | `native[i]` | `safety_settings` | `unsupported-semantic` | `Gemini safety settings have no target equivalent` |
 | L27 | thinking budget on another face | `native[i]` | `thinking_budget` | `degraded` / `unmapped-field` | L19 / L20 detail |
 | L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
 | L29 | topK on Chat Completions or Responses | `native[i]` | `top_k` | `unmapped-field` | `Gemini topK has no target equivalent` |
 | L30 | tool choice naming a dropped tool (E) | `tool_choice` | `tool_choice` | `unsupported-semantic` | `Gemini tool choice names a dropped tool` |
+
+L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 
 `function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss.
 
