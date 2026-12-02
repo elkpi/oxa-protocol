@@ -466,13 +466,12 @@ func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
 		if tool.Name == "" {
 			return nil, fmt.Errorf("interactions: tools[%d] function requires a name", i)
 		}
-		got := ir.Tool{Name: tool.Name, Description: tool.Description, Type: ir.ToolTypeFunction}
-		if params := bytes.TrimSpace(tool.Parameters); len(params) > 0 {
-			if params[0] != '{' {
-				return nil, fmt.Errorf("interactions: tools[%d] parameters must be an object", i)
-			}
-			got.InputSchema = append(json.RawMessage(nil), params...)
+		params := bytes.TrimSpace(tool.Parameters)
+		if len(params) == 0 || params[0] != '{' {
+			return nil, fmt.Errorf("interactions: tools[%d] parameters must be an object", i)
 		}
+		got := ir.Tool{Name: tool.Name, Description: tool.Description, Type: ir.ToolTypeFunction}
+		got.InputSchema = append(json.RawMessage(nil), params...)
 		tools = append(tools, got)
 	}
 	return tools, nil

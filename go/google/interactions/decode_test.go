@@ -54,6 +54,23 @@ func TestFunctionArgumentsPreserveRawJSONOnEncode(t *testing.T) {
 	}
 }
 
+func TestFunctionToolRequiresParameters(t *testing.T) {
+	raw := []byte(`{"model":"m","input":"hi","tools":[{"type":"function","name":"f"}]}`)
+	if _, _, err := DecodeRequestJSON(raw); err == nil {
+		t.Fatal("expected a structural error for missing parameters")
+	}
+}
+
+func TestEmptyThoughtIsEncodeErrorNotPanic(t *testing.T) {
+	req := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleAssistant, Content: []ir.Block{ir.ThinkingBlock{}}}},
+	}
+	if _, _, err := EncodeRequestJSON(req); err == nil {
+		t.Fatal("expected an encode error for an empty thought block")
+	}
+}
+
 func TestMaxTokensResponseIsNotIncomplete(t *testing.T) {
 	resp := &ir.Response{ID: "resp_1", Model: "m", StopReason: ir.StopMaxTokens}
 	_, _, err := EncodeResponseJSON(resp)

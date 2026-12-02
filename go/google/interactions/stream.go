@@ -298,11 +298,14 @@ func streamUsage(fields map[string]json.RawMessage, losses *[]ir.Loss) (ir.Usage
 
 // StreamEncoder converts IR events into Interactions SSE payloads.
 type StreamEncoder struct {
-	id, model string
-	next      int
-	open      string
-	signature string
-	done      bool
+	id, model    string
+	next         int
+	open         string
+	signature    string
+	signatureSet bool
+	started      bool
+	finished     bool
+	done         bool
 }
 
 // NewStreamEncoder returns an encoder for one IR event stream.
@@ -310,17 +313,30 @@ func NewStreamEncoder() *StreamEncoder { return &StreamEncoder{} }
 
 // Apply converts one IR event into zero or more parsed SSE payloads.
 func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, error) {
-	if e.done {
-		return nil, nil, fmt.Errorf("interactions: event after message_done")
+	_, isStart := event.(ir.MessageStart)
+	_, isDone := event.(ir.MessageDone)
+	if e.done || (e.finished && !isDone) {
+		return nil, nil, fmt.Errorf("interactions: event after stream termination")
+	}
+	if !e.started && !isStart {
+		return nil, nil, fmt.Errorf("interactions: stream must start with message_start")
 	}
 	switch event := event.(type) {
 	case ir.MessageStart:
+		if e.started {
+			return nil, nil, fmt.Errorf("interactions: duplicate message_start")
+		}
+		e.started = true
 		e.id, e.model = event.ID, event.Model
 		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.created", "interaction": map[string]any{"id": e.id, "model": e.model, "status": "in_progress", "object": "interaction"}})}, nil, nil
 	case ir.ContentBlockStart:
 		if e.open != "" {
 			return nil, nil, fmt.Errorf("interactions: content block started before the previous block stopped")
 		}
+		if event.Index != e.next {
+			return nil, nil, fmt.Errorf("interactions: content block index %d, want %d", event.Index, e.next)
+		}
+		e.signatureSet = false
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
 			e.open, e.signature = "model_output", block.Signature
@@ -331,41 +347,78 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
 			return []json.RawMessage{raw}, nil, nil
 		default:
+			e.open = "drop"
 			return nil, []ir.Loss{{Path: "block", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this block"}}, nil
 		}
 		return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": e.open}})}, nil, nil
 	case ir.ContentBlockDelta:
+		if e.open == "" || event.Index != e.next {
+			return nil, nil, fmt.Errorf("interactions: delta does not match open block")
+		}
+		if e.open == "drop" {
+			return nil, nil, nil
+		}
+		if e.signatureSet {
+			return nil, nil, fmt.Errorf("interactions: delta after signature")
+		}
 		switch delta := event.Delta.(type) {
 		case ir.TextDelta:
+			if e.open != "model_output" {
+				return nil, nil, fmt.Errorf("interactions: text delta on %s block", e.open)
+			}
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "text", "text": delta.Text}})}, nil, nil
 		case ir.ThinkingDelta:
+			if e.open != "thought" {
+				return nil, nil, fmt.Errorf("interactions: thinking delta on %s block", e.open)
+			}
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
 		case ir.SignatureDelta:
-			e.signature = ""
+			e.signature, e.signatureSet = "", true
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": delta.Signature}})}, nil, nil
 		case ir.InputJSONDelta:
+			if e.open != "function_call" {
+				return nil, nil, fmt.Errorf("interactions: input delta on %s block", e.open)
+			}
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
 		default:
 			return nil, []ir.Loss{{Path: "delta", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this delta"}}, nil
 		}
 	case ir.ContentBlockStop:
+		if e.open == "" || event.Index != e.next {
+			return nil, nil, fmt.Errorf("interactions: stop does not match open block")
+		}
+		if e.open == "drop" {
+			e.next++
+			e.open, e.signature, e.signatureSet = "", "", false
+			return nil, nil, nil
+		}
 		var events []json.RawMessage
 		if e.signature != "" {
 			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signature}}))
 		}
 		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.next}))
 		e.next++
-		e.open, e.signature = "", ""
+		e.open, e.signature, e.signatureSet = "", "", false
 		return events, nil, nil
 	case ir.MessageDelta:
+		if e.open != "" {
+			return nil, nil, fmt.Errorf("interactions: message_delta with an open block")
+		}
+		if e.finished {
+			return nil, nil, fmt.Errorf("interactions: duplicate message_delta")
+		}
 		status := "completed"
 		if event.StopReason == ir.StopToolUse {
 			status = "requires_action"
 		} else if event.StopReason != ir.StopEndTurn {
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
 		}
+		e.finished = true
 		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, nil, nil
 	case ir.MessageDone:
+		if !e.finished {
+			return nil, nil, fmt.Errorf("interactions: message_done before message_delta")
+		}
 		e.done = true
 		return nil, nil, nil
 	default:

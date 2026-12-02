@@ -195,7 +195,11 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 			case ir.TextBlock:
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
-				steps = append(steps, thoughtStep(block, path))
+				step, err := thoughtStep(block, path)
+				if err != nil {
+					return nil, err
+				}
+				steps = append(steps, step)
 			case ir.ToolUseBlock:
 				args, err := objectText(block.Input)
 				if err != nil {
@@ -225,7 +229,11 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 			content = append(content, map[string]any{"type": "text", "text": block.Text})
 		case ir.ThinkingBlock:
 			flush()
-			steps = append(steps, thoughtStep(block, path))
+			step, err := thoughtStep(block, path)
+			if err != nil {
+				return nil, err
+			}
+			steps = append(steps, step)
 		case ir.ToolUseBlock:
 			flush()
 			args, err := objectText(block.Input)
@@ -342,9 +350,9 @@ func functionResult(result ir.ToolResultBlock) (map[string]any, error) {
 	return out, nil
 }
 
-func thoughtStep(block ir.ThinkingBlock, path string) map[string]any {
+func thoughtStep(block ir.ThinkingBlock, path string) (map[string]any, error) {
 	if block.Thinking == "" && block.Signature == "" {
-		panic("interactions: " + path + " thought is empty")
+		return nil, fmt.Errorf("interactions: %s thought is empty", path)
 	}
 	step := map[string]any{"type": "thought"}
 	if block.Thinking != "" {
@@ -353,7 +361,7 @@ func thoughtStep(block ir.ThinkingBlock, path string) map[string]any {
 	if block.Signature != "" {
 		step["signature"] = block.Signature
 	}
-	return step
+	return step, nil
 }
 
 func objectText(raw json.RawMessage) (string, error) {
