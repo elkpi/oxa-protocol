@@ -197,19 +197,28 @@ std::vector<std::string_view> split_mime_parameters(std::string_view mime) {
     return segments;
 }
 
+// Remove ASCII padding around MIME separators (spec/19).
+std::string_view trim_mime_space(std::string_view value) {
+    constexpr std::string_view whitespace = " \t\r\n";
+    const auto first = value.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) return {};
+    const auto last = value.find_last_not_of(whitespace);
+    return value.substr(first, last - first + 1);
+}
+
 std::string escape_audio_mime(std::string_view media) {
     const auto segments = split_mime_parameters(media);
-    std::string encoded = escape_mime_token(segments.front(), "/");
+    std::string encoded = escape_mime_token(trim_mime_space(segments.front()), "/");
     for (std::size_t i = 1; i < segments.size(); ++i) {
-        const auto segment = segments[i];
+        const auto segment = trim_mime_space(segments[i]);
         encoded.push_back(';');
         const auto separator = segment.find('=');
         if (separator == std::string_view::npos) {
             encoded += escape_mime_token(segment, "");
         } else {
-            encoded += escape_mime_token(segment.substr(0, separator), "");
+            encoded += escape_mime_token(trim_mime_space(segment.substr(0, separator)), "");
             encoded.push_back('=');
-            encoded += escape_mime_token(segment.substr(separator + 1), "/=");
+            encoded += escape_mime_token(trim_mime_space(segment.substr(separator + 1)), "/=");
         }
     }
     return encoded;
