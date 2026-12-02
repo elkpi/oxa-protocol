@@ -131,6 +131,18 @@ class _CallRegistry:
         raise _GeminiError(f"gemini: functionResponse name {name!r} has no matching call")
 
 
+AUDIO_LOSS_DETAIL = "audio input has no representation on the target face"
+
+
+def _audio_loss(loc: str) -> Loss:
+    return Loss(
+        path=loc,
+        field="type",
+        reason=LOSS_UNSUPPORTED_SEMANTIC,
+        detail=AUDIO_LOSS_DETAIL,
+    )
+
+
 def _unsupported_part(loc: str) -> Loss:
     return Loss(
         path=loc,
@@ -204,6 +216,7 @@ def _decode_part(
     path: tuple[str | int, ...],
     role: str = "model",
     path_prefix: str | None = None,
+    in_response: bool = False,
 ) -> Any | None:
     loc = path_prefix or f"contents[{content_index}].parts[{part_index}]"
     loss_start = len(losses)
@@ -211,8 +224,7 @@ def _decode_part(
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
     if role != "user" and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
-        losses.append(Loss(path=loc, field="type", reason=LOSS_UNSUPPORTED_SEMANTIC,
-                           detail="Gemini part has no supported IR representation"))
+        losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
         return None
     known = {
         "text",
@@ -286,7 +298,9 @@ def _decode_part(
         for k, item in enumerate(nested):
             nested_path = f"{loc}.functionResponse.parts[{k}]"
             nested_part = _object(item, nested_path)
-            block = _tp_nested_part(nested_part, nested_path, losses, role == "user")
+            block = _tp_nested_part(
+                nested_part, nested_path, losses, role == "user", in_response
+            )
             if block is not None:
                 content.append(block)
         for key in response:
@@ -326,15 +340,18 @@ def _decode_part(
 
 
 def _tp_nested_part(
-    part: dict[str, Any], loc: str, losses: list[Loss], allow_audio: bool
+    part: dict[str, Any],
+    loc: str,
+    losses: list[Loss],
+    allow_audio: bool,
+    in_response: bool,
 ) -> Any | None:
     loss_start = len(losses)
     if "inlineData" in part and "fileData" in part:
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
     if not allow_audio and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
-        losses.append(Loss(path=loc, field="type", reason=LOSS_UNSUPPORTED_SEMANTIC,
-                           detail="Gemini part has no supported IR representation"))
+        losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
         return None
     for key in part:
         if key not in {"text", "inlineData", "fileData"}:
@@ -1034,6 +1051,7 @@ def decode_response(
                 document,
                 ("candidates", 0, "content", "parts", j),
                 path_prefix=f"candidates[0].content.parts[{j}]",
+                in_response=True,
             )
             if block is None:
                 continue
