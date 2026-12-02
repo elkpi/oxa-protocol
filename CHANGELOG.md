@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.5.1] - 2026-12-02
+
+### Fixed
+
+- Chat Completions streaming now tolerates a repeated identical `delta.role`
+  (sent by OpenAI-compatible Gemini gateways on every chunk, including the
+  `finish_reason` chunk) instead of aborting with `chunk stream already
+  started`, while a conflicting non-empty role after stream start remains a
+  structural error (spec/20 §3, N-S-5). The shared golden suite is now 780
+  vectors.
+
 ## [v3.5.0] - 2026-12-02
 
 ### Added

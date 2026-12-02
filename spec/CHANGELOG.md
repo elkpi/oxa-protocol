@@ -7,6 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+## 3.5.1 - 2026-12-02
+
 - Chat Completions streaming `delta.role` (N-S-5): the opening chunk establishes the stream role; a later identical `delta.role` is tolerated without a loss, while any other non-empty `delta.role` after stream start — including a first role seen when the opening chunk omitted `role` — remains a structural error. The IR contract stays `0.3.0`.
 
 ## 3.5.0 - 2026-12-02
