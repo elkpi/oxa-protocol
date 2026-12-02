@@ -3714,16 +3714,60 @@ function decodeResponsesAudio(
   };
 }
 
+function escapeMimeToken(value: string, extra: string): string {
+  let encoded = encodeURIComponent(value);
+  for (const [code, char] of [
+    ["%2F", "/"],
+    ["%3D", "="],
+  ] as const)
+    if (extra.includes(char)) encoded = encoded.replaceAll(code, char);
+  return encoded;
+}
+
+function splitMimeParameters(mime: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < mime.length; i++) {
+    const char = mime[i]!;
+    if (inQuotes) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inQuotes = false;
+      continue;
+    }
+    if (char === '"') inQuotes = true;
+    else if (char === ";") {
+      segments.push(mime.slice(start, i));
+      start = i + 1;
+    }
+  }
+  segments.push(mime.slice(start));
+  return segments;
+}
+
+function escapeAudioMime(mime: string): string {
+  const [type, ...parameters] = splitMimeParameters(mime);
+  const encoded = [escapeMimeToken(type ?? "", "/")];
+  for (const parameter of parameters) {
+    const separator = parameter.indexOf("=");
+    if (separator < 0) encoded.push(escapeMimeToken(parameter, ""));
+    else
+      encoded.push(
+        `${escapeMimeToken(parameter.slice(0, separator), "")}=${escapeMimeToken(parameter.slice(separator + 1), "/=")}`,
+      );
+  }
+  return encoded.join(";");
+}
+
 function encodeResponsesAudio(
   block: Extract<Block, { type: "audio" }>,
   path: string,
   losses: Loss[],
 ): JsonValue | undefined {
   if (block.source.type === "inline") {
-    const media = encodeURIComponent(block.source.media_type)
-      .replaceAll("%2F", "/")
-      .replaceAll("%3B", ";")
-      .replaceAll("%3D", "=");
+    const media = escapeAudioMime(block.source.media_type);
     return {
       type: "input_audio",
       audio_url: `data:${media};base64,${block.source.data}`,
