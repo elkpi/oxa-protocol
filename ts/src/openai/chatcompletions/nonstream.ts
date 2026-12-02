@@ -1451,9 +1451,12 @@ function encodeUserContent(
           format = "mp3";
       }
       if (format === undefined || inlineSource === undefined)
-        losses.push(
-          loss(`${path}[${originalIndex}]`, "type", "unsupported-semantic"),
-        );
+        losses.push({
+          path: `${path}[${originalIndex}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
       else {
         hasImage = true;
         parts.push({
