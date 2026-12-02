@@ -1,0 +1,31 @@
+{
+  "name": "interactions.nonstream.incomplete-response-to-ir",
+  "description": "incomplete is not assumed to mean max_tokens; it becomes other and reports the status.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "int_2",
+    "model": "gemini-3.5-flash",
+    "status": "incomplete",
+    "steps": [
+      {"type":"model_output","content":[{"type":"text","text":"Partial"}]}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "int_2",
+    "model": "gemini-3.5-flash",
+    "content": [{"type":"text","text":"Partial"}],
+    "stop_reason": "other",
+    "usage": {"input_tokens": 0, "output_tokens": 0}
+  },
+  "expected_losses": [{
+    "path": "status",
+    "field": "status",
+    "reason": "unmapped-value",
+    "detail": "unmapped interaction status incomplete"
+  }],
+  "tags": ["response", "status", "n-ix-13"]
+}

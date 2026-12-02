@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.json-schema-request-to-ir",
+  "description": "A text response_format with a JSON schema maps to IR json_schema.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": "Recipe",
+    "response_format": {
+      "type": "text",
+      "mime_type": "application/json",
+      "schema": {"type":"object","properties":{"name":{"type":"string"}}}
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Recipe"}]}
+    ],
+    "params": {
+      "response_format": {
+        "type": "json_schema",
+        "schema": {"type":"object","properties":{"name":{"type":"string"}}}
+      }
+    }
+  },
+  "expected_losses": [],
+  "tags": ["request", "schema", "n-ix-10"]
+}

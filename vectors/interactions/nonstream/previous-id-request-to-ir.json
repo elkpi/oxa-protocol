@@ -1,0 +1,37 @@
+{
+  "name": "interactions.nonstream.previous-id-request-to-ir",
+  "description": "previous_interaction_id is retained for same-face replay and reports that the server history is absent.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "previous_interaction_id": "int_1",
+    "input": "Next"
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Next"}]}
+    ],
+    "native": [{
+      "source": "google",
+      "kind": "previous_interaction_id",
+      "value": "\"int_1\"",
+      "omission": {
+        "field": "previous_interaction_id",
+        "reason": "unsupported-semantic",
+        "detail": "Interactions previous_interaction_id has no target equivalent"
+      }
+    }]
+  },
+  "expected_losses": [{
+    "path": "previous_interaction_id",
+    "field": "previous_interaction_id",
+    "reason": "unsupported-semantic",
+    "detail": "Interactions previous_interaction_id does not include conversation history"
+  }],
+  "tags": ["request", "history", "n-ix-11"]
+}

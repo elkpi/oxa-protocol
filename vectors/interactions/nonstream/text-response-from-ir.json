@@ -1,0 +1,28 @@
+{
+  "name": "interactions.nonstream.text-response-from-ir",
+  "description": "An IR end_turn response renders as a completed Interactions resource.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "content": [{ "type": "text", "text": "Hello" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 3, "output_tokens": 4 }
+  },
+  "expected_output": {
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "status": "completed",
+    "steps": [
+      { "type": "model_output", "content": [{ "type": "text", "text": "Hello" }] }
+    ],
+    "usage": { "total_input_tokens": 3, "total_output_tokens": 4 }
+  },
+  "expected_losses": [],
+  "tags": ["text", "response", "n-ix-17"]
+}
