@@ -68,6 +68,36 @@ stream_converter!(ChatCompletions, "chatcompletions", oxa_chatcompletions);
 stream_converter!(Gemini, "gemini", oxa_gemini);
 stream_converter!(Responses, "responses", oxa_responses);
 
+#[derive(Default)]
+struct Interactions {
+    decoder: oxa_gemini::interactions::StreamDecoder,
+    encoder: oxa_gemini::interactions::StreamEncoder,
+}
+
+impl oxa_vectest::StreamConverter for Interactions {
+    fn face(&self) -> &'static str {
+        "interactions"
+    }
+    fn decode_native_event(&mut self, event: &str) -> Result<Vec<oxa_ir::Event>, String> {
+        self.decoder.feed_json(event).map_err(|err| err.to_string())
+    }
+    fn flush_decoder(&mut self) -> Result<Vec<oxa_ir::Event>, String> {
+        self.decoder.flush().map_err(|err| err.to_string())
+    }
+    fn decoder_losses(&self) -> Vec<oxa_ir::Loss> {
+        self.decoder.losses().to_vec()
+    }
+    fn apply_ir_event(
+        &mut self,
+        event: &oxa_ir::Event,
+    ) -> Result<(Vec<serde_json::Value>, Vec<oxa_ir::Loss>), String> {
+        self.encoder.apply(event).map_err(|err| err.to_string())
+    }
+    fn reset_stream_vector(&mut self) {
+        *self = Self::default();
+    }
+}
+
 fn assert_cross_stream(
     manifest_dir: &Path,
     source: &mut dyn oxa_vectest::StreamConverter,
@@ -170,6 +200,23 @@ fn cross_stream_vectors() {
             _ => Box::new(Anthropic::new()),
         };
         assert_cross_stream(manifest_dir, left.as_mut(), right.as_mut(), 3);
+    }
+    for (face, inbound, outbound) in [
+        ("chatcompletions", 1, 1),
+        ("anthropic", 3, 1),
+        ("responses", 1, 1),
+        ("gemini", 2, 4),
+    ] {
+        let mut other: Box<dyn oxa_vectest::StreamConverter> = match face {
+            "chatcompletions" => Box::new(ChatCompletions::new()),
+            "anthropic" => Box::new(Anthropic::new()),
+            "responses" => Box::new(Responses::new()),
+            "gemini" => Box::new(Gemini::new()),
+            _ => unreachable!(),
+        };
+        let mut interactions = Interactions::default();
+        assert_cross_stream(manifest_dir, other.as_mut(), &mut interactions, inbound);
+        assert_cross_stream(manifest_dir, &mut interactions, other.as_mut(), outbound);
     }
 }
 

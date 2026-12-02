@@ -144,9 +144,17 @@ fn nonstream_cross_vectors() {
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
 
-    let interactions = Interactions { config: gemini::Config::default() };
-    assert_cross(&interactions, &chatcompletions, 1);
-    assert_cross(&chatcompletions, &interactions, 1);
+    let interactions = Interactions {
+        config: gemini::Config::default(),
+    };
+    assert_cross(&interactions, &chatcompletions, 5);
+    assert_cross(&chatcompletions, &interactions, 4);
+    assert_cross(&interactions, &anthropic, 5);
+    assert_cross(&anthropic, &interactions, 5);
+    assert_cross(&interactions, &responses, 5);
+    assert_cross(&responses, &interactions, 4);
+    assert_cross(&interactions, &gemini, 5);
+    assert_cross(&gemini, &interactions, 5);
 }
 
 struct Interactions {
@@ -154,21 +162,38 @@ struct Interactions {
 }
 
 impl Converter for Interactions {
-    fn face(&self) -> &'static str { "interactions" }
+    fn face(&self) -> &'static str {
+        "interactions"
+    }
 
-    fn decode_request_wire(&self, wire: &str) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
+    fn decode_request_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
         gemini::interactions::decode_request_json(wire, &self.config).map_err(|err| err.to_string())
     }
 
-    fn decode_response_wire(&self, wire: &str) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::decode_response_json(wire, &self.config).map_err(|err| err.to_string())
+    fn decode_response_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
+        gemini::interactions::decode_response_json(wire, &self.config)
+            .map_err(|err| err.to_string())
     }
 
-    fn encode_request_ir(&self, request: &oxa_ir::Request) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::encode_request_json(request, &self.config).map_err(|err| err.to_string())
+    fn encode_request_ir(
+        &self,
+        request: &oxa_ir::Request,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        gemini::interactions::encode_request_json(request, &self.config)
+            .map_err(|err| err.to_string())
     }
 
-    fn encode_response_ir(&self, response: &oxa_ir::Response) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::encode_response_json(response, &self.config).map_err(|err| err.to_string())
+    fn encode_response_ir(
+        &self,
+        response: &oxa_ir::Response,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        gemini::interactions::encode_response_json(response, &self.config)
+            .map_err(|err| err.to_string())
     }
 }
