@@ -1,0 +1,714 @@
+// Package interactions converts the Gemini Interactions API to and from the IR.
+package interactions
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/elkpi/oxa-protocol/go/v3/ir"
+)
+
+type decoder struct{ losses []ir.Loss }
+
+func (d *decoder) loss(path, field string, reason ir.LossReason, detail string) {
+	d.losses = append(d.losses, ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail})
+}
+
+// DecodeRequestJSON converts an Interactions request into an IR request.
+func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, nil, fmt.Errorf("interactions: request: %w", err)
+	}
+	d := &decoder{}
+	model, ok, err := jsonString(obj["model"])
+	if err != nil || !ok || model == "" {
+		return nil, nil, fmt.Errorf("interactions: request model is required")
+	}
+	req := &ir.Request{Model: model}
+	if rawSys, ok := obj["system_instruction"]; ok {
+		sys, _, err := jsonString(rawSys)
+		if err != nil {
+			return nil, nil, fmt.Errorf("interactions: system_instruction must be a string")
+		}
+		req.System = []ir.SystemBlock{{Text: sys}}
+	}
+	input, ok := obj["input"]
+	if !ok {
+		return nil, nil, fmt.Errorf("interactions: input is required")
+	}
+	msgs, err := d.input(input)
+	if err != nil {
+		return nil, d.losses, err
+	}
+	if err := validatePairs(msgs); err != nil {
+		return nil, d.losses, err
+	}
+	req.Messages = msgs
+	if rawTools, ok := obj["tools"]; ok {
+		tools, err := d.tools(rawTools)
+		if err != nil {
+			return nil, d.losses, err
+		}
+		req.Tools = tools
+	}
+	if rawGen, ok := obj["generation_config"]; ok {
+		params, choice, err := d.generation(rawGen)
+		if err != nil {
+			return nil, d.losses, err
+		}
+		req.Params = params
+		req.ToolChoice = choice
+	}
+	if rawFmt, ok := obj["response_format"]; ok {
+		format, err := d.format(rawFmt)
+		if err != nil {
+			return nil, d.losses, err
+		}
+		if format != nil {
+			req.Params.ResponseFormat = format
+		}
+	}
+	if rawPrev, ok := obj["previous_interaction_id"]; ok {
+		id, _, err := jsonString(rawPrev)
+		if err != nil || id == "" {
+			return nil, nil, fmt.Errorf("interactions: previous_interaction_id must be a non-empty string")
+		}
+		encoded, err := json.Marshal(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		req.Native = append(req.Native, ir.NativeAnnotation{
+			Source: "google", Kind: "previous_interaction_id", Value: string(encoded),
+			Omission: &ir.NativeOmission{Field: "previous_interaction_id", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions previous_interaction_id has no target equivalent"},
+		})
+		d.loss("previous_interaction_id", "previous_interaction_id", ir.LossUnsupportedSemantic, "Interactions previous_interaction_id does not include conversation history")
+	}
+	if _, ok := obj["store"]; ok {
+		d.loss("store", "store", ir.LossUnmappedField, "Interactions store has no IR equivalent")
+	}
+	if _, ok := obj["response_mime_type"]; ok {
+		d.loss("response_mime_type", "response_mime_type", ir.LossUnmappedField, "Interactions response_mime_type is deprecated and has no IR equivalent")
+	}
+	if _, ok := obj["response_modalities"]; ok {
+		d.loss("response_modalities", "response_modalities", ir.LossUnmappedField, "Interactions response_modalities is deprecated and has no IR equivalent")
+	}
+	for key := range obj {
+		switch key {
+		case "model", "system_instruction", "input", "tools", "generation_config", "response_format", "previous_interaction_id", "store", "response_mime_type", "response_modalities":
+		default:
+			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
+		}
+	}
+	return req, d.losses, nil
+}
+
+// DecodeResponseJSON converts an Interactions resource into an IR response.
+func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, nil, fmt.Errorf("interactions: response: %w", err)
+	}
+	d := &decoder{}
+	id, ok, err := jsonString(obj["id"])
+	if err != nil || !ok || id == "" {
+		return nil, nil, fmt.Errorf("interactions: response id is required")
+	}
+	model, ok, err := jsonString(obj["model"])
+	if err != nil || !ok || model == "" {
+		return nil, nil, fmt.Errorf("interactions: response model is required")
+	}
+	status, ok, err := jsonString(obj["status"])
+	if err != nil || !ok || status == "" {
+		return nil, nil, fmt.Errorf("interactions: response status is required")
+	}
+	var steps []json.RawMessage
+	if rawSteps, ok := obj["steps"]; ok {
+		if err := json.Unmarshal(rawSteps, &steps); err != nil {
+			return nil, nil, fmt.Errorf("interactions: steps must be an array")
+		}
+	}
+	var content []ir.Block
+	calls := 0
+	for i, step := range steps {
+		blocks, n, err := d.responseStep(step, fmt.Sprintf("steps[%d]", i))
+		if err != nil {
+			return nil, d.losses, err
+		}
+		content = append(content, blocks...)
+		calls += n
+	}
+	stop, err := d.status(status, calls)
+	if err != nil {
+		return nil, d.losses, err
+	}
+	for key := range obj {
+		switch key {
+		case "id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video":
+		default:
+			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
+		}
+	}
+	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: d.usage(obj["usage"])}, d.losses, nil
+}
+
+func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
+	raw = bytes.TrimSpace(raw)
+	switch raw[0] {
+	case '"':
+		text, _, err := jsonString(raw)
+		if err != nil {
+			return nil, err
+		}
+		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: text}}}}, nil
+	case '{':
+		if isStep(raw) {
+			var msgs []ir.Message
+			if err := d.requestStep(raw, "input", &msgs); err != nil {
+				return nil, err
+			}
+			if len(msgs) == 0 {
+				return nil, fmt.Errorf("interactions: input has no representable content")
+			}
+			return msgs, nil
+		}
+		block, ok, err := d.content(raw, "input")
+		if err != nil || !ok {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("interactions: input has no representable content")
+		}
+		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{block}}}, nil
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+			return nil, fmt.Errorf("interactions: input is empty")
+		}
+		if isStep(items[0]) {
+			var msgs []ir.Message
+			for i, item := range items {
+				if err := d.requestStep(item, fmt.Sprintf("input[%d]", i), &msgs); err != nil {
+					return nil, err
+				}
+			}
+			if len(msgs) == 0 {
+				return nil, fmt.Errorf("interactions: input has no representable content")
+			}
+			return msgs, nil
+		}
+		var blocks []ir.Block
+		for i, item := range items {
+			block, ok, err := d.content(item, fmt.Sprintf("input[%d]", i))
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				blocks = append(blocks, block)
+			}
+		}
+		if len(blocks) == 0 {
+			return nil, fmt.Errorf("interactions: input has no representable content")
+		}
+		return []ir.Message{{Role: ir.RoleUser, Content: blocks}}, nil
+	default:
+		return nil, fmt.Errorf("interactions: input has an unsupported JSON type")
+	}
+}
+
+func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Message) error {
+	kind, obj, err := step(raw)
+	if err != nil {
+		return fmt.Errorf("interactions: %s: %w", path, err)
+	}
+	switch kind {
+	case "user_input", "model_output":
+		blocks, err := d.contents(obj["content"], path+".content")
+		if err != nil || len(blocks) == 0 {
+			return err
+		}
+		role := ir.RoleUser
+		if kind == "model_output" {
+			role = ir.RoleAssistant
+		}
+		*msgs = append(*msgs, ir.Message{Role: role, Content: blocks})
+	case "thought":
+		block, ok, err := d.thought(obj, path)
+		if err != nil || !ok {
+			return err
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: []ir.Block{block}})
+	case "function_call":
+		block, err := d.call(obj, path)
+		if err != nil {
+			return err
+		}
+		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
+			return nil
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: []ir.Block{block}})
+	case "function_result":
+		block, ok, err := d.result(obj, path)
+		if err != nil || !ok {
+			return err
+		}
+		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleUser {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
+			return nil
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleUser, Content: []ir.Block{block}})
+	default:
+		detail := "Interactions step has no supported IR representation"
+		if serverStep(kind) {
+			detail = "Interactions server tool step has no IR equivalent"
+		}
+		d.loss(path, "type", ir.LossUnsupportedSemantic, detail)
+	}
+	return nil
+}
+
+func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, int, error) {
+	kind, obj, err := step(raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("interactions: %s: %w", path, err)
+	}
+	switch kind {
+	case "user_input", "function_result":
+		return nil, 0, fmt.Errorf("interactions: %s %s is not response content", path, kind)
+	case "model_output":
+		blocks, err := d.contents(obj["content"], path+".content")
+		return blocks, 0, err
+	case "thought":
+		block, ok, err := d.thought(obj, path)
+		if err != nil || !ok {
+			return nil, 0, err
+		}
+		return []ir.Block{block}, 0, nil
+	case "function_call":
+		block, err := d.call(obj, path)
+		if err != nil {
+			return nil, 0, err
+		}
+		return []ir.Block{block}, 1, nil
+	default:
+		detail := "Interactions step has no supported IR representation"
+		if serverStep(kind) {
+			detail = "Interactions server tool step has no IR equivalent"
+		}
+		d.loss(path, "type", ir.LossUnsupportedSemantic, detail)
+		return nil, 0, nil
+	}
+}
+
+func (d *decoder) contents(raw json.RawMessage, path string) ([]ir.Block, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("interactions: %s must be an array", path)
+	}
+	var blocks []ir.Block
+	for i, item := range items {
+		block, ok, err := d.content(item, fmt.Sprintf("%s[%d]", path, i))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			blocks = append(blocks, block)
+		}
+	}
+	return blocks, nil
+}
+
+func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, error) {
+	var head struct {
+		Type        string          `json:"type"`
+		Text        string          `json:"text"`
+		Data        string          `json:"data"`
+		Mime        string          `json:"mime_type"`
+		URI         string          `json:"uri"`
+		Annotations json.RawMessage `json:"annotations"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil || head.Type == "" {
+		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
+	}
+	switch head.Type {
+	case "text":
+		if len(bytes.TrimSpace(head.Annotations)) > 0 && !bytes.Equal(bytes.TrimSpace(head.Annotations), []byte("null")) {
+			d.loss(path+".annotations", "annotations", ir.LossUnmappedField, "Interactions text annotations have no IR equivalent")
+		}
+		return ir.TextBlock{Text: head.Text}, true, nil
+	case "image":
+		if head.URI != "" {
+			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions image URI has no supported IR representation")
+			return nil, false, nil
+		}
+		if head.Data == "" || head.Mime == "" {
+			return nil, false, fmt.Errorf("interactions: %s image requires data and mime_type", path)
+		}
+		return ir.ImageBlock{MediaType: head.Mime, Data: head.Data}, true, nil
+	case "document":
+		if head.URI != "" || head.Mime != "application/pdf" || head.Data == "" {
+			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
+			return nil, false, nil
+		}
+		return ir.DocumentBlock{MediaType: head.Mime, Data: head.Data}, true, nil
+	case "audio", "video":
+		d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions media has no supported IR representation")
+		return nil, false, nil
+	default:
+		d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions content has no supported IR representation")
+		return nil, false, nil
+	}
+}
+
+func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block, bool, error) {
+	signature, _, err := jsonString(obj["signature"])
+	if err != nil {
+		return nil, false, fmt.Errorf("interactions: %s signature must be a string", path)
+	}
+	var summary []json.RawMessage
+	if raw, ok := obj["summary"]; ok {
+		if err := json.Unmarshal(raw, &summary); err != nil {
+			return nil, false, fmt.Errorf("interactions: %s summary must be an array", path)
+		}
+	}
+	var text string
+	for i, item := range summary {
+		var entry struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(item, &entry); err != nil {
+			return nil, false, err
+		}
+		if entry.Type != "text" {
+			d.loss(fmt.Sprintf("%s.summary[%d]", path, i), "type", ir.LossUnsupportedSemantic, "Interactions thought summary has no supported IR representation")
+			continue
+		}
+		text += entry.Text
+	}
+	if text == "" && signature == "" {
+		return nil, false, fmt.Errorf("interactions: %s thought requires summary text or a signature", path)
+	}
+	return ir.ThinkingBlock{Thinking: text, Signature: signature}, true, nil
+}
+
+func (d *decoder) call(obj map[string]json.RawMessage, path string) (ir.ToolUseBlock, error) {
+	id, _, err := jsonString(obj["id"])
+	if err != nil {
+		return ir.ToolUseBlock{}, err
+	}
+	name, _, err := jsonString(obj["name"])
+	if err != nil {
+		return ir.ToolUseBlock{}, err
+	}
+	if id == "" || name == "" {
+		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s function_call requires id and name", path)
+	}
+	args := bytes.TrimSpace(obj["arguments"])
+	if len(args) == 0 || args[0] != '{' {
+		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s function_call arguments must be a JSON object", path)
+	}
+	token, err := json.Marshal(string(args))
+	if err != nil {
+		return ir.ToolUseBlock{}, err
+	}
+	return ir.ToolUseBlock{ID: id, Name: name, Input: token}, nil
+}
+
+func (d *decoder) result(obj map[string]json.RawMessage, path string) (ir.ToolResultBlock, bool, error) {
+	id, _, err := jsonString(obj["call_id"])
+	if err != nil || id == "" {
+		return ir.ToolResultBlock{}, false, fmt.Errorf("interactions: %s function_result requires call_id", path)
+	}
+	isError := false
+	if raw, ok := obj["is_error"]; ok {
+		if err := json.Unmarshal(raw, &isError); err != nil {
+			return ir.ToolResultBlock{}, false, fmt.Errorf("interactions: %s is_error must be a boolean", path)
+		}
+	}
+	value := bytes.TrimSpace(obj["result"])
+	if len(value) == 0 || value[0] != '"' {
+		d.loss(path+".result", "result", ir.LossUnsupportedSemantic, "Interactions function result value has no supported IR representation")
+		return ir.ToolResultBlock{}, false, nil
+	}
+	text, _, err := jsonString(value)
+	if err != nil {
+		return ir.ToolResultBlock{}, false, err
+	}
+	return ir.ToolResultBlock{ToolUseID: id, IsError: isError, Content: []ir.Block{ir.TextBlock{Text: text}}}, true, nil
+}
+
+func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("interactions: tools must be an array")
+	}
+	var tools []ir.Tool
+	for i, item := range items {
+		var tool struct {
+			Type        string          `json:"type"`
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+		}
+		if err := json.Unmarshal(item, &tool); err != nil {
+			return nil, err
+		}
+		if tool.Type != "function" {
+			d.loss(fmt.Sprintf("tools[%d]", i), "type", ir.LossUnsupportedSemantic, "Interactions tool has no supported IR representation")
+			continue
+		}
+		if tool.Name == "" {
+			return nil, fmt.Errorf("interactions: tools[%d] function requires a name", i)
+		}
+		got := ir.Tool{Name: tool.Name, Description: tool.Description, Type: ir.ToolTypeFunction}
+		if params := bytes.TrimSpace(tool.Parameters); len(params) > 0 {
+			if params[0] != '{' {
+				return nil, fmt.Errorf("interactions: tools[%d] parameters must be an object", i)
+			}
+			got.InputSchema = append(json.RawMessage(nil), params...)
+		}
+		tools = append(tools, got)
+	}
+	return tools, nil
+}
+
+func (d *decoder) generation(raw json.RawMessage) (ir.Params, *ir.ToolChoice, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ir.Params{}, nil, fmt.Errorf("interactions: generation_config must be an object")
+	}
+	var params ir.Params
+	if raw, ok := obj["temperature"]; ok {
+		var value float64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return ir.Params{}, nil, fmt.Errorf("interactions: temperature must be a number")
+		}
+		params.Temperature = &value
+	}
+	if raw, ok := obj["top_p"]; ok {
+		var value float64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return ir.Params{}, nil, fmt.Errorf("interactions: top_p must be a number")
+		}
+		params.TopP = &value
+	}
+	if raw, ok := obj["max_output_tokens"]; ok {
+		var value int64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return ir.Params{}, nil, fmt.Errorf("interactions: max_output_tokens must be an integer")
+		}
+		params.MaxTokens = &value
+	}
+	if raw, ok := obj["stop_sequences"]; ok {
+		var values []string
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return ir.Params{}, nil, fmt.Errorf("interactions: stop_sequences must be an array of strings")
+		}
+		params.StopSequences = values
+	}
+	var choice *ir.ToolChoice
+	if raw, ok := obj["tool_choice"]; ok {
+		got, err := d.choice(raw)
+		if err != nil {
+			return ir.Params{}, nil, err
+		}
+		choice = got
+	}
+	for key := range obj {
+		switch key {
+		case "temperature", "top_p", "max_output_tokens", "stop_sequences", "tool_choice":
+		default:
+			d.loss("generation_config."+key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
+		}
+	}
+	return params, choice, nil
+}
+
+func (d *decoder) choice(raw json.RawMessage) (*ir.ToolChoice, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		mode, _, err := jsonString(raw)
+		if err != nil {
+			return nil, err
+		}
+		switch mode {
+		case "auto", "any", "none":
+			return &ir.ToolChoice{Mode: mode}, nil
+		case "validated":
+			d.loss("generation_config.tool_choice", "tool_choice", ir.LossDegraded, "validated tool choice degrades to auto")
+			return &ir.ToolChoice{Mode: ir.ToolChoiceAuto}, nil
+		default:
+			return nil, fmt.Errorf("interactions: tool_choice %q is not supported", mode)
+		}
+	}
+	d.loss("generation_config.tool_choice", "tool_choice", ir.LossDegraded, "allowed tools degrade to auto")
+	return &ir.ToolChoice{Mode: ir.ToolChoiceAuto}, nil
+}
+
+func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '[' {
+		d.loss("response_format", "type", ir.LossUnsupportedSemantic, "Interactions response format has no supported IR representation")
+		return nil, nil
+	}
+	var format struct {
+		Type   string          `json:"type"`
+		Mime   string          `json:"mime_type"`
+		Schema json.RawMessage `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &format); err != nil {
+		return nil, err
+	}
+	if format.Type != "text" {
+		d.loss("response_format", "type", ir.LossUnsupportedSemantic, "Interactions response format has no supported IR representation")
+		return nil, nil
+	}
+	switch format.Mime {
+	case "application/json":
+		if len(bytes.TrimSpace(format.Schema)) == 0 {
+			return &ir.ResponseFormat{Type: ir.ResponseFormatJSONObject}, nil
+		}
+		return &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Schema: append(json.RawMessage(nil), bytes.TrimSpace(format.Schema)...)}, nil
+	case "", "text/plain":
+		return &ir.ResponseFormat{Type: ir.ResponseFormatText}, nil
+	default:
+		d.loss("response_format.mime_type", "mime_type", ir.LossUnmappedValue, "Interactions response MIME type has no IR equivalent")
+		return nil, nil
+	}
+}
+
+func (d *decoder) status(status string, calls int) (ir.StopReason, error) {
+	switch status {
+	case "completed":
+		if calls > 0 {
+			return "", fmt.Errorf("interactions: completed response contains a function call")
+		}
+		return ir.StopEndTurn, nil
+	case "requires_action":
+		if calls == 0 {
+			return "", fmt.Errorf("interactions: requires_action response has no function call")
+		}
+		return ir.StopToolUse, nil
+	case "in_progress", "queued":
+		return "", fmt.Errorf("interactions: status %s is not a completed response", status)
+	default:
+		d.loss("status", "status", ir.LossUnmappedValue, "unmapped interaction status "+status)
+		return ir.StopOther, nil
+	}
+}
+
+func (d *decoder) usage(raw json.RawMessage) ir.Usage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ir.Usage{}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		d.loss("usage", "usage", ir.LossUnmappedField, "Interactions usage has no IR equivalent")
+		return ir.Usage{}
+	}
+	var usage ir.Usage
+	if raw, ok := obj["total_input_tokens"]; ok {
+		if err := json.Unmarshal(raw, &usage.InputTokens); err != nil {
+			d.loss("usage.total_input_tokens", "total_input_tokens", ir.LossUnmappedValue, "Interactions total_input_tokens is not an integer")
+		}
+	}
+	if raw, ok := obj["total_output_tokens"]; ok {
+		if err := json.Unmarshal(raw, &usage.OutputTokens); err != nil {
+			d.loss("usage.total_output_tokens", "total_output_tokens", ir.LossUnmappedValue, "Interactions total_output_tokens is not an integer")
+		}
+	}
+	for key := range obj {
+		switch key {
+		case "total_input_tokens", "total_output_tokens":
+		case "total_thought_tokens":
+			d.loss("usage.total_thought_tokens", "total_thought_tokens", ir.LossUnmappedField, "Interactions total_thought_tokens has no confirmed IR equivalent")
+		default:
+			d.loss("usage."+key, key, ir.LossUnmappedField, "Interactions usage field "+key+" has no IR equivalent")
+		}
+	}
+	return usage
+}
+
+func validatePairs(msgs []ir.Message) error {
+	answered := map[string]bool{}
+	for i, msg := range msgs {
+		var calls []string
+		for _, block := range msg.Content {
+			if call, ok := block.(ir.ToolUseBlock); ok {
+				calls = append(calls, call.ID)
+			}
+		}
+		if len(calls) == 0 {
+			continue
+		}
+		if i+1 >= len(msgs) || msgs[i+1].Role != ir.RoleUser {
+			return fmt.Errorf("interactions: function call %s has no result", calls[0])
+		}
+		var results []string
+		for _, block := range msgs[i+1].Content {
+			if result, ok := block.(ir.ToolResultBlock); ok {
+				results = append(results, result.ToolUseID)
+			}
+		}
+		if len(results) != len(calls) {
+			return fmt.Errorf("interactions: function results do not match the preceding calls")
+		}
+		for j := range calls {
+			if results[j] != calls[j] {
+				return fmt.Errorf("interactions: function result %s does not match call %s", results[j], calls[j])
+			}
+			answered[calls[j]] = true
+		}
+	}
+	for _, msg := range msgs {
+		for _, block := range msg.Content {
+			if result, ok := block.(ir.ToolResultBlock); ok && !answered[result.ToolUseID] {
+				return fmt.Errorf("interactions: tool result does not answer the preceding assistant message")
+			}
+		}
+	}
+	return nil
+}
+
+func isStep(raw json.RawMessage) bool {
+	kind, _, err := step(raw)
+	return err == nil && (serverStep(kind) || kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result")
+}
+
+func serverStep(kind string) bool {
+	switch kind {
+	case "google_search_call", "google_search_result", "code_execution_call", "code_execution_result", "file_search_call", "file_search_result", "url_context_call", "url_context_result", "google_maps_call", "google_maps_result", "mcp_server_tool_call", "mcp_server_tool_result", "retrieval_call", "retrieval_result", "processing_call", "processing_result":
+		return true
+	default:
+		return false
+	}
+}
+
+func step(raw json.RawMessage) (string, map[string]json.RawMessage, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &obj); err != nil {
+		return "", nil, err
+	}
+	kind, ok, err := jsonString(obj["type"])
+	if err != nil || !ok || kind == "" {
+		return "", nil, fmt.Errorf("step type is required")
+	}
+	return kind, obj, nil
+}
+
+func jsonString(raw json.RawMessage) (string, bool, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", false, nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", true, err
+	}
+	return value, true, nil
+}

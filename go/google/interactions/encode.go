@@ -1,0 +1,325 @@
+package interactions
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/elkpi/oxa-protocol/go/v3/ir"
+)
+
+// EncodeRequestJSON converts an IR request into an Interactions request.
+func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	if req == nil || req.Model == "" {
+		return nil, nil, fmt.Errorf("interactions: request model is required")
+	}
+	enc := &encoder{}
+	out := map[string]any{"model": req.Model}
+	if len(req.System) > 0 {
+		parts := make([]string, len(req.System))
+		for i, block := range req.System {
+			if block.Role == ir.SystemRoleDeveloper {
+				enc.loss(fmt.Sprintf("system[%d]", i), "role", ir.LossDegraded, "Interactions has no developer system tier")
+			}
+			parts[i] = block.Text
+		}
+		out["system_instruction"] = strings.Join(parts, "\n\n")
+	}
+	steps, err := enc.requestSteps(req.Messages)
+	if err != nil {
+		return nil, enc.losses, err
+	}
+	if len(steps) == 0 {
+		return nil, enc.losses, fmt.Errorf("interactions: request has no encodable input")
+	}
+	out["input"] = steps
+	if len(req.Tools) > 0 {
+		tools, err := enc.tools(req.Tools)
+		if err != nil {
+			return nil, enc.losses, err
+		}
+		if len(tools) > 0 {
+			out["tools"] = tools
+		}
+	}
+	if gen := enc.generation(req); len(gen) > 0 {
+		out["generation_config"] = gen
+	}
+	if req.Params.ResponseFormat != nil {
+		format, err := responseFormat(req.Params.ResponseFormat)
+		if err != nil {
+			return nil, enc.losses, err
+		}
+		out["response_format"] = format
+	}
+	for i, ann := range req.Native {
+		if ann.Source == "google" && ann.Kind == "previous_interaction_id" {
+			var previous string
+			if err := json.Unmarshal([]byte(ann.Value), &previous); err != nil || previous == "" {
+				return nil, enc.losses, fmt.Errorf("interactions: previous_interaction_id annotation is invalid")
+			}
+			out["previous_interaction_id"] = previous
+			continue
+		}
+		if ann.Omission != nil {
+			enc.loss(fmt.Sprintf("native[%d]", i), ann.Omission.Field, ann.Omission.Reason, ann.Omission.Detail)
+			continue
+		}
+		enc.loss(fmt.Sprintf("native[%d]", i), ann.Kind, ir.LossUnsupportedSemantic, "Interactions has no destination for native annotation "+ann.Kind)
+	}
+	raw, err := json.Marshal(out)
+	return raw, enc.losses, err
+}
+
+// EncodeResponseJSON converts an IR response into an Interactions resource.
+func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+	if resp == nil || resp.ID == "" || resp.Model == "" {
+		return nil, nil, fmt.Errorf("interactions: response id and model are required")
+	}
+	status, err := encodeStatus(resp.StopReason)
+	if err != nil {
+		return nil, nil, err
+	}
+	enc := &encoder{}
+	steps, err := enc.responseSteps(resp.Content)
+	if err != nil {
+		return nil, enc.losses, err
+	}
+	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
+		enc.loss("usage.reasoning_tokens", "reasoning_tokens", ir.LossUnmappedField, "Interactions reasoning token detail has no confirmed wire field")
+	}
+	raw, err := json.Marshal(map[string]any{
+		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
+		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},
+	})
+	return raw, enc.losses, err
+}
+
+type encoder struct{ losses []ir.Loss }
+
+func (e *encoder) loss(path, field string, reason ir.LossReason, detail string) {
+	e.losses = append(e.losses, ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail})
+}
+
+func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
+	var steps []any
+	for i, msg := range msgs {
+		if msg.Role == ir.RoleUser {
+			var content []any
+			for j, block := range msg.Content {
+				path := fmt.Sprintf("messages[%d].content[%d]", i, j)
+				if result, ok := block.(ir.ToolResultBlock); ok {
+					if len(content) > 0 {
+						steps = append(steps, map[string]any{"type": "user_input", "content": content})
+						content = nil
+					}
+					step, err := functionResult(result)
+					if err != nil {
+						return nil, fmt.Errorf("interactions: %s: %w", path, err)
+					}
+					steps = append(steps, step)
+					continue
+				}
+				item, ok, err := e.item(block, path)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					content = append(content, item)
+				}
+			}
+			if len(content) > 0 {
+				steps = append(steps, map[string]any{"type": "user_input", "content": content})
+			}
+			continue
+		}
+		for j, block := range msg.Content {
+			path := fmt.Sprintf("messages[%d].content[%d]", i, j)
+			switch block := block.(type) {
+			case ir.TextBlock:
+				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
+			case ir.ThinkingBlock:
+				steps = append(steps, thoughtStep(block, path))
+			case ir.ToolUseBlock:
+				args, err := objectText(block.Input)
+				if err != nil {
+					return nil, fmt.Errorf("interactions: %s: %w", path, err)
+				}
+				steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
+			default:
+				e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
+			}
+		}
+	}
+	return steps, nil
+}
+
+func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
+	var steps, content []any
+	flush := func() {
+		if len(content) > 0 {
+			steps = append(steps, map[string]any{"type": "model_output", "content": content})
+			content = nil
+		}
+	}
+	for i, block := range blocks {
+		path := fmt.Sprintf("content[%d]", i)
+		switch block := block.(type) {
+		case ir.TextBlock:
+			content = append(content, map[string]any{"type": "text", "text": block.Text})
+		case ir.ThinkingBlock:
+			flush()
+			steps = append(steps, thoughtStep(block, path))
+		case ir.ToolUseBlock:
+			flush()
+			args, err := objectText(block.Input)
+			if err != nil {
+				return nil, fmt.Errorf("interactions: %s: %w", path, err)
+			}
+			steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
+		default:
+			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
+		}
+	}
+	flush()
+	return steps, nil
+}
+
+func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
+	switch block := block.(type) {
+	case ir.TextBlock:
+		return map[string]any{"type": "text", "text": block.Text}, true, nil
+	case ir.ImageBlock:
+		if block.Data == "" || block.MediaType == "" {
+			return nil, false, fmt.Errorf("interactions: %s image requires data and media_type", path)
+		}
+		return map[string]any{"type": "image", "mime_type": block.MediaType, "data": block.Data}, true, nil
+	case ir.DocumentBlock:
+		if block.MediaType != "application/pdf" || block.Data == "" {
+			return nil, false, fmt.Errorf("interactions: %s document requires PDF data", path)
+		}
+		return map[string]any{"type": "document", "mime_type": block.MediaType, "data": block.Data}, true, nil
+	default:
+		e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
+		return nil, false, nil
+	}
+}
+
+func (e *encoder) tools(tools []ir.Tool) ([]any, error) {
+	var out []any
+	for i, tool := range tools {
+		if tool.Type != "" && tool.Type != ir.ToolTypeFunction {
+			e.loss(fmt.Sprintf("tools[%d]", i), "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this tool")
+			continue
+		}
+		if tool.Name == "" {
+			return nil, fmt.Errorf("interactions: tools[%d] requires a name", i)
+		}
+		item := map[string]any{"type": "function", "name": tool.Name}
+		if tool.Description != "" {
+			item["description"] = tool.Description
+		}
+		if len(bytes.TrimSpace(tool.InputSchema)) > 0 {
+			item["parameters"] = json.RawMessage(bytes.TrimSpace(tool.InputSchema))
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (e *encoder) generation(req *ir.Request) map[string]any {
+	gen := map[string]any{}
+	if req.Params.Temperature != nil {
+		gen["temperature"] = *req.Params.Temperature
+	}
+	if req.Params.TopP != nil {
+		gen["top_p"] = *req.Params.TopP
+	}
+	if req.Params.MaxTokens != nil {
+		gen["max_output_tokens"] = *req.Params.MaxTokens
+	}
+	if len(req.Params.StopSequences) > 0 {
+		gen["stop_sequences"] = req.Params.StopSequences
+	}
+	if req.ToolChoice != nil {
+		switch req.ToolChoice.Mode {
+		case ir.ToolChoiceAuto, ir.ToolChoiceAny, ir.ToolChoiceNone:
+			gen["tool_choice"] = req.ToolChoice.Mode
+		default:
+			e.loss("tool_choice", "tool_choice", ir.LossUnmappedField, "Interactions has no equivalent tool choice")
+		}
+	}
+	if req.Params.ReasoningEffort != "" {
+		e.loss("params.reasoning_effort", "reasoning_effort", ir.LossUnmappedField, "Interactions has no reasoning_effort field")
+	}
+	return gen
+}
+
+func responseFormat(format *ir.ResponseFormat) (map[string]any, error) {
+	switch format.Type {
+	case ir.ResponseFormatJSONSchema:
+		if len(bytes.TrimSpace(format.Schema)) == 0 {
+			return nil, fmt.Errorf("interactions: json_schema response format requires a schema")
+		}
+		return map[string]any{"type": "text", "mime_type": "application/json", "schema": json.RawMessage(bytes.TrimSpace(format.Schema))}, nil
+	case ir.ResponseFormatJSONObject:
+		return map[string]any{"type": "text", "mime_type": "application/json"}, nil
+	case ir.ResponseFormatText, "":
+		return map[string]any{"type": "text", "mime_type": "text/plain"}, nil
+	default:
+		return nil, fmt.Errorf("interactions: response format %q is not supported", format.Type)
+	}
+}
+
+func functionResult(result ir.ToolResultBlock) (map[string]any, error) {
+	if result.ToolUseID == "" || len(result.Content) != 1 {
+		return nil, fmt.Errorf("function result requires one content block")
+	}
+	text, ok := result.Content[0].(ir.TextBlock)
+	if !ok {
+		return nil, fmt.Errorf("function result content must be text")
+	}
+	out := map[string]any{"type": "function_result", "call_id": result.ToolUseID, "result": text.Text}
+	if result.IsError {
+		out["is_error"] = true
+	}
+	return out, nil
+}
+
+func thoughtStep(block ir.ThinkingBlock, path string) map[string]any {
+	if block.Thinking == "" && block.Signature == "" {
+		panic("interactions: " + path + " thought is empty")
+	}
+	step := map[string]any{"type": "thought"}
+	if block.Thinking != "" {
+		step["summary"] = []any{map[string]any{"type": "text", "text": block.Thinking}}
+	}
+	if block.Signature != "" {
+		step["signature"] = block.Signature
+	}
+	return step
+}
+
+func objectText(raw json.RawMessage) (string, error) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return "", fmt.Errorf("tool arguments are not a JSON string")
+	}
+	trimmed := bytes.TrimSpace([]byte(text))
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", fmt.Errorf("tool arguments must be a JSON object")
+	}
+	return string(trimmed), nil
+}
+
+func encodeStatus(stop ir.StopReason) (string, error) {
+	switch stop {
+	case ir.StopEndTurn:
+		return "completed", nil
+	case ir.StopToolUse:
+		return "requires_action", nil
+	default:
+		return "", fmt.Errorf("interactions: stop reason %s cannot be encoded", stop)
+	}
+}
