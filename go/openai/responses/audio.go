@@ -143,17 +143,23 @@ func splitAudioMIMEParameters(mime string) []string {
 	return append(segments, mime[start:])
 }
 
+// trimAudioMIMESpace removes ASCII whitespace used as padding around MIME
+// separators; it is not part of the token (spec/19).
+func trimAudioMIMESpace(value string) string {
+	return strings.Trim(value, " \t\r\n")
+}
+
 func escapeAudioMIME(mime string) string {
 	segments := splitAudioMIMEParameters(mime)
 	var encoded strings.Builder
-	encoded.WriteString(escapeAudioMIMEToken(segments[0], "/"))
+	encoded.WriteString(escapeAudioMIMEToken(trimAudioMIMESpace(segments[0]), "/"))
 	for _, segment := range segments[1:] {
 		encoded.WriteByte(';')
-		name, value, hasValue := strings.Cut(segment, "=")
-		encoded.WriteString(escapeAudioMIMEToken(name, ""))
+		name, value, hasValue := strings.Cut(trimAudioMIMESpace(segment), "=")
+		encoded.WriteString(escapeAudioMIMEToken(trimAudioMIMESpace(name), ""))
 		if hasValue {
 			encoded.WriteByte('=')
-			encoded.WriteString(escapeAudioMIMEToken(value, "/="))
+			encoded.WriteString(escapeAudioMIMEToken(trimAudioMIMESpace(value), "/="))
 		}
 	}
 	return encoded.String()
