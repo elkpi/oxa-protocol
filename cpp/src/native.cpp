@@ -667,6 +667,40 @@ void collect_block_omissions(std::vector<Loss>& losses,
                              std::string_view target,
                              bool breakpoint_host);
 
+bool equals_ascii_case_insensitive(std::string_view value, std::string_view lower) {
+    if (value.size() != lower.size()) return false;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        char c = value[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != lower[i]) return false;
+    }
+    return true;
+}
+
+// A dropped audio block absorbs its annotations into the block loss; a
+// retained one reports them individually (spec/15 §4.1).
+bool audio_retained_on_target(const AudioBlock& block, std::string_view target) {
+    const auto& source = block.source;
+    const bool inline_source = source.type == "inline";
+    const auto provider = source.provider.value_or("");
+    const auto reference_type = source.reference_type.value_or("");
+    if (target == "responses") {
+        return inline_source || (provider == "openai" && reference_type == "file_id");
+    }
+    if (target == "gemini") {
+        return inline_source || (provider == "google" && reference_type == "file_uri");
+    }
+    if (target == "chatcompletions") {
+        if (!inline_source) return false;
+        const auto media = source.media_type.value_or("");
+        for (std::string_view candidate : {"audio/wav", "audio/x-wav", "audio/wave",
+                                           "audio/vnd.wave", "audio/mpeg", "audio/mp3"}) {
+            if (equals_ascii_case_insensitive(media, candidate)) return true;
+        }
+    }
+    return false;
+}
+
 struct BlockOmissionCollector {
     std::vector<Loss>& losses;
     std::string_view path;
@@ -697,9 +731,13 @@ struct BlockOmissionCollector {
             append_omission_loss(losses, b.native[i], std::string(path) + ".native[" + std::to_string(i) + "]", false, std::nullopt, target, breakpoint_host);
         }
     }
-    void operator()(const AudioBlock& /*b*/) const {
-        // Whole-block drop; annotations are part of it and are not reported
-        // a second time.
+    void operator()(const AudioBlock& b) const {
+        if (!audio_retained_on_target(b, target)) return;
+        for (std::size_t i = 0; i < b.native.size(); ++i) {
+            append_omission_loss(losses, b.native[i],
+                                 std::string(path) + ".native[" + std::to_string(i) + "]",
+                                 false, std::nullopt, target, false);
+        }
     }
     void operator()(const RedactedThinkingBlock& /*b*/) const {
         // Whole-block drop; annotations are part of it and are not reported
