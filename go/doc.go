@@ -30,7 +30,7 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v3.5.0 adds request-side audio input across Chat Completions, Responses,
-// and Gemini, with explicit losses for unsupported destinations. Every
-// language wave passes the shared 779-vector suite (spec/README).
-const Version = "3.5.0"
+// v3.5.1 fixes Chat Completions streaming to tolerate a repeated identical
+// delta.role while keeping a conflicting role a structural error. Every
+// language wave passes the shared 780-vector suite (spec/README).
+const Version = "3.5.1"
