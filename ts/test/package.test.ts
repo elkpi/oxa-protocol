@@ -17,8 +17,14 @@ test("exports Interactions converters through the package root", () => {
   assert.ok(interactions && typeof interactions === "object");
   assert.equal(typeof Reflect.get(interactions, "decodeRequest"), "function");
   assert.equal(typeof Reflect.get(interactions, "encodeResponse"), "function");
-  assert.equal(typeof Reflect.get(interactions, "InteractionsStreamDecoder"), "function");
-  assert.equal(typeof Reflect.get(interactions, "InteractionsStreamEncoder"), "function");
+  assert.equal(
+    typeof Reflect.get(interactions, "InteractionsStreamDecoder"),
+    "function",
+  );
+  assert.equal(
+    typeof Reflect.get(interactions, "InteractionsStreamEncoder"),
+    "function",
+  );
 });
 
 test("re-exports the IR namespace", () => {

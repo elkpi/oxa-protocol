@@ -1,6 +1,13 @@
 import { OxaError } from "../../error.js";
 import type { Block, Event } from "../../ir/index.js";
-import { integer, isJsonArray, isJsonNumber, jsonText, type JsonObject, type JsonValue } from "../../json/index.js";
+import {
+  integer,
+  isJsonArray,
+  isJsonNumber,
+  jsonText,
+  type JsonObject,
+  type JsonValue,
+} from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 
 const servers = new Set([
@@ -27,27 +34,41 @@ function fail(message: string): never {
 }
 
 function object(value: JsonValue | undefined, path: string): JsonObject {
-  if (value == null || typeof value !== "object" || isJsonArray(value) || isJsonNumber(value)) {
+  if (
+    value == null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  ) {
     fail(`interactions: ${path} must be an object`);
   }
   return value;
 }
 
 function requiredString(value: JsonValue | undefined, path: string): string {
-  if (typeof value !== "string" || value === "") fail(`interactions: ${path} is required`);
+  if (typeof value !== "string" || value === "")
+    fail(`interactions: ${path} is required`);
   return value;
 }
 
 function count(value: JsonValue | undefined, path: string): bigint {
   if (value === undefined) return 0n;
   if (typeof value === "bigint") return value;
-  if (typeof value === "number" && Number.isInteger(value)) return BigInt(value);
-  if (!isJsonNumber(value) || !value.isInteger) fail(`interactions: ${path} must be an integer`);
+  if (typeof value === "number" && Number.isInteger(value))
+    return BigInt(value);
+  if (!isJsonNumber(value) || !value.isInteger)
+    fail(`interactions: ${path} must be an integer`);
   return BigInt(value.token);
 }
 
-function usageOf(value: JsonValue | undefined): { usage: Event extends never ? never : { input_tokens: bigint; output_tokens: bigint }; losses: Loss[] } {
-  if (value === undefined) return { usage: { input_tokens: 0n, output_tokens: 0n }, losses: [] };
+function usageOf(value: JsonValue | undefined): {
+  usage: Event extends never
+    ? never
+    : { input_tokens: bigint; output_tokens: bigint };
+  losses: Loss[];
+} {
+  if (value === undefined)
+    return { usage: { input_tokens: 0n, output_tokens: 0n }, losses: [] };
   const fields = object(value, "usage");
   const losses: Loss[] = [];
   let input = 0n;
@@ -62,7 +83,8 @@ function usageOf(value: JsonValue | undefined): { usage: Event extends never ? n
         path: "usage.total_thought_tokens",
         field: "total_thought_tokens",
         reason: "unmapped-field",
-        detail: "Interactions total_thought_tokens has no confirmed IR equivalent",
+        detail:
+          "Interactions total_thought_tokens has no confirmed IR equivalent",
       });
     } else {
       losses.push({
@@ -99,13 +121,15 @@ export class InteractionsStreamDecoder {
     if (this.#flushed) fail("interactions: event after Flush");
     if (this.#completed) fail("interactions: event after completion");
     const kind = event.event_type ?? event.type;
-    if (typeof kind !== "string" || kind === "") fail("interactions: stream event type is required");
+    if (typeof kind !== "string" || kind === "")
+      fail("interactions: stream event type is required");
     if (kind === "interaction.created") return this.#created(event.interaction);
     if (kind === "interaction.status_update") return [];
     if (kind === "step.start") return this.#start(event);
     if (kind === "step.delta") return this.#delta(event);
     if (kind === "step.stop") return this.#stop();
-    if (kind === "interaction.completed") return this.#complete(event.interaction);
+    if (kind === "interaction.completed")
+      return this.#complete(event.interaction);
     this.#losses.push({
       path: "event_type",
       field: "event_type",
@@ -118,7 +142,8 @@ export class InteractionsStreamDecoder {
   Flush(): readonly Event[] {
     if (this.#flushed) fail("interactions: Flush called twice");
     this.#flushed = true;
-    if (!this.#completed) fail("interactions: stream ended before interaction.completed");
+    if (!this.#completed)
+      fail("interactions: stream ended before interaction.completed");
     return [];
   }
 
@@ -126,7 +151,8 @@ export class InteractionsStreamDecoder {
     const interaction = object(raw, "interaction");
     const id = requiredString(interaction.id, "interaction.id");
     const model = requiredString(interaction.model, "interaction.model");
-    if (this.#started && (id !== this.#id || model !== this.#model)) fail("interactions: stream identity changed");
+    if (this.#started && (id !== this.#id || model !== this.#model))
+      fail("interactions: stream identity changed");
     if (this.#started) return [];
     this.#started = true;
     this.#id = id;
@@ -141,11 +167,23 @@ export class InteractionsStreamDecoder {
     const kind = requiredString(step.type, "step.type");
     if (kind === "model_output") {
       this.#open = "text";
-      return [{ type: "content_block_start", index: this.#next, block: { type: "text", text: "" } }];
+      return [
+        {
+          type: "content_block_start",
+          index: this.#next,
+          block: { type: "text", text: "" },
+        },
+      ];
     }
     if (kind === "thought") {
       this.#open = "thinking";
-      return [{ type: "content_block_start", index: this.#next, block: { type: "thinking", thinking: "" } }];
+      return [
+        {
+          type: "content_block_start",
+          index: this.#next,
+          block: { type: "thinking", thinking: "" },
+        },
+      ];
     }
     if (kind === "function_call") {
       this.#toolId = requiredString(step.id, "function_call.id");
@@ -168,28 +206,55 @@ export class InteractionsStreamDecoder {
   }
 
   #delta(event: JsonObject): Event[] {
-    if (this.#open === "") fail("interactions: step.delta without an open step");
+    if (this.#open === "")
+      fail("interactions: step.delta without an open step");
     if (this.#open === "drop") return [];
     const delta = object(event.delta, "delta");
     const kind = requiredString(delta.type, "delta.type");
     if (kind === "text") {
-      if (this.#open !== "text") fail("interactions: text delta outside model_output");
-      if (typeof delta.text !== "string") fail("interactions: text delta must be a string");
-      return [{ type: "content_block_delta", index: this.#next, delta: { type: "text_delta", text: delta.text } }];
+      if (this.#open !== "text")
+        fail("interactions: text delta outside model_output");
+      if (typeof delta.text !== "string")
+        fail("interactions: text delta must be a string");
+      return [
+        {
+          type: "content_block_delta",
+          index: this.#next,
+          delta: { type: "text_delta", text: delta.text },
+        },
+      ];
     }
     if (kind === "thought_summary") {
-      if (this.#open !== "thinking") fail("interactions: thought summary outside thought");
-      const content = delta.content === undefined ? {} : object(delta.content, "content");
+      if (this.#open !== "thinking")
+        fail("interactions: thought summary outside thought");
+      const content =
+        delta.content === undefined ? {} : object(delta.content, "content");
       const text = content.text ?? "";
-      if (typeof text !== "string") fail("interactions: thought summary must be a string");
-      return [{ type: "content_block_delta", index: this.#next, delta: { type: "thinking_delta", text } }];
+      if (typeof text !== "string")
+        fail("interactions: thought summary must be a string");
+      return [
+        {
+          type: "content_block_delta",
+          index: this.#next,
+          delta: { type: "thinking_delta", text },
+        },
+      ];
     }
     if (kind === "thought_signature") {
-      if (this.#open !== "thinking" && this.#open !== "text" && this.#open !== "tool") {
+      if (
+        this.#open !== "thinking" &&
+        this.#open !== "text" &&
+        this.#open !== "tool"
+      ) {
         fail("interactions: signature has no open block");
       }
-      if (typeof delta.signature !== "string") fail("interactions: signature must be a string");
-      const pending: Event = { type: "content_block_delta", index: this.#next, delta: { type: "signature_delta", signature: delta.signature } };
+      if (typeof delta.signature !== "string")
+        fail("interactions: signature must be a string");
+      const pending: Event = {
+        type: "content_block_delta",
+        index: this.#next,
+        delta: { type: "signature_delta", signature: delta.signature },
+      };
       if (this.#open === "tool") {
         this.#pending.push(pending);
         return [];
@@ -197,8 +262,10 @@ export class InteractionsStreamDecoder {
       return [pending];
     }
     if (kind === "arguments_delta") {
-      if (this.#open !== "tool") fail("interactions: arguments delta outside function_call");
-      if (typeof delta.arguments !== "string") fail("interactions: arguments delta must be a string");
+      if (this.#open !== "tool")
+        fail("interactions: arguments delta outside function_call");
+      if (typeof delta.arguments !== "string")
+        fail("interactions: arguments delta must be a string");
       this.#args.push(delta.arguments);
       return [];
     }
@@ -223,10 +290,19 @@ export class InteractionsStreamDecoder {
       events.push({
         type: "content_block_start",
         index: this.#next,
-        block: { type: "tool_use", id: this.#toolId, name: this.#toolName, input: jsonText(fragments.join("")) },
+        block: {
+          type: "tool_use",
+          id: this.#toolId,
+          name: this.#toolName,
+          input: jsonText(fragments.join("")),
+        },
       });
       for (const fragment of fragments) {
-        events.push({ type: "content_block_delta", index: this.#next, delta: { type: "input_json_delta", partial_json: jsonText(fragment) } });
+        events.push({
+          type: "content_block_delta",
+          index: this.#next,
+          delta: { type: "input_json_delta", partial_json: jsonText(fragment) },
+        });
       }
       events.push(...this.#pending);
       this.#pending = [];
@@ -238,7 +314,8 @@ export class InteractionsStreamDecoder {
   }
 
   #complete(raw: JsonValue | undefined): Event[] {
-    if (!this.#started) fail("interactions: completion before interaction.created");
+    if (!this.#started)
+      fail("interactions: completion before interaction.created");
     const events: Event[] = [];
     if (this.#open !== "") events.push(...this.#stop());
     const interaction = object(raw, "interaction");
@@ -257,7 +334,11 @@ export class InteractionsStreamDecoder {
       });
     }
     this.#completed = true;
-    events.push({ type: "message_delta", stop_reason: stop, usage: parsed.usage });
+    events.push({
+      type: "message_delta",
+      stop_reason: stop,
+      usage: parsed.usage,
+    });
     events.push({ type: "message_done" });
     return events;
   }
@@ -278,17 +359,31 @@ export class InteractionsStreamEncoder {
       this.#id = event.id;
       this.#model = event.model;
       return {
-        value: [{
-          event_type: "interaction.created",
-          interaction: { id: this.#id, model: this.#model, status: "in_progress", object: "interaction" },
-        }],
+        value: [
+          {
+            event_type: "interaction.created",
+            interaction: {
+              id: this.#id,
+              model: this.#model,
+              status: "in_progress",
+              object: "interaction",
+            },
+          },
+        ],
         losses: [],
       };
     }
     if (event.type === "content_block_start") {
-      if (this.#open !== "") fail("interactions: content block started before the previous block stopped");
+      if (this.#open !== "")
+        fail(
+          "interactions: content block started before the previous block stopped",
+        );
       const block = event.block as Block;
-      if (block.type === "text" || block.type === "thinking" || block.type === "tool_use") {
+      if (
+        block.type === "text" ||
+        block.type === "thinking" ||
+        block.type === "tool_use"
+      ) {
         this.#signature = block.signature ?? "";
       }
       if (block.type === "text") this.#open = "model_output";
@@ -296,57 +391,125 @@ export class InteractionsStreamEncoder {
       else if (block.type === "tool_use") {
         this.#open = "function_call";
         return {
-          value: [{
-            event_type: "step.start",
-            index: integer(BigInt(this.#next)),
-            step: { type: "function_call", id: block.id, name: block.name, arguments: {} },
-          }],
+          value: [
+            {
+              event_type: "step.start",
+              index: integer(BigInt(this.#next)),
+              step: {
+                type: "function_call",
+                id: block.id,
+                name: block.name,
+                arguments: {},
+              },
+            },
+          ],
           losses: [],
         };
       } else {
-        return { value: [], losses: [{ path: "block", field: "type", reason: "unsupported-semantic", detail: "Interactions has no representation for this block" }] };
+        return {
+          value: [],
+          losses: [
+            {
+              path: "block",
+              field: "type",
+              reason: "unsupported-semantic",
+              detail: "Interactions has no representation for this block",
+            },
+          ],
+        };
       }
-      return { value: [{ event_type: "step.start", index: integer(BigInt(this.#next)), step: { type: this.#open } }], losses: [] };
+      return {
+        value: [
+          {
+            event_type: "step.start",
+            index: integer(BigInt(this.#next)),
+            step: { type: this.#open },
+          },
+        ],
+        losses: [],
+      };
     }
     if (event.type === "content_block_delta") {
       const delta = event.delta;
       let payload: JsonObject;
-      if (delta.type === "text_delta") payload = { type: "text", text: delta.text };
-      else if (delta.type === "thinking_delta") payload = { type: "thought_summary", content: { type: "text", text: delta.text } };
+      if (delta.type === "text_delta")
+        payload = { type: "text", text: delta.text };
+      else if (delta.type === "thinking_delta")
+        payload = {
+          type: "thought_summary",
+          content: { type: "text", text: delta.text },
+        };
       else if (delta.type === "signature_delta") {
         this.#signature = "";
         payload = { type: "thought_signature", signature: delta.signature };
-      }
-      else if (delta.type === "input_json_delta") payload = { type: "arguments_delta", arguments: delta.partial_json };
-      else return { value: [], losses: [{ path: "delta", field: "type", reason: "unsupported-semantic", detail: "Interactions has no representation for this delta" }] };
-      return { value: [{ event_type: "step.delta", index: integer(BigInt(this.#next)), delta: payload }], losses: [] };
+      } else if (delta.type === "input_json_delta")
+        payload = { type: "arguments_delta", arguments: delta.partial_json };
+      else
+        return {
+          value: [],
+          losses: [
+            {
+              path: "delta",
+              field: "type",
+              reason: "unsupported-semantic",
+              detail: "Interactions has no representation for this delta",
+            },
+          ],
+        };
+      return {
+        value: [
+          {
+            event_type: "step.delta",
+            index: integer(BigInt(this.#next)),
+            delta: payload,
+          },
+        ],
+        losses: [],
+      };
     }
     if (event.type === "content_block_stop") {
       const events: JsonObject[] = [];
       if (this.#signature !== "") {
-        events.push({ event_type: "step.delta", index: integer(BigInt(this.#next)), delta: { type: "thought_signature", signature: this.#signature } });
+        events.push({
+          event_type: "step.delta",
+          index: integer(BigInt(this.#next)),
+          delta: { type: "thought_signature", signature: this.#signature },
+        });
       }
-      events.push({ event_type: "step.stop", index: integer(BigInt(this.#next)) });
+      events.push({
+        event_type: "step.stop",
+        index: integer(BigInt(this.#next)),
+      });
       this.#next += 1;
       this.#open = "";
       this.#signature = "";
       return { value: events, losses: [] };
     }
     if (event.type === "message_delta") {
-      const status = event.stop_reason === "tool_use" ? "requires_action" : event.stop_reason === "end_turn" ? "completed" : "";
-      if (status === "") fail(`interactions: stop reason ${event.stop_reason} cannot be encoded`);
+      const status =
+        event.stop_reason === "tool_use"
+          ? "requires_action"
+          : event.stop_reason === "end_turn"
+            ? "completed"
+            : "";
+      if (status === "")
+        fail(
+          `interactions: stop reason ${event.stop_reason} cannot be encoded`,
+        );
       return {
-        value: [{
-          event_type: "interaction.completed",
-          interaction: {
-            id: this.#id,
-            status,
-            usage: {
-              total_input_tokens: integer(event.usage.input_tokens),
-              total_output_tokens: integer(event.usage.output_tokens),
+        value: [
+          {
+            event_type: "interaction.completed",
+            interaction: {
+              id: this.#id,
+              status,
+              usage: {
+                total_input_tokens: integer(event.usage.input_tokens),
+                total_output_tokens: integer(event.usage.output_tokens),
+              },
             },
           },
-        }],
+        ],
         losses: [],
       };
     }

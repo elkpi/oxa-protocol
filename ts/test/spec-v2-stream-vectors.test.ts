@@ -156,7 +156,10 @@ const streamHarnesses: Record<string, () => StreamFaceHarness> = {
 
 function faceOf(name: string): string {
   const face = name.split(".")[0]!;
-  assert.ok(face in streamHarnesses, `${name}: no stream harness for face ${face}`);
+  assert.ok(
+    face in streamHarnesses,
+    `${name}: no stream harness for face ${face}`,
+  );
   return face;
 }
 
@@ -224,7 +227,11 @@ test("runs every stream golden vector through the public converters", () => {
   );
   for (const source of Object.keys(streamHarnesses)) {
     for (const target of Object.keys(streamHarnesses)) {
-      if (source === target && (source === "gemini" || source === "interactions")) continue;
+      if (
+        source === target &&
+        (source === "gemini" || source === "interactions")
+      )
+        continue;
       assert.ok(
         crossPairs.has(`${source}->${target}`),
         `cross-stream pair not covered: ${source}->${target}`,

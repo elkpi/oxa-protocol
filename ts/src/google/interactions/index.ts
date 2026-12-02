@@ -1,2 +1,10 @@
-export { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from "./convert.js";
-export { InteractionsStreamDecoder, InteractionsStreamEncoder } from "./stream.js";
+export {
+  decodeRequest,
+  decodeResponse,
+  encodeRequest,
+  encodeResponse,
+} from "./convert.js";
+export {
+  InteractionsStreamDecoder,
+  InteractionsStreamEncoder,
+} from "./stream.js";
