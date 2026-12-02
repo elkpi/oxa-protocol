@@ -12,13 +12,14 @@ The specification versions itself independently of the implementations.
 Current spec version: **3.5.1**. The IR contract is **0.3.0**.
 Custom Tools 扩展见 [13](13-custom-tools.md)，专用 Apply Patch 见 [14](14-apply-patch.md)，原生请求配置保真见 [15](15-native-request-options.md)，原生工具声明保真见 [16](16-native-tool-declarations.md)，SystemOne Jev face 映射见 [17](17-systemone-jev.md)，Google Gemini face 映射见 [18](18-mapping-google-gemini.md)，请求侧音频输入见 [19](19-audio-input.md)，Gemini Interactions 映射见 [22](22-mapping-gemini-interactions.md)（非流式与流式均已实现），控制面保真度矩阵见 [21](21-capability-matrix.md)。
 
-The golden suite currently contains **851 vectors**, covering reasoning,
+The golden suite currently contains **856 vectors**, covering reasoning,
 usage granularity, structured-output format mapping, Responses developer
 instructions, Custom Tools, Apply Patch, Native Request Options, Native Tool
 Declarations, the SystemOne Jev face, the Google Gemini face, request-side
-audio input, and the Interactions face. The Interactions face has 15
-non-streaming vectors, 3 streaming vectors, and 2 cross-protocol text
-vectors, executed by all five implementations.
+audio input, and the Interactions face. The Interactions face has 21
+non-streaming vectors, 3 streaming vectors, and cross-protocol text,
+tool, and thinking vectors with Chat Completions, Anthropic Messages,
+Responses, and Gemini, executed by all five implementations.
 All five implementations execute the Gemini face and cross vectors through
 their nonstream and cross-stream composition runners (spec/21 §9).
 The 22 Jev vectors are covered by all five implementations (Go, TypeScript,

@@ -6249,6 +6249,26 @@
       "sha256": "4102564feaa4aeed0e9df9f673287fb47905f5e1e2e80ca3de0757f62fef13a5"
     },
     {
+      "name": "interactions.nonstream.annotations-request-to-ir",
+      "file": "interactions/nonstream/annotations-request-to-ir.json",
+      "tags": [
+        "request",
+        "text",
+        "n-ix-4"
+      ],
+      "sha256": "1c2d46117748e04b0da5d3682c67a6e944898f1c1a7276bdb59d165a049dadb7"
+    },
+    {
+      "name": "interactions.nonstream.audio-request-to-ir",
+      "file": "interactions/nonstream/audio-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "n-ix-4"
+      ],
+      "sha256": "e90d23c8e0c6a7e69a411d55bc71dc9c87ab8ca95bb9696838ac065581306307"
+    },
+    {
       "name": "interactions.nonstream.image-request-to-ir",
       "file": "interactions/nonstream/image-request-to-ir.json",
       "tags": [
@@ -6290,6 +6310,26 @@
       "sha256": "fbc9bb0fe88dce625a795b6d395e7289cd90e25d4bfc1e0e4034b957718fe3e8"
     },
     {
+      "name": "interactions.nonstream.response-extra-usage-to-ir",
+      "file": "interactions/nonstream/response-extra-usage-to-ir.json",
+      "tags": [
+        "response",
+        "usage",
+        "n-ix-14"
+      ],
+      "sha256": "1a07d25d84a27914eea8ed40a575a2a6adbd1bc1797e782db6b9c43e80bd69ef"
+    },
+    {
+      "name": "interactions.nonstream.response-format-text-request-to-ir",
+      "file": "interactions/nonstream/response-format-text-request-to-ir.json",
+      "tags": [
+        "request",
+        "schema",
+        "n-ix-10"
+      ],
+      "sha256": "541b866e100f0f02dd0227d0218c5d0f0e2d546a4b834888f37a1584de36211f"
+    },
+    {
       "name": "interactions.nonstream.search-step-response-to-ir",
       "file": "interactions/nonstream/search-step-response-to-ir.json",
       "tags": [
@@ -6298,6 +6338,16 @@
         "n-ix-5"
       ],
       "sha256": "bc14ff64c89d901802ad8f4a84c2c692ae1409c1c048cd3f266a681f2fb89b76"
+    },
+    {
+      "name": "interactions.nonstream.server-step-request-to-ir",
+      "file": "interactions/nonstream/server-step-request-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-5"
+      ],
+      "sha256": "1b707c8a55fe1369b2ffe6a9afb5d72da269e3d071aaa790d62c9062aa5ce2be"
     },
     {
       "name": "interactions.nonstream.store-request-to-ir",

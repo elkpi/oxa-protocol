@@ -1,0 +1,26 @@
+{
+  "name": "interactions.nonstream.audio-request-to-ir",
+  "description": "Request-side audio reports one unsupported-semantic loss and is dropped while text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [
+      {"type":"audio","data":"AAA","mime_type":"audio/wav"},
+      {"type":"text","text":"hi"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"hi"}]}
+    ]
+  },
+  "expected_losses": [
+    {"path":"input[0]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "media", "n-ix-4"]
+}

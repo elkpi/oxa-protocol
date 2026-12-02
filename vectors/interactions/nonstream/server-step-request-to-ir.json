@@ -1,0 +1,26 @@
+{
+  "name": "interactions.nonstream.server-step-request-to-ir",
+  "description": "A server-tool step in a request reports one unsupported-semantic loss and is dropped while later user input survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [
+      {"type":"google_search_call","query":"x"},
+      {"type":"user_input","content":[{"type":"text","text":"hi"}]}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"hi"}]}
+    ]
+  },
+  "expected_losses": [
+    {"path":"input[0]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "tools", "n-ix-5"]
+}
