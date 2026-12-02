@@ -25,6 +25,7 @@ import {
 import * as anthropic from "../src/anthropic/messages/index.js";
 import * as chatcompletions from "../src/openai/chatcompletions/index.js";
 import * as responses from "../src/openai/responses/index.js";
+import * as interactions from "../src/google/interactions/convert.js";
 import * as jev from "../src/systemone/jev/index.js";
 
 test("runs all nonstream Gemini cross-face shared vectors", () => {
@@ -35,6 +36,7 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     anthropic,
     chatcompletions,
     responses,
+    interactions,
     jev,
   };
   const vectors = loadVectors(root).filter(

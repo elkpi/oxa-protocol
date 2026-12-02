@@ -222,9 +222,9 @@ test("runs every stream golden vector through the public converters", () => {
         return `${source}->${target}`;
       }),
   );
-  for (const source of Object.keys(harnesses)) {
-    for (const target of Object.keys(harnesses)) {
-      if (source === "gemini" && target === "gemini") continue;
+  for (const source of Object.keys(streamHarnesses)) {
+    for (const target of Object.keys(streamHarnesses)) {
+      if (source === target && (source === "gemini" || source === "interactions")) continue;
       assert.ok(
         crossPairs.has(`${source}->${target}`),
         `cross-stream pair not covered: ${source}->${target}`,
@@ -247,10 +247,10 @@ test("runs every stream golden vector through the public converters", () => {
           .protocol as string;
         const targetFace = (vector.document.target as JsonObject)
           .protocol as string;
-        assert.ok(sourceFace in harnesses, vector.name);
-        assert.ok(targetFace in harnesses, vector.name);
-        const source = harnesses[sourceFace]!();
-        const target = harnesses[targetFace]!();
+        assert.ok(sourceFace in streamHarnesses, vector.name);
+        assert.ok(targetFace in streamHarnesses, vector.name);
+        const source = streamHarnesses[sourceFace]!();
+        const target = streamHarnesses[targetFace]!();
 
         const nativeEvents = (input.events as readonly unknown[]).map(
           hydratePositions,

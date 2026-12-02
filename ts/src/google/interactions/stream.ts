@@ -269,6 +269,7 @@ export class InteractionsStreamEncoder {
   #model = "";
   #next = 0;
   #open = "";
+  #signature = "";
   #done = false;
 
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
@@ -287,6 +288,9 @@ export class InteractionsStreamEncoder {
     if (event.type === "content_block_start") {
       if (this.#open !== "") fail("interactions: content block started before the previous block stopped");
       const block = event.block as Block;
+      if (block.type === "text" || block.type === "thinking" || block.type === "tool_use") {
+        this.#signature = block.signature ?? "";
+      }
       if (block.type === "text") this.#open = "model_output";
       else if (block.type === "thinking") this.#open = "thought";
       else if (block.type === "tool_use") {
@@ -309,16 +313,24 @@ export class InteractionsStreamEncoder {
       let payload: JsonObject;
       if (delta.type === "text_delta") payload = { type: "text", text: delta.text };
       else if (delta.type === "thinking_delta") payload = { type: "thought_summary", content: { type: "text", text: delta.text } };
-      else if (delta.type === "signature_delta") payload = { type: "thought_signature", signature: delta.signature };
+      else if (delta.type === "signature_delta") {
+        this.#signature = "";
+        payload = { type: "thought_signature", signature: delta.signature };
+      }
       else if (delta.type === "input_json_delta") payload = { type: "arguments_delta", arguments: delta.partial_json };
       else return { value: [], losses: [{ path: "delta", field: "type", reason: "unsupported-semantic", detail: "Interactions has no representation for this delta" }] };
       return { value: [{ event_type: "step.delta", index: integer(BigInt(this.#next)), delta: payload }], losses: [] };
     }
     if (event.type === "content_block_stop") {
-      const raw: JsonObject = { event_type: "step.stop", index: integer(BigInt(this.#next)) };
+      const events: JsonObject[] = [];
+      if (this.#signature !== "") {
+        events.push({ event_type: "step.delta", index: integer(BigInt(this.#next)), delta: { type: "thought_signature", signature: this.#signature } });
+      }
+      events.push({ event_type: "step.stop", index: integer(BigInt(this.#next)) });
       this.#next += 1;
       this.#open = "";
-      return { value: [raw], losses: [] };
+      this.#signature = "";
+      return { value: events, losses: [] };
     }
     if (event.type === "message_delta") {
       const status = event.stop_reason === "tool_use" ? "requires_action" : event.stop_reason === "end_turn" ? "completed" : "";

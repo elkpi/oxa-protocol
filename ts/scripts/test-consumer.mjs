@@ -59,7 +59,7 @@ try {
   writeFileSync(
     path.join(consumerDirectory, "runtime.mjs"),
     `import assert from "node:assert/strict";
-import { packageName, ir, json, sse, stream, chatcompletions, responses, anthropic, jev } from "@elkpi/oxa";
+import { packageName, ir, json, sse, stream, chatcompletions, responses, anthropic, jev, interactions } from "@elkpi/oxa";
 import * as error from "@elkpi/oxa/error";
 import * as loss from "@elkpi/oxa/loss";
 import * as modelmap from "@elkpi/oxa/modelmap";
@@ -71,18 +71,24 @@ import * as chatSubpath from "@elkpi/oxa/openai/chatcompletions";
 import * as responsesSubpath from "@elkpi/oxa/openai/responses";
 import * as anthropicSubpath from "@elkpi/oxa/anthropic/messages";
 import * as jevSubpath from "@elkpi/oxa/systemone/jev";
+import * as interactionsSubpath from "@elkpi/oxa/google/interactions";
 
 assert.equal(packageName, "@elkpi/oxa");
 for (const [rootModule, subpathModule] of [
   [ir, irSubpath], [json, jsonSubpath], [sse, sseSubpath], [stream, streamSubpath],
   [chatcompletions, chatSubpath], [responses, responsesSubpath], [anthropic, anthropicSubpath],
-  [jev, jevSubpath],
+  [jev, jevSubpath], [interactions, interactionsSubpath],
 ]) {
   assert.deepEqual(Object.keys(rootModule), Object.keys(subpathModule));
 }
 assert.equal(typeof error.OxaError, "function");
 assert.deepEqual(Object.keys(loss), []);
 assert.equal(modelmap.mapModel(undefined, "model"), "model");
+const request = json.parseJson('{"model":"m","input":"Hello"}');
+const decoded = interactionsSubpath.decodeRequest(request);
+const converted = chatcompletions.encodeRequest(decoded.value);
+assert.equal(converted.value.messages[0].content, "Hello");
+assert.equal(converted.losses.length, 0);
 console.log("clean ESM consumer import passed");
 `,
   );

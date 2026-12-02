@@ -62,6 +62,10 @@
     "./google/gemini": {
       "types": "./dist/google/gemini/index.d.ts",
       "import": "./dist/google/gemini/index.js"
+    },
+    "./google/interactions": {
+      "types": "./dist/google/interactions/index.d.ts",
+      "import": "./dist/google/interactions/index.js"
     }
   },
   "engines": {
@@ -75,6 +79,7 @@
     "dist/*.d.ts.map",
     "dist/anthropic/messages",
     "dist/google/gemini",
+    "dist/google/interactions",
     "dist/ir",
     "dist/json",
     "dist/openai/chatcompletions",

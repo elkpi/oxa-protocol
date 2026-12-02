@@ -6,16 +6,27 @@ import {
   encodeRequest as encodeIrRequest,
   encodeResponse as encodeIrResponse,
 } from "../src/ir/index.js";
-import { isJsonArray, isJsonNumber, type JsonArray, type JsonObject, type JsonValue } from "../src/json/index.js";
+import { isJsonArray, isJsonNumber, parseJson, stringifyJson, type JsonArray, type JsonObject, type JsonValue } from "../src/json/index.js";
 import type { Loss } from "../src/loss.js";
 import { compareJson, compareLosses, findRepoRoot, loadVectors } from "../src/vectest/index.js";
 import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from "../src/google/interactions/convert.js";
+
+test("preserves raw function arguments in request and response encoding", () => {
+  const argumentsText = '{ "city": "P\\u0061ris", "n": 1e+01 }';
+  const call = `{"type":"function_call","id":"c1","name":"weather","arguments":${argumentsText}}`;
+  const request = object(parseJson(`{"model":"m","input":[${call},{"type":"function_result","call_id":"c1","result":"ok"}]}`), "request");
+  const response = object(parseJson(`{"id":"r","model":"m","status":"requires_action","steps":[${call}]}`), "response");
+  const requestResult = encodeRequest(decodeRequest(request).value);
+  const responseResult = encodeResponse(decodeResponse(response).value);
+  assert.ok(stringifyJson(requestResult.value).includes(argumentsText));
+  assert.ok(stringifyJson(responseResult.value).includes(argumentsText));
+});
 
 test("runs all nonstream Interactions vectors", () => {
   const root = findRepoRoot(process.cwd());
   assert.ok(root);
   const vectors = loadVectors(root).filter((vector) => vector.name.startsWith("interactions.nonstream."));
-  assert.equal(vectors.length, 15);
+  assert.equal(vectors.length, 16);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes("response");

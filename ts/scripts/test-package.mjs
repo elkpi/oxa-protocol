@@ -46,6 +46,7 @@ for (const asset of requiredAssets) {
 const publicDistRoots = [
   "dist/anthropic/messages/",
   "dist/google/gemini/",
+  "dist/google/interactions/",
   "dist/ir/",
   "dist/json/",
   "dist/openai/chatcompletions/",
@@ -109,6 +110,10 @@ const expectedExports = {
   "./google/gemini": [
     "./dist/google/gemini/index.js",
     "./dist/google/gemini/index.d.ts",
+  ],
+  "./google/interactions": [
+    "./dist/google/interactions/index.js",
+    "./dist/google/interactions/index.d.ts",
   ],
 };
 assert.deepEqual(

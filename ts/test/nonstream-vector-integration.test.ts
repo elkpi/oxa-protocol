@@ -28,9 +28,10 @@ test("preserves Responses instructions and composed losses across faces", () => 
     runCrossRequestVectors("responses", responses, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    41,
+    43,
   );
 });
 
@@ -41,7 +42,7 @@ test("runs Chat Completions cross request vectors across faces", () => {
       interactions,
       responses,
     }),
-    24,
+    25,
   );
 });
 
@@ -50,9 +51,10 @@ test("runs Anthropic cross request vectors across faces including native roundtr
     runCrossRequestVectors("anthropic", anthropic, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    42,
+    44,
   );
 });
 
@@ -61,9 +63,10 @@ test("runs Responses cross response vectors across faces", () => {
     runCrossResponseVectors("responses", responses, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    12,
+    14,
   );
 });
 
@@ -71,10 +74,11 @@ test("runs Chat Completions cross response vectors across faces including jev", 
   assert.equal(
     runCrossResponseVectors("chatcompletions", chatcompletions, {
       anthropic,
+      interactions,
       responses,
       jev,
     }),
-    5,
+    7,
   );
 });
 
@@ -89,12 +93,25 @@ test("runs Jev cross request vectors across all three faces", () => {
   );
 });
 
-test("runs Interactions text requests into Chat Completions", () => {
+test("runs Interactions requests across the other conversational faces", () => {
   assert.equal(
     runCrossRequestVectors("interactions", interactions, {
+      anthropic,
       chatcompletions,
+      responses,
     }),
-    1,
+    6,
+  );
+});
+
+test("runs Interactions responses across the other conversational faces", () => {
+  assert.equal(
+    runCrossResponseVectors("interactions", interactions, {
+      anthropic,
+      chatcompletions,
+      responses,
+    }),
+    9,
   );
 });
 
@@ -103,8 +120,9 @@ test("runs Anthropic cross response vectors across faces", () => {
     runCrossResponseVectors("anthropic", anthropic, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    8,
+    11,
   );
 });
