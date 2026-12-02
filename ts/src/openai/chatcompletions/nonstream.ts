@@ -54,6 +54,9 @@ export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
 }
 
+const AUDIO_LOSS_DETAIL =
+  "audio input has no representation on the target face";
+
 export function decodeRequest(
   wire: JsonObject,
   options: NonstreamOptions = {},
@@ -1182,7 +1185,12 @@ function decodeContent(
             ? "audio/mpeg"
             : undefined;
       if (mediaType === undefined) {
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push({
+          path: `${path}[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
       } else {
         blocks.push({
           type: "audio",
@@ -1702,9 +1710,12 @@ function encodeCustomToolResult(
           parts.push({ type: "image_url", image_url: image });
         }
       } else if (block.type === "audio") {
-        losses.push(
-          loss(`${path}.output[${index}]`, "type", "unsupported-semantic"),
-        );
+        losses.push({
+          path: `${path}.output[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
       } else {
         losses.push(
           loss(`${path}.output[${index}]`, "content", "unsupported-semantic"),
@@ -1739,9 +1750,12 @@ function encodeToolResult(
           ),
         );
     } else if (block.type === "audio")
-      losses.push(
-        loss(`${path}.content[${index}]`, "type", "unsupported-semantic"),
-      );
+      losses.push({
+        path: `${path}.content[${index}]`,
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: AUDIO_LOSS_DETAIL,
+      });
     else
       losses.push(
         loss(`${path}.content[${index}]`, "content", "unsupported-semantic"),
