@@ -53,6 +53,9 @@ private:
     std::int64_t next_ = 0;
     std::string open_;
     std::string signature_;
+    bool signature_seen_ = false;
+    bool started_ = false;
+    bool finished_ = false;
     bool done_ = false;
 };
 

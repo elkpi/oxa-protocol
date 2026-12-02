@@ -222,10 +222,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
 }
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
-    if (done_) return invalid("interactions: event after message_done");
+    const bool is_start = std::holds_alternative<ir::MessageStart>(event);
+    const bool is_done = std::holds_alternative<ir::MessageDone>(event);
+    if (done_ || (finished_ && !is_done)) return invalid("interactions: event after stream termination");
+    if (!started_ && !is_start) return invalid("interactions: stream must start with message_start");
     std::vector<json::Value> events;
     std::vector<ir::Loss> losses;
     if (const auto* start = std::get_if<ir::MessageStart>(&event)) {
+        if (started_) return invalid("interactions: duplicate message_start");
+        started_ = true;
         id_ = start->id;
         model_ = start->model;
         json::Value interaction = json::Value::object();
@@ -238,6 +243,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         events.push_back(std::move(raw));
     } else if (const auto* block_start = std::get_if<ir::ContentBlockStart>(&event)) {
         if (!open_.empty()) return invalid("interactions: content block started before the previous block stopped");
+        if (block_start->index != next_) return invalid("interactions: content block index " + std::to_string(block_start->index) + ", want " + std::to_string(next_));
+        signature_seen_ = false;
         json::Value step = json::Value::object();
         if (const auto* text = std::get_if<ir::TextBlock>(&block_start->block)) {
             open_ = "model_output";
@@ -255,6 +262,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             step.set("name", json::Value::string(call->name));
             step.set("arguments", json::Value::object());
         } else {
+            open_ = "drop";
             losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
@@ -263,11 +271,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("step", std::move(step));
         events.push_back(std::move(raw));
     } else if (const auto* block_delta = std::get_if<ir::ContentBlockDelta>(&event)) {
+        if (open_.empty() || block_delta->index != next_) return invalid("interactions: delta does not match open block");
+        if (open_ == "drop") return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        if (signature_seen_) return invalid("interactions: delta after signature");
         json::Value payload = json::Value::object();
         if (const auto* text = std::get_if<ir::TextDelta>(&block_delta->delta)) {
+            if (open_ != "model_output") return invalid("interactions: text delta on " + open_ + " block");
             payload.set("type", json::Value::string("text"));
             payload.set("text", json::Value::string(text->text));
         } else if (const auto* thought = std::get_if<ir::ThinkingDelta>(&block_delta->delta)) {
+            if (open_ != "thought") return invalid("interactions: thinking delta on " + open_ + " block");
             payload.set("type", json::Value::string("thought_summary"));
             json::Value content = json::Value::object();
             content.set("type", json::Value::string("text"));
@@ -275,9 +288,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             payload.set("content", std::move(content));
         } else if (const auto* signature = std::get_if<ir::SignatureDelta>(&block_delta->delta)) {
             signature_.clear();
+            signature_seen_ = true;
             payload.set("type", json::Value::string("thought_signature"));
             payload.set("signature", json::Value::string(signature->signature));
         } else if (const auto* arguments = std::get_if<ir::InputJsonDelta>(&block_delta->delta)) {
+            if (open_ != "function_call") return invalid("interactions: input delta on " + open_ + " block");
             payload.set("type", json::Value::string("arguments_delta"));
             payload.set("arguments", json::Value::string(arguments->partial_json));
         } else {
@@ -288,7 +303,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("index", json::Value::integer(next_));
         raw.set("delta", std::move(payload));
         events.push_back(std::move(raw));
-    } else if (std::holds_alternative<ir::ContentBlockStop>(event)) {
+    } else if (const auto* block_stop = std::get_if<ir::ContentBlockStop>(&event)) {
+        if (open_.empty() || block_stop->index != next_) return invalid("interactions: stop does not match open block");
+        if (open_ == "drop") {
+            next_ += 1;
+            open_.clear();
+            signature_.clear();
+            signature_seen_ = false;
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        }
         if (!signature_.empty()) {
             json::Value delta = json::Value::object();
             delta.set("type", json::Value::string("thought_signature"));
@@ -303,8 +326,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("index", json::Value::integer(next_));
         next_ += 1;
         open_.clear();
+        signature_seen_ = false;
         events.push_back(std::move(raw));
     } else if (const auto* message = std::get_if<ir::MessageDelta>(&event)) {
+        if (!open_.empty()) return invalid("interactions: message_delta with an open block");
+        if (finished_) return invalid("interactions: duplicate message_delta");
         std::string status;
         if (message->stop_reason == ir::STOP_TOOL_USE) status = "requires_action";
         else if (message->stop_reason == ir::STOP_END_TURN) status = "completed";
@@ -319,7 +345,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         json::Value raw = event_object("interaction.completed");
         raw.set("interaction", std::move(interaction));
         events.push_back(std::move(raw));
+        finished_ = true;
     } else if (std::holds_alternative<ir::MessageDone>(event)) {
+        if (!finished_) return invalid("interactions: message_done before message_delta");
         done_ = true;
     } else {
         return invalid("interactions: unsupported IR stream event");

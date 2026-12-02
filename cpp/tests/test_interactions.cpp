@@ -45,7 +45,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 16) return 7;
+    if (!report->failures.empty() || report->executed != 21) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -66,6 +66,69 @@ int main() {
         std::cerr << "response did not preserve function arguments\n";
         return 12;
     }
+    auto tool_without_name = oxa::json::parse(
+        R"({"model":"m","input":"hi","tools":[{"type":"function","parameters":{}}]})");
+    auto tool_without_parameters = oxa::json::parse(
+        R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f"}]})");
+    auto bad_generation = oxa::json::parse(
+        R"({"model":"m","input":"hi","generation_config":"x"})");
+    auto response_without_id = oxa::json::parse(
+        R"({"status":"completed","steps":[]})");
+    if (!tool_without_name.ok() || oxa::google::interactions::decode_request(*tool_without_name).ok()) return 14;
+    if (!tool_without_parameters.ok() || oxa::google::interactions::decode_request(*tool_without_parameters).ok()) return 15;
+    if (!bad_generation.ok() || oxa::google::interactions::decode_request(*bad_generation).ok()) return 16;
+    if (!response_without_id.ok() || oxa::google::interactions::decode_response(*response_without_id).ok()) return 17;
+    auto thought_without_text = oxa::json::parse(
+        R"({"model":"m","input":[{"type":"thought","summary":[{"type":"text"}]}]})");
+    auto response_step_without_type = oxa::json::parse(
+        R"({"id":"r","model":"m","status":"completed","steps":[{"content":"x"}]})");
+    if (!thought_without_text.ok() || oxa::google::interactions::decode_request(*thought_without_text).ok()) return 18;
+    if (!response_step_without_type.ok() || oxa::google::interactions::decode_response(*response_step_without_type).ok()) return 19;
+
+    {
+        oxa::ir::Request named = request;
+        named.tool_choice = oxa::ir::ToolChoice{"tool", "f", "function"};
+        auto encoded = oxa::google::interactions::encode_request(named);
+        if (!encoded.ok() || encoded->losses.size() != 1 || encoded->losses[0].path != "tool_choice") return 20;
+
+        oxa::ir::Request empty_thought = request;
+        empty_thought.messages.push_back({"assistant", {oxa::ir::Block{oxa::ir::ThinkingBlock{}}}});
+        if (oxa::google::interactions::encode_request(empty_thought).ok()) return 21;
+    }
+
+    {
+        const oxa::ir::Event start{oxa::ir::MessageStart{"s", "m"}};
+        const auto text = [](std::int64_t index) {
+            return oxa::ir::Event{oxa::ir::ContentBlockStart{index, oxa::ir::Block{oxa::ir::TextBlock{}}}};
+        };
+        const auto tool = [](std::int64_t index) {
+            return oxa::ir::Event{oxa::ir::ContentBlockStart{index, oxa::ir::Block{oxa::ir::ToolUseBlock{"c", "f", "{}"}}}};
+        };
+        const auto delta = [](std::int64_t index, oxa::ir::Delta value) {
+            return oxa::ir::Event{oxa::ir::ContentBlockDelta{index, std::move(value)}};
+        };
+        const auto stop = [](std::int64_t index) { return oxa::ir::Event{oxa::ir::ContentBlockStop{index}}; };
+        const oxa::ir::Event message_delta{oxa::ir::MessageDelta{"end_turn", std::nullopt, oxa::ir::Usage{}}};
+        const oxa::ir::Event done{oxa::ir::MessageDone{}};
+        auto rejected = [](std::vector<oxa::ir::Event> events) {
+            oxa::google::interactions::StreamEncoder encoder;
+            for (const auto& event : events) {
+                if (!encoder.apply(event).ok()) return true;
+            }
+            return false;
+        };
+        if (!rejected({delta(0, oxa::ir::TextDelta{"a"}), message_delta, done})) return 22;
+        if (!rejected({start, start, message_delta, done})) return 23;
+        if (!rejected({start, text(1), message_delta, done})) return 24;
+        if (!rejected({start, text(0), delta(0, oxa::ir::InputJsonDelta{"{}"}), stop(0), message_delta, done})) return 25;
+        if (!rejected({start, tool(0), delta(0, oxa::ir::TextDelta{"a"}), stop(0), message_delta, done})) return 26;
+        if (!rejected({start, text(0), delta(1, oxa::ir::TextDelta{"a"}), stop(0), message_delta, done})) return 27;
+        if (!rejected({start, text(0), stop(1), message_delta, done})) return 28;
+        if (!rejected({start, text(0), message_delta})) return 29;
+        if (!rejected({start, done})) return 30;
+        if (!rejected({start, message_delta, message_delta, done})) return 31;
+    }
+
     oxa::ir::Response refused;
     refused.id = "r";
     refused.model = "m";
