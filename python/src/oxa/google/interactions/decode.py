@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa._wire import RawDocument
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
@@ -41,7 +42,7 @@ class InteractionsError(ValueError):
 
 
 def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None = None) -> tuple[Request, list[Loss]]:
-    del raw_text
+    document = _source_document(wire, raw_text)
     losses: list[Loss] = []
     model = wire.get("model")
     if not isinstance(model, str) or not model:
@@ -55,7 +56,7 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
         system.append(TextBlock(text=wire["system_instruction"]))
     if "input" not in wire:
         raise InteractionsError("interactions: input is required")
-    messages = _input(wire["input"], losses)
+    messages = _input(wire["input"], losses, document)
     _pairs(messages)
     params, choice = _generation(wire.get("generation_config"), losses)
     if "response_format" in wire:
@@ -84,7 +85,7 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
 
 
 def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | None = None) -> tuple[Response, list[Loss]]:
-    del raw_text
+    document = _source_document(wire, raw_text)
     losses: list[Loss] = []
     response_id, model, status = wire.get("id"), wire.get("model"), wire.get("status")
     if not isinstance(response_id, str) or not response_id:
@@ -98,7 +99,7 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
     content: list[Any] = []
     calls = 0
     for index, step in enumerate(wire.get("steps", [])):
-        blocks, count = _response_step(step, f"steps[{index}]", losses)
+        blocks, count = _response_step(step, f"steps[{index}]", losses, document)
         content.extend(blocks)
         calls += count
     for key in wire:
@@ -107,13 +108,22 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
     return Response(id=response_id, model=model, content=content, stop_reason=_status(status, calls, losses), usage=_usage(wire.get("usage"), losses)), losses
 
 
-def _input(value: Any, losses: list[Loss]) -> list[Message]:
+def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:
+    if not raw_text:
+        return None
+    document = RawDocument(raw_text)
+    if document.data != wire:
+        raise InteractionsError("interactions: raw text does not match the input object")
+    return document
+
+
+def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list[Message]:
     if isinstance(value, str):
         return [Message("user", [TextBlock(text=value)])]
     if isinstance(value, dict):
         if value.get("type") in _STEPS:
             messages: list[Message] = []
-            _request_step(value, "input", messages, losses)
+            _request_step(value, "input", messages, losses, document)
             return messages or (_raise("interactions: input has no representable content"))
         block = _content(value, "input", losses)
         if block is None:
@@ -123,7 +133,7 @@ def _input(value: Any, losses: list[Loss]) -> list[Message]:
         if value[0].get("type") in _STEPS:
             messages = []
             for index, step in enumerate(value):
-                _request_step(step, f"input[{index}]", messages, losses)
+                _request_step(step, f"input[{index}]", messages, losses, document)
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
             return messages
@@ -138,7 +148,10 @@ def _raise(message: str) -> list[Message]:
     raise InteractionsError(message)
 
 
-def _request_step(step: dict[str, Any], path: str, messages: list[Message], losses: list[Loss]) -> None:
+def _request_step(
+    step: dict[str, Any], path: str, messages: list[Message], losses: list[Loss],
+    document: RawDocument | None,
+) -> None:
     kind = step.get("type")
     if kind in ("user_input", "model_output"):
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
@@ -149,7 +162,7 @@ def _request_step(step: dict[str, Any], path: str, messages: list[Message], loss
         if block:
             messages.append(Message("assistant", [block]))
     elif kind == "function_call":
-        block = _call(step, path)
+        block = _call(step, path, document)
         if messages and messages[-1].role == "assistant":
             messages[-1].content.append(block)
         else:
@@ -166,7 +179,9 @@ def _request_step(step: dict[str, Any], path: str, messages: list[Message], loss
         losses.append(Loss(path, "type", "unsupported-semantic", "Interactions server tool step has no IR equivalent" if kind in _SERVER else "Interactions step has no supported IR representation"))
 
 
-def _response_step(step: dict[str, Any], path: str, losses: list[Loss]) -> tuple[list[Any], int]:
+def _response_step(
+    step: dict[str, Any], path: str, losses: list[Loss], document: RawDocument | None,
+) -> tuple[list[Any], int]:
     kind = step.get("type")
     if kind in ("user_input", "function_result"):
         raise InteractionsError(f"interactions: {path} {kind} is not response content")
@@ -176,7 +191,7 @@ def _response_step(step: dict[str, Any], path: str, losses: list[Loss]) -> tuple
         block = _thought(step, path, losses)
         return ([] if block is None else [block]), 0
     if kind == "function_call":
-        return [_call(step, path)], 1
+        return [_call(step, path, document)], 1
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions server tool step has no IR equivalent" if kind in _SERVER else "Interactions step has no supported IR representation"))
     return [], 0
 
@@ -224,10 +239,13 @@ def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlo
     return ThinkingBlock(thinking=text, signature=signature or None)
 
 
-def _call(step: dict[str, Any], path: str) -> ToolUseBlock:
+def _call(step: dict[str, Any], path: str, document: RawDocument | None) -> ToolUseBlock:
     if not isinstance(step.get("id"), str) or not step["id"] or not isinstance(step.get("name"), str) or not step["name"] or not isinstance(step.get("arguments"), dict):
         raise InteractionsError(f"interactions: {path} function_call requires id, name, and object arguments")
-    return ToolUseBlock(id=step["id"], name=step["name"], input=json.dumps(step["arguments"], separators=(",", ":"), ensure_ascii=False))
+    arguments = document.field(f"{path}.arguments") if document is not None else None
+    if arguments is None:
+        arguments = json.dumps(step["arguments"], separators=(",", ":"), ensure_ascii=False)
+    return ToolUseBlock(id=step["id"], name=step["name"], input=arguments)
 
 
 def _result(step: dict[str, Any], path: str, losses: list[Loss]) -> ToolResultBlock | None:

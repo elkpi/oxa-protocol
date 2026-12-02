@@ -316,6 +316,7 @@ class StreamEncoder:
         self._model = ""
         self._next = 0
         self._open = ""
+        self._signature = ""
         self._done = False
 
     def apply(self, event: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
@@ -338,6 +339,8 @@ class StreamEncoder:
             if self._open:
                 raise InteractionsStreamError("interactions: content block started before the previous block stopped")
             block = event.block
+            if isinstance(block, (TextBlock, ThinkingBlock, ToolUseBlock)):
+                self._signature = block.signature or ""
             if isinstance(block, TextBlock):
                 self._open = "model_output"
             elif isinstance(block, ThinkingBlock):
@@ -361,6 +364,7 @@ class StreamEncoder:
             elif isinstance(delta, ThinkingDelta):
                 payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
             elif isinstance(delta, SignatureDelta):
+                self._signature = ""
                 payload = {"type": "thought_signature", "signature": delta.signature}
             elif isinstance(delta, InputJsonDelta):
                 payload = {"type": "arguments_delta", "arguments": delta.partial_json}
@@ -368,10 +372,14 @@ class StreamEncoder:
                 return [], [Loss("delta", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this delta")]
             return [{"event_type": "step.delta", "index": self._next, "delta": payload}], []
         if isinstance(event, ContentBlockStop):
-            raw = {"event_type": "step.stop", "index": self._next}
+            events = []
+            if self._signature:
+                events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_signature", "signature": self._signature}})
+            events.append({"event_type": "step.stop", "index": self._next})
             self._next += 1
             self._open = ""
-            return [raw], []
+            self._signature = ""
+            return events, []
         if isinstance(event, MessageDelta):
             if event.stop_reason == STOP_TOOL_USE:
                 status = "requires_action"

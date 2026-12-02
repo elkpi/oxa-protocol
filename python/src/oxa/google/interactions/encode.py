@@ -24,6 +24,43 @@ from oxa.modelmap import Table
 from oxa.google.interactions.decode import InteractionsError
 
 
+class _RawObject(dict[str, Any]):
+    def __init__(self, raw: str) -> None:
+        try:
+            value = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise InteractionsError("interactions: tool arguments must be a JSON object") from exc
+        if not isinstance(value, dict):
+            raise InteractionsError("interactions: tool arguments must be a JSON object")
+        super().__init__(value)
+        self.raw = raw.strip()
+
+
+def _dump_wire(value: Any) -> str:
+    if isinstance(value, _RawObject):
+        if json.loads(value.raw) != value:
+            raise InteractionsError("interactions: raw tool arguments no longer match their value")
+        return value.raw
+    if isinstance(value, dict):
+        return "{" + ",".join(
+            json.dumps(key, ensure_ascii=False) + ":" + _dump_wire(item)
+            for key, item in value.items()
+        ) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_dump_wire(item) for item in value) + "]"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
+    wire, losses = encode_request(req, table)
+    return _dump_wire(wire), losses
+
+
+def encode_response_json(resp: Response, table: Table | None = None) -> tuple[str, list[Loss]]:
+    wire, losses = encode_response(resp, table)
+    return _dump_wire(wire), losses
+
+
 def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
@@ -115,7 +152,7 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                 elif isinstance(block, ThinkingBlock):
                     steps.append(_thought(block))
                 elif isinstance(block, ToolUseBlock):
-                    steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": json.loads(block.input)})
+                    steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return steps
@@ -137,7 +174,7 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             steps.append(_thought(block))
         elif isinstance(block, ToolUseBlock):
             flush()
-            steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": json.loads(block.input)})
+            steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
         else:
             losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
     flush()

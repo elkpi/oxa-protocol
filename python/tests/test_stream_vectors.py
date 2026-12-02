@@ -68,6 +68,7 @@ FACES = {
         lambda table: GeminiStreamDecoder(table=table),
         lambda table: GeminiStreamEncoder(table=table),
     ),
+    **INTERACTIONS,
 }
 
 
@@ -79,7 +80,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         total_vectors = 0
-        for face, (dec_factory, enc_factory) in {**FACES, **INTERACTIONS}.items():
+        for face, (dec_factory, enc_factory) in FACES.items():
             vectors = load_vectors(root, face, "stream")
             self.assertGreater(len(vectors), 0, f"expected stream vectors for face {face}")
             total_vectors += len(vectors)
@@ -101,7 +102,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 30, "expected 30 cross stream vectors")
+        self.assertEqual(len(vectors), 44, "expected 44 cross stream vectors")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:
@@ -121,7 +122,8 @@ class StreamVectorsTest(unittest.TestCase):
                 seen_pairs.add((vector.source.protocol, vector.target.protocol))
 
         expected_pairs = {
-            (s, t) for s in FACES for t in FACES if (s, t) != ("gemini", "gemini")
+            (s, t) for s in FACES for t in FACES
+            if (s, t) not in {("gemini", "gemini"), ("interactions", "interactions")}
         }
         self.assertEqual(
             seen_pairs,

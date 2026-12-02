@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from oxa._wire import RawDocument
 from oxa.ir import Loss
 
 
@@ -51,21 +52,7 @@ class Vector:
 
 
 def _extract_field_raw(text: str, field_name: str) -> str:
-    marker = f'"{field_name}"'
-    idx = text.find(marker)
-    if idx == -1:
-        return ""
-    colon = text.find(":", idx + len(marker))
-    if colon == -1:
-        return ""
-    start = colon + 1
-    while start < len(text) and text[start].isspace():
-        start += 1
-    try:
-        _, end = json.JSONDecoder().raw_decode(text, start)
-        return text[start:end]
-    except Exception:
-        return ""
+    return RawDocument(text).field((field_name,)) or ""
 
 
 def load_vectors(root: Path | str, face: str, mode: str) -> list[Vector]:
