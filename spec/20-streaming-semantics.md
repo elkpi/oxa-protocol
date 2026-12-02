@@ -163,11 +163,12 @@ block lifecycles. M6 therefore has a single-text-block profile:
 
 Only the first choice element participates in M6; additional choice elements,
 repeated chunk metadata, and chunk log-probability data are envelope data.
-`delta.role` is envelope metadata as well: a role annotation that repeats the
-role already established by the opening chunk (or the first non-empty role seen,
-when the opening chunk omits it) is redundant and MUST be tolerated without a
-loss, while a genuinely conflicting non-empty role after stream start remains
-structural. A missing finish reason at `Flush` is structural.
+`delta.role` is envelope metadata as well: the opening choice-bearing chunk
+establishes the stream role (empty when it omits `role`). A later non-empty
+`delta.role` equal to that established role is redundant and MUST be tolerated
+without a loss; any other non-empty `delta.role` after stream start—including the
+first one seen when the opening chunk omitted `role`—is a genuinely conflicting
+role and remains structural. A missing finish reason at `Flush` is structural.
 
 The inverse encoder emits an assistant-role chunk for `MessageStart`; consumes
 the one text block's start/stop without native events; emits a CC content
