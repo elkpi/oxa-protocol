@@ -162,9 +162,12 @@ block lifecycles. M6 therefore has a single-text-block profile:
    `MessageDone` after a finish reason is present.
 
 Only the first choice element participates in M6; additional choice elements,
-repeated chunk metadata, and chunk log-probability data are envelope data. A
-role annotation after stream start, or a missing finish reason at `Flush`, is
-structural.
+repeated chunk metadata, and chunk log-probability data are envelope data.
+`delta.role` is envelope metadata as well: a role annotation that repeats the
+role already established by the opening chunk (or the first non-empty role seen,
+when the opening chunk omits it) is redundant and MUST be tolerated without a
+loss, while a genuinely conflicting non-empty role after stream start remains
+structural. A missing finish reason at `Flush` is structural.
 
 The inverse encoder emits an assistant-role chunk for `MessageStart`; consumes
 the one text block's start/stop without native events; emits a CC content
