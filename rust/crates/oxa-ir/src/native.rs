@@ -901,18 +901,28 @@ fn collect_block_omissions(
 
     if let Some(ch) = children {
         for (k, child) in ch.iter().enumerate() {
-            if matches!(child, Block::Document { .. }) {
+            if matches!(child, Block::Document { .. })
+                || (target == "chatcompletions" && matches!(child, Block::Audio { .. }))
+            {
                 continue;
             }
-            collect_block_omissions(
-                losses,
-                child,
-                &format!("{path}.content[{k}]"),
-                target,
-                false,
-            );
+            let child_path = if matches!(blk, Block::CustomToolResult { .. }) {
+                format!("{path}.output[{k}]")
+            } else {
+                format!("{path}.content[{k}]")
+            };
+            collect_block_omissions(losses, child, &child_path, target, false);
         }
     }
+}
+
+/// Collects omission losses for one retained audio block.
+pub fn audio_native_omission_losses(block: &Block, path: &str, target: &str) -> Vec<Loss> {
+    let mut losses = Vec::new();
+    if matches!(block, Block::Audio { .. }) {
+        collect_block_omissions(&mut losses, block, path, target, false);
+    }
+    losses
 }
 
 fn append_omission_loss(
