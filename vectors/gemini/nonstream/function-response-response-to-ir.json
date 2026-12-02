@@ -11,9 +11,10 @@
     "modelVersion": "gemini-3-pro",
     "candidates": [
       { "index": 0, "content": { "role": "model", "parts": [
-        { "functionCall": { "id": "c1", "name": "f", "args": {} } },
+        { "functionCall": { "id": "c1", "name": "f", "args": { "x": "<tag>&", "n": 1.00 } } },
         { "functionResponse": { "id": "c1", "name": "f", "response": {"output":"ok"} } }
-      ] }, "finishReason": "STOP" }
+      ] }, "finishReason": "STOP" },
+      { "content": { "parts": [{ "inlineData": { "mimeType": null } }] } }
     ],
     "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 2 }
   },
@@ -22,12 +23,12 @@
     "id": "resp_fr",
     "model": "gemini-3-pro",
     "content": [
-      { "type": "tool_use", "id": "c1", "name": "f", "input": "{}" },
+      { "type": "tool_use", "id": "c1", "name": "f", "input": "{ \"x\": \"<tag>&\", \"n\": 1.00 }" },
       { "type": "tool_result", "tool_use_id": "c1", "content": [{ "type": "text", "text": "ok" }] }
     ],
     "stop_reason": "tool_use",
     "usage": { "input_tokens": 4, "output_tokens": 2 }
   },
-  "expected_losses": [],
+  "expected_losses": [{ "path": "candidates[1]", "field": "type", "reason": "unsupported-semantic", "detail": "additional candidates are not represented" }],
   "tags": ["tools", "response", "n-gm-9", "spec15"]
 }

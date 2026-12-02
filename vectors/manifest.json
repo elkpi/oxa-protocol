@@ -1838,7 +1838,7 @@
         "loss",
         "n-aud-1"
       ],
-      "sha256": "083566e640f0a8f6d50d1174b1c0c28dfdd1d0ff950009890637ea1971ed7941"
+      "sha256": "4ca01959c8c58c6c92c753395fe1610bffb9c003303449b15043e6407629ff61"
     },
     {
       "name": "chatcompletions.nonstream.audio-hoisted-loss-from-ir",
@@ -1874,7 +1874,7 @@
         "loss",
         "n-aud-1"
       ],
-      "sha256": "2a496ae7d90c4a4521c4530878f1f506ab75b258d98b1dc994ef7e460e51fc12"
+      "sha256": "9baf41d1ddd8a916cdb902b38834a05d7be4a27cd4e8140fbb181d3154c7d552"
     },
     {
       "name": "chatcompletions.nonstream.audio-unsupported-fields-to-ir",
@@ -5122,7 +5122,7 @@
         "tool-result",
         "n-aud-3"
       ],
-      "sha256": "3c2ca85909af2a7ca40769e2a4ec7aba33c847bbc569d0202df99606d0b46f90"
+      "sha256": "551c93e2f5a50774adedfcc9f627192b2eb6eb2229811c0c7c6b655634440243"
     },
     {
       "name": "gemini.nonstream.audio-tool-result-request-to-ir",
@@ -5221,7 +5221,7 @@
         "n-gm-9",
         "spec15"
       ],
-      "sha256": "691fe3ebf1cf5b6b1292d00cfb814ffaf4337ac629d12880e5987dd85f710b81"
+      "sha256": "3455a65baf239c5a96afde58cf84893bbe8ac9cc319b70c6cb54c7dd5113642a"
     },
     {
       "name": "gemini.nonstream.image-url-only-response-from-ir",
@@ -6644,7 +6644,7 @@
         "tool-result",
         "n-aud-2"
       ],
-      "sha256": "07d1c1e24e99b95097f164d8fdf28a242d255868ea761dbc75b42e8920ef665b"
+      "sha256": "362b6530295cb60e742aaca05a7916ba06cebbca72df538b7a5823bf78e46013"
     },
     {
       "name": "responses.nonstream.audio-tool-results-request-to-ir",
