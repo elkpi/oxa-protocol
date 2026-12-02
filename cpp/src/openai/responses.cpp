@@ -147,19 +147,69 @@ std::optional<std::string> unescape_audio_mime(std::string_view media) {
     return decoded;
 }
 
-std::string escape_audio_mime(std::string_view media) {
+std::string escape_mime_token(std::string_view value, std::string_view extra) {
     constexpr std::string_view hex = "0123456789ABCDEF";
-    constexpr std::string_view safe = "-_.!~*'()/;=";
+    constexpr std::string_view unreserved = "-_.!~*'()";
     std::string encoded;
-    encoded.reserve(media.size());
-    for (const unsigned char byte : media) {
+    encoded.reserve(value.size());
+    for (const unsigned char byte : value) {
         if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
-            (byte >= '0' && byte <= '9') || safe.find(static_cast<char>(byte)) != safe.npos) {
+            (byte >= '0' && byte <= '9') ||
+            unreserved.find(static_cast<char>(byte)) != unreserved.npos ||
+            extra.find(static_cast<char>(byte)) != extra.npos) {
             encoded.push_back(static_cast<char>(byte));
         } else {
             encoded.push_back('%');
             encoded.push_back(hex[byte >> 4]);
             encoded.push_back(hex[byte & 15]);
+        }
+    }
+    return encoded;
+}
+
+// Splits on semicolons outside quoted strings, so a semicolon inside a
+// parameter value stays part of that value.
+std::vector<std::string_view> split_mime_parameters(std::string_view mime) {
+    std::vector<std::string_view> segments;
+    std::size_t start = 0;
+    bool in_quotes = false;
+    bool escaped = false;
+    for (std::size_t i = 0; i < mime.size(); ++i) {
+        const char c = mime[i];
+        if (in_quotes) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_quotes = true;
+        } else if (c == ';') {
+            segments.push_back(mime.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    segments.push_back(mime.substr(start));
+    return segments;
+}
+
+std::string escape_audio_mime(std::string_view media) {
+    const auto segments = split_mime_parameters(media);
+    std::string encoded = escape_mime_token(segments.front(), "/");
+    for (std::size_t i = 1; i < segments.size(); ++i) {
+        const auto segment = segments[i];
+        encoded.push_back(';');
+        const auto separator = segment.find('=');
+        if (separator == std::string_view::npos) {
+            encoded += escape_mime_token(segment, "");
+        } else {
+            encoded += escape_mime_token(segment.substr(0, separator), "");
+            encoded.push_back('=');
+            encoded += escape_mime_token(segment.substr(separator + 1), "/=");
         }
     }
     return encoded;
