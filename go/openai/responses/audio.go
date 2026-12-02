@@ -91,19 +91,69 @@ func decodeFunctionOutputParts(value any, path string) ([]ir.Block, []ir.Loss, e
 	return blocks, losses, nil
 }
 
-func escapeAudioMIME(mime string) string {
+func escapeAudioMIMEToken(value, extra string) string {
 	const hex = "0123456789ABCDEF"
 	var encoded strings.Builder
-	encoded.Grow(len(mime))
-	for i := 0; i < len(mime); i++ {
-		b := mime[i]
+	encoded.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		b := value[i]
 		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
-			strings.IndexByte("-_.!~*'()/;=", b) >= 0 {
+			strings.IndexByte("-_.!~*'()", b) >= 0 || strings.IndexByte(extra, b) >= 0 {
 			encoded.WriteByte(b)
 		} else {
 			encoded.WriteByte('%')
 			encoded.WriteByte(hex[b>>4])
 			encoded.WriteByte(hex[b&15])
+		}
+	}
+	return encoded.String()
+}
+
+// splitAudioMIMEParameters splits on semicolons outside quoted strings, so a
+// semicolon inside a parameter value stays part of that value.
+func splitAudioMIMEParameters(mime string) []string {
+	var segments []string
+	start := 0
+	inQuotes, escaped := false, false
+	for i := 0; i < len(mime); i++ {
+		c := mime[i]
+		if inQuotes {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuotes = true
+			continue
+		}
+		if c == ';' {
+			segments = append(segments, mime[start:i])
+			start = i + 1
+		}
+	}
+	return append(segments, mime[start:])
+}
+
+func escapeAudioMIME(mime string) string {
+	segments := splitAudioMIMEParameters(mime)
+	var encoded strings.Builder
+	encoded.WriteString(escapeAudioMIMEToken(segments[0], "/"))
+	for _, segment := range segments[1:] {
+		encoded.WriteByte(';')
+		name, value, hasValue := strings.Cut(segment, "=")
+		encoded.WriteString(escapeAudioMIMEToken(name, ""))
+		if hasValue {
+			encoded.WriteByte('=')
+			encoded.WriteString(escapeAudioMIMEToken(value, "/="))
 		}
 	}
 	return encoded.String()
