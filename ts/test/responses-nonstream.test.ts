@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MIMEType } from "node:util";
 
-import { chatcompletions } from "../src/index.js";
+import { chatcompletions, ir } from "../src/index.js";
 
 import {
   decodeRequest,
@@ -1034,4 +1034,114 @@ test("Chat user audio that cannot be encoded reports the audio loss detail", () 
       detail: "audio input has no representation on the target face",
     },
   ]);
+});
+
+test("IR request validation rejects invalid audio sources", () => {
+  const audioRequest = (source: unknown) =>
+    ({
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "audio", source }] }],
+    }) as never;
+  const inline = {
+    type: "inline",
+    media_type: "audio/wav",
+    data: "QQ==",
+  };
+  assert.throws(
+    () => ir.encodeRequest(audioRequest({ ...inline, value: "file_1" })),
+    /invalid audio source fields/,
+  );
+  assert.throws(
+    () => ir.encodeRequest(audioRequest({ ...inline, data: "" })),
+    /invalid inline audio source/,
+  );
+  assert.throws(
+    () => encodeRequest(audioRequest({ ...inline, data: "" })),
+    /invalid inline audio source/,
+  );
+  const nested = {
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [{ type: "text", text: "go" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_1",
+            name: "f",
+            input: jsonText("{}"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call_1",
+            content: [{ type: "audio", source: { ...inline, data: "" } }],
+          },
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () => encodeRequest(nested as never),
+    /invalid inline audio source/,
+  );
+});
+
+test("audio native annotations follow target support", () => {
+  const annotation = [{ source: "future", kind: "marker", value: "true" }];
+  const inline = {
+    type: "inline",
+    media_type: "audio/wav",
+    data: "QQ==",
+  };
+  const google = {
+    type: "reference",
+    provider: "google",
+    reference_type: "file_uri",
+    value: "fixture",
+    media_type: "audio/wav",
+  };
+  const request = (source: unknown) =>
+    ({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "audio", source, native: annotation },
+            { type: "text", text: "ok" },
+          ],
+        },
+      ],
+    }) as never;
+  const nativeLosses = (result: {
+    readonly losses: readonly { readonly path: string }[];
+  }) => result.losses.filter((loss) => loss.path.endsWith(".native[0]"));
+  assert.equal(nativeLosses(encodeRequest(request(inline))).length, 1);
+  assert.equal(
+    nativeLosses(encodeRequest(request({ ...inline, media_type: "audio/ogg" })))
+      .length,
+    1,
+  );
+  assert.equal(nativeLosses(encodeRequest(request(google))).length, 0);
+  assert.equal(
+    nativeLosses(chatcompletions.encodeRequest(request(inline))).length,
+    1,
+  );
+  assert.equal(
+    nativeLosses(
+      chatcompletions.encodeRequest(
+        request({ ...inline, media_type: "audio/ogg" }),
+      ),
+    ).length,
+    0,
+  );
 });

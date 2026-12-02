@@ -106,14 +106,40 @@ function isAudioMime(value: string | undefined): boolean {
   );
 }
 
+function rejectUnknownAudioSourceKeys(
+  source: AudioSource,
+  allowed: readonly string[],
+): void {
+  for (const key of Object.keys(source))
+    if (!allowed.includes(key)) fail("ir: invalid audio source fields");
+}
+
 function validateAudioSource(source: AudioSource): void {
   if (source.type === "inline") {
-    if (!isAudioMime(source.media_type) || source.data.length === 0)
+    rejectUnknownAudioSourceKeys(source, ["type", "media_type", "data"]);
+    if (
+      typeof source.media_type !== "string" ||
+      !isAudioMime(source.media_type) ||
+      typeof source.data !== "string" ||
+      source.data.length === 0
+    )
       fail("ir: invalid inline audio source");
     return;
   }
-  if (source.value.length === 0) fail("ir: invalid audio reference");
-  if (source.media_type !== undefined && !isAudioMime(source.media_type))
+  if (source.type !== "reference") fail("ir: invalid audio source type");
+  rejectUnknownAudioSourceKeys(source, [
+    "type",
+    "provider",
+    "reference_type",
+    "value",
+    "media_type",
+  ]);
+  if (typeof source.value !== "string" || source.value.length === 0)
+    fail("ir: invalid audio reference");
+  if (
+    source.media_type !== undefined &&
+    (typeof source.media_type !== "string" || !isAudioMime(source.media_type))
+  )
     fail("ir: invalid audio reference MIME");
   if (source.provider === "openai") {
     if (source.reference_type !== "file_id")
@@ -126,6 +152,20 @@ function validateAudioSource(source: AudioSource): void {
     return;
   }
   fail("ir: invalid audio reference provider");
+}
+
+function validateRequestAudioSources(
+  blocks: readonly Block[],
+  path: string,
+): void {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === "audio") validateAudioSource(block.source);
+    else if (block.type === "tool_result")
+      validateRequestAudioSources(block.content, `${path}[${index}].content`);
+    else if (block.type === "custom_tool_result" && Array.isArray(block.output))
+      validateRequestAudioSources(block.output, `${path}[${index}].output`);
+  }
 }
 
 export function encodeRequest(request: Request): JsonObject {
@@ -661,6 +701,7 @@ export function validateRequest(request: Request): void {
       invalid("messages[" + index + "].content must not be empty");
     if (message.role !== "user")
       rejectRequestAudio(message.content, `messages[${index}].content`);
+    validateRequestAudioSources(message.content, `messages[${index}].content`);
     for (const block of message.content) {
       if (
         (block.type === "tool_use" ||

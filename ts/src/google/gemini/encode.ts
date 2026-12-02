@@ -1,5 +1,10 @@
 import { OxaError } from "../../error.js";
-import type { Block, Request, Response } from "../../ir/index.js";
+import {
+  validateRequest,
+  type Block,
+  type Request,
+  type Response,
+} from "../../ir/index.js";
 import {
   canonicalJson,
   fromValue,
@@ -258,6 +263,7 @@ function encodeParts(
 }
 
 export function encodeRequest(req: Request): ConversionResult<JsonObject> {
+  validateRequest(req);
   const losses: Loss[] = [];
   const calls = new Map<string, Call>();
   for (const message of req.messages)
