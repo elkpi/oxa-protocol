@@ -9,7 +9,7 @@
     "model": "m",
     "input": [{ "role": "user", "content": [{
       "type": "input_audio",
-      "audio_url": "data:audio/wav;name=%22caf%C3%A9%2C50%25%2B%22;base64,QQ%2B=="
+      "audio_url": "data:audio/wav;name=%22caf%C3%A9%3B50%25%2B%22;rate=2;base64,QQ%2B=="
     }] }]
   },
   "expected_ir": {
@@ -17,7 +17,7 @@
     "model": "m",
     "messages": [{ "role": "user", "content": [{
       "type": "audio",
-      "source": { "type": "inline", "media_type": "audio/wav;name=\"café,50%+\"", "data": "QQ%2B==" }
+      "source": { "type": "inline", "media_type": "audio/wav;name=\"café;50%+\";rate=2", "data": "QQ%2B==" }
     }] }]
   },
   "expected_losses": [],

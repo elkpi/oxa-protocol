@@ -1,6 +1,6 @@
 {
   "name": "responses.nonstream.audio-escaped-mime-request-from-ir",
-  "description": "Escape commas, quotes, percent signs, and UTF-8 bytes in MIME parameters without escaping the opaque payload.",
+  "description": "Escape semantic separators inside MIME parameter values without escaping parameter separators or the opaque payload.",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "from-ir",
@@ -11,14 +11,14 @@
     "model": "m",
     "messages": [{ "role": "user", "content": [{
       "type": "audio",
-      "source": { "type": "inline", "media_type": "audio/wav;name=\"café,50%+\"", "data": "QQ%2B==" }
+      "source": { "type": "inline", "media_type": "audio/wav;name=\"café;50%+\";rate=2", "data": "QQ%2B==" }
     }] }]
   },
   "expected_output": {
     "model": "m",
     "input": [{ "role": "user", "content": [{
       "type": "input_audio",
-      "audio_url": "data:audio/wav;name=%22caf%C3%A9%2C50%25%2B%22;base64,QQ%2B=="
+      "audio_url": "data:audio/wav;name=%22caf%C3%A9%3B50%25%2B%22;rate=2;base64,QQ%2B=="
     }] }]
   },
   "expected_losses": [],
