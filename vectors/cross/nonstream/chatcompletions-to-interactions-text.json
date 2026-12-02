@@ -1,0 +1,25 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-interactions-text",
+  "description": "A Chat Completions text request converts through IR to an Interactions user_input step.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "chatcompletions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "messages": [
+      {"role":"system","content":"Be brief."},
+      {"role":"user","content":"Hello"}
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "system_instruction": "Be brief.",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"Hello"}]}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["text", "request", "cross"]
+}

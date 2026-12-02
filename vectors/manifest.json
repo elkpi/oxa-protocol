@@ -3716,6 +3716,16 @@
       "sha256": "aa8622589e57648d13e18b426e0ecf14cae7586f0a52786797de7731918e1bf2"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-interactions-text",
+      "file": "cross/nonstream/chatcompletions-to-interactions-text.json",
+      "tags": [
+        "text",
+        "request",
+        "cross"
+      ],
+      "sha256": "faf8c6ce1218bae313f6ef6fff5331110ff8df950bc4bfb2702889dc88d75390"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-jev-response",
       "file": "cross/nonstream/chatcompletions-to-jev-response.json",
       "tags": [
@@ -3969,6 +3979,16 @@
         "inv-1"
       ],
       "sha256": "c69352b490924c6ee4aa52c94f6eb70647f60d4deb054e6fab975a315d6c8201"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-chatcompletions-text",
+      "file": "cross/nonstream/interactions-to-chatcompletions-text.json",
+      "tags": [
+        "text",
+        "request",
+        "cross"
+      ],
+      "sha256": "559ee847cf0813a8d841a1eafb2bc1cc3f1b27411bd95a270239e78545a563fb"
     },
     {
       "name": "cross.nonstream.jev-to-anthropic-request",
@@ -5867,6 +5887,36 @@
         "n-ix-9"
       ],
       "sha256": "ff9c1e0be8fa1cb392b184b9a085431b4e050bb24941b8bfa696ba1d1aa0a31b"
+    },
+    {
+      "name": "interactions.stream.text-from-ir",
+      "file": "interactions/stream/text-from-ir.json",
+      "tags": [
+        "text",
+        "stream",
+        "n-ix-stream"
+      ],
+      "sha256": "f730a8a44b90e9b857e342c7ffbf766448c95b9fe30f18578df4f32f1d2a76f0"
+    },
+    {
+      "name": "interactions.stream.text-to-ir",
+      "file": "interactions/stream/text-to-ir.json",
+      "tags": [
+        "text",
+        "stream",
+        "n-ix-stream"
+      ],
+      "sha256": "158cf2846469188a59a6639cee203de25c6455b2424b8e590315de450c69e35e"
+    },
+    {
+      "name": "interactions.stream.tool-to-ir",
+      "file": "interactions/stream/tool-to-ir.json",
+      "tags": [
+        "tools",
+        "stream",
+        "n-ix-stream"
+      ],
+      "sha256": "f39702fbd8d197b89ee79ea4db39ed8457b356acc1aef11dac944201b028a306"
     },
     {
       "name": "jev.nonstream.box-answer-loss-response-to-ir",
