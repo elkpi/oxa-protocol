@@ -4,6 +4,7 @@ import test from "node:test";
 import * as anthropic from "../src/anthropic/messages/index.js";
 import * as chatcompletions from "../src/openai/chatcompletions/index.js";
 import * as responses from "../src/openai/responses/index.js";
+import * as interactions from "../src/google/interactions/convert.js";
 import * as jev from "../src/systemone/jev/index.js";
 import {
   runCrossRequestVectors,
@@ -37,9 +38,10 @@ test("runs Chat Completions cross request vectors across faces", () => {
   assert.equal(
     runCrossRequestVectors("chatcompletions", chatcompletions, {
       anthropic,
+      interactions,
       responses,
     }),
-    23,
+    24,
   );
 });
 
@@ -84,6 +86,15 @@ test("runs Jev cross request vectors across all three faces", () => {
       responses,
     }),
     3,
+  );
+});
+
+test("runs Interactions text requests into Chat Completions", () => {
+  assert.equal(
+    runCrossRequestVectors("interactions", interactions, {
+      chatcompletions,
+    }),
+    1,
   );
 });
 

@@ -23,6 +23,10 @@ import {
   GeminiStreamEncoder,
 } from "../src/google/gemini/index.js";
 import {
+  InteractionsStreamDecoder,
+  InteractionsStreamEncoder,
+} from "../src/google/interactions/stream.js";
+import {
   ResponsesStreamDecoder,
   ResponsesStreamEncoder,
 } from "../src/openai/responses/index.js";
@@ -136,9 +140,23 @@ const harnesses: Record<string, () => StreamFaceHarness> = {
   },
 };
 
+const streamHarnesses: Record<string, () => StreamFaceHarness> = {
+  ...harnesses,
+  interactions: () => {
+    const decoder = new InteractionsStreamDecoder();
+    const encoder = new InteractionsStreamEncoder();
+    return {
+      decodeFeed: (event) => decoder.Feed(event as JsonObject),
+      decodeFlush: () => decoder.Flush(),
+      decodeLosses: () => decoder.Losses(),
+      encodeApply: (event) => encoder.Apply(event),
+    };
+  },
+};
+
 function faceOf(name: string): string {
   const face = name.split(".")[0]!;
-  assert.ok(face in harnesses, `${name}: no stream harness for face ${face}`);
+  assert.ok(face in streamHarnesses, `${name}: no stream harness for face ${face}`);
   return face;
 }
 
@@ -266,7 +284,7 @@ test("runs every stream golden vector through the public converters", () => {
           vector.name,
         );
       } else if (conversion === "to-ir") {
-        const harness = harnesses[faceOf(vector.name)]!();
+        const harness = streamHarnesses[faceOf(vector.name)]!();
         const nativeEvents = (input.events as readonly unknown[]).map(
           hydratePositions,
         );
@@ -285,7 +303,7 @@ test("runs every stream golden vector through the public converters", () => {
           vector.name,
         );
       } else if (conversion === "from-ir") {
-        const harness = harnesses[faceOf(vector.name)]!();
+        const harness = streamHarnesses[faceOf(vector.name)]!();
         const events = decodeEventStream(input).events;
         const actual: unknown[] = [];
         const losses: Loss[] = [];

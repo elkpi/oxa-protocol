@@ -1,0 +1,347 @@
+import { OxaError } from "../../error.js";
+import type { Block, Event } from "../../ir/index.js";
+import { integer, isJsonArray, isJsonNumber, jsonText, type JsonObject, type JsonValue } from "../../json/index.js";
+import type { ConversionResult, Loss } from "../../loss.js";
+
+const servers = new Set([
+  "google_search_call",
+  "google_search_result",
+  "code_execution_call",
+  "code_execution_result",
+  "file_search_call",
+  "file_search_result",
+  "url_context_call",
+  "url_context_result",
+  "google_maps_call",
+  "google_maps_result",
+  "mcp_server_tool_call",
+  "mcp_server_tool_result",
+  "retrieval_call",
+  "retrieval_result",
+  "processing_call",
+  "processing_result",
+]);
+
+function fail(message: string): never {
+  throw new OxaError("stream-lifecycle", message);
+}
+
+function object(value: JsonValue | undefined, path: string): JsonObject {
+  if (value == null || typeof value !== "object" || isJsonArray(value) || isJsonNumber(value)) {
+    fail(`interactions: ${path} must be an object`);
+  }
+  return value;
+}
+
+function requiredString(value: JsonValue | undefined, path: string): string {
+  if (typeof value !== "string" || value === "") fail(`interactions: ${path} is required`);
+  return value;
+}
+
+function count(value: JsonValue | undefined, path: string): bigint {
+  if (value === undefined) return 0n;
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isInteger(value)) return BigInt(value);
+  if (!isJsonNumber(value) || !value.isInteger) fail(`interactions: ${path} must be an integer`);
+  return BigInt(value.token);
+}
+
+function usageOf(value: JsonValue | undefined): { usage: Event extends never ? never : { input_tokens: bigint; output_tokens: bigint }; losses: Loss[] } {
+  if (value === undefined) return { usage: { input_tokens: 0n, output_tokens: 0n }, losses: [] };
+  const fields = object(value, "usage");
+  const losses: Loss[] = [];
+  let input = 0n;
+  let output = 0n;
+  for (const key of Object.keys(fields).sort()) {
+    if (key === "total_input_tokens" || key === "total_output_tokens") {
+      const parsed = count(fields[key], `usage.${key}`);
+      if (key === "total_input_tokens") input = parsed;
+      else output = parsed;
+    } else if (key === "total_thought_tokens") {
+      losses.push({
+        path: "usage.total_thought_tokens",
+        field: "total_thought_tokens",
+        reason: "unmapped-field",
+        detail: "Interactions total_thought_tokens has no confirmed IR equivalent",
+      });
+    } else {
+      losses.push({
+        path: `usage.${key}`,
+        field: key,
+        reason: "unmapped-field",
+        detail: `Interactions ${key} has no IR equivalent`,
+      });
+    }
+  }
+  return { usage: { input_tokens: input, output_tokens: output }, losses };
+}
+
+/** Incrementally converts parsed Interactions events into IR events. */
+export class InteractionsStreamDecoder {
+  #id = "";
+  #model = "";
+  #started = false;
+  #completed = false;
+  #flushed = false;
+  #next = 0;
+  #open = "";
+  #toolId = "";
+  #toolName = "";
+  #args: string[] = [];
+  #pending: Event[] = [];
+  readonly #losses: Loss[] = [];
+
+  Losses(): readonly Loss[] {
+    return this.#losses;
+  }
+
+  Feed(event: JsonObject): readonly Event[] {
+    if (this.#flushed) fail("interactions: event after Flush");
+    if (this.#completed) fail("interactions: event after completion");
+    const kind = event.event_type ?? event.type;
+    if (typeof kind !== "string" || kind === "") fail("interactions: stream event type is required");
+    if (kind === "interaction.created") return this.#created(event.interaction);
+    if (kind === "interaction.status_update") return [];
+    if (kind === "step.start") return this.#start(event);
+    if (kind === "step.delta") return this.#delta(event);
+    if (kind === "step.stop") return this.#stop();
+    if (kind === "interaction.completed") return this.#complete(event.interaction);
+    this.#losses.push({
+      path: "event_type",
+      field: "event_type",
+      reason: "unsupported-semantic",
+      detail: `Interactions stream event ${kind} has no IR equivalent`,
+    });
+    return [];
+  }
+
+  Flush(): readonly Event[] {
+    if (this.#flushed) fail("interactions: Flush called twice");
+    this.#flushed = true;
+    if (!this.#completed) fail("interactions: stream ended before interaction.completed");
+    return [];
+  }
+
+  #created(raw: JsonValue | undefined): Event[] {
+    const interaction = object(raw, "interaction");
+    const id = requiredString(interaction.id, "interaction.id");
+    const model = requiredString(interaction.model, "interaction.model");
+    if (this.#started && (id !== this.#id || model !== this.#model)) fail("interactions: stream identity changed");
+    if (this.#started) return [];
+    this.#started = true;
+    this.#id = id;
+    this.#model = model;
+    return [{ type: "message_start", id, model }];
+  }
+
+  #start(event: JsonObject): Event[] {
+    if (!this.#started) fail("interactions: step before interaction.created");
+    if (this.#open !== "") fail("interactions: step.start before step.stop");
+    const step = object(event.step, "step");
+    const kind = requiredString(step.type, "step.type");
+    if (kind === "model_output") {
+      this.#open = "text";
+      return [{ type: "content_block_start", index: this.#next, block: { type: "text", text: "" } }];
+    }
+    if (kind === "thought") {
+      this.#open = "thinking";
+      return [{ type: "content_block_start", index: this.#next, block: { type: "thinking", thinking: "" } }];
+    }
+    if (kind === "function_call") {
+      this.#toolId = requiredString(step.id, "function_call.id");
+      this.#toolName = requiredString(step.name, "function_call.name");
+      this.#open = "tool";
+      this.#args = [];
+      this.#pending = [];
+      return [];
+    }
+    this.#losses.push({
+      path: "step",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: servers.has(kind)
+        ? "Interactions server tool step has no IR equivalent"
+        : `Interactions stream step ${kind} has no IR equivalent`,
+    });
+    this.#open = "drop";
+    return [];
+  }
+
+  #delta(event: JsonObject): Event[] {
+    if (this.#open === "") fail("interactions: step.delta without an open step");
+    if (this.#open === "drop") return [];
+    const delta = object(event.delta, "delta");
+    const kind = requiredString(delta.type, "delta.type");
+    if (kind === "text") {
+      if (this.#open !== "text") fail("interactions: text delta outside model_output");
+      if (typeof delta.text !== "string") fail("interactions: text delta must be a string");
+      return [{ type: "content_block_delta", index: this.#next, delta: { type: "text_delta", text: delta.text } }];
+    }
+    if (kind === "thought_summary") {
+      if (this.#open !== "thinking") fail("interactions: thought summary outside thought");
+      const content = delta.content === undefined ? {} : object(delta.content, "content");
+      const text = content.text ?? "";
+      if (typeof text !== "string") fail("interactions: thought summary must be a string");
+      return [{ type: "content_block_delta", index: this.#next, delta: { type: "thinking_delta", text } }];
+    }
+    if (kind === "thought_signature") {
+      if (this.#open !== "thinking" && this.#open !== "text" && this.#open !== "tool") {
+        fail("interactions: signature has no open block");
+      }
+      if (typeof delta.signature !== "string") fail("interactions: signature must be a string");
+      const pending: Event = { type: "content_block_delta", index: this.#next, delta: { type: "signature_delta", signature: delta.signature } };
+      if (this.#open === "tool") {
+        this.#pending.push(pending);
+        return [];
+      }
+      return [pending];
+    }
+    if (kind === "arguments_delta") {
+      if (this.#open !== "tool") fail("interactions: arguments delta outside function_call");
+      if (typeof delta.arguments !== "string") fail("interactions: arguments delta must be a string");
+      this.#args.push(delta.arguments);
+      return [];
+    }
+    this.#losses.push({
+      path: "delta.type",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: `Interactions stream delta ${kind} has no IR equivalent`,
+    });
+    return [];
+  }
+
+  #stop(): Event[] {
+    if (this.#open === "") fail("interactions: step.stop without an open step");
+    if (this.#open === "drop") {
+      this.#open = "";
+      return [];
+    }
+    const events: Event[] = [];
+    if (this.#open === "tool") {
+      const fragments = this.#args.length === 0 ? ["{}"] : this.#args;
+      events.push({
+        type: "content_block_start",
+        index: this.#next,
+        block: { type: "tool_use", id: this.#toolId, name: this.#toolName, input: jsonText(fragments.join("")) },
+      });
+      for (const fragment of fragments) {
+        events.push({ type: "content_block_delta", index: this.#next, delta: { type: "input_json_delta", partial_json: jsonText(fragment) } });
+      }
+      events.push(...this.#pending);
+      this.#pending = [];
+    }
+    events.push({ type: "content_block_stop", index: this.#next });
+    this.#next += 1;
+    this.#open = "";
+    return events;
+  }
+
+  #complete(raw: JsonValue | undefined): Event[] {
+    if (!this.#started) fail("interactions: completion before interaction.created");
+    const events: Event[] = [];
+    if (this.#open !== "") events.push(...this.#stop());
+    const interaction = object(raw, "interaction");
+    const status = requiredString(interaction.status, "status");
+    const parsed = usageOf(interaction.usage);
+    this.#losses.push(...parsed.losses);
+    let stop: "end_turn" | "tool_use" | "other" = "end_turn";
+    if (status === "requires_action") stop = "tool_use";
+    else if (status !== "completed") {
+      stop = "other";
+      this.#losses.push({
+        path: "status",
+        field: "status",
+        reason: "unmapped-value",
+        detail: `unmapped interaction status ${status}`,
+      });
+    }
+    this.#completed = true;
+    events.push({ type: "message_delta", stop_reason: stop, usage: parsed.usage });
+    events.push({ type: "message_done" });
+    return events;
+  }
+}
+
+/** Renders IR events as parsed Interactions SSE payloads. */
+export class InteractionsStreamEncoder {
+  #id = "";
+  #model = "";
+  #next = 0;
+  #open = "";
+  #done = false;
+
+  Apply(event: Event): ConversionResult<readonly JsonObject[]> {
+    if (this.#done) fail("interactions: event after message_done");
+    if (event.type === "message_start") {
+      this.#id = event.id;
+      this.#model = event.model;
+      return {
+        value: [{
+          event_type: "interaction.created",
+          interaction: { id: this.#id, model: this.#model, status: "in_progress", object: "interaction" },
+        }],
+        losses: [],
+      };
+    }
+    if (event.type === "content_block_start") {
+      if (this.#open !== "") fail("interactions: content block started before the previous block stopped");
+      const block = event.block as Block;
+      if (block.type === "text") this.#open = "model_output";
+      else if (block.type === "thinking") this.#open = "thought";
+      else if (block.type === "tool_use") {
+        this.#open = "function_call";
+        return {
+          value: [{
+            event_type: "step.start",
+            index: integer(BigInt(this.#next)),
+            step: { type: "function_call", id: block.id, name: block.name, arguments: {} },
+          }],
+          losses: [],
+        };
+      } else {
+        return { value: [], losses: [{ path: "block", field: "type", reason: "unsupported-semantic", detail: "Interactions has no representation for this block" }] };
+      }
+      return { value: [{ event_type: "step.start", index: integer(BigInt(this.#next)), step: { type: this.#open } }], losses: [] };
+    }
+    if (event.type === "content_block_delta") {
+      const delta = event.delta;
+      let payload: JsonObject;
+      if (delta.type === "text_delta") payload = { type: "text", text: delta.text };
+      else if (delta.type === "thinking_delta") payload = { type: "thought_summary", content: { type: "text", text: delta.text } };
+      else if (delta.type === "signature_delta") payload = { type: "thought_signature", signature: delta.signature };
+      else if (delta.type === "input_json_delta") payload = { type: "arguments_delta", arguments: delta.partial_json };
+      else return { value: [], losses: [{ path: "delta", field: "type", reason: "unsupported-semantic", detail: "Interactions has no representation for this delta" }] };
+      return { value: [{ event_type: "step.delta", index: integer(BigInt(this.#next)), delta: payload }], losses: [] };
+    }
+    if (event.type === "content_block_stop") {
+      const raw: JsonObject = { event_type: "step.stop", index: integer(BigInt(this.#next)) };
+      this.#next += 1;
+      this.#open = "";
+      return { value: [raw], losses: [] };
+    }
+    if (event.type === "message_delta") {
+      const status = event.stop_reason === "tool_use" ? "requires_action" : event.stop_reason === "end_turn" ? "completed" : "";
+      if (status === "") fail(`interactions: stop reason ${event.stop_reason} cannot be encoded`);
+      return {
+        value: [{
+          event_type: "interaction.completed",
+          interaction: {
+            id: this.#id,
+            status,
+            usage: {
+              total_input_tokens: integer(event.usage.input_tokens),
+              total_output_tokens: integer(event.usage.output_tokens),
+            },
+          },
+        }],
+        losses: [],
+      };
+    }
+    if (event.type === "message_done") {
+      this.#done = true;
+      return { value: [], losses: [] };
+    }
+    fail("interactions: unsupported IR stream event");
+  }
+}
