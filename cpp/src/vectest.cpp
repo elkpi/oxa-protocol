@@ -408,7 +408,7 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             auto it = conv_map.find("anthropic");
             return it != conv_map.end() ? it->second : nullptr;
         }
-        if (proto == "jev" || proto == "gemini") {
+        if (proto == "jev" || proto == "gemini" || proto == "interactions") {
             auto it = conv_map.find(proto);
             return it != conv_map.end() ? it->second : nullptr;
         }

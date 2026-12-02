@@ -1,10 +1,28 @@
 #include "oxa/anthropic/messages.hpp"
 #include "oxa/google/gemini.hpp"
+#include "oxa/google/interactions.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/systemone/jev.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
+
+class InteractionsConverter : public oxa::vectest::Converter {
+public:
+    std::string_view face() const override { return "interactions"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        return oxa::google::interactions::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
+        return oxa::google::interactions::decode_response(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        return oxa::google::interactions::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        return oxa::google::interactions::encode_response(resp);
+    }
+};
 
 class ChatCompletionsConverter : public oxa::vectest::Converter {
 public:
@@ -403,7 +421,8 @@ int main() {
     // 5. Cross-protocol nonstream
     {
         GeminiConverter gemini;
-        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini};
+        InteractionsConverter interactions;
+        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini, &interactions};
         auto r = oxa::vectest::run_cross(convs);
         CHECK_MSG(r.ok(), r.status().to_string());
         if (!r->failures.empty()) {
@@ -412,7 +431,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 154); // includes the 18 loaded Gemini cross vectors
+        CHECK(r->executed == 156); // includes Gemini and Interactions cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

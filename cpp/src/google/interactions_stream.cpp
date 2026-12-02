@@ -1,0 +1,316 @@
+#include "oxa/google/interactions.hpp"
+
+#include <set>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace oxa::google::interactions {
+namespace {
+
+Status invalid(std::string message) { return Status(StatusCode::kInvalidArgument, std::move(message)); }
+
+ir::Loss make_loss(std::string path, std::string field, std::string reason, std::string detail) {
+    return ir::Loss{std::move(path), std::move(field), std::move(reason), std::move(detail)};
+}
+
+bool server_step(std::string_view kind) {
+    static const std::set<std::string_view> kinds{
+        "google_search_call", "google_search_result", "code_execution_call", "code_execution_result",
+        "file_search_call", "file_search_result", "url_context_call", "url_context_result",
+        "google_maps_call", "google_maps_result", "mcp_server_tool_call", "mcp_server_tool_result",
+        "retrieval_call", "retrieval_result", "processing_call", "processing_result"};
+    return kinds.contains(kind);
+}
+
+const json::Value* field(const json::Value& object, std::string_view key) {
+    return object.is_object() ? object.find(key) : nullptr;
+}
+
+StatusOr<std::string> required_string(const json::Value* value, std::string path) {
+    if (value == nullptr || !value->is_string() || value->as_string().empty()) {
+        return invalid("interactions: " + path + " is required");
+    }
+    return value->as_string();
+}
+
+StatusOr<ir::Usage> usage_of(const json::Value* value, std::vector<ir::Loss>& losses) {
+    ir::Usage usage;
+    if (value == nullptr) return usage;
+    if (!value->is_object()) return invalid("interactions: usage must be an object");
+    for (const auto& [key, raw] : value->as_object()) {
+        if (key == "total_input_tokens" || key == "total_output_tokens") {
+            if (!raw.is_int()) return invalid("interactions: usage " + key + " must be an integer");
+            if (key == "total_input_tokens") usage.input_tokens = raw.as_int();
+            else usage.output_tokens = raw.as_int();
+        } else if (key == "total_thought_tokens") {
+            losses.push_back(make_loss("usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"));
+        } else {
+            losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
+        }
+    }
+    return usage;
+}
+
+json::Value event_object(std::string type) {
+    json::Value event = json::Value::object();
+    event.set("event_type", json::Value::string(std::move(type)));
+    return event;
+}
+
+}  // namespace
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
+    if (flushed_) return invalid("interactions: event after Flush");
+    if (completed_) return invalid("interactions: event after completion");
+    if (!event.is_object()) return invalid("interactions: stream event must be an object");
+    const json::Value* kind_value = field(event, "event_type");
+    if (kind_value == nullptr) kind_value = field(event, "type");
+    if (kind_value == nullptr || !kind_value->is_string() || kind_value->as_string().empty()) {
+        return invalid("interactions: stream event type is required");
+    }
+    const std::string& kind = kind_value->as_string();
+    if (kind == "interaction.created") return created(field(event, "interaction") == nullptr ? json::Value::null() : *field(event, "interaction"));
+    if (kind == "interaction.status_update") return std::vector<ir::Event>{};
+    if (kind == "step.start") return start(event);
+    if (kind == "step.delta") return delta(event);
+    if (kind == "step.stop") return stop();
+    if (kind == "interaction.completed") return complete(field(event, "interaction") == nullptr ? json::Value::null() : *field(event, "interaction"));
+    losses_.push_back(make_loss("event_type", "event_type", "unsupported-semantic", "Interactions stream event " + kind + " has no IR equivalent"));
+    return std::vector<ir::Event>{};
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
+    if (flushed_) return invalid("interactions: Flush called twice");
+    flushed_ = true;
+    if (!completed_) return invalid("interactions: stream ended before interaction.completed");
+    return std::vector<ir::Event>{};
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::created(const json::Value& raw) {
+    if (!raw.is_object()) return invalid("interactions: interaction must be an object");
+    OXA_ASSIGN_OR_RETURN(std::string id, required_string(field(raw, "id"), "interaction.id"));
+    OXA_ASSIGN_OR_RETURN(std::string model, required_string(field(raw, "model"), "interaction.model"));
+    if (started_ && (id != id_ || model != model_)) return invalid("interactions: stream identity changed");
+    if (started_) return std::vector<ir::Event>{};
+    started_ = true;
+    id_ = id;
+    model_ = model;
+    return std::vector<ir::Event>{ir::Event{ir::MessageStart{id_, model_}}};
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) {
+    if (!started_) return invalid("interactions: step before interaction.created");
+    if (!open_.empty()) return invalid("interactions: step.start before step.stop");
+    const json::Value* step = field(event, "step");
+    if (step == nullptr || !step->is_object()) return invalid("interactions: step must be an object");
+    OXA_ASSIGN_OR_RETURN(std::string kind, required_string(field(*step, "type"), "step.type"));
+    ir::Block block;
+    if (kind == "model_output") {
+        open_ = "text";
+        block = ir::TextBlock{};
+    } else if (kind == "thought") {
+        open_ = "thinking";
+        block = ir::ThinkingBlock{};
+    } else if (kind == "function_call") {
+        OXA_ASSIGN_OR_RETURN(tool_id_, required_string(field(*step, "id"), "function_call.id"));
+        OXA_ASSIGN_OR_RETURN(tool_name_, required_string(field(*step, "name"), "function_call.name"));
+        open_ = "tool";
+        args_.clear();
+        pending_.clear();
+        return std::vector<ir::Event>{};
+    } else {
+        const std::string detail = server_step(kind) ? "Interactions server tool step has no IR equivalent" : "Interactions stream step " + kind + " has no IR equivalent";
+        losses_.push_back(make_loss("step", "type", "unsupported-semantic", detail));
+        open_ = "drop";
+        return std::vector<ir::Event>{};
+    }
+    return std::vector<ir::Event>{ir::Event{ir::ContentBlockStart{next_, std::move(block)}}};
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) {
+    if (open_.empty()) return invalid("interactions: step.delta without an open step");
+    if (open_ == "drop") return std::vector<ir::Event>{};
+    const json::Value* delta = field(event, "delta");
+    if (delta == nullptr || !delta->is_object()) return invalid("interactions: delta must be an object");
+    OXA_ASSIGN_OR_RETURN(std::string kind, required_string(field(*delta, "type"), "delta.type"));
+    ir::Delta body = ir::TextDelta{};
+    if (kind == "text") {
+        if (open_ != "text") return invalid("interactions: text delta outside model_output");
+        const json::Value* text = field(*delta, "text");
+        if (text == nullptr || !text->is_string()) return invalid("interactions: text delta must be a string");
+        body = ir::TextDelta{text->as_string()};
+    } else if (kind == "thought_summary") {
+        if (open_ != "thinking") return invalid("interactions: thought summary outside thought");
+        std::string text;
+        if (const json::Value* content = field(*delta, "content")) {
+            if (!content->is_object()) return invalid("interactions: content must be an object");
+            if (const json::Value* summary = field(*content, "text")) {
+                if (!summary->is_string()) return invalid("interactions: thought summary must be a string");
+                text = summary->as_string();
+            }
+        }
+        body = ir::ThinkingDelta{std::move(text)};
+    } else if (kind == "thought_signature") {
+        if (open_ != "thinking" && open_ != "text" && open_ != "tool") return invalid("interactions: signature has no open block");
+        const json::Value* signature = field(*delta, "signature");
+        if (signature == nullptr || !signature->is_string()) return invalid("interactions: signature must be a string");
+        ir::Event pending{ir::ContentBlockDelta{next_, ir::Delta{ir::SignatureDelta{signature->as_string()}}}};
+        if (open_ == "tool") {
+            pending_.push_back(std::move(pending));
+            return std::vector<ir::Event>{};
+        }
+        return std::vector<ir::Event>{std::move(pending)};
+    } else if (kind == "arguments_delta") {
+        if (open_ != "tool") return invalid("interactions: arguments delta outside function_call");
+        const json::Value* arguments = field(*delta, "arguments");
+        if (arguments == nullptr || !arguments->is_string()) return invalid("interactions: arguments delta must be a string");
+        args_.push_back(arguments->as_string());
+        return std::vector<ir::Event>{};
+    } else {
+        losses_.push_back(make_loss("delta.type", "type", "unsupported-semantic", "Interactions stream delta " + kind + " has no IR equivalent"));
+        return std::vector<ir::Event>{};
+    }
+    return std::vector<ir::Event>{ir::Event{ir::ContentBlockDelta{next_, std::move(body)}}};
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::stop() {
+    if (open_.empty()) return invalid("interactions: step.stop without an open step");
+    if (open_ == "drop") {
+        open_.clear();
+        return std::vector<ir::Event>{};
+    }
+    std::vector<ir::Event> events;
+    if (open_ == "tool") {
+        const std::vector<std::string> frags = args_.empty() ? std::vector<std::string>{"{}"} : args_;
+        std::string joined;
+        for (const auto& frag : frags) joined += frag;
+        events.push_back(ir::Event{ir::ContentBlockStart{next_, ir::Block{ir::ToolUseBlock{tool_id_, tool_name_, joined}}}});
+        for (const auto& frag : frags) {
+            events.push_back(ir::Event{ir::ContentBlockDelta{next_, ir::Delta{ir::InputJsonDelta{frag}}}});
+        }
+        events.insert(events.end(), pending_.begin(), pending_.end());
+        pending_.clear();
+    }
+    events.push_back(ir::Event{ir::ContentBlockStop{next_}});
+    next_ += 1;
+    open_.clear();
+    return events;
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw) {
+    if (!started_) return invalid("interactions: completion before interaction.created");
+    std::vector<ir::Event> events;
+    if (!open_.empty()) {
+        OXA_ASSIGN_OR_RETURN(auto stopped, stop());
+        events.insert(events.end(), stopped.begin(), stopped.end());
+    }
+    if (!raw.is_object()) return invalid("interactions: interaction must be an object");
+    OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
+    OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
+    std::string stop_reason = std::string(ir::STOP_END_TURN);
+    if (status == "requires_action") stop_reason = std::string(ir::STOP_TOOL_USE);
+    else if (status != "completed") {
+        stop_reason = std::string(ir::STOP_OTHER);
+        losses_.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status));
+    }
+    completed_ = true;
+    events.push_back(ir::Event{ir::MessageDelta{stop_reason, std::nullopt, usage}});
+    events.push_back(ir::Event{ir::MessageDone{}});
+    return events;
+}
+
+StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
+    if (done_) return invalid("interactions: event after message_done");
+    std::vector<json::Value> events;
+    std::vector<ir::Loss> losses;
+    if (const auto* start = std::get_if<ir::MessageStart>(&event)) {
+        id_ = start->id;
+        model_ = start->model;
+        json::Value interaction = json::Value::object();
+        interaction.set("id", json::Value::string(id_));
+        interaction.set("model", json::Value::string(model_));
+        interaction.set("status", json::Value::string("in_progress"));
+        interaction.set("object", json::Value::string("interaction"));
+        json::Value raw = event_object("interaction.created");
+        raw.set("interaction", std::move(interaction));
+        events.push_back(std::move(raw));
+    } else if (const auto* block_start = std::get_if<ir::ContentBlockStart>(&event)) {
+        if (!open_.empty()) return invalid("interactions: content block started before the previous block stopped");
+        json::Value step = json::Value::object();
+        if (std::holds_alternative<ir::TextBlock>(block_start->block)) {
+            open_ = "model_output";
+            step.set("type", json::Value::string(open_));
+        } else if (std::holds_alternative<ir::ThinkingBlock>(block_start->block)) {
+            open_ = "thought";
+            step.set("type", json::Value::string(open_));
+        } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
+            open_ = "function_call";
+            step.set("type", json::Value::string("function_call"));
+            step.set("id", json::Value::string(call->id));
+            step.set("name", json::Value::string(call->name));
+            step.set("arguments", json::Value::object());
+        } else {
+            losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        }
+        json::Value raw = event_object("step.start");
+        raw.set("index", json::Value::integer(next_));
+        raw.set("step", std::move(step));
+        events.push_back(std::move(raw));
+    } else if (const auto* block_delta = std::get_if<ir::ContentBlockDelta>(&event)) {
+        json::Value payload = json::Value::object();
+        if (const auto* text = std::get_if<ir::TextDelta>(&block_delta->delta)) {
+            payload.set("type", json::Value::string("text"));
+            payload.set("text", json::Value::string(text->text));
+        } else if (const auto* thought = std::get_if<ir::ThinkingDelta>(&block_delta->delta)) {
+            payload.set("type", json::Value::string("thought_summary"));
+            json::Value content = json::Value::object();
+            content.set("type", json::Value::string("text"));
+            content.set("text", json::Value::string(thought->text));
+            payload.set("content", std::move(content));
+        } else if (const auto* signature = std::get_if<ir::SignatureDelta>(&block_delta->delta)) {
+            payload.set("type", json::Value::string("thought_signature"));
+            payload.set("signature", json::Value::string(signature->signature));
+        } else if (const auto* arguments = std::get_if<ir::InputJsonDelta>(&block_delta->delta)) {
+            payload.set("type", json::Value::string("arguments_delta"));
+            payload.set("arguments", json::Value::string(arguments->partial_json));
+        } else {
+            losses.push_back(make_loss("delta", "type", "unsupported-semantic", "Interactions has no representation for this delta"));
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        }
+        json::Value raw = event_object("step.delta");
+        raw.set("index", json::Value::integer(next_));
+        raw.set("delta", std::move(payload));
+        events.push_back(std::move(raw));
+    } else if (std::holds_alternative<ir::ContentBlockStop>(event)) {
+        json::Value raw = event_object("step.stop");
+        raw.set("index", json::Value::integer(next_));
+        next_ += 1;
+        open_.clear();
+        events.push_back(std::move(raw));
+    } else if (const auto* message = std::get_if<ir::MessageDelta>(&event)) {
+        std::string status;
+        if (message->stop_reason == ir::STOP_TOOL_USE) status = "requires_action";
+        else if (message->stop_reason == ir::STOP_END_TURN) status = "completed";
+        else return invalid("interactions: stop reason " + message->stop_reason + " cannot be encoded");
+        json::Value usage = json::Value::object();
+        usage.set("total_input_tokens", json::Value::integer(message->usage.input_tokens));
+        usage.set("total_output_tokens", json::Value::integer(message->usage.output_tokens));
+        json::Value interaction = json::Value::object();
+        interaction.set("id", json::Value::string(id_));
+        interaction.set("status", json::Value::string(status));
+        interaction.set("usage", std::move(usage));
+        json::Value raw = event_object("interaction.completed");
+        raw.set("interaction", std::move(interaction));
+        events.push_back(std::move(raw));
+    } else if (std::holds_alternative<ir::MessageDone>(event)) {
+        done_ = true;
+    } else {
+        return invalid("interactions: unsupported IR stream event");
+    }
+    return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+}
+
+}  // namespace oxa::google::interactions

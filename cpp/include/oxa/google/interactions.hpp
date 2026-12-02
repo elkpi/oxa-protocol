@@ -11,4 +11,48 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire);
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request);
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response);
 
+// Streaming converters (spec/22 §6).
+class StreamDecoder {
+public:
+    StreamDecoder() = default;
+
+    StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> flush();
+    const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+
+private:
+    StatusOr<std::vector<ir::Event>> created(const json::Value& raw);
+    StatusOr<std::vector<ir::Event>> start(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> delta(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> stop();
+    StatusOr<std::vector<ir::Event>> complete(const json::Value& raw);
+
+    std::string id_;
+    std::string model_;
+    bool started_ = false;
+    bool completed_ = false;
+    bool flushed_ = false;
+    std::int64_t next_ = 0;
+    std::string open_;
+    std::string tool_id_;
+    std::string tool_name_;
+    std::vector<std::string> args_;
+    std::vector<ir::Event> pending_;
+    std::vector<ir::Loss> losses_;
+};
+
+class StreamEncoder {
+public:
+    StreamEncoder() = default;
+
+    StatusOr<Conversion<std::vector<json::Value>>> apply(const ir::Event& event);
+
+private:
+    std::string id_;
+    std::string model_;
+    std::int64_t next_ = 0;
+    std::string open_;
+    bool done_ = false;
+};
+
 }  // namespace oxa::google::interactions

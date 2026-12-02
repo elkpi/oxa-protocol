@@ -30,6 +30,7 @@ add_library(oxa
   src/google/gemini_encode.cpp
   src/google/gemini_stream.cpp
   src/google/interactions.cpp
+  src/google/interactions_stream.cpp
 )
 target_compile_features(oxa PUBLIC cxx_std_20)
 target_include_directories(oxa PUBLIC
