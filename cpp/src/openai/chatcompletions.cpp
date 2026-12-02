@@ -2001,7 +2001,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
     if (!delta || !delta->is_object()) return std::vector<ir::Event>{};
 
     const auto* role_val = delta->find("role");
-    if (started_ && role_val && role_val->is_string() && !role_val->as_string().empty()) {
+    // delta.role is envelope metadata (spec/20 §3): the opening chunk
+    // establishes the stream role; a later identical role is tolerated, while
+    // any other non-empty role after start is a genuine conflict.
+    if (!started_) {
+        role_ = (role_val && role_val->is_string()) ? std::string(role_val->as_string()) : std::string();
+    } else if (role_val && role_val->is_string() && !role_val->as_string().empty() &&
+               std::string(role_val->as_string()) != role_) {
         if (finish_seen_) {
             return invalid_argument("chatcompletions: chunk stream restarted after finish_reason");
         }

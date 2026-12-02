@@ -456,9 +456,32 @@ fn stream_decoder_errors() {
     d.feed(&chunk_finish("stop")).unwrap();
     assert!(d.feed(&chunk_finish("stop")).is_err());
 
-    // Chunk stream already started with role
+    // A repeated identical role is redundant envelope metadata, not a restart.
     let mut d = StreamDecoder::new(&config);
     d.feed(&chunk_role("c1", "m")).unwrap();
+    assert!(d.feed(&chunk_role("c1", "m")).is_ok());
+
+    // A conflicting non-empty role after stream start is still structural.
+    let mut d = StreamDecoder::new(&config);
+    d.feed(&chunk_role("c1", "m")).unwrap();
+    let conflict = Chunk {
+        id: "c1".to_string(),
+        model: "m".to_string(),
+        choices: vec![ChoiceDelta {
+            index: 0,
+            delta: DeltaPayload {
+                role: "user".to_string(),
+                ..Default::default()
+            },
+            finish_reason: None,
+        }],
+        ..Default::default()
+    };
+    assert!(d.feed(&conflict).is_err());
+
+    // A late first role after a content-only opener is a conflict, not a repeat.
+    let mut d = StreamDecoder::new(&config);
+    d.feed(&chunk_content("hi")).unwrap();
     assert!(d.feed(&chunk_role("c1", "m")).is_err());
 
     // Tool call non-consecutive index

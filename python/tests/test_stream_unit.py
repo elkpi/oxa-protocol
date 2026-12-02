@@ -158,6 +158,61 @@ class StreamUnitTests(unittest.TestCase):
             dec.flush()
         self.assertIn("flushed twice", str(cm.exception))
 
+    def test_chatcompletions_conflicting_role_is_rejected(self) -> None:
+        dec = ChatCompletionsStreamDecoder()
+        dec.feed(
+            {
+                "id": "c1",
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+            }
+        )
+        with self.assertRaises(ValueError) as cm:
+            dec.feed(
+                {
+                    "id": "c1",
+                    "model": "m",
+                    "choices": [{"index": 0, "delta": {"role": "user"}, "finish_reason": "stop"}],
+                }
+            )
+        self.assertIn("already started", str(cm.exception))
+
+    def test_chatcompletions_late_role_after_content_only_start_is_rejected(self) -> None:
+        dec = ChatCompletionsStreamDecoder()
+        dec.feed(
+            {
+                "id": "c1",
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}],
+            }
+        )
+        with self.assertRaises(ValueError):
+            dec.feed(
+                {
+                    "id": "c1",
+                    "model": "m",
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": "stop"}],
+                }
+            )
+
+    def test_chatcompletions_repeated_role_is_tolerated(self) -> None:
+        dec = ChatCompletionsStreamDecoder()
+        dec.feed(
+            {
+                "id": "c1",
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+            }
+        )
+        dec.feed(
+            {
+                "id": "c1",
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+            }
+        )
+        dec.flush()
+
     def test_anthropic_decoder_feed_after_stop_is_error(self) -> None:
         dec = AnthropicStreamDecoder()
         dec.feed({"type": "message_start", "message": {"id": "m1", "model": "m"}})

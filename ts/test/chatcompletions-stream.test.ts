@@ -923,3 +923,58 @@ test("Chat Completions stream usage rejects invalid values", () => {
     { code: "invalid-input" },
   );
 });
+
+test("rejects a conflicting delta.role after start", () => {
+  const decoder = new ChatCompletionsStreamDecoder();
+  decoder.Feed({
+    id: "chatcmpl-role-conflict",
+    model: "gpt-4o-mini",
+    choices: [{ delta: { role: "assistant" }, finish_reason: null }],
+  });
+  assert.throws(
+    () =>
+      decoder.Feed({
+        id: "chatcmpl-role-conflict",
+        model: "gpt-4o-mini",
+        choices: [{ delta: { role: "user" }, finish_reason: "stop" }],
+      }),
+    { code: "stream-lifecycle" },
+  );
+});
+
+test("rejects a late first role after a content-only start", () => {
+  const decoder = new ChatCompletionsStreamDecoder();
+  decoder.Feed({
+    id: "chatcmpl-role-late",
+    model: "gpt-4o-mini",
+    choices: [{ delta: { content: "hi" }, finish_reason: null }],
+  });
+  assert.throws(
+    () =>
+      decoder.Feed({
+        id: "chatcmpl-role-late",
+        model: "gpt-4o-mini",
+        choices: [{ delta: { role: "assistant" }, finish_reason: "stop" }],
+      }),
+    { code: "stream-lifecycle" },
+  );
+});
+
+test("tolerates a repeated identical delta.role", () => {
+  const decoder = new ChatCompletionsStreamDecoder();
+  decoder.Feed({
+    id: "chatcmpl-role-repeat",
+    model: "gpt-4o-mini",
+    choices: [
+      { delta: { role: "assistant", content: "hi" }, finish_reason: null },
+    ],
+  });
+  decoder.Feed({
+    id: "chatcmpl-role-repeat",
+    model: "gpt-4o-mini",
+    choices: [
+      { delta: { role: "assistant", content: "" }, finish_reason: "stop" },
+    ],
+  });
+  decoder.Flush();
+});

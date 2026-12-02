@@ -23,6 +23,7 @@ pub struct StreamDecoder {
     config: Config,
     losses: Vec<Loss>,
     started: bool,
+    role: String,
     text_open: bool,
     text_index: i64,
     thinking_open: bool,
@@ -58,6 +59,7 @@ impl StreamDecoder {
             config: config.clone(),
             losses: Vec::new(),
             started: false,
+            role: String::new(),
             text_open: false,
             text_index: 0,
             thinking_open: false,
@@ -86,7 +88,12 @@ impl StreamDecoder {
         }
 
         let choice = &chunk.choices[0];
-        if self.started && !choice.delta.role.is_empty() {
+        // delta.role is envelope metadata (spec/20 §3): the opening chunk
+        // establishes the stream role; a later identical role is tolerated,
+        // while any other non-empty role after start is a genuine conflict.
+        if !self.started {
+            self.role = choice.delta.role.clone();
+        } else if !choice.delta.role.is_empty() && choice.delta.role != self.role {
             if self.finish_seen {
                 return Err(Error::new(
                     "chatcompletions: chunk stream restarted after finish_reason",

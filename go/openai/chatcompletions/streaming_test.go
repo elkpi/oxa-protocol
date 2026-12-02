@@ -192,23 +192,71 @@ func TestStreamDecoderModelMap(t *testing.T) {
 	}
 }
 
-func TestStreamDecoderRoleRestartMidStream(t *testing.T) {
+func TestStreamDecoderRepeatedRoleTolerated(t *testing.T) {
+	// A repeated identical role is redundant envelope metadata (spec/20 §3).
 	d := NewStreamDecoder()
 	if _, err := d.Feed(chunkRole("id", "m")); err != nil {
-		t.Fatalf("Feed: %v", err)
+		t.Fatalf("Feed role: %v", err)
 	}
 	if _, err := d.Feed(chunkContent("hi")); err != nil {
-		t.Fatalf("Feed: %v", err)
+		t.Fatalf("Feed content: %v", err)
 	}
-	if _, err := d.Feed(chunkRole("id", "m")); err == nil {
-		t.Fatal("role chunk mid-stream (before finish): want error")
+	if _, err := d.Feed(chunkRole("id", "m")); err != nil {
+		t.Fatalf("repeated role mid-stream must be tolerated: %v", err)
 	}
-	// After finish_reason, a role-bearing chunk is likewise a restart.
+	if _, err := d.Feed(chunkFinish("stop")); err != nil {
+		t.Fatalf("Feed finish: %v", err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	// A repeated identical role on the finish chunk is likewise tolerated.
+	d2 := NewStreamDecoder()
+	if _, err := d2.Feed(chunkRole("id", "m")); err != nil {
+		t.Fatalf("Feed role: %v", err)
+	}
+	finish := chunkFinish("stop")
+	finish.Choices[0].Delta.Role = "assistant"
+	if _, err := d2.Feed(finish); err != nil {
+		t.Fatalf("repeated role on finish chunk must be tolerated: %v", err)
+	}
+	if _, err := d2.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+}
+
+func TestStreamDecoderConflictingRoleRejected(t *testing.T) {
+	conflict := &Chunk{Object: "chat.completion.chunk", Choices: []ChoiceDelta{{Delta: DeltaPayload{Role: "user"}}}}
+
+	// A genuinely different non-empty role after stream start is structural.
+	d := NewStreamDecoder()
+	if _, err := d.Feed(chunkRole("id", "m")); err != nil {
+		t.Fatalf("Feed role: %v", err)
+	}
+	if _, err := d.Feed(conflict); err == nil {
+		t.Fatal("conflicting role mid-stream: want error")
+	}
+
+	// After finish_reason, a conflicting role is likewise rejected.
 	d2 := NewStreamDecoder()
 	_, _ = d2.Feed(chunkRole("id", "m"))
 	_, _ = d2.Feed(chunkFinish("stop"))
-	if _, err := d2.Feed(chunkRole("id", "m")); err == nil {
-		t.Fatal("role chunk after finish_reason: want error")
+	if _, err := d2.Feed(conflict); err == nil {
+		t.Fatal("conflicting role after finish_reason: want error")
+	}
+}
+
+func TestStreamDecoderLateRoleAfterContentOnlyStartRejected(t *testing.T) {
+	// An opening chunk that omits role establishes an empty stream role, so a
+	// later non-empty role is a conflict, not a tolerated repeat (spec/20 §3).
+	d := NewStreamDecoder()
+	if _, err := d.Feed(chunkContent("hi")); err != nil {
+		t.Fatalf("Feed content: %v", err)
+	}
+	late := &Chunk{Object: "chat.completion.chunk", Choices: []ChoiceDelta{{Delta: DeltaPayload{Role: "assistant"}}}}
+	if _, err := d.Feed(late); err == nil {
+		t.Fatal("late first role after content-only start: want error")
 	}
 }
 

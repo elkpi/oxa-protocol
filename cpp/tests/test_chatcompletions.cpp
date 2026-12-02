@@ -2,6 +2,8 @@
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
 
+#include <string_view>
+
 class ChatCompletionsConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override {
@@ -139,6 +141,20 @@ int main() {
             if (img_enc.ok()) CHECK(oxa::json::structurally_equal(*img, img_enc->value));
         }
     }
+    // A conflicting delta.role after stream start is a structural error.
+    {
+        oxa::openai::chatcompletions::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]})json")).ok());
+        CHECK(!decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"user"},"finish_reason":"stop"}]})json")).ok());
+    }
+
+    // A late first role after a content-only start is a conflict, not a repeat.
+    {
+        oxa::openai::chatcompletions::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]})json")).ok());
+        CHECK(!decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]})json")).ok());
+    }
+
     std::printf("test_chatcompletions: all %zu vectors passed\n", rep_res->executed);
     return 0;
 }

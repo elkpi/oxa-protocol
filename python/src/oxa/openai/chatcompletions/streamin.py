@@ -51,6 +51,7 @@ class StreamDecoder:
         "_table",
         "_losses",
         "_started",
+        "_role",
         "_thinking_open",
         "_thinking_index",
         "_text_open",
@@ -69,6 +70,7 @@ class StreamDecoder:
         self._table = table
         self._losses: list[Loss] = []
         self._started = False
+        self._role = ""
         self._thinking_open = False
         self._thinking_index = 0
         self._text_open = False
@@ -125,9 +127,17 @@ class StreamDecoder:
         choice = choices[0]
         delta = choice.get("delta", {})
 
-        if self._started and delta.get("role"):
+        role = delta.get("role")
+        if not self._started:
+            # delta.role is envelope metadata (spec/20 §3): the opening chunk
+            # establishes the stream role; a later identical role is tolerated,
+            # while any other non-empty role after start is a genuine conflict.
+            self._role = role or ""
+        elif role and role != self._role:
             if self._finish_seen:
-                raise ValueError("chatcompletions: chunk stream restarted after finish_reason")
+                raise ValueError(
+                    "chatcompletions: chunk stream restarted after finish_reason"
+                )
             raise ValueError("chatcompletions: chunk stream already started")
 
         events: list[Event] = []

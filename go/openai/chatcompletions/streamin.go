@@ -30,6 +30,7 @@ type StreamDecoder struct {
 	models        modelmap.Table
 	losses        []ir.Loss
 	started       bool
+	role          string
 	thinkingOpen  bool
 	thinkingIndex int
 	textOpen      bool
@@ -89,7 +90,12 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 	}
 
 	choice := chunk.Choices[0]
-	if d.started && choice.Delta.Role != "" {
+	// delta.role is envelope metadata: the opening chunk establishes the stream
+	// role; a later identical role is redundant and tolerated, while any other
+	// non-empty role after start is a genuine conflict. See spec/20 §3 (N-S-5).
+	if !d.started {
+		d.role = choice.Delta.Role
+	} else if choice.Delta.Role != "" && choice.Delta.Role != d.role {
 		if d.finishSeen {
 			return nil, fmt.Errorf("chatcompletions: chunk stream restarted after finish_reason")
 		}
