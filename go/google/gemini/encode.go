@@ -12,6 +12,9 @@ import (
 
 // EncodeRequest renders an IR request as a Gemini body (spec/18 §4).
 func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if err := ir.ValidateNativeRequest(req); err != nil {
+		return nil, nil, err
+	}
 	o := newOptions(opts...)
 	out := &Request{}
 	var losses []ir.Loss
@@ -232,9 +235,13 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
 			ThoughtSignature: optString(b.Signature)})
 	case ir.AudioBlock:
+		if err := b.Source.Validate(); err != nil {
+			return nil, nil, fmt.Errorf("gemini: %s: %w", path, err)
+		}
 		part, ok := encodeAudioPart(b.Source)
 		if role == ir.RoleUser && ok {
 			parts = append(parts, part)
+			losses = append(losses, ir.AudioNativeOmissionLosses(b, path, "gemini")...)
 		} else {
 			losses = append(losses, unsupportedAudioInput(path))
 		}
@@ -375,8 +382,12 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			parts = append(parts, Part{Text: stringPtr(v.Text)})
 		case ir.AudioBlock:
 			allText = false
+			if err := v.Source.Validate(); err != nil {
+				return nil, nil, "", nil, fmt.Errorf("gemini: %s: %w", innerPath, err)
+			}
 			if part, ok := encodeAudioPart(v.Source); ok {
 				parts = append(parts, part)
+				losses = append(losses, ir.AudioNativeOmissionLosses(v, innerPath, "gemini")...)
 			} else {
 				losses = append(losses, unsupportedAudioInput(innerPath))
 			}

@@ -202,32 +202,57 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 // must not fail the retained one. The original raw bytes still drive loss
 // ordering and extra-field reporting.
 func maskExtraCandidates(raw []byte) ([]byte, error) {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return nil, err
-	}
-	rawCandidates, ok := root["candidates"]
-	if !ok {
-		return raw, nil
-	}
-	var candidates []json.RawMessage
-	if err := json.Unmarshal(rawCandidates, &candidates); err != nil {
-		return nil, fmt.Errorf("candidates: %w", err)
-	}
-	if len(candidates) <= 1 {
-		return raw, nil
-	}
-	masked := make([]json.RawMessage, len(candidates))
-	masked[0] = candidates[0]
-	for i := 1; i < len(masked); i++ {
-		masked[i] = json.RawMessage("{}")
-	}
-	encoded, err := json.Marshal(masked)
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
 	if err != nil {
 		return nil, err
 	}
-	root["candidates"] = encoded
-	return json.Marshal(root)
+	if token != json.Delim('{') {
+		return raw, nil // Let Response's unmarshaler report invalid roots.
+	}
+	var output bytes.Buffer
+	last := 0
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		start := int(decoder.InputOffset())
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		end := int(decoder.InputOffset())
+		if key != "candidates" {
+			continue
+		}
+		var candidates []json.RawMessage
+		if err := json.Unmarshal(value, &candidates); err != nil {
+			return nil, fmt.Errorf("candidates: %w", err)
+		}
+		if len(candidates) <= 1 {
+			continue
+		}
+		for start < end && (raw[start] == ':' || raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
+			start++
+		}
+		output.Write(raw[last:start])
+		output.WriteByte('[')
+		output.Write(candidates[0])
+		for range candidates[1:] {
+			output.WriteString(",{}")
+		}
+		output.WriteByte(']')
+		last = end
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if last == 0 {
+		return raw, nil
+	}
+	output.Write(raw[last:])
+	return output.Bytes(), nil
 }
 
 // DecodeResponseJSON parses a response body and converts it.

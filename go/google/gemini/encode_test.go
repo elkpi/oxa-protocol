@@ -17,6 +17,30 @@ func mustEncodeRequest(t *testing.T, req *ir.Request, opts ...Option) (*Request,
 	return wire, losses
 }
 
+func TestEncodeRequestRejectsInvalidAudio(t *testing.T) {
+	request := func(block ir.AudioBlock) *ir.Request {
+		return &ir.Request{Model: "m", Messages: []ir.Message{{
+			Role:    ir.RoleUser,
+			Content: []ir.Block{block},
+		}}}
+	}
+	if _, _, err := EncodeRequest(request(ir.AudioBlock{
+		Source: ir.AudioSource{Type: "inline", MediaType: "audio/wav"},
+	})); err == nil {
+		t.Fatal("accepted empty inline audio data")
+	}
+	if _, _, err := EncodeRequest(request(ir.AudioBlock{
+		Source: ir.AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="},
+		Native: []ir.NativeAnnotation{{
+			Source: ir.NativeSourceOpenAI,
+			Kind:   ir.NativeKindPromptCacheBreakpoint,
+			Value:  "{}",
+		}},
+	})); err == nil {
+		t.Fatal("accepted prompt_cache_breakpoint on an audio block")
+	}
+}
+
 func TestEncodeRequestTextOmitModel(t *testing.T) {
 	irReq, _ := mustDecodeRequest(t, `{"model":"gemini-2.5-flash",
 		"systemInstruction":{"parts":[{"text":"Be brief."}]},

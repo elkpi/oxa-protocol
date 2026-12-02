@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -324,6 +325,40 @@ func TestDecodeResponseMalformedExtraCandidateDoesNotDropFirst(t *testing.T) {
 		losses[0].Reason != ir.LossUnsupportedSemantic {
 		t.Fatalf("losses = %+v", losses)
 	}
+}
+
+func TestExtraCandidatePreservesRetainedToolInputBytes(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{ "x": "<tag>&", "n": 1.00 }}}]},"finishReason":"STOP"},{"content":{"parts":[{"inlineData":{"mimeType":null}}]}}]}`
+	resp, _, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input string
+	if err := json.Unmarshal(resp.Content[0].(ir.ToolUseBlock).Input, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input != `{ "x": "<tag>&", "n": 1.00 }` {
+		t.Fatalf("input = %q", input)
+	}
+	decoder := NewStreamDecoder()
+	events, err := decoder.FeedJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if delta, ok := event.(ir.ContentBlockDelta); ok {
+			if tool, ok := delta.Delta.(ir.InputJSONDelta); ok {
+				if err := json.Unmarshal(tool.PartialJSON, &input); err != nil {
+					t.Fatal(err)
+				}
+				if input != `{ "x": "<tag>&", "n": 1.00 }` {
+					t.Fatalf("stream input = %q", input)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("missing tool input delta")
 }
 
 func TestResponseLossesFollowSourceOrder(t *testing.T) {
