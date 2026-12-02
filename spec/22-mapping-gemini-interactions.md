@@ -1,9 +1,9 @@
 # 22 — Mapping Gemini Interactions
 
 Status: non-streaming and streaming profiles implemented. The wire baseline is the Interactions `steps` schema,
-`POST /v1beta/interactions`, API revision `2026-05-20`. This document does
-not apply until its rules are pinned by vectors and an implementation. It
-does not change the IR contract `0.3.0`.
+`POST /v1beta/interactions`, API revision `2026-05-20`. The rules below are
+pinned by golden vectors and the five implementations. This document does
+not change the IR contract `0.3.0`.
 
 Interactions is a separate face from `generateContent`
 ([18](18-mapping-google-gemini.md)). The two faces do not convert directly.
@@ -103,10 +103,12 @@ request no longer satisfies INV-3 and the conversion is a structural
 error. An unmatched `function_result` is a structural error.
 
 **N-IX-8.** A function tool (`type: "function"`) becomes a function
-`Tool`. `name` is required. `description` is optional. `parameters` is
-stored verbatim as `input_schema`. A tool with no `name` is a structural
-error. Every non-function tool reports one `unsupported-semantic` loss
-and is dropped.
+`Tool`. `name` is required and non-empty. `description` is optional.
+`parameters` is required and MUST be a JSON object; it is stored
+verbatim as `input_schema`. A tool with no `name` or no object
+`parameters` is a structural error, because the IR requires
+`input_schema` on function tools. Every non-function tool reports one
+`unsupported-semantic` loss and is dropped.
 
 **N-IX-9.** `generation_config` maps `temperature`, `top_p`,
 `max_output_tokens`, and `stop_sequences` to the same-named IR params
@@ -166,7 +168,11 @@ join with `\n\n` into `system_instruction`; a developer-tier block
 reports one `degraded` loss and joins as ordinary text. Messages encode
 as a step array: user text, images, and PDFs become `user_input`;
 assistant text becomes `model_output`; thinking becomes `thought`; tool
-use and result become `function_call` and `function_result`.
+use and result become `function_call` and `function_result`. A
+`ThinkingBlock` with neither text nor a signature is a structural error
+on encode. `tool_choice` modes `auto`, `any`, and `none` are written to
+`generation_config.tool_choice`; any other mode reports one
+`unmapped-field` loss and is omitted.
 
 **N-IX-16.** `previous_interaction_id` is written only from its native
 annotation. Encoding it to any other face reports one
@@ -175,9 +181,9 @@ annotation follows that annotation's owning face; this face does not
 invent a destination for it.
 
 **N-IX-17.** Response encoding writes one Interaction with the IR id,
-model, steps, and status `completed`, `requires_action`, or a pending
-status from N-IX-13. `StopReason` `other` or `max_tokens` is a
-structural error on encode. `max_tokens` MUST NOT be emitted as
+model, steps, and status `completed` (for `end_turn`) or
+`requires_action` (for `tool_use`). `StopReason` `other` or `max_tokens`
+is a structural error on encode. `max_tokens` MUST NOT be emitted as
 `incomplete`.
 
 ## 6. Streaming
@@ -223,11 +229,17 @@ inverse for text, thinking, signature, and function-call fragments:
 Any other stop reason is a structural error and MUST NOT be written as
 `incomplete`. A block-level `signature` carried on `content_block_start`
 is written as one `thought_signature` delta immediately before
-`step.stop`, because `step.start` has no signature field.
+`step.stop`, because `step.start` has no signature field. An encoder
+MUST validate INV-5 and INV-6 itself before writing native events: it
+rejects an event before `message_start`, a duplicate `message_start`, a
+non-contiguous block index, a delta or stop whose index does not match
+the open block, a delta type that does not match the open block, and a
+`message_delta` while a block is open or a second `message_delta`
+([20](20-streaming-semantics.md) §2.1 and §2.3).
 
 ## 7. Not lossless
 
 URI media, non-string function results, `incomplete`, server-tool steps,
 generated media, and `total_thought_tokens` have conservative behavior
-above. They are not supported losslessly. No Interactions rule is still
+above. They are not supported losslessly. No Interactions rule is
 pending on missing wire evidence.

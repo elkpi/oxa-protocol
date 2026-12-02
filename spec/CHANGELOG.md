@@ -7,7 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
-- Gemini Interactions streaming (spec/22 §6, N-IX-18 through N-IX-21): parsed SSE events map through `interaction.created`, step start/delta/stop, and `interaction.completed`. Function-call argument fragments stay opaque. Server-tool steps, unknown steps, and unknown deltas record `unsupported-semantic` and produce no block. `requires_action` is `tool_use`; any other non-completed status is `other` plus `unmapped-value`. Completed-event usage follows N-IX-14.
+- Gemini Interactions non-streaming face (spec/22 §1–§5, N-IX-1 through N-IX-17): an independent face maps the Interactions `steps` schema to IR and back. Text, request-side images and PDFs, function tools and results, thought summaries and signatures, usage, generation settings, structured output, and explicit losses for excluded constructs are covered by golden vectors in all five implementations.
+- Gemini Interactions streaming (spec/22 §6, N-IX-18 through N-IX-21): parsed SSE events map through `interaction.created`, step start/delta/stop, and `interaction.completed`. Stream encoders validate INV-5/INV-6 themselves, as spec/20 §2.1 and §2.3 require. Function-call argument fragments stay opaque. Server-tool steps, unknown steps, and unknown deltas record `unsupported-semantic` and produce no block. `requires_action` is `tool_use`; any other non-completed status is `other` plus `unmapped-value`. Completed-event usage follows N-IX-14.
 - Interactions cross-face vectors lock text, function-tool, and thinking conversions with Chat Completions, Anthropic Messages, Responses, and Gemini in both directions. Composition stays face to IR to face. Unrepresentable blocks still report one loss.
 
 ## 3.5.1 - 2026-12-02
