@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -68,7 +69,7 @@ func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
 		}
 		enc.loss(fmt.Sprintf("native[%d]", i), ann.Kind, ir.LossUnsupportedSemantic, "Interactions has no destination for native annotation "+ann.Kind)
 	}
-	raw, err := json.Marshal(out)
+	raw, err := marshalWire(out)
 	return raw, enc.losses, err
 }
 
@@ -89,11 +90,65 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
 		enc.loss("usage.reasoning_tokens", "reasoning_tokens", ir.LossUnmappedField, "Interactions reasoning token detail has no confirmed wire field")
 	}
-	raw, err := json.Marshal(map[string]any{
+	raw, err := marshalWire(map[string]any{
 		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
 		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},
 	})
 	return raw, enc.losses, err
+}
+
+// marshalWire preserves opaque JSON members while serializing the surrounding wire object.
+func marshalWire(value any) ([]byte, error) {
+	switch value := value.(type) {
+	case json.RawMessage:
+		if !json.Valid(value) {
+			return nil, fmt.Errorf("interactions: invalid raw JSON")
+		}
+		return value, nil
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		var out bytes.Buffer
+		out.WriteByte('{')
+		for i, key := range keys {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			keyJSON, err := json.Marshal(key)
+			if err != nil {
+				return nil, err
+			}
+			itemJSON, err := marshalWire(value[key])
+			if err != nil {
+				return nil, err
+			}
+			out.Write(keyJSON)
+			out.WriteByte(':')
+			out.Write(itemJSON)
+		}
+		out.WriteByte('}')
+		return out.Bytes(), nil
+	case []any:
+		var out bytes.Buffer
+		out.WriteByte('[')
+		for i, item := range value {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			itemJSON, err := marshalWire(item)
+			if err != nil {
+				return nil, err
+			}
+			out.Write(itemJSON)
+		}
+		out.WriteByte(']')
+		return out.Bytes(), nil
+	default:
+		return json.Marshal(value)
+	}
 }
 
 type encoder struct{ losses []ir.Loss }

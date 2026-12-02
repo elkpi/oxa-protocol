@@ -392,6 +392,12 @@ func TestCrossVectors(t *testing.T) {
 		{"anthropic", "gemini"},
 		{"interactions", "chatcompletions"},
 		{"chatcompletions", "interactions"},
+		{"interactions", "anthropic"},
+		{"anthropic", "interactions"},
+		{"interactions", "responses"},
+		{"responses", "interactions"},
+		{"interactions", "gemini"},
+		{"gemini", "interactions"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCross(t, faces[pair[0]], faces[pair[1]])
@@ -517,6 +523,7 @@ func TestCrossVectorsStream(t *testing.T) {
 		"responses":       newCrossStreamAdapterRE(),
 		"anthropic":       newCrossStreamAdapterAN(),
 		"gemini":          newCrossStreamAdapterGM(),
+		"interactions":    newCrossStreamAdapterIX(),
 	}
 	for _, pair := range [][2]string{
 		{"chatcompletions", "responses"},
@@ -534,10 +541,34 @@ func TestCrossVectorsStream(t *testing.T) {
 		{"anthropic", "gemini"},
 		{"chatcompletions", "gemini"},
 		{"responses", "gemini"},
+		{"chatcompletions", "interactions"},
+		{"anthropic", "interactions"},
+		{"responses", "interactions"},
+		{"gemini", "interactions"},
+		{"interactions", "chatcompletions"},
+		{"interactions", "anthropic"},
+		{"interactions", "responses"},
+		{"interactions", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCrossStream(t, faces[pair[0]], faces[pair[1]])
 		})
+	}
+}
+
+func newCrossStreamAdapterIX() *crossStreamAdapter {
+	dec := interactions.NewStreamDecoder()
+	enc := interactions.NewStreamEncoder()
+	return &crossStreamAdapter{
+		face: "interactions",
+		reset: func() {
+			dec = interactions.NewStreamDecoder()
+			enc = interactions.NewStreamEncoder()
+		},
+		decode: func(raw json.RawMessage) ([]ir.Event, error) { return dec.FeedJSON(raw) },
+		flush:  func() ([]ir.Event, error) { return dec.Flush() },
+		losses: func() []ir.Loss { return dec.Losses() },
+		apply:  func(ev ir.Event) ([]json.RawMessage, []ir.Loss, error) { return enc.Apply(ev) },
 	}
 }
 

@@ -25,6 +25,35 @@ func TestObjectFunctionResultIsStructuralError(t *testing.T) {
 	}
 }
 
+func TestFunctionArgumentsPreserveRawJSONOnEncode(t *testing.T) {
+	arguments := `{ "city": "P\u0061ris", "n": 1e+01 }`
+	call := `{"type":"function_call","id":"c1","name":"weather","arguments":` + arguments + `}`
+	requestRaw := []byte(`{"model":"m","input":[` + call + `,{"type":"function_result","call_id":"c1","result":"ok"}]}`)
+	responseRaw := []byte(`{"id":"r","model":"m","status":"requires_action","steps":[` + call + `]}`)
+	request, _, err := DecodeRequestJSON(requestRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, _, err := DecodeResponseJSON(responseRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, encode := range map[string]func() ([]byte, error){
+		"request":  func() ([]byte, error) { raw, _, err := EncodeRequestJSON(request); return raw, err },
+		"response": func() ([]byte, error) { raw, _, err := EncodeResponseJSON(response); return raw, err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), arguments) {
+				t.Fatalf("tool arguments lost their source bytes: %s", raw)
+			}
+		})
+	}
+}
+
 func TestMaxTokensResponseIsNotIncomplete(t *testing.T) {
 	resp := &ir.Response{ID: "resp_1", Model: "m", StopReason: ir.StopMaxTokens}
 	_, _, err := EncodeResponseJSON(resp)

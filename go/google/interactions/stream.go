@@ -18,6 +18,7 @@ type StreamDecoder struct {
 	open               string
 	toolID, toolName   string
 	args               []string
+	pending            []ir.Event
 	losses             []ir.Loss
 }
 
@@ -126,6 +127,7 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 		d.open = "tool"
 		d.toolID, d.toolName = step.ID, step.Name
 		d.args = nil
+		d.pending = nil
 		return nil, nil
 	default:
 		if serverStep(step.Type) {
@@ -174,7 +176,12 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		if d.open != "thinking" && d.open != "text" && d.open != "tool" {
 			return nil, fmt.Errorf("interactions: signature has no open block")
 		}
-		return []ir.Event{ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: delta.Signature}}}, nil
+		event := ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: delta.Signature}}
+		if d.open == "tool" {
+			d.pending = append(d.pending, event)
+			return nil, nil
+		}
+		return []ir.Event{event}, nil
 	case "arguments_delta":
 		if d.open != "tool" {
 			return nil, fmt.Errorf("interactions: arguments delta outside function_call")
@@ -214,6 +221,8 @@ func (d *StreamDecoder) stop() ([]ir.Event, error) {
 			}
 			events = append(events, ir.ContentBlockDelta{Index: d.next, Delta: ir.InputJSONDelta{PartialJSON: token}})
 		}
+		events = append(events, d.pending...)
+		d.pending = nil
 	}
 	events = append(events, ir.ContentBlockStop{Index: d.next})
 	d.next++
@@ -292,6 +301,7 @@ type StreamEncoder struct {
 	id, model string
 	next      int
 	open      string
+	signature string
 	done      bool
 }
 
@@ -313,11 +323,11 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
-			e.open = "model_output"
+			e.open, e.signature = "model_output", block.Signature
 		case ir.ThinkingBlock:
-			e.open = "thought"
+			e.open, e.signature = "thought", block.Signature
 		case ir.ToolUseBlock:
-			e.open = "function_call"
+			e.open, e.signature = "function_call", block.Signature
 			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
 			return []json.RawMessage{raw}, nil, nil
 		default:
@@ -331,6 +341,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		case ir.ThinkingDelta:
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
 		case ir.SignatureDelta:
+			e.signature = ""
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": delta.Signature}})}, nil, nil
 		case ir.InputJSONDelta:
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
@@ -338,10 +349,14 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, []ir.Loss{{Path: "delta", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this delta"}}, nil
 		}
 	case ir.ContentBlockStop:
-		raw := mustJSON(map[string]any{"event_type": "step.stop", "index": e.next})
+		var events []json.RawMessage
+		if e.signature != "" {
+			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signature}}))
+		}
+		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.next}))
 		e.next++
-		e.open = ""
-		return []json.RawMessage{raw}, nil, nil
+		e.open, e.signature = "", ""
+		return events, nil, nil
 	case ir.MessageDelta:
 		status := "completed"
 		if event.StopReason == ir.StopToolUse {
