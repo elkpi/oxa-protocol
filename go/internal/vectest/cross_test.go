@@ -9,6 +9,7 @@ import (
 
 	"github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
 	gemini "github.com/elkpi/oxa-protocol/go/v3/google/gemini"
+	interactions "github.com/elkpi/oxa-protocol/go/v3/google/interactions"
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/responses"
@@ -366,6 +367,7 @@ func TestCrossVectors(t *testing.T) {
 		"anthropic":       crossAnthropic{},
 		"jev":             crossJev{},
 		"gemini":          crossGemini{},
+		"interactions":    crossInteractions{},
 	}
 	for _, pair := range [][2]string{
 		{"chatcompletions", "responses"},
@@ -388,6 +390,8 @@ func TestCrossVectors(t *testing.T) {
 		{"chatcompletions", "gemini"},
 		{"responses", "gemini"},
 		{"anthropic", "gemini"},
+		{"interactions", "chatcompletions"},
+		{"chatcompletions", "interactions"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCross(t, faces[pair[0]], faces[pair[1]])
@@ -588,4 +592,24 @@ func (crossGemini) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss,
 
 func (crossGemini) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	return gemini.EncodeResponseJSON(resp)
+}
+
+type crossInteractions struct{}
+
+func (crossInteractions) Face() string { return "interactions" }
+
+func (crossInteractions) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
+	return interactions.DecodeRequestJSON(w)
+}
+
+func (crossInteractions) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
+	return interactions.DecodeResponseJSON(w)
+}
+
+func (crossInteractions) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	return interactions.EncodeRequestJSON(req)
+}
+
+func (crossInteractions) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+	return interactions.EncodeResponseJSON(resp)
 }
