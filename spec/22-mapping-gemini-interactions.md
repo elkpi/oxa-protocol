@@ -1,6 +1,6 @@
 # 22 — Mapping Gemini Interactions
 
-Status: non-streaming profile implemented. The wire baseline is the Interactions `steps` schema,
+Status: non-streaming and streaming profiles implemented. The wire baseline is the Interactions `steps` schema,
 `POST /v1beta/interactions`, API revision `2026-05-20`. This document does
 not apply until its rules are pinned by vectors and an implementation. It
 does not change the IR contract `0.3.0`.
@@ -180,22 +180,51 @@ status from N-IX-13. `StopReason` `other` or `max_tokens` is a
 structural error on encode. `max_tokens` MUST NOT be emitted as
 `incomplete`.
 
-## 6. Streaming — pending
+## 6. Streaming
 
-The official streaming guide shows `interaction.created`,
-`interaction.status_update`, `step.start`, `step.delta`, `step.stop`, and
-`interaction.completed`, with `requires_action` carried on the completed
-event. The generated SDK event union for v2.33.0 was not read file by
-file. No `N-IX` streaming rule is accepted until that union and the REST
-reference agree. A stream ending without its accepted terminal event is a
-structural error, consistent with [20](20-streaming-semantics.md) §2.2.
+The stream profile follows the official Interactions streaming guide.
+`[DONE]` is SSE framing and is not an event. A stream that ends without
+`interaction.completed` is a structural error, as is an event after
+completion or after flush ([20](20-streaming-semantics.md) §2.2).
 
-## 7. Pending rules
+**N-IX-18.** Each event is one parsed JSON object. `event_type` names it;
+`type` is accepted only when `event_type` is absent. `interaction.created`
+requires `interaction.id` and `interaction.model` and emits
+`message_start`. A repeat with the same identity emits nothing. A
+different identity is a structural error. `interaction.status_update`
+emits nothing and records no loss.
 
-URI media, non-string function results, `incomplete`, and
-`total_thought_tokens` now have conservative behavior above. They are
-not supported losslessly. Only streaming remains unresolved:
+**N-IX-19.** `step.start` opens one block, and indexes are contiguous
+from zero. `model_output` opens an empty text block, `thought` opens an
+empty thinking block, and `function_call` is buffered until `step.stop`. Its `tool_use` input is
+the exact concatenation of `arguments_delta` fragments, and a call with
+no fragments uses `{}` as that input and as its single fragment. A
+function call without id or name is a structural error. A server-tool step, or any other step type, records
+one `unsupported-semantic` loss and opens no block; its deltas are
+ignored until `step.stop`, and it does not consume an index. A step
+before `interaction.created`, a second start before stop, a delta with
+no open step, or a stop with no open step is a structural error.
 
-| Item | Blocker |
-|---|---|
-| streaming event union | SDK event type file not yet checked against the official streaming guide |
+**N-IX-20.** `text` is a text delta and is legal only in `model_output`.
+`thought_summary` reads `content.text` and is legal only in `thought`.
+`thought_signature` is a signature delta on the open text, thinking, or
+tool block. `arguments_delta.arguments` is opaque JSON text and becomes
+`input_json_delta.partial_json` without parsing; it is legal only in
+`function_call`. Any other delta type records one `unsupported-semantic`
+loss.
+
+**N-IX-21.** `interaction.completed` requires `status`. `completed` is
+`end_turn` and `requires_action` is `tool_use`. Any other status is
+`other` plus one `unmapped-value` loss. An open step is stopped before
+the message delta. Usage on this event follows N-IX-14. Encoding is the
+inverse for text, thinking, signature, and function-call fragments:
+`end_turn` writes `completed` and `tool_use` writes `requires_action`.
+Any other stop reason is a structural error and MUST NOT be written as
+`incomplete`.
+
+## 7. Not lossless
+
+URI media, non-string function results, `incomplete`, server-tool steps,
+generated media, and `total_thought_tokens` have conservative behavior
+above. They are not supported losslessly. No Interactions rule is still
+pending on missing wire evidence.

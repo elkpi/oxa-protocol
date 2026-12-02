@@ -7,6 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+- Gemini Interactions streaming (spec/22 §6, N-IX-18 through N-IX-21): parsed SSE events map through `interaction.created`, step start/delta/stop, and `interaction.completed`. Function-call argument fragments stay opaque. Server-tool steps, unknown steps, and unknown deltas record `unsupported-semantic` and produce no block. `requires_action` is `tool_use`; any other non-completed status is `other` plus `unmapped-value`. Completed-event usage follows N-IX-14.
+
 ## 3.5.1 - 2026-12-02
 
 - Chat Completions streaming `delta.role` (N-S-5): the opening chunk establishes the stream role; a later identical `delta.role` is tolerated without a loss, while any other non-empty `delta.role` after stream start — including a first role seen when the opening chunk omitted `role` — remains a structural error. The IR contract stays `0.3.0`.
