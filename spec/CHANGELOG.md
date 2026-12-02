@@ -7,7 +7,7 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
-## 3.5.0 (unreleased)
+## 3.5.0 - 2026-12-02
 
 - Request-side audio input: `AudioBlock` carries inline audio or an OpenAI `file_id` / Gemini `file_uri` reference (spec/01 §3.4, spec/19). It is permitted in user messages and in ordinary/custom request tool results; response and event blocks reject it. Chat Completions maps WAV/MP3 `input_audio`; the Codex-compatible Responses shapes map `audio_url` data URLs and `file_id`; Gemini maps audio `inlineData`/`fileData` and `functionResponse.parts`. Anthropic Messages and Jev record explicit losses for unrepresentable audio. References are never fetched, rewritten across providers, or converted to inline bytes.
 - The IR contract stays `0.3.0`; the block union gains a variant, so exhaustive-match consumers must extend their matches (spec/README versioning policy).

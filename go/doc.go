@@ -30,8 +30,7 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v3.3.0 adds explicit cache breakpoints, request log-probability sampling,
-// Responses compaction checkpoints and triggers, and Anthropic web_search
-// history. Every language wave passes the shared 646-vector suite
-// (spec/README).
-const Version = "3.4.0"
+// v3.5.0 adds request-side audio input across Chat Completions, Responses,
+// and Gemini, with explicit losses for unsupported destinations. Every
+// language wave passes the shared 779-vector suite (spec/README).
+const Version = "3.5.0"

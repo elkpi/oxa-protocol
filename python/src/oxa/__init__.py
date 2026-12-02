@@ -24,7 +24,7 @@ from oxa.ir import (
 )
 from oxa.modelmap import Table
 
-__version__ = "3.4.0"
+__version__ = "3.5.0"
 
 __all__ = [
     "__version__",

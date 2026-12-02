@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.5.0] - 2026-12-02
+
+### Added
+
+- Request-side audio input across all five implementations. `AudioBlock`
+  carries inline base64 audio or a provider-qualified reference
+  (`openai/file_id`, `google/file_uri`) in user content and ordinary or
+  custom request tool results (spec/19). Chat Completions maps WAV/MP3
+  `input_audio`; Responses maps Codex-compatible data URLs and file IDs;
+  Gemini maps `inlineData`, `fileData`, and `functionResponse.parts`;
+  Anthropic Messages and Jev report explicit unsupported losses. No audio
+  output, stream events, transcoding, or reference fetching.
+- The shared golden suite grows to 779 vectors; manifest regenerated.
+
+### Fixed
+
+- Gemini response decoding parses only the retained first candidate in both
+  non-stream and stream entry points; a malformed dropped candidate can no
+  longer lose the valid response.
+- Responses audio MIME escaping now trims separator whitespace and escapes
+  semicolons inside quoted parameter values, so generic MIME parsers read
+  parameter names intact.
+- Gemini encoders validate the exact `AudioSource` shape and native
+  annotation hosts before writing wire JSON; retained candidates reject
+  malformed audio sources instead of silently dropping them.
+- Chat Completions and Responses emit the audio loss detail for dropped
+  request and tool-result audio.
+
 ## [v3.4.0] - 2026-11-30
 
 ### Added
