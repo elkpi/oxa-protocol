@@ -619,3 +619,48 @@ fn test_validate_native_request_positional_and_compaction() {
     }];
     validate_native_request(&req).expect("valid positional native should pass");
 }
+
+#[test]
+fn audio_native_omission_follows_target_support() {
+    use oxa_ir::omitted_native_request_losses;
+
+    let request = |source: &str| -> Request {
+        from_json(&format!(
+            r#"{{"specVersion":"0.3.0","model":"m","messages":[{{"role":"user","content":[{{"type":"audio","source":{source},"native":[{{"source":"future_provider","kind":"marker","value":"true"}}]}}]}}]}}"#
+        ))
+        .expect("ir")
+    };
+    let inline = r#"{"type":"inline","media_type":"audio/wav","data":"QQ=="}"#;
+    let ogg = r#"{"type":"inline","media_type":"audio/ogg","data":"QQ=="}"#;
+    let google = r#"{"type":"reference","provider":"google","reference_type":"file_uri","value":"fixture","media_type":"audio/wav"}"#;
+    let openai =
+        r#"{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}"#;
+    let cases = [
+        ("responses", inline, 1),
+        ("responses", google, 0),
+        ("responses", openai, 1),
+        ("chatcompletions", inline, 1),
+        ("chatcompletions", ogg, 0),
+        ("chatcompletions", openai, 0),
+        ("gemini", inline, 1),
+        ("gemini", google, 1),
+        ("anthropic", inline, 0),
+    ];
+    for (target, source, want) in cases {
+        let losses = omitted_native_request_losses(&request(source), target).expect("losses");
+        assert_eq!(losses.len(), want, "{target}: {losses:?}");
+        if want == 1 {
+            assert_eq!(losses[0].path, "messages[0].content[0].native[0]");
+            assert_eq!(losses[0].field, "source");
+        }
+    }
+}
+
+#[test]
+fn audio_block_rejects_prompt_cache_breakpoint() {
+    let request: Request = from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="},"native":[{"source":"openai","kind":"prompt_cache_breakpoint","value":"{}"}]}]}]}"#,
+    )
+    .expect("ir");
+    assert!(validate_native_request(&request).is_err());
+}
