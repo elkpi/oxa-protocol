@@ -192,6 +192,53 @@ class AudioBlock:
             object.__setattr__(self, "native", _normalize_native(self.native))
 
 
+def validate_audio_source_value(source: Any) -> str | None:
+    """Return a structural error message for an invalid AudioSource value."""
+    if not isinstance(source, AudioSource):
+        return "audio block requires an audio source"
+    if source.type == "inline":
+        if (
+            not isinstance(source.media_type, str)
+            or not source.media_type.lower().startswith("audio/")
+            or source.media_type.lower() == "audio/"
+            or not isinstance(source.data, str)
+            or not source.data
+            or source.provider is not None
+            or source.reference_type is not None
+            or source.value is not None
+        ):
+            return "audio block has an invalid inline source"
+        return None
+    if source.type == "reference":
+        valid = (
+            source.provider == "openai"
+            and source.reference_type == "file_id"
+        ) or (
+            source.provider == "google"
+            and source.reference_type == "file_uri"
+            and isinstance(source.media_type, str)
+            and len(source.media_type) > len("audio/")
+            and source.media_type.lower().startswith("audio/")
+        )
+        if (
+            not valid
+            or not isinstance(source.value, str)
+            or not source.value
+            or source.data is not None
+            or (
+                source.media_type is not None
+                and (
+                    not isinstance(source.media_type, str)
+                    or len(source.media_type) <= len("audio/")
+                    or not source.media_type.lower().startswith("audio/")
+                )
+            )
+        ):
+            return "audio block has an invalid reference source"
+        return None
+    return "audio block has an invalid source type"
+
+
 @dataclass(frozen=True, slots=True)
 class ToolUseBlock:
     """A tool invocation produced by the model (spec/01 §3.4).

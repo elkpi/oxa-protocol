@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from oxa.ir.types import ToolChange, ToolChangeRef, ToolChangeGroup, ToolChangePart, CompactionBlock
+from oxa.ir.types import (
+    CompactionBlock,
+    ToolChange,
+    ToolChangeGroup,
+    ToolChangePart,
+    ToolChangeRef,
+    validate_audio_source_value,
+)
 
 from oxa.ir.constants import (
     BLOCK_TYPE_CUSTOM_TOOL_RESULT,
@@ -591,20 +598,10 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 raise CodecError("document block with file_id must not carry media_type")
             out = {"type": BLOCK_TYPE_DOCUMENT, "file_id": block.file_id}
     elif isinstance(block, AudioBlock):
-        if not isinstance(block.source, AudioSource):
-            raise CodecError("audio block requires an audio source")
+        error = validate_audio_source_value(block.source)
+        if error is not None:
+            raise CodecError(error)
         if block.source.type == "inline":
-            if (
-                not isinstance(block.source.media_type, str)
-                or not block.source.media_type.lower().startswith("audio/")
-                or block.source.media_type.lower() == "audio/"
-                or not isinstance(block.source.data, str)
-                or not block.source.data
-                or block.source.provider is not None
-                or block.source.reference_type is not None
-                or block.source.value is not None
-            ):
-                raise CodecError("audio block has an invalid inline source")
             out = {
                 "type": BLOCK_TYPE_AUDIO,
                 "source": {
@@ -613,31 +610,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                     "data": block.source.data,
                 },
             }
-        elif block.source.type == "reference":
-            valid = (
-                block.source.provider == "openai"
-                and block.source.reference_type == "file_id"
-            ) or (
-                block.source.provider == "google"
-                and block.source.reference_type == "file_uri"
-                and isinstance(block.source.media_type, str)
-                and len(block.source.media_type) > len("audio/")
-                and block.source.media_type.lower().startswith("audio/")
-            )
-            if (
-                not valid
-                or not isinstance(block.source.value, str)
-                or not block.source.value
-                or block.source.data is not None
-                or (
-                    block.source.media_type is not None
-                    and (
-                        len(block.source.media_type) <= len("audio/")
-                        or not block.source.media_type.lower().startswith("audio/")
-                    )
-                )
-            ):
-                raise CodecError("audio block has an invalid reference source")
+        else:
             out = {
                 "type": BLOCK_TYPE_AUDIO,
                 "source": {
@@ -652,8 +625,6 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                     ),
                 },
             }
-        else:
-            raise CodecError("audio block has an invalid source type")
     elif isinstance(block, ToolUseBlock):
         if not block.id:
             raise CodecError("tool_use block requires non-empty id")

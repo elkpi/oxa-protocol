@@ -552,7 +552,9 @@ def _collect_block_omissions(
     content = getattr(blk, "content", None)
     if isinstance(content, list):
         for k, child in enumerate(content):
-            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT:
+            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
+                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+            ):
                 continue
             _collect_block_omissions(
                 losses, child, f"{path}.content[{k}]", target, False
@@ -561,11 +563,19 @@ def _collect_block_omissions(
     output = getattr(blk, "output", None)
     if isinstance(output, list):
         for k, child in enumerate(output):
-            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT:
+            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
+                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+            ):
                 continue
             _collect_block_omissions(
-                losses, child, f"{path}.output.content[{k}]", target, False
+                losses, child, f"{path}.output[{k}]", target, False
             )
+
+
+def audio_native_omission_losses(block: Any, path: str, target: str) -> list[Loss]:
+    losses: list[Loss] = []
+    _collect_block_omissions(losses, block, path, target, False)
+    return losses
 
 
 def _append_omission_loss(

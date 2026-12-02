@@ -6,12 +6,16 @@ from dataclasses import replace
 
 from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
 from oxa.ir import (
+    AudioBlock,
+    AudioSource,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
     InputJsonDelta,
+    Message,
     MessageStart,
     NativeAnnotation,
+    Request,
     SignatureDelta,
     ThinkingBlock,
     ToolUseBlock,
@@ -21,6 +25,103 @@ from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
 
 
 class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_encode_rejects_invalid_audio_sources(self) -> None:
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline", media_type="audio/wav"
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data="QQ==",
+                            ),
+                            native=(
+                                NativeAnnotation(
+                                    source="openai",
+                                    kind="prompt_cache_breakpoint",
+                                    value="{}",
+                                ),
+                            ),
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data="QQ==",
+                                provider="openai",
+                                reference_type="file_id",
+                                value="fixture",
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data=7,
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+
+    def test_response_audio_with_non_string_source_is_structural(self) -> None:
+        from oxa.google.gemini import decode_response_json
+
+        raw = (
+            '{"candidates":[{"content":{"parts":[{"text":"ok"},'
+            '{"inlineData":{"mimeType":"audio/wav","data":false}}]},'
+            '"finishReason":"STOP"}]}'
+        )
+        with self.assertRaises(Exception):
+            decode_response_json(raw)
+
     def test_invalid_tool_answer_turns(self) -> None:
         from oxa.google.gemini import decode_request_json
 

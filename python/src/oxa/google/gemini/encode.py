@@ -31,7 +31,9 @@ from oxa.ir import (
     Tool,
     ToolResultBlock,
     ToolUseBlock,
+    validate_audio_source_value,
 )
+from oxa.ir.native import audio_native_omission_losses, validate_native_request
 from oxa.modelmap import Table
 
 
@@ -92,6 +94,12 @@ def _parse_object(text: str, what: str) -> dict[str, Any]:
     return value
 
 
+def _validate_audio_source(source: Any, loc: str) -> None:
+    error = validate_audio_source_value(source)
+    if error is not None:
+        _fail(f"{loc}: {error}")
+
+
 def _encode_parts(
     blocks: list[Block],
     path: str,
@@ -134,6 +142,7 @@ def _encode_parts(
                 part["thoughtSignature"] = block.signature
             parts.append(part)
         elif isinstance(block, AudioBlock):
+            _validate_audio_source(block.source, loc)
             if not allow_audio:
                 losses.append(
                     _loss(
@@ -152,6 +161,7 @@ def _encode_parts(
                         }
                     }
                 )
+                losses.extend(audio_native_omission_losses(block, loc, "gemini"))
             elif (
                 block.source.provider == "google"
                 and block.source.reference_type == "file_uri"
@@ -164,6 +174,7 @@ def _encode_parts(
                         }
                     }
                 )
+                losses.extend(audio_native_omission_losses(block, loc, "gemini"))
             else:
                 losses.append(
                     _loss(
@@ -577,6 +588,10 @@ def _encode_params(
 
 def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
+    try:
+        validate_native_request(req)
+    except Exception as exc:
+        raise GeminiEncodeError(str(exc)) from exc
     losses: list[Any] = []
     calls = _index_calls(req)
     contents: list[dict[str, Any]] = []

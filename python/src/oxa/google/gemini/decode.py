@@ -143,6 +143,18 @@ def _audio_loss(loc: str) -> Loss:
     )
 
 
+def _validate_omitted_audio(part: dict[str, Any], media: dict[str, Any], loc: str) -> None:
+    key = "inlineData" if "inlineData" in part else "fileData"
+    source_key = "data" if key == "inlineData" else "fileUri"
+    value = media.get(source_key)
+    if not isinstance(value, str):
+        raise _GeminiError(f"gemini: {loc}.{key}.{source_key} must be a string")
+    if not value or len(media["mimeType"]) <= len("audio/"):
+        raise _GeminiError(
+            f"gemini: {loc}.{key} audio source and MIME subtype must not be empty"
+        )
+
+
 def _unsupported_part(loc: str) -> Loss:
     return Loss(
         path=loc,
@@ -224,6 +236,7 @@ def _decode_part(
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
     if role != "user" and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        _validate_omitted_audio(part, media, loc)
         losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
         return None
     known = {
@@ -351,6 +364,7 @@ def _tp_nested_part(
         raise _GeminiError(f"gemini: {loc} carries multiple media sources")
     media = part.get("inlineData", part.get("fileData"))
     if not allow_audio and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        _validate_omitted_audio(part, media, loc)
         losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
         return None
     for key in part:
