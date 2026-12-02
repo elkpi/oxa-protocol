@@ -48,6 +48,7 @@ export function decodePart(
   location: PartLocation,
   calls: CallRegistry,
   role: "user" | "model" | "tool" = "model",
+  inResponse = false,
 ): ConversionResult<Block | undefined> {
   const { contentIndex, partIndex } = location;
   const path = location.path ?? `contents[${contentIndex}].parts[${partIndex}]`;
@@ -196,6 +197,7 @@ export function decodePart(
         { contentIndex, partIndex, path: nestedPath },
         calls,
         role === "user" ? "tool" : "model",
+        inResponse,
       );
       if (decoded.value !== undefined) content.push(decoded.value);
       losses.push(...decoded.losses);
@@ -290,6 +292,18 @@ export function decodePart(
         losses,
       };
     }
+    if (inResponse && mime.toLowerCase().startsWith("audio/"))
+      return {
+        value: undefined,
+        losses: [
+          {
+            path,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "audio input has no representation on the target face",
+          },
+        ],
+      };
     if (mime.startsWith("image/") || mime === "application/pdf") {
       const location = inline
         ? { data: text(mediaObject.data, `${mediaPath}.data`) }

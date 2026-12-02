@@ -60,9 +60,14 @@ test("Gemini audits media metadata at exact paths and uses candidate paths", () 
   );
   const response =
     '{"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}';
+  const responseLosses = api.gemini.decodeResponseJSON(response).losses;
   assert.deepEqual(
-    api.gemini.decodeResponseJSON(response).losses.map((loss) => loss.path),
+    responseLosses.map((loss) => loss.path),
     ["candidates[0].content.parts[1]"],
+  );
+  assert.equal(
+    responseLosses[0]?.detail,
+    "audio input has no representation on the target face",
   );
 });
 

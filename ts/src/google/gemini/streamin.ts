@@ -161,6 +161,7 @@ export class GeminiStreamDecoder {
             },
             this.#calls,
             "model",
+            true,
           );
           if (decoded.value?.type !== "tool_use")
             this.#error("invalid function call");

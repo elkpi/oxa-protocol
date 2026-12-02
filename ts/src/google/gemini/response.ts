@@ -196,6 +196,7 @@ export function decodeResponse(
         },
         calls,
         "model",
+        true,
       );
       if (part.value !== undefined) {
         const last = blocks[blocks.length - 1];
