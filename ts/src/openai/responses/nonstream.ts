@@ -3747,15 +3747,21 @@ function splitMimeParameters(mime: string): string[] {
   return segments;
 }
 
+/** Remove ASCII whitespace used as padding around MIME separators (spec/19). */
+function trimMimeSpace(value: string): string {
+  return value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+}
+
 function escapeAudioMime(mime: string): string {
   const [type, ...parameters] = splitMimeParameters(mime);
-  const encoded = [escapeMimeToken(type ?? "", "/")];
+  const encoded = [escapeMimeToken(trimMimeSpace(type ?? ""), "/")];
   for (const parameter of parameters) {
     const separator = parameter.indexOf("=");
-    if (separator < 0) encoded.push(escapeMimeToken(parameter, ""));
+    if (separator < 0)
+      encoded.push(escapeMimeToken(trimMimeSpace(parameter), ""));
     else
       encoded.push(
-        `${escapeMimeToken(parameter.slice(0, separator), "")}=${escapeMimeToken(parameter.slice(separator + 1), "/=")}`,
+        `${escapeMimeToken(trimMimeSpace(parameter.slice(0, separator)), "")}=${escapeMimeToken(trimMimeSpace(parameter.slice(separator + 1)), "/=")}`,
       );
   }
   return encoded.join(";");
