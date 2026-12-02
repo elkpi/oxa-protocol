@@ -842,10 +842,21 @@ func collectBlockOmissionLosses(losses []Loss, b Block, path string, target stri
 		if _, ok := child.(DocumentBlock); ok {
 			continue
 		}
+		if _, ok := child.(AudioBlock); ok && target == "chatcompletions" {
+			continue // Chat drops all tool-result audio regardless of MIME.
+		}
 		childPath := fmt.Sprintf("%s.content[%d]", path, k)
+		if _, ok := b.(CustomToolResultBlock); ok {
+			childPath = fmt.Sprintf("%s.output[%d]", path, k)
+		}
 		losses = collectBlockOmissionLosses(losses, child, childPath, target, false)
 	}
 	return losses
+}
+
+// AudioNativeOmissionLosses reports annotations on a retained audio block.
+func AudioNativeOmissionLosses(block AudioBlock, path, target string) []Loss {
+	return collectBlockOmissionLosses(nil, block, path, target, false)
 }
 
 func appendAnnotationLoss(losses []Loss, ann NativeAnnotation, path string, hasActiveBudgetProj bool, currentEffort string, target string, breakpointHost bool) []Loss {
