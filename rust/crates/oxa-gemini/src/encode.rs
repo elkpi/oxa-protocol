@@ -1,8 +1,8 @@
 //! IR → Gemini encode (spec/18 §4, §6).
 
 use oxa_ir::{
-    Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role, StopReason,
-    ToolChoiceMode, ToolType,
+    AudioSource, Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role,
+    StopReason, ToolChoiceMode, ToolType,
 };
 use serde_json::{Map, Value, value::RawValue};
 
@@ -178,6 +178,7 @@ fn encode_parts(
                 });
             }
             Block::Audio { source, .. } => {
+                validate_audio_source(source, &loc)?;
                 if !allow_audio {
                     losses.push(loss(
                         &loc,
@@ -186,6 +187,7 @@ fn encode_parts(
                         "audio input has no representation on the target face",
                     ));
                 } else {
+                    let previous = parts.len();
                     match source {
                         oxa_ir::AudioSource::Inline { media_type, data } => parts.push(Part {
                             inline_data: Some(Blob {
@@ -216,6 +218,9 @@ fn encode_parts(
                             LossReason::UnsupportedSemantic,
                             "audio input has no representation on the target face",
                         )),
+                    }
+                    if parts.len() > previous {
+                        losses.extend(oxa_ir::audio_native_omission_losses(block, &loc, "gemini"));
                     }
                 }
             }
@@ -439,7 +444,9 @@ fn encode_function_response(
                 });
             }
             Block::Audio { source, .. } => {
+                validate_audio_source(source, &inner_path)?;
                 all_text = false;
+                let previous = children.len();
                 match source {
                     oxa_ir::AudioSource::Inline { media_type, data } => children.push(Part {
                         inline_data: Some(Blob {
@@ -470,6 +477,13 @@ fn encode_function_response(
                         LossReason::UnsupportedSemantic,
                         "audio input has no representation on the target face",
                     )),
+                }
+                if children.len() > previous {
+                    losses.extend(oxa_ir::audio_native_omission_losses(
+                        inner,
+                        &inner_path,
+                        "gemini",
+                    ));
                 }
             }
             Block::Image {
@@ -579,11 +593,47 @@ fn encode_function_response(
     ))
 }
 
+fn validate_audio_source(source: &AudioSource, loc: &str) -> Result<(), Error> {
+    let invalid = || Error::new(format!("gemini: {loc}: invalid audio source"));
+    match source {
+        AudioSource::Inline { media_type, data } => {
+            if media_type.len() <= 6
+                || !media_type.as_bytes()[..6].eq_ignore_ascii_case(b"audio/")
+                || data.is_empty()
+            {
+                return Err(invalid());
+            }
+        }
+        AudioSource::Reference {
+            provider,
+            reference_type,
+            value,
+            media_type,
+        } => {
+            if value.is_empty() {
+                return Err(invalid());
+            }
+            if let Some(media) = media_type
+                && (media.len() <= 6 || !media.as_bytes()[..6].eq_ignore_ascii_case(b"audio/"))
+            {
+                return Err(invalid());
+            }
+            let valid = (provider == "openai" && reference_type == "file_id")
+                || (provider == "google" && reference_type == "file_uri" && media_type.is_some());
+            if !valid {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Renders an IR request as a Gemini body (spec/18 §4).
 pub fn encode_request(
     request: &oxa_ir::Request,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let mut out = WireRequest::default();
     let dialect = response_schema_dialect(request)?;

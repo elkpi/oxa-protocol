@@ -401,8 +401,8 @@ pub fn decode_response_json(
     raw: &str,
     config: &Config,
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
-    let wire: Response =
-        serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: response: {err}")))?;
+    let wire = Response::from_text_retained_candidate(raw)
+        .map_err(|err| Error::new(format!("gemini: response: {err}")))?;
     let (response, mut losses) = decode_response(&wire, config)?;
     order_json_losses(raw, &mut losses)?;
     Ok((response, losses))

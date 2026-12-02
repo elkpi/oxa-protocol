@@ -943,6 +943,14 @@ impl Response {
     ];
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
+        Self::parse(text, false)
+    }
+
+    pub(crate) fn from_text_retained_candidate(text: &str) -> Result<Self, Error> {
+        Self::parse(text, true)
+    }
+
+    fn parse(text: &str, retained_only: bool) -> Result<Self, Error> {
         let pairs = pairs_of(text, "response")?;
         Ok(Response {
             response_id: member(&pairs, "responseId")
@@ -951,7 +959,11 @@ impl Response {
             model_version: member(&pairs, "modelVersion")
                 .map(string_of)
                 .unwrap_or_default(),
-            candidates: candidates_of(&pairs)?,
+            candidates: if retained_only {
+                candidates_of(&pairs)?
+            } else {
+                opt_vec_of(&pairs, "candidates", "candidates")?
+            },
             prompt_feedback: opt_object(&pairs, "promptFeedback", "promptFeedback")?,
             usage_metadata: opt_object(&pairs, "usageMetadata", "usageMetadata")?,
             model_status: member(&pairs, "modelStatus")

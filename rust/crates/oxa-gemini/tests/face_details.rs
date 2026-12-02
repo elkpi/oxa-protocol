@@ -731,6 +731,51 @@ fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
 }
 
 #[test]
+fn public_response_wire_preserves_all_candidates() {
+    let raw = r#"{"candidates":[{"index":0,"content":{"parts":[{"text":"first"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"second"}]},"finishReason":"MAX_TOKENS"}]}"#;
+    let wire: oxa_gemini::Response = serde_json::from_str(raw).expect("wire");
+    assert_eq!(wire.candidates[1].index, 1);
+    assert_eq!(wire.candidates[1].finish_reason, "MAX_TOKENS");
+    let encoded = serde_json::to_value(&wire).expect("serialize");
+    assert_eq!(
+        encoded["candidates"][1]["content"]["parts"][0]["text"],
+        "second"
+    );
+}
+
+#[test]
+fn encode_rejects_invalid_audio_sources_and_native_hosts() {
+    let text = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]}"#;
+    let mut request: oxa_ir::Request = oxa_ir::from_json(text).expect("ir");
+    request.messages = vec![oxa_ir::Message {
+        role: oxa_ir::Role::User,
+        content: vec![oxa_ir::Block::Audio {
+            source: oxa_ir::AudioSource::Inline {
+                media_type: "audio/wav".into(),
+                data: String::new(),
+            },
+            native: Vec::new(),
+        }],
+    }];
+    assert!(oxa_gemini::encode_request_json(&request, &config()).is_err());
+
+    request.messages[0].content = vec![oxa_ir::Block::Audio {
+        source: oxa_ir::AudioSource::Inline {
+            media_type: "audio/wav".into(),
+            data: "QQ==".into(),
+        },
+        native: vec![oxa_ir::NativeAnnotation {
+            source: "openai".into(),
+            kind: "prompt_cache_breakpoint".into(),
+            value: "{}".into(),
+            omission: None,
+            projection: None,
+        }],
+    }];
+    assert!(oxa_gemini::encode_request_json(&request, &config()).is_err());
+}
+
+#[test]
 fn malformed_extra_candidate_does_not_fail_the_retained_one() {
     let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"content":{"role":"model","parts":[{"inlineData":{"mimeType":null}}]}}]}"#;
 
