@@ -1398,11 +1398,52 @@ def _decode_audio_part(
     return [AudioBlock(source=AudioSource(type="inline", media_type=media, data=data))], []
 
 
+def _escape_mime_token(value: str, extra: str) -> str:
+    return urllib.parse.quote(value, safe="-_.!~*'()" + extra)
+
+
+def _split_mime_parameters(mime: str) -> list[str]:
+    segments: list[str] = []
+    start = 0
+    in_quotes = False
+    escaped = False
+    for index, char in enumerate(mime):
+        if in_quotes:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_quotes = False
+            continue
+        if char == '"':
+            in_quotes = True
+        elif char == ";":
+            segments.append(mime[start:index])
+            start = index + 1
+    segments.append(mime[start:])
+    return segments
+
+
+def _escape_audio_mime(mime: str) -> str:
+    segments = _split_mime_parameters(mime)
+    encoded = [_escape_mime_token(segments[0], "/")]
+    for segment in segments[1:]:
+        name, separator, value = segment.partition("=")
+        if separator:
+            encoded.append(
+                f"{_escape_mime_token(name, '')}={_escape_mime_token(value, '/=')}"
+            )
+        else:
+            encoded.append(_escape_mime_token(segment, ""))
+    return ";".join(encoded)
+
+
 def _encode_audio_part(
     block: AudioBlock, path: str, losses: list[Loss]
 ) -> dict[str, Any] | None:
     if block.source.type == "inline":
-        media = urllib.parse.quote(block.source.media_type, safe="/;=!'()*")
+        media = _escape_audio_mime(block.source.media_type)
         return {
             "type": "input_audio",
             "audio_url": f"data:{media};base64,{block.source.data}",
