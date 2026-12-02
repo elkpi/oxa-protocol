@@ -67,6 +67,42 @@ void duplicate_call_ids_are_rejected() {
     CHECK(!decoded.ok());
 }
 
+void encode_rejects_invalid_audio() {
+    ir::Request request;
+    ir::Message message;
+    message.role = std::string(ir::ROLE_USER);
+    ir::AudioBlock audio;
+    audio.source.type = "inline";
+    audio.source.media_type = "audio/wav";
+    message.content.push_back(audio);
+    request.messages.push_back(message);
+    CHECK(!google::gemini::encode_request(request).ok());
+
+    audio.source.data = "QQ==";
+    audio.source.provider = "openai";
+    audio.source.reference_type = "file_id";
+    audio.source.value = "fixture";
+    message.content.clear();
+    message.content.push_back(audio);
+    request.messages.clear();
+    request.messages.push_back(message);
+    CHECK(!google::gemini::encode_request(request).ok());
+
+    audio.source.provider.reset();
+    audio.source.reference_type.reset();
+    audio.source.value.reset();
+    ir::NativeAnnotation annotation;
+    annotation.source = "openai";
+    annotation.kind = "prompt_cache_breakpoint";
+    annotation.value = "{}";
+    audio.native.push_back(annotation);
+    message.content.clear();
+    message.content.push_back(audio);
+    request.messages.clear();
+    request.messages.push_back(message);
+    CHECK(!google::gemini::encode_request(request).ok());
+}
+
 void audio_validation_tests() {
     for (const char* part : {
              R"({"inlineData":{"mimeType":"audio/wav","data":""}})",
@@ -171,6 +207,7 @@ int main() {
     cross_turn_response_is_rejected();
     duplicate_call_ids_are_rejected();
     function_response_preserves_compact_source();
+    encode_rejects_invalid_audio();
     audio_validation_tests();
     std::printf("test_gemini: all checks passed\n");
     return 0;

@@ -804,7 +804,8 @@ struct BlockOmissionCollector {
             append_omission_loss(losses, b.native[i], std::string(path) + ".native[" + std::to_string(i) + "]", false, std::nullopt, target);
         }
         for (std::size_t k = 0; k < b.content.size(); ++k) {
-            if (std::holds_alternative<DocumentBlock>(b.content[k].block)) {
+            if (std::holds_alternative<DocumentBlock>(b.content[k].block) ||
+                (target == "chatcompletions" && std::holds_alternative<AudioBlock>(b.content[k].block))) {
                 continue;
             }
             collect_block_omissions(losses, b.content[k].block, std::string(path) + ".content[" + std::to_string(k) + "]", target, false);
@@ -816,10 +817,11 @@ struct BlockOmissionCollector {
         }
         if (const auto* vec = std::get_if<std::vector<BlockHolder>>(&b.output)) {
             for (std::size_t k = 0; k < vec->size(); ++k) {
-                if (std::holds_alternative<DocumentBlock>((*vec)[k].block)) {
+                if (std::holds_alternative<DocumentBlock>((*vec)[k].block) ||
+                    (target == "chatcompletions" && std::holds_alternative<AudioBlock>((*vec)[k].block))) {
                     continue;
                 }
-                collect_block_omissions(losses, (*vec)[k].block, std::string(path) + ".output.content[" + std::to_string(k) + "]", target, false);
+                collect_block_omissions(losses, (*vec)[k].block, std::string(path) + ".output[" + std::to_string(k) + "]", target, false);
             }
         }
     }
@@ -833,7 +835,27 @@ void collect_block_omissions(std::vector<Loss>& losses,
     std::visit(BlockOmissionCollector{losses, path, target, breakpoint_host}, blk);
 }
 
+void collect_audio_omissions(std::vector<Loss>& losses,
+                             const AudioBlock& block,
+                             std::string_view path,
+                             std::string_view target) {
+    BlockOmissionCollector collector{losses, path, target, false};
+    collector(block);
+}
+
 }  // namespace
+
+Status validate_audio_native(const AudioBlock& block, std::string_view path) {
+    auto st = validate_annotations(block.native, HostType::Content, path);
+    if (!st.ok()) return st;
+    return check_no_prompt_cache_breakpoint(block.native, path);
+}
+
+std::vector<Loss> audio_native_omission_losses(const AudioBlock& block, std::string_view path, std::string_view target) {
+    std::vector<Loss> losses;
+    collect_audio_omissions(losses, block, path, target);
+    return losses;
+}
 
 void append_google_native_loss(std::vector<Loss>& losses, const NativeAnnotation& ann,
                                const std::string& path, std::string_view target) {

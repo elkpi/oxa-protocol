@@ -447,6 +447,46 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
 
 }  // namespace
 
+Status validate_audio_source_value(const AudioSource& source, std::string_view path) {
+    auto invalid = [&](const char* message) {
+        return invalid_argument(std::string(path) + ": " + message);
+    };
+    auto valid_media = [](const std::optional<std::string>& media) {
+        if (!media.has_value() || media->size() <= 6) return false;
+        std::string prefix = media->substr(0, 6);
+        for (char& c : prefix) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return prefix == "audio/";
+    };
+    if (source.type == "inline") {
+        if (!valid_media(source.media_type) || !source.data.has_value() ||
+            source.data->empty() || source.provider.has_value() ||
+            source.reference_type.has_value() || source.value.has_value()) {
+            return invalid("audio block has an invalid inline source");
+        }
+        return Status();
+    }
+    if (source.type == "reference") {
+        if (!source.value.has_value() || source.value->empty() ||
+            source.data.has_value()) {
+            return invalid("audio block has an invalid reference source");
+        }
+        if (source.media_type.has_value() && !valid_media(source.media_type)) {
+            return invalid("audio block has an invalid reference source");
+        }
+        const std::string provider = source.provider.value_or("");
+        const std::string reference_type = source.reference_type.value_or("");
+        const bool valid = (provider == "openai" && reference_type == "file_id") ||
+                           (provider == "google" &&
+                            reference_type == "file_uri" &&
+                            source.media_type.has_value());
+        if (!valid) return invalid("audio block has an invalid reference source");
+        return Status();
+    }
+    return invalid("audio block has an invalid source type");
+}
+
 StatusOr<std::vector<Loss>> inspect_web_search_call(const WebSearchCallBlock& block, std::string_view path) {
     if (block.id.empty() || block.status.empty()) return invalid_argument("web_search_call requires non-empty id and status");
     if (!block.extra.is_object()) return invalid_argument("web_search_call extra must be an object");
@@ -689,6 +729,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         } else {
             return invalid_argument("audio block has an invalid source type");
         }
+        auto source_status = validate_audio_source_value(audio.source, "audio block");
+        if (!source_status.ok()) return source_status;
         return Block(std::move(audio));
     }
     if (kind == BLOCK_TYPE_TOOL_USE) {

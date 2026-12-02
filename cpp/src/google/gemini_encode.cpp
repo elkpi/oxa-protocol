@@ -112,6 +112,10 @@ StatusOr<json::Value> parse_object_text(std::string_view text, std::string_view 
     return value;
 }
 
+Status validate_audio_source(const ir::AudioSource& source, const std::string& loc) {
+    return ir::validate_audio_source_value(source, "gemini: " + loc);
+}
+
 StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
@@ -159,6 +163,10 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             parts.push_back(std::move(part));
         } else if (const auto* audio = std::get_if<ir::AudioBlock>(&block)) {
+            auto source_status = validate_audio_source(audio->source, loc);
+            if (!source_status.ok()) return source_status;
+            auto native_status = ir::validate_audio_native(*audio, loc);
+            if (!native_status.ok()) return native_status;
             json::Value part = json::Value::object();
             if (!allow_audio) {
                 losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
@@ -182,6 +190,8 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 continue;
             }
             parts.push_back(std::move(part));
+            auto native_losses = ir::audio_native_omission_losses(*audio, loc, "gemini");
+            losses->insert(losses->end(), native_losses.begin(), native_losses.end());
         } else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
             json::Value part = json::Value::object();
             const std::string mime = image->media_type.value_or("");

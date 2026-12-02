@@ -665,6 +665,8 @@ json::Value dump_native_annotation(const NativeAnnotation& ann);
 StatusOr<NativeAnnotation> load_native_annotation(const json::Value& v);
 
 Status validate_native_request(const Request& req);
+Status validate_audio_source_value(const AudioSource& source, std::string_view path);
+Status validate_audio_native(const AudioBlock& block, std::string_view path);
 Status validate_tool_strict(const Request& req);
 std::optional<json::Value> openai_breakpoint_wire(const std::vector<NativeAnnotation>& native);
 
@@ -679,6 +681,7 @@ inline std::string ir_text_value(const std::string& token) {
 }
 
 StatusOr<std::vector<Loss>> omitted_native_request_losses(const Request& req, std::string_view target);
+std::vector<Loss> audio_native_omission_losses(const AudioBlock& block, std::string_view path, std::string_view target);
 // Appends the cross-face losses for one `source: "google"` native annotation
 // (spec/15 §5). `target: "anthropic"` keeps top_k silent because the Anthropic
 // encoder writes it back 1:1; every other Gemini kind reports its shared loss.
