@@ -1,0 +1,182 @@
+"""Interactions request and response encoding."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from oxa.ir.loss import Loss
+from oxa.ir.types import (
+    DocumentBlock,
+    ImageBlock,
+    Request,
+    Response,
+    ResponseFormatJsonObject,
+    ResponseFormatJsonSchema,
+    ResponseFormatText,
+    TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
+from oxa.modelmap import Table
+
+from oxa.google.interactions.decode import InteractionsError
+
+
+def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    losses: list[Loss] = []
+    out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
+    if req.system:
+        parts = []
+        for index, block in enumerate(req.system):
+            if block.role == "developer":
+                losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
+            parts.append(block.text)
+        out["system_instruction"] = "\n\n".join(parts)
+    out["input"] = _request_steps(req.messages, losses)
+    if req.tools:
+        tools = []
+        for index, tool in enumerate(req.tools):
+            if tool.type not in ("", "function"):
+                losses.append(Loss(f"tools[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this tool"))
+                continue
+            item = {"type": "function", "name": tool.name}
+            if tool.description:
+                item["description"] = tool.description
+            if tool.input_schema is not None:
+                item["parameters"] = tool.input_schema
+            tools.append(item)
+        if tools:
+            out["tools"] = tools
+    generation: dict[str, Any] = {}
+    if req.params is not None:
+        if req.params.temperature is not None:
+            generation["temperature"] = req.params.temperature
+        if req.params.top_p is not None:
+            generation["top_p"] = req.params.top_p
+        if req.params.max_tokens is not None:
+            generation["max_output_tokens"] = req.params.max_tokens
+        if req.params.stop_sequences:
+            generation["stop_sequences"] = req.params.stop_sequences
+        if req.params.response_format is not None:
+            out["response_format"] = _format(req.params.response_format)
+    if req.tool_choice is not None and req.tool_choice.mode in ("auto", "any", "none"):
+        generation["tool_choice"] = req.tool_choice.mode
+    if generation:
+        out["generation_config"] = generation
+    for index, annotation in enumerate(req.native):
+        if annotation.source == "google" and annotation.kind == "previous_interaction_id":
+            previous = json.loads(annotation.value)
+            if not isinstance(previous, str) or not previous:
+                raise InteractionsError("interactions: previous_interaction_id annotation is invalid")
+            out["previous_interaction_id"] = previous
+        elif annotation.omission is not None:
+            losses.append(Loss(f"native[{index}]", annotation.omission.field, annotation.omission.reason, annotation.omission.detail or ""))
+        else:
+            losses.append(Loss(f"native[{index}]", annotation.kind, "unsupported-semantic", f"Interactions has no destination for native annotation {annotation.kind}"))
+    return out, losses
+
+
+def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    losses: list[Loss] = []
+    if resp.usage.output_tokens_details is not None:
+        losses.append(Loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"))
+    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": _response_steps(resp.content, losses), "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+
+
+def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for i, message in enumerate(messages):
+        if message.role == "user":
+            content: list[dict[str, Any]] = []
+            for j, block in enumerate(message.content):
+                if isinstance(block, ToolResultBlock):
+                    if content:
+                        steps.append({"type": "user_input", "content": content})
+                        content = []
+                    first = block.content[0]
+                    if len(block.content) != 1 or not isinstance(first, TextBlock):
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result requires one text block")
+                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": first.text}
+                    if block.is_error:
+                        item["is_error"] = True
+                    steps.append(item)
+                else:
+                    encoded = _content(block, f"messages[{i}].content[{j}]", losses)
+                    if encoded:
+                        content.append(encoded)
+            if content:
+                steps.append({"type": "user_input", "content": content})
+        else:
+            for j, block in enumerate(message.content):
+                if isinstance(block, TextBlock):
+                    steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
+                elif isinstance(block, ThinkingBlock):
+                    steps.append(_thought(block))
+                elif isinstance(block, ToolUseBlock):
+                    steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": json.loads(block.input)})
+                else:
+                    losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    return steps
+
+
+def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    content: list[dict[str, Any]] = []
+    def flush() -> None:
+        nonlocal content
+        if content:
+            steps.append({"type": "model_output", "content": content})
+            content = []
+    for index, block in enumerate(blocks):
+        if isinstance(block, TextBlock):
+            content.append({"type": "text", "text": block.text})
+        elif isinstance(block, ThinkingBlock):
+            flush()
+            steps.append(_thought(block))
+        elif isinstance(block, ToolUseBlock):
+            flush()
+            steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": json.loads(block.input)})
+        else:
+            losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    flush()
+    return steps
+
+
+def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None:
+    if isinstance(block, TextBlock):
+        return {"type": "text", "text": block.text}
+    if isinstance(block, ImageBlock):
+        return {"type": "image", "mime_type": block.media_type, "data": block.data}
+    if isinstance(block, DocumentBlock):
+        return {"type": "document", "mime_type": block.media_type, "data": block.data}
+    losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    return None
+
+
+def _thought(block: ThinkingBlock) -> dict[str, Any]:
+    step: dict[str, Any] = {"type": "thought"}
+    if block.thinking:
+        step["summary"] = [{"type": "text", "text": block.thinking}]
+    if block.signature:
+        step["signature"] = block.signature
+    return step
+
+
+def _format(fmt: Any) -> dict[str, Any]:
+    if isinstance(fmt, ResponseFormatJsonSchema):
+        return {"type": "text", "mime_type": "application/json", "schema": fmt.schema}
+    if isinstance(fmt, ResponseFormatJsonObject):
+        return {"type": "text", "mime_type": "application/json"}
+    if isinstance(fmt, ResponseFormatText):
+        return {"type": "text", "mime_type": "text/plain"}
+    raise InteractionsError("interactions: response format is not supported")
+
+
+def _status(stop: str) -> str:
+    if stop == "end_turn":
+        return "completed"
+    if stop == "tool_use":
+        return "requires_action"
+    raise InteractionsError(f"interactions: stop reason {stop} cannot be encoded")
