@@ -292,7 +292,13 @@ export function decodePart(
         losses,
       };
     }
-    if (inResponse && mime.toLowerCase().startsWith("audio/"))
+    if (inResponse && mime.toLowerCase().startsWith("audio/")) {
+      const value = text(mediaObject[sourceKey], `${mediaPath}.${sourceKey}`);
+      if (value === "" || mime.length === "audio/".length)
+        throw new OxaError(
+          "type-violation",
+          `gemini: ${mediaPath} audio source and MIME subtype must not be empty`,
+        );
       return {
         value: undefined,
         losses: [
@@ -304,6 +310,7 @@ export function decodePart(
           },
         ],
       };
+    }
     if (mime.startsWith("image/") || mime === "application/pdf") {
       const location = inline
         ? { data: text(mediaObject.data, `${mediaPath}.data`) }

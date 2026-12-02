@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
   validateRequest,
   type Block,
@@ -103,24 +104,26 @@ function encodeParts(
             reason: "unsupported-semantic",
             detail: "audio input has no representation on the target face",
           });
-        else if (block.source.type === "inline")
+        else if (block.source.type === "inline") {
           parts.push({
             inlineData: {
               mimeType: block.source.media_type,
               data: block.source.data,
             },
           });
-        else if (
+          losses.push(...audioNativeOmissionLosses(block, loc, "gemini"));
+        } else if (
           block.source.provider === "google" &&
           block.source.reference_type === "file_uri"
-        )
+        ) {
           parts.push({
             fileData: {
               mimeType: block.source.media_type,
               fileUri: block.source.value,
             },
           });
-        else
+          losses.push(...audioNativeOmissionLosses(block, loc, "gemini"));
+        } else
           losses.push({
             path: loc,
             field: "type",

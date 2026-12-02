@@ -754,3 +754,13 @@ test("Gemini audits nested audio media fields in source order", () => {
     ],
   );
 });
+
+test("Gemini response audio with a non-string source is a structural error", () => {
+  assert.throws(
+    () =>
+      api.gemini.decodeResponseJSON(
+        '{"candidates":[{"content":{"parts":[{"text":"ok"},{"inlineData":{"mimeType":"audio/wav","data":false}}]},"finishReason":"STOP"}]}',
+      ),
+    /audio source and MIME subtype|must be a string/,
+  );
+});

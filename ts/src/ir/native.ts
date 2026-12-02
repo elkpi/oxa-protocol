@@ -931,7 +931,11 @@ function collectBlockOmissions(
   });
   if (blk.type === "tool_result") {
     (blk as ToolResultBlock).content.forEach((child, k) => {
-      if (child.type === "document") return;
+      if (
+        child.type === "document" ||
+        (child.type === "audio" && target === "chatcompletions")
+      )
+        return;
       collectBlockOmissions(
         losses,
         child,
@@ -944,16 +948,27 @@ function collectBlockOmissions(
     const out = (blk as CustomToolResultBlock).output;
     if (Array.isArray(out)) {
       out.forEach((child, k) => {
+        if (child.type === "audio" && target === "chatcompletions") return;
         collectBlockOmissions(
           losses,
           child,
-          `${path}.output.content[${k}]`,
+          `${path}.output[${k}]`,
           target,
           false,
         );
       });
     }
   }
+}
+
+export function audioNativeOmissionLosses(
+  block: Extract<Block, { type: "audio" }>,
+  path: string,
+  target: string,
+): readonly Loss[] {
+  const losses: Loss[] = [];
+  collectBlockOmissions(losses, block, path, target, false);
+  return losses;
 }
 
 export function appendGoogleNativeOmissionLoss(
