@@ -729,3 +729,19 @@ fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
     assert_eq!(losses.len(), 1);
     assert_eq!(losses[0].path, "events[1].block");
 }
+
+#[test]
+fn malformed_extra_candidate_does_not_fail_the_retained_one() {
+    let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"content":{"role":"model","parts":[{"inlineData":{"mimeType":null}}]}}]}"#;
+
+    let (response, losses) = oxa_gemini::decode_response_json(raw, &config()).expect("response");
+    assert_eq!(response.content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "candidates[1]");
+
+    let mut decoder = StreamDecoder::new(&config());
+    let events = decoder.feed_json(raw).expect("stream chunk");
+    assert!(!events.is_empty());
+    assert_eq!(decoder.losses().len(), 1);
+    assert_eq!(decoder.losses()[0].path, "candidates[1]");
+}

@@ -113,6 +113,29 @@ fn opt_vec_of<T: FromText>(pairs: &Extra, key: &str, what: &str) -> Result<Vec<T
     }
 }
 
+/// Parses only the retained first candidate. Additional candidates are
+/// replaced with placeholders so a malformed dropped candidate cannot fail the
+/// response (N-GM-15).
+fn candidates_of(pairs: &Extra) -> Result<Vec<Candidate>, Error> {
+    let Some(raw) = member(pairs, "candidates") else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<Box<RawValue>> = serde_json::from_str(raw.get())
+        .map_err(|err| Error::new(format!("gemini: candidates: {err}")))?;
+    let mut candidates = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        if index == 0 {
+            candidates.push(
+                Candidate::from_text(item.get())
+                    .map_err(|err| Error::new(format!("gemini: candidates: {err}")))?,
+            );
+        } else {
+            candidates.push(Candidate::default());
+        }
+    }
+    Ok(candidates)
+}
+
 /// Reads a required member that must be a JSON string. A missing member,
 /// `null`, or any other type is an error.
 fn required_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String, Error> {
@@ -928,7 +951,7 @@ impl Response {
             model_version: member(&pairs, "modelVersion")
                 .map(string_of)
                 .unwrap_or_default(),
-            candidates: opt_vec_of(&pairs, "candidates", "candidates")?,
+            candidates: candidates_of(&pairs)?,
             prompt_feedback: opt_object(&pairs, "promptFeedback", "promptFeedback")?,
             usage_metadata: opt_object(&pairs, "usageMetadata", "usageMetadata")?,
             model_status: member(&pairs, "modelStatus")
