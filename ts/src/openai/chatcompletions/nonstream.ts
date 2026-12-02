@@ -27,7 +27,11 @@ import {
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
   type NativeAnnotation,
 } from "../../ir/index.js";
-import { auditWire, mergeWireLosses } from "../../json/wire-audit.js";
+import {
+  auditWire,
+  droppedUnits,
+  mergeWireLosses,
+} from "../../json/wire-audit.js";
 import { stringMetadata } from "../../json/metadata.js";
 import { CHAT_REQUEST, CHAT_RESPONSE } from "./audit.js";
 import type {
@@ -50,12 +54,15 @@ export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
 }
 
+const AUDIO_LOSS_DETAIL =
+  "audio input has no representation on the target face";
+
 export function decodeRequest(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Request> {
-  const audit = auditWire(wire, CHAT_REQUEST);
   const result = decodeRequestObject(wire, options);
+  const audit = auditWire(wire, CHAT_REQUEST, droppedUnits(result.losses));
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -507,8 +514,8 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const audit = auditWire(wire, CHAT_RESPONSE);
   const result = decodeResponseObject(wire, options);
+  const audit = auditWire(wire, CHAT_RESPONSE, droppedUnits(result.losses));
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -721,6 +728,7 @@ export function encodeRequest(
       continue;
     }
     const normal: Block[] = [];
+    const normalPositions: number[] = [];
     const results: {
       readonly block: ToolResultBlock | CustomToolResultBlock;
       readonly index: number;
@@ -747,6 +755,7 @@ export function encodeRequest(
       } else {
         if (firstNormal < 0) firstNormal = blockIndex;
         normal.push(block);
+        normalPositions.push(blockIndex);
       }
     }
     if (firstNormal >= 0 && firstNormal < lastResult)
@@ -775,6 +784,7 @@ export function encodeRequest(
         role: "user",
         content: encodeUserContent(
           normal,
+          normalPositions,
           `messages[${index}].content`,
           losses,
         ),
@@ -1156,6 +1166,37 @@ function decodeContent(
           ),
         );
       else blocks.push(pcbAnn ? { ...image, native: [pcbAnn] } : image);
+    } else if (type === "input_audio" && isUser) {
+      const audio = object(part.input_audio, `${path}[${index}].input_audio`);
+      const data = string(audio.data, `${path}[${index}].input_audio.data`);
+      const format = string(
+        audio.format,
+        `${path}[${index}].input_audio.format`,
+      );
+      if (data.length === 0 || format.length === 0)
+        throw new OxaError(
+          "type-violation",
+          `chatcompletions: ${path}[${index}].input_audio requires data and format`,
+        );
+      const mediaType =
+        format === "wav"
+          ? "audio/wav"
+          : format === "mp3"
+            ? "audio/mpeg"
+            : undefined;
+      if (mediaType === undefined) {
+        losses.push({
+          path: `${path}[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
+      } else {
+        blocks.push({
+          type: "audio",
+          source: { type: "inline", media_type: mediaType, data },
+        });
+      }
     } else if (type === "file") {
       if (!isUser) {
         losses.push({
@@ -1284,6 +1325,7 @@ function decodeToolCalls(
 
 function encodeUserContent(
   blocks: readonly Block[],
+  positions: readonly number[],
   path: string,
   losses: Loss[],
 ): JsonValue {
@@ -1292,11 +1334,16 @@ function encodeUserContent(
   const parts: JsonValue[] = [];
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index]!;
+    const originalIndex = positions[index] ?? index;
     if (block.type === "text") {
       text += block.text;
       if (block.signature !== undefined)
         losses.push(
-          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+          loss(
+            `${path}[${originalIndex}].signature`,
+            "signature",
+            "unmapped-field",
+          ),
         );
       const pcb = getPromptCacheBreakpoint(block);
       if (pcb !== undefined) hasImage = true;
@@ -1314,7 +1361,7 @@ function encodeUserContent(
         }
         if (hasAnthropic) {
           losses.push({
-            path: `${path}[${index}].citations`,
+            path: `${path}[${originalIndex}].citations`,
             field: "citations",
             reason: "unsupported-semantic",
             detail:
@@ -1323,7 +1370,7 @@ function encodeUserContent(
         }
         if (hasOpenAI) {
           losses.push({
-            path: `${path}[${index}].citations`,
+            path: `${path}[${originalIndex}].citations`,
             field: "citations",
             reason: "unsupported-semantic",
             detail:
@@ -1333,7 +1380,7 @@ function encodeUserContent(
       }
     } else if (block.type === "compaction") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail:
@@ -1341,36 +1388,42 @@ function encodeUserContent(
       });
     } else if (block.type === "encrypted_content") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail: ENCRYPTED_CONTENT_LOSS_DETAIL,
       });
     } else if (block.type === "tool_reference") {
-      losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+      losses.push(
+        loss(`${path}[${originalIndex}]`, "type", "unsupported-semantic"),
+      );
     } else if (
       block.type === "server_tool_use" ||
       block.type === "web_search_tool_result"
     ) {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail: WEB_SEARCH_HISTORY_LOSS_DETAIL,
       });
     } else if (block.type === "redacted_thinking") {
       losses.push({
-        path: `${path}[${index}]`,
+        path: `${path}[${originalIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail:
           "anthropic encrypted thinking replay state; the target face cannot preserve this block",
       });
     } else if (block.type === "image") {
-      const image = encodeImage(block, `${path}[${index}]`);
+      const image = encodeImage(block, `${path}[${originalIndex}]`);
       if (image === undefined)
         losses.push(
-          loss(`${path}[${index}]`, "media_type", "unsupported-semantic"),
+          loss(
+            `${path}[${originalIndex}]`,
+            "media_type",
+            "unsupported-semantic",
+          ),
         );
       else {
         hasImage = true;
@@ -1381,6 +1434,36 @@ function encodeUserContent(
           ...(pcb !== undefined ? { prompt_cache_breakpoint: pcb } : {}),
         });
       }
+    } else if (block.type === "audio") {
+      let format: "wav" | "mp3" | undefined;
+      const inlineSource =
+        block.source.type === "inline" ? block.source : undefined;
+      if (inlineSource !== undefined) {
+        const media = inlineSource.media_type.toLowerCase();
+        if (
+          media === "audio/wav" ||
+          media === "audio/x-wav" ||
+          media === "audio/wave" ||
+          media === "audio/vnd.wave"
+        )
+          format = "wav";
+        else if (media === "audio/mpeg" || media === "audio/mp3")
+          format = "mp3";
+      }
+      if (format === undefined || inlineSource === undefined)
+        losses.push({
+          path: `${path}[${originalIndex}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
+      else {
+        hasImage = true;
+        parts.push({
+          type: "input_audio",
+          input_audio: { data: inlineSource.data, format },
+        });
+      }
     } else if (block.type === "document") {
       let sCount = 0;
       if (block.file_id !== undefined && block.file_id !== "") sCount++;
@@ -1388,7 +1471,7 @@ function encodeUserContent(
       if (block.data !== undefined && block.data !== "") sCount++;
       if (sCount === 0) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail: "IR DocumentBlock carries no supported file source",
@@ -1397,7 +1480,7 @@ function encodeUserContent(
       }
       if (sCount > 1) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail: "IR DocumentBlock carries conflicting file sources",
@@ -1406,7 +1489,7 @@ function encodeUserContent(
       }
       if (block.url !== undefined && block.url !== "") {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail:
@@ -1420,7 +1503,7 @@ function encodeUserContent(
         block.media_type !== "application/pdf"
       ) {
         losses.push({
-          path: `${path}[${index}]`,
+          path: `${path}[${originalIndex}]`,
           field: "content",
           reason: "unsupported-semantic",
           detail:
@@ -1444,7 +1527,9 @@ function encodeUserContent(
         });
       }
     } else {
-      losses.push(loss(`${path}[${index}]`, "content", "unsupported-semantic"));
+      losses.push(
+        loss(`${path}[${originalIndex}]`, "content", "unsupported-semantic"),
+      );
     }
   }
   return !hasImage ? text : parts;
@@ -1627,6 +1712,13 @@ function encodeCustomToolResult(
         else {
           parts.push({ type: "image_url", image_url: image });
         }
+      } else if (block.type === "audio") {
+        losses.push({
+          path: `${path}.output[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: AUDIO_LOSS_DETAIL,
+        });
       } else {
         losses.push(
           loss(`${path}.output[${index}]`, "content", "unsupported-semantic"),
@@ -1660,7 +1752,14 @@ function encodeToolResult(
             "unmapped-field",
           ),
         );
-    } else
+    } else if (block.type === "audio")
+      losses.push({
+        path: `${path}.content[${index}]`,
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: AUDIO_LOSS_DETAIL,
+      });
+    else
       losses.push(
         loss(`${path}.content[${index}]`, "content", "unsupported-semantic"),
       );

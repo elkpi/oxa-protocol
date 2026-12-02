@@ -32,6 +32,13 @@ const PART: WireAuditSpec = {
           prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
         },
       };
+    if (part.type === "input_audio")
+      return {
+        fields: {
+          type: undefined,
+          input_audio: { fields: { data: undefined, format: undefined } },
+        },
+      };
     if (part.type === "file")
       return {
         fields: {

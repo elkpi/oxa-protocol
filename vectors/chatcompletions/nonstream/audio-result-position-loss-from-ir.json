@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-result-position-loss-from-ir",
+  "description": "A tool result after user text retains its original IR position in nested audio losses.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"chatcompletions"},
+  "target": {"protocol":"chatcompletions"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":"{}"}]},{"role":"user","content":[{"type":"text","text":"lead"},{"type":"tool_result","tool_use_id":"c","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="},"native":[{"source":"future_provider","kind":"marker","value":"true"}]}]}]}]},
+  "expected_output": {"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","content":"","tool_call_id":"c"},{"role":"user","content":"lead"}]},
+  "expected_losses": [{"path":"messages[2]","field":"ordering","reason":"degraded"},{"path":"messages[2].content[1].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","hoisting","tool-result","loss","n-aud-1"]
+}

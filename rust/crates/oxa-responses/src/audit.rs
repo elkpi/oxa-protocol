@@ -57,6 +57,7 @@ fn walk(
     path: &str,
     base: usize,
     audit: &mut Audit,
+    dropped: &BTreeSet<String>,
 ) -> Result<(), Error> {
     audit
         .positions
@@ -64,12 +65,22 @@ fn walk(
     if name.is_empty() {
         return Ok(());
     }
+    if !path.is_empty() && dropped.contains(path) {
+        return Ok(());
+    }
     if let Some(item_kind) = name.strip_suffix("[]") {
         if raw.get().starts_with('[') {
             let items: Vec<&RawValue> =
                 serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
             for (index, item) in items.iter().enumerate() {
-                walk(item, item_kind, &format!("{path}[{index}]"), base, audit)?;
+                walk(
+                    item,
+                    item_kind,
+                    &format!("{path}[{index}]"),
+                    base,
+                    audit,
+                    dropped,
+                )?;
             }
         }
         return Ok(());
@@ -87,7 +98,7 @@ fn walk(
         let position = value.get().as_ptr() as usize - base;
         audit.positions.insert(field_path.clone(), position);
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit)?;
+            walk(value, child, &field_path, base, audit, dropped)?;
         } else if !(name == "input_item"
             && tag(&object, "type").as_deref() == Some("additional_tools"))
         {
@@ -248,7 +259,19 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    walk(root, name, "", root.get().as_ptr() as usize, &mut audit)?;
+    let dropped: BTreeSet<String> = losses
+        .iter()
+        .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
+        .map(|loss| loss.path.clone())
+        .collect();
+    walk(
+        root,
+        name,
+        "",
+        root.get().as_ptr() as usize,
+        &mut audit,
+        &dropped,
+    )?;
     let existing: BTreeSet<_> = losses
         .iter()
         .map(|loss| {
@@ -395,6 +418,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
                 ("file_id", ""),
                 ("detail", ""),
             ]),
+            Some("input_audio") => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
             _ => None,
         },
         "function_output" => Some(&[
@@ -402,8 +426,13 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("id", ""),
             ("status", ""),
             ("call_id", ""),
-            ("output", ""),
+            ("output", "function_output_part[]"),
         ]),
+        "function_output_part" => match tag(object, "type").as_deref() {
+            Some("input_text") => Some(&[("type", ""), ("text", "")]),
+            Some("input_audio") => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
+            _ => None,
+        },
         "apply_patch_call" => Some(&[
             ("type", ""),
             ("id", ""),
@@ -438,6 +467,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
                 "output_text" => shape("plain_part", object),
                 "input_image" => shape("input_image", object),
                 "input_file" => shape("input_file", object),
+                "input_audio" => shape("input_audio", object),
                 "refusal" => shape("refusal_part", object),
                 _ => None,
             },
@@ -465,6 +495,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("detail", ""),
             ("prompt_cache_breakpoint", "prompt_cache_breakpoint_def"),
         ]),
+        "input_audio" => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
         "summary_part" => match tag(object, "type") {
             Some(value) => match value.as_str() {
                 "summary_text" => shape("plain_part", object),

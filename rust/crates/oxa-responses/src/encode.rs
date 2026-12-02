@@ -660,6 +660,12 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                     refusal_msg = Some(refusal.clone());
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("content[{index}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                "response audio is not supported",
+            )),
         }
     }
     let mut output = calls;
@@ -959,7 +965,7 @@ fn encode_message_segment(
         content: message.content[start..end].to_vec(),
     };
     let (output, new_losses) = match message.role {
-        oxa_ir::Role::User => encode_user_message(&segment, &format!("messages[{index}]")),
+        oxa_ir::Role::User => encode_user_message(&segment, &format!("messages[{index}]"), start),
         oxa_ir::Role::Assistant => {
             encode_assistant_message(&segment.content, &format!("messages[{index}].content"))
         }

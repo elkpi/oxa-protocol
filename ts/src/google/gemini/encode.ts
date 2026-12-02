@@ -1,5 +1,11 @@
 import { OxaError } from "../../error.js";
-import type { Block, Request, Response } from "../../ir/index.js";
+import { audioNativeOmissionLosses } from "../../ir/native.js";
+import {
+  validateRequest,
+  type Block,
+  type Request,
+  type Response,
+} from "../../ir/index.js";
 import {
   canonicalJson,
   fromValue,
@@ -51,6 +57,7 @@ function encodeParts(
   path: string,
   calls: Map<string, Call>,
   losses: Loss[],
+  allowAudio = false,
 ): JsonObject[] {
   const parts: JsonObject[] = [];
   let sawCall = false;
@@ -89,6 +96,41 @@ function encodeParts(
             : { thoughtSignature: block.signature }),
         });
         break;
+      case "audio":
+        if (!allowAudio)
+          losses.push({
+            path: loc,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "audio input has no representation on the target face",
+          });
+        else if (block.source.type === "inline") {
+          parts.push({
+            inlineData: {
+              mimeType: block.source.media_type,
+              data: block.source.data,
+            },
+          });
+          losses.push(...audioNativeOmissionLosses(block, loc, "gemini"));
+        } else if (
+          block.source.provider === "google" &&
+          block.source.reference_type === "file_uri"
+        ) {
+          parts.push({
+            fileData: {
+              mimeType: block.source.media_type,
+              fileUri: block.source.value,
+            },
+          });
+          losses.push(...audioNativeOmissionLosses(block, loc, "gemini"));
+        } else
+          losses.push({
+            path: loc,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "audio input has no representation on the target face",
+          });
+        break;
       case "image":
       case "document": {
         if (
@@ -104,8 +146,15 @@ function encodeParts(
             : (block.media_type ?? "");
         if (block.data !== undefined)
           parts.push({ inlineData: { mimeType, data: block.data } });
-        else if (block.url !== undefined)
+        else if (block.url !== undefined && mimeType !== "")
           parts.push({ fileData: { mimeType, fileUri: block.url } });
+        else if (block.url !== undefined)
+          losses.push({
+            path: loc,
+            field: "media_type",
+            reason: "unsupported-semantic",
+            detail: "Gemini image URLs require a media type",
+          });
         else fail(`${loc} media has no data or URL`);
         break;
       }
@@ -182,6 +231,7 @@ function encodeParts(
             `${loc}.content`,
             calls,
             losses,
+            true,
           );
         }
         parts.push({
@@ -216,6 +266,7 @@ function encodeParts(
 }
 
 export function encodeRequest(req: Request): ConversionResult<JsonObject> {
+  validateRequest(req);
   const losses: Loss[] = [];
   const calls = new Map<string, Call>();
   for (const message of req.messages)
@@ -234,6 +285,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       `messages[${i}].content`,
       calls,
       losses,
+      message.role !== "assistant",
     );
     const last = contents.at(-1);
     if (last !== undefined && last.role === role && !last.hasResults) {

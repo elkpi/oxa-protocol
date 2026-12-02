@@ -420,3 +420,48 @@ fn rejects_invalid_google_native_tool_documents() {
         );
     }
 }
+
+#[test]
+fn request_codec_rejects_invalid_audio_sources() {
+    for source in [
+        r#"{"type":"reference","provider":"openai","reference_type":"file_uri","value":"fixture"}"#,
+        r#"{"type":"reference","provider":"openai","reference_type":"file_id","value":""}"#,
+        r#"{"type":"reference","provider":"google","reference_type":"file_uri","value":"fixture"}"#,
+        r#"{"type":"inline","media_type":"audio/wav","data":""}"#,
+        r#"{"type":"inline","media_type":"audio/wav","data":"QQ==","value":"fixture"}"#,
+    ] {
+        let input = format!(
+            r#"{{"specVersion":"0.3.0","model":"m","messages":[{{"role":"user","content":[{{"type":"audio","source":{source}}}]}}]}}"#
+        );
+        assert!(
+            from_json::<Request>(&input).is_err(),
+            "accepted invalid audio source"
+        );
+    }
+}
+
+#[test]
+fn response_codec_rejects_audio_nested_in_custom_result() {
+    let input = r#"{"specVersion":"0.3.0","id":"r","model":"m","usage":{"input_tokens":1,"output_tokens":1},"stop_reason":"end_turn","content":[{"type":"custom_tool_result","tool_use_id":"f","output":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}"#;
+    assert!(from_json::<Response>(input).is_err());
+    let unchecked: Response = serde_json::from_str(input).unwrap();
+    assert!(to_json(&unchecked).is_err());
+}
+
+#[test]
+fn event_codec_rejects_request_audio() {
+    let input = r#"{"specVersion":"0.3.0","events":[{"type":"content_block_start","index":0,"block":{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}}]}"#;
+    assert!(from_json::<EventStream>(input).is_err());
+}
+
+#[test]
+fn request_codec_rejects_assistant_audio() {
+    let input = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]}"#;
+    assert!(from_json::<Request>(input).is_err());
+}
+
+#[test]
+fn request_codec_rejects_audio_system_blocks() {
+    let input = r#"{"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#;
+    assert!(from_json::<Request>(input).is_err());
+}

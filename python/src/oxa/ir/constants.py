@@ -23,6 +23,7 @@ COMPACTION_ITEM_LOSS_DETAIL: Final = (
 )
 BLOCK_TYPE_IMAGE: Final = "image"
 BLOCK_TYPE_DOCUMENT: Final = "document"
+BLOCK_TYPE_AUDIO: Final = "audio"
 BLOCK_TYPE_TOOL_USE: Final = "tool_use"
 BLOCK_TYPE_TOOL_RESULT: Final = "tool_result"
 BLOCK_TYPE_CUSTOM_TOOL_USE: Final = "custom_tool_use"
@@ -144,6 +145,7 @@ __all__ = [
     "BLOCK_TYPE_THINKING",
     "BLOCK_TYPE_REDACTED_THINKING",
     "BLOCK_TYPE_IMAGE",
+    "BLOCK_TYPE_AUDIO",
     "BLOCK_TYPE_DOCUMENT",
     "BLOCK_TYPE_TOOL_USE",
     "BLOCK_TYPE_TOOL_RESULT",

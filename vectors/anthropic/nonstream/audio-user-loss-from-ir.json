@@ -1,0 +1,13 @@
+{
+  "name": "anthropic.nonstream.audio-user-loss-from-ir",
+  "description": "Anthropic has no request audio block; audio is omitted with one loss and text remains.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"anthropic"},
+  "target": {"protocol":"anthropic"},
+  "input": {"specVersion":"0.3.0","model":"claude-test","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}},{"type":"text","text":"Listen"}]}],"params":{"max_tokens":32}},
+  "expected_output": {"model":"claude-test","max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"Listen"}]}]},
+  "expected_losses": [{"path":"messages[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","loss","n-aud-4"]
+}

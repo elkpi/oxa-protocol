@@ -19,6 +19,7 @@ from oxa.ir import (
     STOP_TOOL_USE,
     Block,
     DocumentBlock,
+    AudioBlock,
     ImageBlock,
     Message,
     RefusalBlock,
@@ -30,7 +31,9 @@ from oxa.ir import (
     Tool,
     ToolResultBlock,
     ToolUseBlock,
+    validate_audio_source_value,
 )
+from oxa.ir.native import audio_native_omission_losses, validate_native_request
 from oxa.modelmap import Table
 
 
@@ -91,16 +94,24 @@ def _parse_object(text: str, what: str) -> dict[str, Any]:
     return value
 
 
+def _validate_audio_source(source: Any, loc: str) -> None:
+    error = validate_audio_source_value(source)
+    if error is not None:
+        _fail(f"{loc}: {error}")
+
+
 def _encode_parts(
     blocks: list[Block],
     path: str,
     calls: dict[str, tuple[str, bool]],
     saw_call: list[bool],
     losses: list[Any],
+    allow_audio: bool = False,
+    original_paths: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for i, block in enumerate(blocks):
-        loc = f"{path}[{i}]"
+        loc = original_paths[i] if original_paths is not None else f"{path}[{i}]"
         if isinstance(block, TextBlock):
             if (
                 len(blocks) > 1
@@ -130,12 +141,64 @@ def _encode_parts(
             if block.signature is not None:
                 part["thoughtSignature"] = block.signature
             parts.append(part)
+        elif isinstance(block, AudioBlock):
+            _validate_audio_source(block.source, loc)
+            if not allow_audio:
+                losses.append(
+                    _loss(
+                        loc,
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face",
+                    )
+                )
+            elif block.source.type == "inline":
+                parts.append(
+                    {
+                        "inlineData": {
+                            "mimeType": block.source.media_type,
+                            "data": block.source.data,
+                        }
+                    }
+                )
+                losses.extend(audio_native_omission_losses(block, loc, "gemini"))
+            elif (
+                block.source.provider == "google"
+                and block.source.reference_type == "file_uri"
+            ):
+                parts.append(
+                    {
+                        "fileData": {
+                            "mimeType": block.source.media_type,
+                            "fileUri": block.source.value,
+                        }
+                    }
+                )
+                losses.extend(audio_native_omission_losses(block, loc, "gemini"))
+            else:
+                losses.append(
+                    _loss(
+                        loc,
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face",
+                    )
+                )
         elif isinstance(block, ImageBlock):
             mime = block.media_type or ""
             if block.data is not None:
                 parts.append({"inlineData": {"mimeType": mime, "data": block.data}})
-            elif block.url is not None:
+            elif block.url is not None and mime:
                 parts.append({"fileData": {"mimeType": mime, "fileUri": block.url}})
+            elif block.url is not None:
+                losses.append(
+                    _loss(
+                        loc,
+                        "media_type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "Gemini image URLs require a media type",
+                    )
+                )
             else:
                 _fail(f"{loc} image carries neither data nor url")
         elif isinstance(block, DocumentBlock):
@@ -197,7 +260,7 @@ def _encode_parts(
                 response = restored if restored is not None else {key: text}
             else:
                 response = {key: ""}
-                children = _encode_parts(block.content, f"{loc}.content", calls, [False], losses)
+                children = _encode_parts(block.content, f"{loc}.content", calls, [False], losses, True)
             function_response: dict[str, Any] = {"name": call[0], "response": response}
             if call[1]:
                 function_response["id"] = block.tool_use_id
@@ -230,18 +293,20 @@ def _has_tool_result(blocks: list[Block]) -> bool:
     return any(isinstance(block, ToolResultBlock) for block in blocks)
 
 
-def _merge_same_role(messages: list[Message]) -> list[Message]:
-    out: list[Message] = []
-    for message in messages:
+def _merge_same_role(messages: list[Message]) -> list[tuple[Message, list[str]]]:
+    out: list[tuple[Message, list[str]]] = []
+    for i, message in enumerate(messages):
+        paths = [f"messages[{i}].content[{j}]" for j in range(len(message.content))]
         if (
             out
-            and out[-1].role == message.role
-            and not (out[-1].role == "user" and _has_tool_result(out[-1].content))
+            and out[-1][0].role == message.role
+            and not (out[-1][0].role == "user" and _has_tool_result(out[-1][0].content))
         ):
-            merged = Message(role=out[-1].role, content=[*out[-1].content, *message.content])
-            out[-1] = merged
+            previous, previous_paths = out[-1]
+            merged = Message(role=previous.role, content=[*previous.content, *message.content])
+            out[-1] = (merged, [*previous_paths, *paths])
         else:
-            out.append(message)
+            out.append((message, paths))
     return out
 
 
@@ -523,13 +588,23 @@ def _encode_params(
 
 def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
+    try:
+        validate_native_request(req)
+    except Exception as exc:
+        raise GeminiEncodeError(str(exc)) from exc
     losses: list[Any] = []
     calls = _index_calls(req)
     contents: list[dict[str, Any]] = []
-    for i, message in enumerate(_merge_same_role(req.messages)):
+    for message, paths in _merge_same_role(req.messages):
         role = "model" if message.role == "assistant" else "user"
         parts = _encode_parts(
-            message.content, f"messages[{i}].content", calls, [False], losses
+            message.content,
+            "",
+            calls,
+            [False],
+            losses,
+            message.role != "assistant",
+            paths,
         )
         contents.append({"role": role, "parts": parts})
 

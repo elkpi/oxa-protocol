@@ -1,0 +1,33 @@
+{
+  "name": "gemini.nonstream.image-url-only-response-from-ir",
+  "description": "A response whose only part is omitted writes an empty parts array, not null.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [{ "type": "image", "url": "https://example.test/picture" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 0, "output_tokens": 0 }
+  },
+  "expected_output": {
+    "responseId": "r",
+    "modelVersion": "m",
+    "candidates": [
+      { "index": 0, "content": { "role": "model", "parts": [] }, "finishReason": "STOP" }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 0,
+      "candidatesTokenCount": 0,
+      "totalTokenCount": 0
+    }
+  },
+  "expected_losses": [
+    { "path": "content[0]", "field": "media_type", "reason": "unsupported-semantic", "detail": "Gemini image URLs require a media type" }
+  ],
+  "tags": ["media", "response", "n-gm-35", "encode"]
+}

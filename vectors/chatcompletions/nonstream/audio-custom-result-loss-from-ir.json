@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-custom-result-loss-from-ir",
+  "description": "Chat custom tool results cannot carry audio; the audio part is omitted with one loss and text remains.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"chatcompletions"},
+  "target": {"protocol":"chatcompletions"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="},"native":[{"source":"future_provider","kind":"marker","value":"true"}]},{"type":"text","text":"done"}]}]}]},
+  "expected_output": {"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"custom","custom":{"name":"run","input":"play"}}]},{"role":"tool","content":[{"type":"text","text":"done"}],"tool_call_id":"c"}]},
+  "expected_losses": [{"path":"messages[2].content[0].output[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","custom-tools","loss","n-aud-1"]
+}

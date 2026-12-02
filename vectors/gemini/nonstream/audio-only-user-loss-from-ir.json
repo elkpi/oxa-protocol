@@ -1,0 +1,13 @@
+{
+  "name": "gemini.nonstream.audio-only-user-loss-from-ir",
+  "description": "An audio-only user message unsupported on the target Gemini face emits an empty parts array with one loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"gemini"},
+  "target": {"protocol":"gemini"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"f"}}]}]},
+  "expected_output": {"contents":[{"role":"user","parts":[]}]},
+  "expected_losses": [{"path":"messages[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","empty-message","n-aud-3"]
+}

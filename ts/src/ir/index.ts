@@ -100,6 +100,8 @@ export {
   type ApplyPatchToolResultBlock,
   type ApplyPatchToolUseBlock,
   type ApplyPatchUpdateFileOperation,
+  type AudioBlock,
+  type AudioSource,
   type WebSearchCallBlock,
   type Block,
   type CustomToolInputDelta,

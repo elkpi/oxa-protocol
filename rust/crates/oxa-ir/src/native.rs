@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use crate::codec::Error;
 use crate::loss::{Loss, LossReason};
 use crate::request::{
-    Block, NativeAnnotation, Request, Role, SystemBlock, Tool, ToolChangePart, ToolChoiceMode,
+    AudioSource, Block, NativeAnnotation, Request, Role, SystemBlock, Tool, ToolChangePart,
+    ToolChoiceMode,
 };
 
 pub const NATIVE_KIND_THINKING_MODE: &str = "thinking_mode";
@@ -662,6 +663,7 @@ fn validate_block_native(blk: &Block, host: HostType, path: &str) -> Result<(), 
         | Block::EncryptedContent { native, .. }
         | Block::ToolUse { native, .. }
         | Block::CustomToolUse { native, .. }
+        | Block::Audio { native, .. }
         | Block::ApplyPatchToolUse { native, .. }
         | Block::ApplyPatchToolResult { native, .. } => {
             validate_annotations(native, host, path)?;
@@ -775,6 +777,43 @@ pub fn omitted_native_request_losses(request: &Request, target: &str) -> Result<
     Ok(losses)
 }
 
+/// Reports whether the source survives the target encoder. A dropped audio
+/// block absorbs its annotations into the block loss; a retained one reports
+/// them individually (spec/15 §4.1).
+fn audio_retained_on_target(source: &AudioSource, target: &str) -> bool {
+    match target {
+        "responses" => match source {
+            AudioSource::Inline { .. } => true,
+            AudioSource::Reference {
+                provider,
+                reference_type,
+                ..
+            } => provider == "openai" && reference_type == "file_id",
+        },
+        "gemini" => match source {
+            AudioSource::Inline { .. } => true,
+            AudioSource::Reference {
+                provider,
+                reference_type,
+                ..
+            } => provider == "google" && reference_type == "file_uri",
+        },
+        "chatcompletions" => match source {
+            AudioSource::Inline { media_type, .. } => matches!(
+                media_type.to_ascii_lowercase().as_str(),
+                "audio/wav"
+                    | "audio/x-wav"
+                    | "audio/wave"
+                    | "audio/vnd.wave"
+                    | "audio/mpeg"
+                    | "audio/mp3"
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn collect_block_omissions(
     losses: &mut Vec<Loss>,
     blk: &Block,
@@ -806,6 +845,15 @@ fn collect_block_omissions(
             (&EMPTY, None)
         }
         Block::Document { native, .. } => (native, None),
+        Block::Audio { source, native } => {
+            if audio_retained_on_target(source, target) {
+                (native, None)
+            } else {
+                // Whole-block drop; annotations are part of it and are not reported a second time.
+                static EMPTY: Vec<NativeAnnotation> = Vec::new();
+                (&EMPTY, None)
+            }
+        }
         Block::RedactedThinking { .. }
         | Block::EncryptedContent { .. }
         | Block::WebSearchCall { .. }
@@ -853,18 +901,28 @@ fn collect_block_omissions(
 
     if let Some(ch) = children {
         for (k, child) in ch.iter().enumerate() {
-            if matches!(child, Block::Document { .. }) {
+            if matches!(child, Block::Document { .. })
+                || (target == "chatcompletions" && matches!(child, Block::Audio { .. }))
+            {
                 continue;
             }
-            collect_block_omissions(
-                losses,
-                child,
-                &format!("{path}.content[{k}]"),
-                target,
-                false,
-            );
+            let child_path = if matches!(blk, Block::CustomToolResult { .. }) {
+                format!("{path}.output[{k}]")
+            } else {
+                format!("{path}.content[{k}]")
+            };
+            collect_block_omissions(losses, child, &child_path, target, false);
         }
     }
+}
+
+/// Collects omission losses for one retained audio block.
+pub fn audio_native_omission_losses(block: &Block, path: &str, target: &str) -> Vec<Loss> {
+    let mut losses = Vec::new();
+    if matches!(block, Block::Audio { .. }) {
+        collect_block_omissions(&mut losses, block, path, target, false);
+    }
+    losses
 }
 
 fn append_omission_loss(

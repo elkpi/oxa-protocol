@@ -650,15 +650,9 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 unreachable!("shorthand checked the single text block above");
             };
             ContentValue::Text(text.clone())
+        } else if blocks.is_empty() {
+            ContentValue::Json(serde_json::json!([{"type": "text", "text": ""}]))
         } else {
-            let mut blocks = blocks;
-            if blocks.is_empty() {
-                blocks.push(BlockWire {
-                    kind: BLOCK_TYPE_TEXT.to_string(),
-                    text: String::new(),
-                    ..BlockWire::default()
-                });
-            }
             ContentValue::Blocks(blocks)
         };
         out.messages.push(Message {
@@ -971,6 +965,16 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
             url,
             ..
         } => encode_image_block(media_type.as_deref(), data.as_deref(), url.as_deref(), path),
+        Block::Audio { .. } => Ok((
+            BlockWire::default(),
+            vec![loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "audio input has no representation on the target face",
+            )],
+            false,
+        )),
         Block::Document {
             media_type,
             data,
@@ -1067,7 +1071,7 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
                     let mut losses = Vec::new();
                     for (i, inner) in blocks.iter().enumerate() {
                         let (mut w, l, mapped) =
-                            encode_request_block(inner, &format!("{path}.content[{i}]"))?;
+                            encode_request_block(inner, &format!("{path}.output[{i}]"))?;
                         if mapped {
                             if let Some(cc) = crate::native::get_block_cache_control(inner.native())
                             {
@@ -1506,6 +1510,14 @@ fn encode_tool_result_block(
                     wire_content.push(image);
                 }
                 losses.extend(image_losses);
+            }
+            Block::Audio { .. } => {
+                losses.push(loss(
+                    content_path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "audio input has no representation on the target face",
+                ));
             }
             Block::Document {
                 media_type,

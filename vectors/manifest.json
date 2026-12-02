@@ -14,6 +14,29 @@
       "sha256": "3b2e7e1eb9e8b7d0a2789a91ae3144f068a9d0a43f31b8bc93b8da9f780cd505"
     },
     {
+      "name": "anthropic.nonstream.audio-custom-result-loss-from-ir",
+      "file": "anthropic/nonstream/audio-custom-result-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "custom-tools",
+        "loss",
+        "n-aud-4"
+      ],
+      "sha256": "dfa4dbe1904ddf4c4f7afc954984cf53fe8c04aba1f6b7b143bed3eb64ce151f"
+    },
+    {
+      "name": "anthropic.nonstream.audio-user-loss-from-ir",
+      "file": "anthropic/nonstream/audio-user-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "loss",
+        "n-aud-4"
+      ],
+      "sha256": "13d33e8cc27ace2a58c2f8f01c065f4ac773b74a421b7ed7fe88d8b5b4e291a9"
+    },
+    {
       "name": "anthropic.nonstream.cache-control-request-to-ir",
       "file": "anthropic/nonstream/cache-control-request-to-ir.json",
       "tags": [
@@ -1806,6 +1829,96 @@
       "sha256": "d9f2260cac2af1cc7eb1c477b97885eaf86e9f25deb84640e90fa26f7e5158c3"
     },
     {
+      "name": "chatcompletions.nonstream.audio-custom-result-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-custom-result-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "custom-tools",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "4ca01959c8c58c6c92c753395fe1610bffb9c003303449b15043e6407629ff61"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-hoisted-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-hoisted-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "hoisting",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "c473fc96583d21a6abea4c719af96310e6b932eede5adf60cbf765e812c6b07d"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-reference-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-reference-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "35a9e7afcc4c0e1d1a5125d85a15f2e980af1cf8272a3e921399a2ddccc4ba70"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-result-position-loss-from-ir",
+      "file": "chatcompletions/nonstream/audio-result-position-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "hoisting",
+        "tool-result",
+        "loss",
+        "n-aud-1"
+      ],
+      "sha256": "9baf41d1ddd8a916cdb902b38834a05d7be4a27cd4e8140fbb181d3154c7d552"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-unsupported-fields-to-ir",
+      "file": "chatcompletions/nonstream/audio-unsupported-fields-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1",
+        "loss"
+      ],
+      "sha256": "cf539fb2445006d1d9f0da509882a5d899ad6a6c9ab86e6fd6e8cf4ac53f10de"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-unsupported-root-literal-to-ir",
+      "file": "chatcompletions/nonstream/audio-unsupported-root-literal-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1",
+        "spec02"
+      ],
+      "sha256": "6ce6f3d0aab86a3c1e29223d3185247b8311b5f4f4cbc21009154afa76267b11"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-wav-alias-request-from-ir",
+      "file": "chatcompletions/nonstream/audio-wav-alias-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1"
+      ],
+      "sha256": "78ba6bd6a667b20ee5ceae1be2247dba8b0cded5b68b5010a576bba9a68dadc3"
+    },
+    {
+      "name": "chatcompletions.nonstream.audio-wav-request-to-ir",
+      "file": "chatcompletions/nonstream/audio-wav-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1"
+      ],
+      "sha256": "81814c05fe743123685f11e893a5b3f403fe03c07019081e78642786f4ba0a2f"
+    },
+    {
       "name": "chatcompletions.nonstream.custom-tool-conversation-from-ir",
       "file": "chatcompletions/nonstream/custom-tool-conversation-from-ir.json",
       "tags": [
@@ -3555,6 +3668,18 @@
       "sha256": "cf25a1a7865b8bcccb0001701993c1a79ff968e1867bd924ccb092f8441c043d"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-gemini-audio-request",
+      "file": "cross/nonstream/chatcompletions-to-gemini-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "n-aud-1",
+        "n-aud-3"
+      ],
+      "sha256": "ee12db29c74a01017c3d48ff6db593e0060165fc139faaed5e1a3259ce9bdb56"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-gemini-tool-loop-request",
       "file": "cross/nonstream/chatcompletions-to-gemini-tool-loop-request.json",
       "tags": [
@@ -3924,6 +4049,17 @@
         "N-R-15"
       ],
       "sha256": "16e2f804730c987f21835624e7c8998711b2e216b00d48333ffeff4cb7b64287"
+    },
+    {
+      "name": "cross.nonstream.responses-to-anthropic-audio-loss",
+      "file": "cross/nonstream/responses-to-anthropic-audio-loss.json",
+      "tags": [
+        "audio",
+        "cross",
+        "loss",
+        "n-aud-4"
+      ],
+      "sha256": "4401ff44722f3a1fc8c442b301ce6cd2b8d5eb9c0084ceaf4affcddc63164619"
     },
     {
       "name": "cross.nonstream.responses-to-anthropic-compaction-item-request",
@@ -4486,6 +4622,18 @@
       "sha256": "be56490e455e07c109e597790c16bae0e3311ad3d487eadd8bab56288a93d217"
     },
     {
+      "name": "cross.nonstream.responses-to-gemini-audio-file-loss",
+      "file": "cross/nonstream/responses-to-gemini-audio-file-loss.json",
+      "tags": [
+        "audio",
+        "cross",
+        "reference",
+        "loss",
+        "n-aud-3"
+      ],
+      "sha256": "bcf1ffddf337304b20253cddabb3a8e0e76558d89aea8a0341e59b7bac8dee37"
+    },
+    {
       "name": "cross.nonstream.responses-to-gemini-text-request",
       "file": "cross/nonstream/responses-to-gemini-text-request.json",
       "tags": [
@@ -4877,6 +5025,117 @@
       "sha256": "0224b623042c1144026643be6a2133b4c657075aaaf7e8a899f5f8eb3c1ae455"
     },
     {
+      "name": "gemini.nonstream.audio-display-name-null-to-ir",
+      "file": "gemini/nonstream/audio-display-name-null-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-gm-7",
+        "loss"
+      ],
+      "sha256": "6f890c7bffd24c02a139aeec33131f2cbd5687fcd364e9b5a8caa40525c3529e"
+    },
+    {
+      "name": "gemini.nonstream.audio-empty-content-to-ir",
+      "file": "gemini/nonstream/audio-empty-content-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "empty-message",
+        "n-aud-3"
+      ],
+      "sha256": "dac4fdc4d13350512194f8685956507f65492be13b547e92ed76b655aaace5e0"
+    },
+    {
+      "name": "gemini.nonstream.audio-error-tool-result-request-from-ir",
+      "file": "gemini/nonstream/audio-error-tool-result-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3",
+        "n-gm-9"
+      ],
+      "sha256": "962ea49a039880082b2687e0b2709bf87c83d18b45bf16e9cb7c53abddb3f944"
+    },
+    {
+      "name": "gemini.nonstream.audio-error-tool-result-request-to-ir",
+      "file": "gemini/nonstream/audio-error-tool-result-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3",
+        "n-gm-9"
+      ],
+      "sha256": "20f32b519dd95d1608baaeef4ce76305d053e7cc773fd3d198e528e3ffed872c"
+    },
+    {
+      "name": "gemini.nonstream.audio-file-request-to-ir",
+      "file": "gemini/nonstream/audio-file-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-3"
+      ],
+      "sha256": "fe12c0558ebf2f3cf87092fbec6a605f8c591daa130f12bfe8630a371037771b"
+    },
+    {
+      "name": "gemini.nonstream.audio-file-uppercase-request-to-ir",
+      "file": "gemini/nonstream/audio-file-uppercase-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "case-insensitive",
+        "n-aud-3"
+      ],
+      "sha256": "21dd4d98ab969bc69d1d57db7dad731fea5a4ccee8bd2ba13b2760edd57a3f04"
+    },
+    {
+      "name": "gemini.nonstream.audio-merged-loss-from-ir",
+      "file": "gemini/nonstream/audio-merged-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "loss",
+        "n-aud-3"
+      ],
+      "sha256": "582ef6064a43a1a4fb1565106ca2e294fdfc33c78888066b5393c0cef92e42ee"
+    },
+    {
+      "name": "gemini.nonstream.audio-only-user-loss-from-ir",
+      "file": "gemini/nonstream/audio-only-user-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "empty-message",
+        "n-aud-3"
+      ],
+      "sha256": "c8b70e157b98ba847d24b2919c941dcb4114e19d5293f815fe1780d1fb7967b7"
+    },
+    {
+      "name": "gemini.nonstream.audio-tool-result-request-from-ir",
+      "file": "gemini/nonstream/audio-tool-result-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3"
+      ],
+      "sha256": "551c93e2f5a50774adedfcc9f627192b2eb6eb2229811c0c7c6b655634440243"
+    },
+    {
+      "name": "gemini.nonstream.audio-tool-result-request-to-ir",
+      "file": "gemini/nonstream/audio-tool-result-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-3"
+      ],
+      "sha256": "19bc1e52f0e23e26f5f376d295ada6b35e2cea4be1d4ae0369fee3b5d7deabd4"
+    },
+    {
       "name": "gemini.nonstream.dropped-tool-choice-from-ir",
       "file": "gemini/nonstream/dropped-tool-choice-from-ir.json",
       "tags": [
@@ -4942,6 +5201,51 @@
       "sha256": "81c708de2891d84466f3f9e8e5c67ad1a866430393a06bb1bebeb4a5b9a6a27a"
     },
     {
+      "name": "gemini.nonstream.function-field-losses-request-to-ir",
+      "file": "gemini/nonstream/function-field-losses-request-to-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "n-gm-7",
+        "n-gm-8",
+        "n-gm-9"
+      ],
+      "sha256": "a7210e051f8f07743eca3a713a7317acaad66279a3502bcdcb37539024002dc1"
+    },
+    {
+      "name": "gemini.nonstream.function-response-response-to-ir",
+      "file": "gemini/nonstream/function-response-response-to-ir.json",
+      "tags": [
+        "tools",
+        "response",
+        "n-gm-9",
+        "spec15"
+      ],
+      "sha256": "3455a65baf239c5a96afde58cf84893bbe8ac9cc319b70c6cb54c7dd5113642a"
+    },
+    {
+      "name": "gemini.nonstream.image-url-only-response-from-ir",
+      "file": "gemini/nonstream/image-url-only-response-from-ir.json",
+      "tags": [
+        "media",
+        "response",
+        "n-gm-35",
+        "encode"
+      ],
+      "sha256": "8df2124333c35235c232fd2936d576801f1c35443b571d4559df7559a7d9646e"
+    },
+    {
+      "name": "gemini.nonstream.image-url-without-mime-from-ir",
+      "file": "gemini/nonstream/image-url-without-mime-from-ir.json",
+      "tags": [
+        "media",
+        "request",
+        "n-gm-26",
+        "encode"
+      ],
+      "sha256": "693e6b9ad1bdb7b29e1f6d0c2d1d548cc15b36a27d576ef080916fc508f54155"
+    },
+    {
       "name": "gemini.nonstream.interleaved-media-tool-results-request-to-ir",
       "file": "gemini/nonstream/interleaved-media-tool-results-request-to-ir.json",
       "tags": [
@@ -4966,6 +5270,17 @@
       "sha256": "ef262468fceb85836472740ff634d98ef24cac49857e43e21cc752ecfa9036e9"
     },
     {
+      "name": "gemini.nonstream.media-metadata-losses-request-to-ir",
+      "file": "gemini/nonstream/media-metadata-losses-request-to-ir.json",
+      "tags": [
+        "media",
+        "request",
+        "n-gm-7",
+        "n-gm-18"
+      ],
+      "sha256": "d21d7afefa2e97239b33ff8a0c0de3e4a26ea541803976039c667b3de3238525"
+    },
+    {
       "name": "gemini.nonstream.multimodal-request-from-ir",
       "file": "gemini/nonstream/multimodal-request-from-ir.json",
       "tags": [
@@ -4985,7 +5300,7 @@
         "n-gm-7",
         "n-gm-18"
       ],
-      "sha256": "e5759874d67f0b29d6d4dc3c8b84b6c8e798d4f6fb990a83d4087d1795f5ecd4"
+      "sha256": "ab266d2a1ec12258ff96c69455ab08d9434557b78e521be3a375bfda3ce0156d"
     },
     {
       "name": "gemini.nonstream.native-tools-request-from-ir",
@@ -5087,6 +5402,17 @@
         "n-gm-33"
       ],
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
+    },
+    {
+      "name": "gemini.nonstream.response-audio-to-ir",
+      "file": "gemini/nonstream/response-audio-to-ir.json",
+      "tags": [
+        "audio",
+        "response",
+        "n-aud-3",
+        "spec19"
+      ],
+      "sha256": "94096dfb67971e6cca2869c23c64e29fa6f00c0542725e7e03ce5946c5d27822"
     },
     {
       "name": "gemini.nonstream.response-only-id-request-to-ir",
@@ -5271,6 +5597,17 @@
         "inv-1"
       ],
       "sha256": "c23e432e9108d24d7d0e2446f161852066f84f96d2dc29e38f63f58995bc831b"
+    },
+    {
+      "name": "gemini.nonstream.unsupported-media-fields-to-ir",
+      "file": "gemini/nonstream/unsupported-media-fields-to-ir.json",
+      "tags": [
+        "media",
+        "request",
+        "n-gm-18",
+        "loss"
+      ],
+      "sha256": "073c20a114526b45aad24faaaf0e423966ea376bb03a942547e265b390f95aaf"
     },
     {
       "name": "gemini.nonstream.unwrapped-tool-result-from-ir",
@@ -6176,6 +6513,171 @@
         "n-ap-5"
       ],
       "sha256": "8574e4349981376d7f60721eaedfc5346228d6dacd64519e03d36c144ba3e33f"
+    },
+    {
+      "name": "responses.nonstream.audio-escaped-mime-request-from-ir",
+      "file": "responses/nonstream/audio-escaped-mime-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "390ee80d3ad134cb98cc3532c1c0289dc9a78c337974fc0b945e272f1759f3d5"
+    },
+    {
+      "name": "responses.nonstream.audio-escaped-mime-request-to-ir",
+      "file": "responses/nonstream/audio-escaped-mime-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "84d10384b587fb81cec5c40db8d9ed351f6f471f507c4646254c9ba3c2654cab"
+    },
+    {
+      "name": "responses.nonstream.audio-file-reference-media-loss-from-ir",
+      "file": "responses/nonstream/audio-file-reference-media-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "reference",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "678a75cb163ee662bf9202d5611d3e8e21afb11b35410d0ac9061a6072d5c018"
+    },
+    {
+      "name": "responses.nonstream.audio-function-unknown-field-to-ir",
+      "file": "responses/nonstream/audio-function-unknown-field-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "audit",
+        "n-aud-2"
+      ],
+      "sha256": "39fee1bd922717ecfe425aa4966fd9ee8570aec52b65c98453b98e5aa62487f8"
+    },
+    {
+      "name": "responses.nonstream.audio-google-reference-loss-from-ir",
+      "file": "responses/nonstream/audio-google-reference-loss-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "reference",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "63b6250f1d47e083756cca3a10ff5e8b7e466b99d684fcc86614399a273d14a2"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-request-from-ir",
+      "file": "responses/nonstream/audio-inline-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "71ee31aa9e632bc490e96a4a54b63050f4406e3ee04068b55e8a99a52fca10e6"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-request-to-ir",
+      "file": "responses/nonstream/audio-inline-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "4bac1c49ba1c70de3e7d0c4be6d633ba052681ea85e4acf134cc5bebc20c6217"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-uppercase-request-to-ir",
+      "file": "responses/nonstream/audio-inline-uppercase-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "case-insensitive",
+        "n-aud-2"
+      ],
+      "sha256": "2b10f8576e0f3c298825be7d47cca829cca2e65d4ea4ddb74897dd2ff2929b05"
+    },
+    {
+      "name": "responses.nonstream.audio-invalid-mime-escapes-request-loss-to-ir",
+      "file": "responses/nonstream/audio-invalid-mime-escapes-request-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "loss"
+      ],
+      "sha256": "2fa962731cc074d6b889c5d4246ba49d085761a533d6acd6b618b05d06da6ced"
+    },
+    {
+      "name": "responses.nonstream.audio-remote-tool-result-loss-to-ir",
+      "file": "responses/nonstream/audio-remote-tool-result-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "7dc67a0c2b7af4f324888d6d66c9dcf51953c993fa32fb5ac0ec02d4acaf24d2"
+    },
+    {
+      "name": "responses.nonstream.audio-remote-url-loss-to-ir",
+      "file": "responses/nonstream/audio-remote-url-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "loss",
+        "n-aud-2"
+      ],
+      "sha256": "696add69520fc62d2a509d2c744a4b660403dfc9c1e46df1bde5007149fe53dd"
+    },
+    {
+      "name": "responses.nonstream.audio-tool-results-request-from-ir",
+      "file": "responses/nonstream/audio-tool-results-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-2"
+      ],
+      "sha256": "362b6530295cb60e742aaca05a7916ba06cebbca72df538b7a5823bf78e46013"
+    },
+    {
+      "name": "responses.nonstream.audio-tool-results-request-to-ir",
+      "file": "responses/nonstream/audio-tool-results-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-2"
+      ],
+      "sha256": "41439a9b8f063a0f5c128d09625758db9d1bf96035a09caad7772fb428b65071"
+    },
+    {
+      "name": "responses.nonstream.audio-unsupported-fields-to-ir",
+      "file": "responses/nonstream/audio-unsupported-fields-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "loss"
+      ],
+      "sha256": "57157e56fb5b4800c3ed8c718622e83cda3377547547271433d5880d2dac6086"
+    },
+    {
+      "name": "responses.nonstream.audio-unsupported-root-literal-to-ir",
+      "file": "responses/nonstream/audio-unsupported-root-literal-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "spec02"
+      ],
+      "sha256": "b8443091dde26e699dab540a6c3d6e3087f80dbcb2733f95b086f6963b1ec6bd"
     },
     {
       "name": "responses.nonstream.compaction-item-request-from-ir",

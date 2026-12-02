@@ -148,7 +148,36 @@
         "role",
         "content"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "assistant"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "content": {
+                "items": {
+                  "not": {
+                    "anyOf": [
+                      { "$ref": "#/$defs/requestAudioBlock" },
+                      { "$ref": "#/$defs/requestToolResultBlock" },
+                      { "$ref": "#/$defs/requestCustomToolResultBlock" }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "requestBlock": {
       "description": "Sealed union of request content block types, permitted to carry native request annotations (spec/01, spec/15).",
@@ -161,6 +190,9 @@
         },
         {
           "$ref": "#/$defs/requestDocumentBlock"
+        },
+        {
+          "$ref": "#/$defs/requestAudioBlock"
         },
         {
           "$ref": "#/$defs/requestToolUseBlock"
@@ -246,6 +278,53 @@
         "type",
         "text"
       ],
+      "additionalProperties": false
+    },
+    "requestAudioBlock": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "audio" },
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "inline" },
+                "media_type": { "type": "string", "pattern": "^[aA][uU][dD][iI][oO]/.+$" },
+                "data": { "type": "string", "minLength": 1 }
+              },
+              "required": ["type", "media_type", "data"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "reference" },
+                "provider": { "const": "openai" },
+                "reference_type": { "const": "file_id" },
+                "value": { "type": "string", "minLength": 1 },
+                "media_type": { "type": "string", "pattern": "^[aA][uU][dD][iI][oO]/.+$" }
+              },
+              "required": ["type", "provider", "reference_type", "value"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "reference" },
+                "provider": { "const": "google" },
+                "reference_type": { "const": "file_uri" },
+                "value": { "type": "string", "minLength": 1 },
+                "media_type": { "type": "string", "pattern": "^[aA][uU][dD][iI][oO]/.+$" }
+              },
+              "required": ["type", "provider", "reference_type", "value", "media_type"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "native": { "type": "array", "items": { "$ref": "#/$defs/nativeAnnotation" } }
+      },
+      "required": ["type", "source"],
       "additionalProperties": false
     },
     "requestImageBlock": {
@@ -623,6 +702,9 @@
                   },
                   {
                     "$ref": "#/$defs/requestImageBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/requestAudioBlock"
                   }
                 ]
               }

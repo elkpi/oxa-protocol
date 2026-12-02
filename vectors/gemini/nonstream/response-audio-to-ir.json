@@ -1,0 +1,32 @@
+{
+  "name": "gemini.nonstream.response-audio-to-ir",
+  "description": "Audio in a retained response candidate is omitted with a candidate-path loss and never becomes a response block.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "responseId": "resp_audio",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      { "index": 0, "content": { "role": "model", "parts": [
+        { "text": "hello" },
+        { "inlineData": { "mimeType": "audio/wav", "data": "QQ==" } }
+      ] }, "finishReason": "STOP" }
+    ],
+    "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 1 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "resp_audio",
+    "model": "gemini-3-pro",
+    "content": [{ "type": "text", "text": "hello" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 5, "output_tokens": 1 }
+  },
+  "expected_losses": [
+    { "path": "candidates[0].content.parts[1]", "field": "type", "reason": "unsupported-semantic", "detail": "audio input has no representation on the target face" }
+  ],
+  "tags": ["audio", "response", "n-aud-3", "spec19"]
+}

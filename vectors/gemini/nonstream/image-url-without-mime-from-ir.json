@@ -1,0 +1,26 @@
+{
+  "name": "gemini.nonstream.image-url-without-mime-from-ir",
+  "description": "An image URL without a media type cannot become fileData; it is omitted with one unsupported-semantic loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [
+        { "type": "text", "text": "look" },
+        { "type": "image", "url": "https://example.test/picture" }
+      ] }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "look" }] }]
+  },
+  "expected_losses": [
+    { "path": "messages[0].content[1]", "field": "media_type", "reason": "unsupported-semantic", "detail": "Gemini image URLs require a media type" }
+  ],
+  "tags": ["media", "request", "n-gm-26", "encode"]
+}

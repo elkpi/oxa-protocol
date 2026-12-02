@@ -509,7 +509,14 @@ type ContentPart struct {
 	Text                  string          `json:"text,omitempty"`
 	ImageURL              *ImageURLWire   `json:"image_url,omitempty"`
 	File                  *FileWire       `json:"file,omitempty"`
+	InputAudio            *AudioInputWire `json:"input_audio,omitempty"`
 	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
+}
+
+// AudioInputWire holds an inline input-audio payload.
+type AudioInputWire struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 // FileWire holds the payload of a file content part (since 2.5.0).

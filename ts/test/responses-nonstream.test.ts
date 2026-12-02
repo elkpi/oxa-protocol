@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MIMEType } from "node:util";
+
+import { chatcompletions, ir } from "../src/index.js";
 
 import {
   decodeRequest,
@@ -8,8 +11,133 @@ import {
   encodeRequest,
   encodeResponse,
 } from "../src/openai/responses/index.js";
+
+test("literal root keys do not steal a dropped unit's position", () => {
+  const chat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      "messages[0].content[1]": false,
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "go", earlier: true },
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    chat.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["messages[0].content[1]", "messages[0].content[1]"],
+      ["messages[0].content[0].earlier", "earlier"],
+      ["messages[0].content[1]", "type"],
+    ],
+  );
+  const responses = decodeRequestJSON(
+    JSON.stringify({
+      "input[0].content[1]": false,
+      model: "m",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "go", earlier: true },
+            { type: "input_audio", audio_url: "https://example.test/clip" },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    responses.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["input[0].content[1]", "input[0].content[1]"],
+      ["input[0].content[0].earlier", "earlier"],
+      ["input[0].content[1]", "type"],
+    ],
+  );
+  const lateChat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "go", earlier: true },
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+          ],
+        },
+      ],
+      after: true,
+      "messages[0].content[1]": false,
+    }),
+  );
+  assert.deepEqual(
+    lateChat.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["messages[0].content[0].earlier", "earlier"],
+      ["messages[0].content[1]", "type"],
+      ["after", "after"],
+      ["messages[0].content[1]", "messages[0].content[1]"],
+    ],
+  );
+});
+
+test("dropped audio keeps its source position ahead of later fields", () => {
+  const chat = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+            { type: "text", text: "go", later: true },
+          ],
+        },
+      ],
+      after: true,
+    }),
+  );
+  assert.deepEqual(
+    chat.losses.map((loss) => loss.path),
+    ["messages[0].content[0]", "messages[0].content[1].later", "after"],
+  );
+  const responses = decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "https://example.test/clip" },
+            { type: "input_text", text: "go", later: true },
+          ],
+        },
+      ],
+      after: true,
+    }),
+  );
+  assert.deepEqual(
+    responses.losses.map((loss) => loss.path),
+    ["input[0].content[0]", "input[0].content[1].later", "after"],
+  );
+});
 import {
   integer,
+  jsonText,
   parseJson,
   stringifyJson,
   type JsonObject,
@@ -663,5 +791,357 @@ test("audits unknown fields inside additional_tools declarations", () => {
       "input[0].tools[1].future_execution",
       "input[0].tools[2].future_execution",
     ],
+  );
+});
+
+test("rejects explicit null audio sources", () => {
+  for (const source of ['"audio_url":null', '"file_id":null']) {
+    assert.throws(
+      () =>
+        decodeRequestJSON(
+          `{"model":"m","input":[{"role":"user","content":[{"type":"input_audio",${source}}]}]}`,
+        ),
+      /input_audio|must be a string|must be a non-empty string/,
+    );
+  }
+});
+
+test("response custom output rejects request-only audio", () => {
+  const decoded = decodeResponse({
+    id: "resp_audio",
+    object: "response",
+    model: "m",
+    status: "completed",
+    output: [
+      {
+        type: "custom_tool_call_output",
+        call_id: "call_1",
+        output: [{ type: "input_audio", file_id: "file_1" }],
+      },
+    ],
+  });
+  assert.equal(decoded.value.content[0]?.type, "custom_tool_result");
+  assert.deepEqual(decoded.value.content[0]?.output, []);
+  const audioLosses = decoded.losses.filter(
+    (item) => item.field === "type" && item.reason === "unsupported-semantic",
+  );
+  assert.deepEqual(audioLosses, [
+    {
+      path: "output[0].output[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("invalid Responses audio MIME escapes report the audio loss detail", () => {
+  const decoded = decodeRequest({
+    model: "m",
+    input: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_audio",
+            audio_url: "data:audio/wav;name=%GG;base64,QQ==",
+          },
+          { type: "input_text", text: "go" },
+        ],
+      },
+    ],
+  } as JsonObject);
+  assert.deepEqual(decoded.value.messages[0]?.content, [
+    { type: "text", text: "go" },
+  ]);
+  assert.deepEqual(decoded.losses, [
+    {
+      path: "input[0].content[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("Responses audio MIME escaping keeps parameter separators intact", () => {
+  const encoded = encodeRequest({
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "audio",
+            source: {
+              type: "inline",
+              media_type: 'audio/wav; name="café;50%+"; rate=2',
+              data: "QQ%2B==",
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(encoded.losses, []);
+  assert.deepEqual(encoded.value.input, [
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_audio",
+          audio_url:
+            "data:audio/wav;name=%22caf%C3%A9%3B50%25%2B%22;rate=2;base64,QQ%2B==",
+        },
+      ],
+    },
+  ]);
+  const audioURL = (
+    (encoded.value.input as readonly JsonObject[])[0]!
+      .content as readonly JsonObject[]
+  )[0]!.audio_url as string;
+  const mime = new MIMEType(audioURL.slice(5, audioURL.indexOf(";base64,")));
+  assert.equal(mime.params.get("name"), "%22caf%C3%A9%3B50%25%2B%22");
+  assert.equal(mime.params.get("rate"), "2");
+  assert.equal(mime.params.get("%20name"), null);
+});
+
+test("Chat audio with an unsupported format reports the audio loss detail", () => {
+  const decoded = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_audio",
+              input_audio: { format: "ogg", data: "QQ==" },
+            },
+            { type: "text", text: "go" },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(decoded.value.messages[0]?.content, [
+    { type: "text", text: "go" },
+  ]);
+  assert.deepEqual(decoded.losses, [
+    {
+      path: "messages[0].content[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("Chat tool result audio reports the audio loss detail", () => {
+  const audio = {
+    type: "audio" as const,
+    source: { type: "inline" as const, media_type: "audio/wav", data: "QQ==" },
+  };
+  const ordinary = chatcompletions.encodeRequest({
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "call_1", name: "f", input: jsonText("{}") },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "call_1", content: [audio] },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(ordinary.losses, [
+    {
+      path: "messages[2].content[0].content[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+  const custom = chatcompletions.encodeRequest({
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "custom_tool_use",
+            id: "call_2",
+            name: "f",
+            input: jsonText("{}"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "custom_tool_result",
+            tool_use_id: "call_2",
+            output: [audio],
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(custom.losses, [
+    {
+      path: "messages[2].content[0].output[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("Chat user audio that cannot be encoded reports the audio loss detail", () => {
+  const encoded = chatcompletions.encodeRequest({
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "audio",
+            source: {
+              type: "reference",
+              provider: "openai",
+              reference_type: "file_id",
+              value: "file_1",
+            },
+          },
+          { type: "text", text: "go" },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(encoded.losses, [
+    {
+      path: "messages[0].content[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("IR request validation rejects invalid audio sources", () => {
+  const audioRequest = (source: unknown) =>
+    ({
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "audio", source }] }],
+    }) as never;
+  const inline = {
+    type: "inline",
+    media_type: "audio/wav",
+    data: "QQ==",
+  };
+  assert.throws(
+    () => ir.encodeRequest(audioRequest({ ...inline, value: "file_1" })),
+    /invalid audio source fields/,
+  );
+  assert.throws(
+    () => ir.encodeRequest(audioRequest({ ...inline, data: "" })),
+    /invalid inline audio source/,
+  );
+  assert.throws(
+    () => encodeRequest(audioRequest({ ...inline, data: "" })),
+    /invalid inline audio source/,
+  );
+  const nested = {
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [{ type: "text", text: "go" }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_1",
+            name: "f",
+            input: jsonText("{}"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call_1",
+            content: [{ type: "audio", source: { ...inline, data: "" } }],
+          },
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () => encodeRequest(nested as never),
+    /invalid inline audio source/,
+  );
+});
+
+test("audio native annotations follow target support", () => {
+  const annotation = [{ source: "future", kind: "marker", value: "true" }];
+  const inline = {
+    type: "inline",
+    media_type: "audio/wav",
+    data: "QQ==",
+  };
+  const google = {
+    type: "reference",
+    provider: "google",
+    reference_type: "file_uri",
+    value: "fixture",
+    media_type: "audio/wav",
+  };
+  const request = (source: unknown) =>
+    ({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "audio", source, native: annotation },
+            { type: "text", text: "ok" },
+          ],
+        },
+      ],
+    }) as never;
+  const nativeLosses = (result: {
+    readonly losses: readonly { readonly path: string }[];
+  }) => result.losses.filter((loss) => loss.path.endsWith(".native[0]"));
+  assert.equal(nativeLosses(encodeRequest(request(inline))).length, 1);
+  assert.equal(
+    nativeLosses(encodeRequest(request({ ...inline, media_type: "audio/ogg" })))
+      .length,
+    1,
+  );
+  assert.equal(nativeLosses(encodeRequest(request(google))).length, 0);
+  assert.equal(
+    nativeLosses(chatcompletions.encodeRequest(request(inline))).length,
+    1,
+  );
+  assert.equal(
+    nativeLosses(
+      chatcompletions.encodeRequest(
+        request({ ...inline, media_type: "audio/ogg" }),
+      ),
+    ).length,
+    0,
   );
 });

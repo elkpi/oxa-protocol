@@ -1,0 +1,12 @@
+{
+  "name": "chatcompletions.nonstream.audio-wav-request-to-ir",
+  "description": "A user audio input remains ordered between text blocks.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "chatcompletions"},
+  "input": {"model": "gpt-audio", "messages": [{"role": "user", "content": [{"type": "text", "text": "Listen"}, {"type": "input_audio", "input_audio": {"data": "QQ==", "format": "wav"}}, {"type": "text", "text": "Explain"}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "gpt-audio", "messages": [{"role": "user", "content": [{"type": "text", "text": "Listen"}, {"type": "audio", "source": {"type": "inline", "media_type": "audio/wav", "data": "QQ=="}}, {"type": "text", "text": "Explain"}]}]},
+  "expected_losses": [],
+  "tags": ["audio", "request", "n-aud-1"]
+}

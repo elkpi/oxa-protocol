@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-inline-request-from-ir",
+  "description": "IR audio input encodes as a Codex-compatible Responses data URL.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"responses"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/ogg","data":"QQ=="}}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/ogg;base64,QQ=="}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","n-aud-2"]
+}

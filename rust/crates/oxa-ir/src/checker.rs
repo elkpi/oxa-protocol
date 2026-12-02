@@ -327,6 +327,7 @@ fn block_kind(block: &Block) -> &'static str {
         Block::ToolReference { .. } => "tool_reference",
         Block::Image { .. } => "image",
         Block::Document { .. } => "document",
+        Block::Audio { .. } => "audio",
         Block::ToolUse { .. } => "tool_use",
         Block::CustomToolUse { .. } => "custom_tool_use",
         Block::CustomToolResult { .. } => "custom_tool_result",

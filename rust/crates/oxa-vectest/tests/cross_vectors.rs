@@ -125,7 +125,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&chatcompletions, &anthropic, 15);
     assert_cross(&chatcompletions, &responses, 12);
     assert_cross(&chatcompletions, &jev, 1);
-    assert_cross(&responses, &anthropic, 29);
+    assert_cross(&responses, &anthropic, 30);
     assert_cross(&responses, &chatcompletions, 22);
     assert_cross(&responses, &responses, 1);
     assert_cross(&jev, &anthropic, 1);
@@ -136,9 +136,9 @@ fn nonstream_cross_vectors() {
         config: gemini::Config::default(),
     };
     assert_cross(&gemini, &chatcompletions, 2);
-    assert_cross(&chatcompletions, &gemini, 2);
+    assert_cross(&chatcompletions, &gemini, 3);
     assert_cross(&gemini, &responses, 3);
-    assert_cross(&responses, &gemini, 3);
+    assert_cross(&responses, &gemini, 4);
     assert_cross(&gemini, &anthropic, 3);
     assert_cross(&anthropic, &gemini, 3);
     assert_cross(&gemini, &jev, 1);

@@ -2,6 +2,7 @@
 #include "gemini_json.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -24,6 +25,43 @@ ir::Loss make_loss(std::string path, std::string field, std::string reason, std:
 ir::Loss unmapped(const std::string& path, const std::string& field) {
     return make_loss(path, field, std::string(ir::LOSS_UNMAPPED_FIELD),
                      "Gemini " + field + " has no IR equivalent");
+}
+
+ir::Loss audio_loss(const std::string& path) {
+    return make_loss(path, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                     "audio input has no representation on the target face");
+}
+
+// Places losses at their source locations (spec/02 §4). Losses without a
+// source span keep their collection order.
+void order_losses_by_source(const Value& wire, std::vector<ir::Loss>& losses) {
+    if (!wire.source()) return;
+    std::map<std::pair<std::string, std::string>, std::size_t> positions;
+    const auto visit = [&](const auto& self, const Value& node, const std::string& path) -> void {
+        positions.emplace(std::make_pair(path, std::string{}), node.span_begin());
+        if (node.is_object()) {
+            for (const auto& [key, child] : node.as_object()) {
+                const std::string child_path = path.empty() ? key : path + "." + key;
+                positions.emplace(std::make_pair(child_path, key), child.span_begin());
+                self(self, child, child_path);
+            }
+        } else if (node.is_array()) {
+            for (std::size_t i = 0; i < node.as_array().size(); ++i)
+                self(self, node.as_array()[i], path + "[" + std::to_string(i) + "]");
+        }
+    };
+    visit(visit, wire, "");
+    std::stable_sort(losses.begin(), losses.end(), [&](const ir::Loss& left, const ir::Loss& right) {
+        const auto position = [&](const ir::Loss& loss) {
+            if (loss.reason != ir::LOSS_UNSUPPORTED_SEMANTIC) {
+                auto field = positions.find({loss.path, loss.field});
+                if (field != positions.end()) return field->second;
+            }
+            auto node = positions.find({loss.path, ""});
+            return node == positions.end() ? std::numeric_limits<std::size_t>::max() : node->second;
+        };
+        return position(left) < position(right);
+    });
 }
 
 const Value* member(const Value& object, std::string_view key) {
@@ -108,7 +146,104 @@ struct CallRegistry {
 
 StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
                                                           const std::string& path,
-                                                          std::vector<ir::Loss>* losses);
+                                                          std::vector<ir::Loss>* losses,
+                                                          bool allow_audio,
+                                                          bool in_response);
+
+bool part_is_audio(const Value& part) {
+    const Value* media = member(part, "inlineData");
+    if (media == nullptr) media = member(part, "fileData");
+    if (media == nullptr || !media->is_object()) return false;
+    const Value* mime = media->find("mimeType");
+    if (mime == nullptr || !mime->is_string()) return false;
+    std::string lower = mime->as_string();
+    for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return lower.rfind("audio/", 0) == 0;
+}
+
+StatusOr<std::optional<ir::Block>> decode_media_part(const Value& part,
+                                                     const std::string& loc,
+                                                     std::string_view role,
+                                                     std::vector<ir::Loss>* losses) {
+    const Value* inline_data = member(part, "inlineData");
+    const Value* file_data = member(part, "fileData");
+    if (inline_data != nullptr && file_data != nullptr)
+        return err(loc + " carries multiple media sources");
+    const Value& media = inline_data != nullptr ? *inline_data : *file_data;
+    if (!media.is_object()) return err(loc + " media must be an object");
+    const char* key = inline_data != nullptr ? "inlineData" : "fileData";
+    const char* source_key = inline_data != nullptr ? "data" : "fileUri";
+    std::string mime;
+    OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
+    if (mime.empty()) return err(loc + " " + key + " requires mimeType");
+    std::string lower_mime = mime;
+    for (auto& ch : lower_mime) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (lower_mime.rfind("audio/", 0) == 0 && lower_mime.size() <= 6)
+        return err(loc + " audio MIME subtype must not be empty");
+    std::vector<std::pair<std::string, const Value*>> fields;
+    fields.reserve(media.as_object().size());
+    for (const auto& [field, value] : media.as_object()) fields.emplace_back(field, &value);
+    std::stable_sort(fields.begin(), fields.end(), [](const auto& left, const auto& right) {
+        return left.second->span_begin() < right.second->span_begin();
+    });
+    // A dropped media part reports one whole-part loss and absorbs its own
+    // unmapped members, so audit them only when the block is kept.
+    const bool retained = ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) ||
+                          lower_mime.rfind("image/", 0) == 0 || lower_mime == "application/pdf";
+    if (retained) {
+        for (const auto& [field, value] : fields) {
+            (void)value;
+            if (field != "mimeType" && field != source_key) {
+                losses->push_back(unmapped(loc + "." + key + "." + field, field));
+            }
+        }
+    }
+    if ((role == "user" || role == "tool") && lower_mime.rfind("audio/", 0) == 0) {
+        std::string value;
+        OXA_RETURN_IF_ERROR(string_field(media, source_key, &value));
+        if (value.empty()) return err(loc + "." + key + "." + source_key + " must not be empty");
+        ir::AudioSource source;
+        source.media_type = mime;
+        if (inline_data != nullptr) {
+            source.type = "inline";
+            source.data = std::move(value);
+        } else {
+            source.type = "reference";
+            source.provider = "google";
+            source.reference_type = "file_uri";
+            source.value = std::move(value);
+        }
+        return std::optional<ir::Block>{ir::Block{ir::AudioBlock{std::move(source)}}};
+    }
+    if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
+        if (inline_data != nullptr) {
+            std::string data;
+            OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
+            if (mime == "application/pdf") {
+                ir::DocumentBlock block;
+                block.media_type = mime;
+                block.data = data;
+                return std::optional<ir::Block>{ir::Block{std::move(block)}};
+            }
+            ir::ImageBlock block;
+            block.media_type = mime;
+            block.data = data;
+            return std::optional<ir::Block>{ir::Block{std::move(block)}};
+        }
+        std::string url;
+        OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
+        if (mime == "application/pdf") {
+            ir::DocumentBlock block;
+            block.url = url;
+            return std::optional<ir::Block>{ir::Block{std::move(block)}};
+        }
+        ir::ImageBlock block;
+        block.media_type = mime;
+        block.url = url;
+        return std::optional<ir::Block>{ir::Block{std::move(block)}};
+    }
+    return std::optional<ir::Block>{};
+}
 
 StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                                std::int64_t content_index,
@@ -116,8 +251,19 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                                CallRegistry* calls,
                                                std::vector<ir::Loss>* losses,
                                                const std::string& base_path,
-                                               const Options& opts) {
+                                               const Options& opts,
+                                               std::string_view role = "model",
+                                               bool in_response = false) {
     const std::string loc = base_path;
+    const std::size_t loss_start = losses->size();
+    if (role != "user" && part_is_audio(part) &&
+        !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
+        losses->push_back(in_response
+                              ? audio_loss(loc)
+                              : make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                          "Gemini part has no supported IR representation"));
+        return std::optional<ir::Block>{};
+    }
     static const std::set<std::string_view> known = {
         "text", "thought", "thoughtSignature", "inlineData", "fileData", "functionCall",
         "functionResponse", "executableCode", "codeExecutionResult", "toolCall", "toolResponse"};
@@ -126,6 +272,7 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
     }
     if (member(part, "toolCall") || member(part, "toolResponse") ||
         member(part, "executableCode") || member(part, "codeExecutionResult")) {
+        losses->resize(loss_start);
         losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                     "Gemini server tool history has no IR equivalent"));
         return std::optional<ir::Block>{};
@@ -152,6 +299,10 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                    std::to_string(part_index)
                              : native_id;
         calls->add(id, name, native_id);
+        for (const auto& [key, value] : call_value->as_object()) {
+            if (key != "id" && key != "name" && key != "args")
+                losses->push_back(unmapped(loc + ".functionCall." + key, key));
+        }
         ir::ToolUseBlock block;
         block.id = id;
         block.name = name;
@@ -179,65 +330,47 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         }
         std::string id;
         OXA_RETURN_IF_ERROR(string_field(*response_value, "id", &id));
+        for (const auto& [key, value] : response_value->as_object()) {
+            if (key != "id" && key != "name" && key != "response" && key != "parts")
+                losses->push_back(unmapped(loc + ".functionResponse." + key, key));
+        }
         OXA_ASSIGN_OR_RETURN(std::string call_id, calls->resolve(id, name));
         ir::ToolResultBlock result;
         result.tool_use_id = std::move(call_id);
         result.is_error = is_error;
         const Value* parts = member(*response_value, "parts");
+        if (parts != nullptr && !parts->is_array())
+            return err(loc + " functionResponse.parts must be an array");
         std::vector<ir::Block> content;
-        if (text != "" || parts == nullptr || is_error) {
+        if (!text.empty() || parts == nullptr || parts->as_array().empty()) {
             content.push_back(ir::Block{ir::TextBlock{text}});
         }
         if (parts != nullptr) {
-            if (!parts->is_array()) return err(loc + " functionResponse.parts must be an array");
             OXA_ASSIGN_OR_RETURN(auto nested,
-                                 decode_tool_result_parts(*parts, loc + ".functionResponse.parts", losses));
+                                 decode_tool_result_parts(*parts, loc + ".functionResponse.parts", losses,
+                                                          role == "user", in_response));
             for (auto& block : nested) content.push_back(std::move(block));
         }
         for (auto& block : content) result.content.push_back(ir::BlockHolder{std::move(block)});
-        result.native.push_back(ir::NativeAnnotation{
-            "google", "function_response", raw_text(*body), std::nullopt, std::nullopt});
+        // Response content cannot carry native annotations (spec/15 §2), so
+        // the original response text is remembered only on request decode.
+        if (role == "user") {
+            result.native.push_back(ir::NativeAnnotation{
+                "google", "function_response", raw_text(*body), std::nullopt, std::nullopt});
+        }
         return std::optional<ir::Block>{ir::Block{std::move(result)}};
     }
     const Value* inline_data = member(part, "inlineData");
     const Value* file_data = member(part, "fileData");
     if (inline_data != nullptr || file_data != nullptr) {
         if (!signature.empty()) return err(loc + " media part must not carry a signature");
-        const Value& media = inline_data != nullptr ? *inline_data : *file_data;
-        if (!media.is_object()) return err(loc + " media must be an object");
-        std::string mime;
-        OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
-        if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
-            if (inline_data != nullptr) {
-                std::string data;
-                OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
-                if (mime == "application/pdf") {
-                    ir::DocumentBlock block;
-                    block.media_type = mime;
-                    block.data = data;
-                    return std::optional<ir::Block>{ir::Block{std::move(block)}};
-                }
-                ir::ImageBlock block;
-                block.media_type = mime;
-                block.data = data;
-                return std::optional<ir::Block>{ir::Block{std::move(block)}};
-            }
-            std::string url;
-            OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
-            if (mime == "application/pdf") {
-                ir::DocumentBlock block;
-                block.url = url;
-                return std::optional<ir::Block>{ir::Block{std::move(block)}};
-            }
-            ir::ImageBlock block;
-            block.media_type = mime;
-            block.url = url;
-            return std::optional<ir::Block>{ir::Block{std::move(block)}};
+        OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, role, losses));
+        if (!decoded.has_value()) {
+            losses->resize(loss_start);
+            losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                        "Gemini part has no supported IR representation"));
         }
-        if (file_data != nullptr && mime.empty()) return err(loc + " fileData requires mimeType");
-        losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                    "Gemini part has no supported IR representation"));
-        return std::optional<ir::Block>{};
+        return decoded;
     }
     if (const Value* text = member(part, "text")) {
         if (!text->is_string()) return err(loc + " text must be a string");
@@ -261,12 +394,23 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
 
 StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
                                                           const std::string& path,
-                                                          std::vector<ir::Loss>* losses) {
+                                                          std::vector<ir::Loss>* losses,
+                                                          bool allow_audio,
+                                                          bool in_response) {
     std::vector<ir::Block> out;
     for (std::size_t i = 0; i < parts.as_array().size(); ++i) {
         const Value& part = parts.as_array()[i];
         const std::string loc = path + "[" + std::to_string(i) + "]";
+        const std::size_t loss_start = losses->size();
         if (!part.is_object()) return err(loc + " must be an object");
+        if (!allow_audio && part_is_audio(part) &&
+            !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
+            losses->push_back(in_response
+                                  ? audio_loss(loc)
+                                  : make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                              "Gemini part has no supported IR representation"));
+            continue;
+        }
         for (const auto& [key, value] : part.as_object()) {
             if (key != "text" && key != "inlineData" && key != "fileData") {
                 losses->push_back(unmapped(loc + "." + key, key));
@@ -280,42 +424,16 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
         const Value* inline_data = member(part, "inlineData");
         const Value* file_data = member(part, "fileData");
         if (inline_data != nullptr || file_data != nullptr) {
-            const Value& media = inline_data != nullptr ? *inline_data : *file_data;
-            if (!media.is_object()) return err(loc + " media must be an object");
-            std::string mime;
-            OXA_RETURN_IF_ERROR(string_field(media, "mimeType", &mime));
-            if (mime.rfind("image/", 0) == 0 || mime == "application/pdf") {
-                if (inline_data != nullptr) {
-                    std::string data;
-                    OXA_RETURN_IF_ERROR(string_field(media, "data", &data));
-                    if (mime == "application/pdf") {
-                        ir::DocumentBlock block;
-                        block.media_type = mime;
-                        block.data = data;
-                        out.push_back(ir::Block{std::move(block)});
-                    } else {
-                        ir::ImageBlock block;
-                        block.media_type = mime;
-                        block.data = data;
-                        out.push_back(ir::Block{std::move(block)});
-                    }
-                } else {
-                    std::string url;
-                    OXA_RETURN_IF_ERROR(string_field(media, "fileUri", &url));
-                    if (mime == "application/pdf") {
-                        ir::DocumentBlock block;
-                        block.url = url;
-                        out.push_back(ir::Block{std::move(block)});
-                    } else {
-                        ir::ImageBlock block;
-                        block.media_type = mime;
-                        block.url = url;
-                        out.push_back(ir::Block{std::move(block)});
-                    }
-                }
-                continue;
+            OXA_ASSIGN_OR_RETURN(auto decoded, decode_media_part(part, loc, allow_audio ? "tool" : "model", losses));
+            if (decoded.has_value()) out.push_back(std::move(*decoded));
+            else {
+                losses->resize(loss_start);
+                losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                            "Gemini part has no supported IR representation"));
             }
+            continue;
         }
+        losses->resize(loss_start);
         losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                     "Gemini part has no supported IR representation"));
     }
@@ -652,7 +770,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
                     decode_part(parts->as_array()[j], static_cast<std::int64_t>(i),
                                 static_cast<std::int64_t>(j), &calls, &losses,
                                 "contents[" + std::to_string(i) + "].parts[" + std::to_string(j) + "]",
-                                opts));
+                                opts, role));
                 if (block.has_value()) message.content.push_back(std::move(*block));
             }
             for (const auto& [key, value] : content.as_object()) {
@@ -664,6 +782,9 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
         }
     }
     merge_scattered_tool_results(request.messages);
+    for (auto& message : request.messages) {
+        if (message.content.empty()) message.content.push_back(ir::TextBlock{""});
+    }
     OXA_RETURN_IF_ERROR(order_tool_results(request.messages));
 
     if (const Value* tools = member(wire, "tools")) {
@@ -837,6 +958,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
     for (const auto& [key, value] : wire.as_object()) {
         if (known.count(key) == 0) losses.push_back(unmapped(key, key));
     }
+    order_losses_by_source(wire, losses);
     return Conversion<ir::Request>{std::move(request), std::move(losses)};
 }
 
@@ -889,6 +1011,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
                     }
                 }
                 response.stop_reason = std::string(ir::STOP_REFUSAL);
+                order_losses_by_source(wire, losses);
                 return Conversion<ir::Response>{std::move(response), std::move(losses)};
             }
         }
@@ -912,7 +1035,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             OXA_ASSIGN_OR_RETURN(
                 auto block,
                 decode_part(parts->as_array()[j], 0, static_cast<std::int64_t>(j), &calls, &losses,
-                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts));
+                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts, "model", true));
             if (!block.has_value()) continue;
             if (auto* text = std::get_if<ir::TextBlock>(&*block);
                 text != nullptr && text->text.empty() && text->signature.has_value() &&
@@ -970,6 +1093,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             losses.push_back(unmapped(key, key));
         }
     }
+    order_losses_by_source(wire, losses);
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 

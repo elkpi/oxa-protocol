@@ -31,7 +31,7 @@ export interface IrSchemaMessage {
   readonly content: readonly (IrSchemaRequestBlock)[];
 }
 
-export type IrSchemaRequestBlock = IrSchemaRequestTextBlock | IrSchemaRequestImageBlock | IrSchemaRequestDocumentBlock | IrSchemaRequestToolUseBlock | IrSchemaRequestToolResultBlock | IrSchemaRequestThinkingBlock | IrSchemaRequestRedactedThinkingBlock | IrSchemaRequestEncryptedContentBlock | IrSchemaRequestToolReferenceBlock | IrSchemaRequestCustomToolUseBlock | IrSchemaRequestCustomToolResultBlock | IrSchemaRequestApplyPatchToolUseBlock | IrSchemaRequestApplyPatchToolResultBlock | IrSchemaWebSearchCallBlock | IrSchemaRequestRefusalBlock | IrSchemaRequestCompactionBlock | IrSchemaCompactionItemBlock | IrSchemaRequestServerToolUseBlock | IrSchemaRequestWebSearchToolResultBlock;
+export type IrSchemaRequestBlock = IrSchemaRequestTextBlock | IrSchemaRequestImageBlock | IrSchemaRequestDocumentBlock | IrSchemaRequestAudioBlock | IrSchemaRequestToolUseBlock | IrSchemaRequestToolResultBlock | IrSchemaRequestThinkingBlock | IrSchemaRequestRedactedThinkingBlock | IrSchemaRequestEncryptedContentBlock | IrSchemaRequestToolReferenceBlock | IrSchemaRequestCustomToolUseBlock | IrSchemaRequestCustomToolResultBlock | IrSchemaRequestApplyPatchToolUseBlock | IrSchemaRequestApplyPatchToolResultBlock | IrSchemaWebSearchCallBlock | IrSchemaRequestRefusalBlock | IrSchemaRequestCompactionBlock | IrSchemaCompactionItemBlock | IrSchemaRequestServerToolUseBlock | IrSchemaRequestWebSearchToolResultBlock;
 
 export interface IrSchemaRequestTextBlock {
   readonly type: "text";
@@ -39,6 +39,12 @@ export interface IrSchemaRequestTextBlock {
   readonly citations?: readonly (IrSchemaTextCitation)[];
   readonly logprobs?: string;
   readonly signature?: string;
+  readonly native?: readonly (IrSchemaNativeAnnotation)[];
+}
+
+export interface IrSchemaRequestAudioBlock {
+  readonly type: "audio";
+  readonly source: { readonly type: "inline"; readonly media_type: string; readonly data: string; } | { readonly type: "reference"; readonly provider: "openai"; readonly reference_type: "file_id"; readonly value: string; readonly media_type?: string; } | { readonly type: "reference"; readonly provider: "google"; readonly reference_type: "file_uri"; readonly value: string; readonly media_type: string; };
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -112,7 +118,7 @@ export interface IrSchemaRequestCustomToolUseBlock {
 export interface IrSchemaRequestCustomToolResultBlock {
   readonly type: "custom_tool_result";
   readonly tool_use_id: string;
-  readonly output: string | readonly (IrSchemaRequestTextBlock | IrSchemaRequestImageBlock)[];
+  readonly output: string | readonly (IrSchemaRequestTextBlock | IrSchemaRequestImageBlock | IrSchemaRequestAudioBlock)[];
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 

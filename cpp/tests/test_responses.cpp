@@ -39,7 +39,18 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 206);
+    CHECK(rep_res->executed == 221);
+
+    // Audio in assistant history is not a request audio input.
+    {
+        auto request = oxa::openai::responses::decode_request(std::string_view(
+            R"({"model":"m","input":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"output_text","text":"keep"},{"type":"input_audio","file_id":"fixture"}]}]})"));
+        CHECK_MSG(request.ok(), request.status().to_string());
+        CHECK(request->value.messages.back().content.size() == 1);
+        CHECK(request->losses.size() == 1);
+        CHECK(request->losses[0].path == "input[1].content[1]");
+        CHECK(request->losses[0].reason == "unsupported-semantic");
+    }
 
     // A tool-change boundary splits the encoded request but not the source
     // indexes used by signature loss paths.
@@ -320,6 +331,12 @@ int main() {
         r.content.push_back(std::move(tb));
         auto bad_enc = oxa::openai::responses::encode_response(r);
         CHECK(!bad_enc.ok());
+    }
+
+    // Explicit null audio sources are present but structurally invalid.
+    for (const char* source : {R"("audio_url":null)", R"("file_id":null)"}) {
+        std::string wire = std::string(R"({"model":"m","input":[{"role":"user","content":[{"type":"input_audio",)") + source + "}]}]}";
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(wire)).ok());
     }
 
     std::printf("test_responses: all %zu vectors passed\n", rep_res->executed);

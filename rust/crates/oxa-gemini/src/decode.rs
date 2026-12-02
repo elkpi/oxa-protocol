@@ -129,6 +129,11 @@ pub fn decode_request(
         messages.push(decode_content(content, i, &mut calls, &mut losses)?);
     }
     merge_scattered_tool_results(&mut messages);
+    for message in &mut messages {
+        if message.content.is_empty() {
+            message.content.push(text_block(String::new()));
+        }
+    }
     order_tool_results(&mut messages)?;
 
     let mut tools = Vec::new();
@@ -235,7 +240,18 @@ pub fn decode_response(
     let mut calls = CallRegistry { calls: Vec::new() };
     if let Some(candidate_content) = &candidate.content {
         for (j, part) in candidate_content.parts.iter().enumerate() {
-            if let Some(block) = decode_part(part, 0, j, &mut calls, &mut losses)? {
+            if let Some(block) = decode_part(
+                part,
+                0,
+                j,
+                &mut calls,
+                &mut losses,
+                PartContext {
+                    role: "model",
+                    in_response: true,
+                },
+                Some(&format!("candidates[0].content.parts[{j}]")),
+            )? {
                 content.push(block);
             }
         }
@@ -275,16 +291,121 @@ pub fn decode_request_json(
 ) -> Result<(oxa_ir::Request, Vec<Loss>), Error> {
     let wire: Request =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
-    decode_request(&wire, config)
+    let (request, mut losses) = decode_request(&wire, config)?;
+    order_json_losses(raw, &mut losses)?;
+    Ok((request, losses))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PathSeg {
+    Key(String),
+    Index(usize),
+}
+
+/// Splits a loss path into segments; a root key containing dots stays one segment.
+fn parse_path_segs(path: &str) -> Vec<PathSeg> {
+    let chars: Vec<char> = path.chars().collect();
+    let mut segments = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '.' => i += 1,
+            '[' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != ']' {
+                    j += 1;
+                }
+                let digits: String = chars[i + 1..j].iter().collect();
+                if let Ok(index) = digits.parse::<usize>() {
+                    segments.push(PathSeg::Index(index));
+                }
+                i = if j < chars.len() { j + 1 } else { j };
+            }
+            _ => {
+                let start = i;
+                while i < chars.len() && chars[i] != '.' && chars[i] != '[' {
+                    i += 1;
+                }
+                segments.push(PathSeg::Key(chars[start..i].iter().collect()));
+            }
+        }
+    }
+    segments
+}
+
+fn loss_field_key(loss: &Loss) -> (Vec<PathSeg>, String) {
+    if loss.path == loss.field {
+        return (Vec::new(), loss.field.clone());
+    }
+    // Peel the full field name before parsing, so a member that itself
+    // contains dots or brackets stays one segment.
+    let suffix = format!(".{}", loss.field);
+    if let Some(parent) = loss.path.strip_suffix(&suffix) {
+        return (parse_path_segs(parent), loss.field.clone());
+    }
+    (parse_path_segs(&loss.path), loss.field.clone())
+}
+
+fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
+    let root: &serde_json::value::RawValue =
+        serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
+    let mut nodes = std::collections::HashMap::new();
+    let mut fields = std::collections::HashMap::new();
+    collect_source_positions(root, &[], raw.as_ptr() as usize, &mut nodes, &mut fields)?;
+    losses.sort_by_key(|loss| {
+        if loss.reason != LossReason::UnsupportedSemantic
+            && let Some(position) = fields.get(&loss_field_key(loss))
+        {
+            return *position;
+        }
+        nodes
+            .get(&parse_path_segs(&loss.path))
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+    Ok(())
+}
+
+fn collect_source_positions(
+    raw: &serde_json::value::RawValue,
+    segments: &[PathSeg],
+    base: usize,
+    nodes: &mut std::collections::HashMap<Vec<PathSeg>, usize>,
+    fields: &mut std::collections::HashMap<(Vec<PathSeg>, String), usize>,
+) -> Result<(), Error> {
+    nodes
+        .entry(segments.to_vec())
+        .or_insert(raw.get().as_ptr() as usize - base);
+    if raw.get().starts_with('{') {
+        for (key, child) in crate::types::borrowed_pairs(raw.get(), "source positions")? {
+            let mut child_segments = segments.to_vec();
+            child_segments.push(PathSeg::Key(key.clone()));
+            fields
+                .entry((segments.to_vec(), key))
+                .or_insert(child.get().as_ptr() as usize - base);
+            collect_source_positions(child, &child_segments, base, nodes, fields)?;
+        }
+    } else if raw.get().starts_with('[') {
+        let array: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
+        for (index, child) in array.iter().enumerate() {
+            let mut child_segments = segments.to_vec();
+            child_segments.push(PathSeg::Index(index));
+            collect_source_positions(child, &child_segments, base, nodes, fields)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn decode_response_json(
     raw: &str,
     config: &Config,
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
-    let wire: Response =
-        serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: response: {err}")))?;
-    decode_response(&wire, config)
+    let wire = Response::from_text_retained_candidate(raw)
+        .map_err(|err| Error::new(format!("gemini: response: {err}")))?;
+    let (response, mut losses) = decode_response(&wire, config)?;
+    order_json_losses(raw, &mut losses)?;
+    Ok((response, losses))
 }
 
 fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>) {
@@ -420,7 +541,18 @@ fn decode_content(
     };
     let mut blocks = Vec::new();
     for (j, part) in content.parts.iter().enumerate() {
-        if let Some(block) = decode_part(part, index, j, calls, losses)? {
+        if let Some(block) = decode_part(
+            part,
+            index,
+            j,
+            calls,
+            losses,
+            PartContext {
+                role,
+                in_response: false,
+            },
+            None,
+        )? {
             blocks.push(block);
         }
     }
@@ -430,14 +562,39 @@ fn decode_content(
     })
 }
 
+struct PartContext<'a> {
+    role: &'a str,
+    in_response: bool,
+}
+
 fn decode_part(
     part: &Part,
     content_index: usize,
     part_index: usize,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
+    context: PartContext<'_>,
+    path_override: Option<&str>,
 ) -> Result<Option<Block>, Error> {
-    let path = format!("contents[{content_index}].parts[{part_index}]");
+    let role = context.role;
+    let in_response = context.in_response;
+    let path = path_override
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("contents[{content_index}].parts[{part_index}]"));
+    let loss_start = losses.len();
+    if part.inline_data.is_some() && part.file_data.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} carries multiple media sources"
+        )));
+    }
+    if role != "user" && is_audio_part(part) {
+        losses.push(if in_response {
+            audio_loss(&path)
+        } else {
+            unsupported_part(&path)
+        });
+        return Ok(None);
+    }
     for (key, _) in &part.extra {
         losses.push(unmapped_field(&format!("{path}.{key}"), key));
     }
@@ -446,6 +603,7 @@ fn decode_part(
         || part.executable_code.is_some()
         || part.code_execution_result.is_some()
     {
+        losses.truncate(loss_start);
         losses.push(loss(
             &path,
             "type",
@@ -481,6 +639,9 @@ fn decode_part(
             call.id.clone()
         };
         calls.add(&id, &call.name, &call.id);
+        for (key, _) in &call.extra {
+            losses.push(unmapped_field(&format!("{path}.functionCall.{key}"), key));
+        }
         return Ok(Some(Block::ToolUse {
             id,
             name: call.name.clone(),
@@ -490,40 +651,23 @@ fn decode_part(
         }));
     }
     if let Some(response) = &part.function_response {
-        return decode_function_response(response, &path, calls, losses).map(Some);
-    }
-    if let Some(inline) = &part.inline_data {
-        if part.thought_signature.is_some() {
-            return Err(Error::new(format!(
-                "gemini: {path} media part must not carry a signature"
-            )));
-        }
-        return media_block(
-            &inline.mime_type,
-            Some(inline.data.clone()),
-            None,
+        return decode_function_response(
+            response,
             &path,
+            calls,
             losses,
-        );
+            role == "user",
+            in_response,
+        )
+        .map(Some);
     }
-    if let Some(file) = &part.file_data {
-        if part.thought_signature.is_some() {
-            return Err(Error::new(format!(
-                "gemini: {path} media part must not carry a signature"
-            )));
+    if part.inline_data.is_some() || part.file_data.is_some() {
+        let block = decode_media(part, &path, losses, role)?;
+        if block.is_none() {
+            losses.truncate(loss_start);
+            losses.push(unsupported_part(&path));
         }
-        if file.mime_type.is_empty() {
-            return Err(Error::new(format!(
-                "gemini: {path} fileData requires mimeType"
-            )));
-        }
-        return media_block(
-            &file.mime_type,
-            None,
-            Some(file.file_uri.clone()),
-            &path,
-            losses,
-        );
+        return Ok(block);
     }
     if let Some(text_value) = &part.text {
         let thought = part.thought.unwrap_or(false);
@@ -548,13 +692,143 @@ fn decode_part(
     Err(Error::new(format!("gemini: {path} carries no content")))
 }
 
+fn unsupported_part(path: &str) -> Loss {
+    loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "Gemini part has no supported IR representation",
+    )
+}
+
+fn audio_loss(path: &str) -> Loss {
+    loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "audio input has no representation on the target face",
+    )
+}
+
+fn is_audio_part(part: &Part) -> bool {
+    part.inline_data
+        .as_ref()
+        .is_some_and(|data| data.mime_type.to_ascii_lowercase().starts_with("audio/"))
+        || part
+            .file_data
+            .as_ref()
+            .is_some_and(|data| data.mime_type.to_ascii_lowercase().starts_with("audio/"))
+}
+
+fn decode_media(
+    part: &Part,
+    path: &str,
+    losses: &mut Vec<Loss>,
+    role: &str,
+) -> Result<Option<Block>, Error> {
+    if part.thought_signature.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} media part must not carry a signature"
+        )));
+    }
+    if let Some(inline) = &part.inline_data {
+        if inline.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} inlineData requires mimeType"
+            )));
+        }
+        let block = media_block(
+            &inline.mime_type,
+            Some(inline.data.clone()),
+            None,
+            path,
+            role,
+        )?;
+        // A dropped media part reports one whole-part loss and absorbs its
+        // own unmapped members, so audit them only when the block is kept.
+        if block.is_some() {
+            for (key, _) in &inline.extra {
+                losses.push(loss(
+                    &format!("{path}.inlineData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return Ok(block);
+    }
+    if let Some(file) = &part.file_data {
+        if file.mime_type.is_empty() {
+            return Err(Error::new(format!(
+                "gemini: {path} fileData requires mimeType"
+            )));
+        }
+        let block = media_block(
+            &file.mime_type,
+            None,
+            Some(file.file_uri.clone()),
+            path,
+            role,
+        )?;
+        if block.is_some() {
+            for (key, _) in &file.extra {
+                losses.push(loss(
+                    &format!("{path}.fileData.{key}"),
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Gemini {key} has no IR equivalent"),
+                ));
+            }
+        }
+        return Ok(block);
+    }
+    Err(Error::new(format!("gemini: {path} carries no media")))
+}
+
 fn media_block(
     mime_type: &str,
     data: Option<String>,
     url: Option<String>,
     path: &str,
-    losses: &mut Vec<Loss>,
+    role: &str,
 ) -> Result<Option<Block>, Error> {
+    let lower_mime = mime_type.to_ascii_lowercase();
+    if lower_mime.starts_with("audio/") && lower_mime.len() <= "audio/".len() {
+        return Err(Error::new(format!(
+            "gemini: {path} audio MIME subtype must not be empty"
+        )));
+    }
+    if (role == "user" || role == "tool") && lower_mime.starts_with("audio/") {
+        if let Some(data) = data {
+            if data.is_empty() {
+                return Err(Error::new(format!(
+                    "gemini: {path} audio data must not be empty"
+                )));
+            }
+            return Ok(Some(Block::Audio {
+                source: oxa_ir::AudioSource::Inline {
+                    media_type: mime_type.to_string(),
+                    data,
+                },
+                native: Vec::new(),
+            }));
+        }
+        if url.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::new(format!(
+                "gemini: {path} audio fileUri must not be empty"
+            )));
+        }
+        return Ok(Some(Block::Audio {
+            source: oxa_ir::AudioSource::Reference {
+                provider: "google".into(),
+                reference_type: "file_uri".into(),
+                value: url.unwrap_or_default(),
+                media_type: Some(mime_type.to_string()),
+            },
+            native: Vec::new(),
+        }));
+    }
     if mime_type.starts_with("image/") {
         return Ok(Some(Block::Image {
             media_type: Some(mime_type.to_string()),
@@ -579,12 +853,6 @@ fn media_block(
             native: Vec::new(),
         }));
     }
-    losses.push(loss(
-        path,
-        "type",
-        LossReason::UnsupportedSemantic,
-        "Gemini part has no supported IR representation",
-    ));
     Ok(None)
 }
 
@@ -593,6 +861,8 @@ fn decode_function_response(
     path: &str,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
+    request_side: bool,
+    in_response: bool,
 ) -> Result<Block, Error> {
     if response.name.is_empty() {
         return Err(Error::new(format!(
@@ -613,30 +883,45 @@ fn decode_function_response(
         )));
     }
     let call_id = calls.resolve(&response.id, &response.name)?;
+    for (key, _) in &response.extra {
+        losses.push(unmapped_field(
+            &format!("{path}.functionResponse.{key}"),
+            key,
+        ));
+    }
     let (text, is_error) = function_response_text(&parsed, trimmed);
     // An empty response projection is dropped when nested parts carry the
     // content, mirroring N-GM-9 on encode.
     let mut content = Vec::new();
-    if !text.is_empty() || response.parts.is_empty() || is_error {
+    if !text.is_empty() || response.parts.is_empty() {
         content.push(text_block(text));
     }
     for (k, part) in response.parts.iter().enumerate() {
         let part_path = format!("{path}.functionResponse.parts[{k}]");
-        if let Some(block) = decode_tool_result_part(part, &part_path, losses)? {
+        if let Some(block) =
+            decode_tool_result_part(part, &part_path, losses, request_side, in_response)?
+        {
             content.push(block);
         }
     }
-    Ok(Block::ToolResult {
-        tool_use_id: call_id,
-        content,
-        is_error: if is_error { Some(true) } else { None },
-        native: vec![NativeAnnotation {
+    // Response content cannot carry native annotations (spec/15 §2), so the
+    // original response text is remembered only on request decode.
+    let native = if request_side {
+        vec![NativeAnnotation {
             source: "google".into(),
             kind: "function_response".into(),
             value: trimmed.to_string(),
             omission: None,
             projection: None,
-        }],
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok(Block::ToolResult {
+        tool_use_id: call_id,
+        content,
+        is_error: if is_error { Some(true) } else { None },
+        native,
     })
 }
 
@@ -644,7 +929,23 @@ fn decode_tool_result_part(
     part: &Part,
     path: &str,
     losses: &mut Vec<Loss>,
+    allow_audio: bool,
+    in_response: bool,
 ) -> Result<Option<Block>, Error> {
+    let loss_start = losses.len();
+    if part.inline_data.is_some() && part.file_data.is_some() {
+        return Err(Error::new(format!(
+            "gemini: {path} carries multiple media sources"
+        )));
+    }
+    if !allow_audio && is_audio_part(part) {
+        losses.push(if in_response {
+            audio_loss(path)
+        } else {
+            unsupported_part(path)
+        });
+        return Ok(None);
+    }
     for (key, _) in &part.extra {
         losses.push(loss(
             &format!("{path}.{key}"),
@@ -656,33 +957,15 @@ fn decode_tool_result_part(
     if let Some(text_value) = &part.text {
         return Ok(Some(text_block(text_value.clone())));
     }
-    if let Some(inline) = &part.inline_data
-        && (inline.mime_type.starts_with("image/") || inline.mime_type == "application/pdf")
-    {
-        return media_block(
-            &inline.mime_type,
-            Some(inline.data.clone()),
-            None,
-            path,
-            losses,
-        );
-    }
-    if let Some(file) = &part.file_data {
-        if file.mime_type.starts_with("image/") || file.mime_type == "application/pdf" {
-            return media_block(
-                &file.mime_type,
-                None,
-                Some(file.file_uri.clone()),
-                path,
-                losses,
-            );
+    if part.inline_data.is_some() || part.file_data.is_some() {
+        let block = decode_media(part, path, losses, "tool")?;
+        if block.is_none() {
+            losses.truncate(loss_start);
+            losses.push(unsupported_part(path));
         }
-        if file.mime_type.is_empty() {
-            return Err(Error::new(format!(
-                "gemini: {path} fileData requires mimeType"
-            )));
-        }
+        return Ok(block);
     }
+    losses.truncate(loss_start);
     losses.push(loss(
         path,
         "type",

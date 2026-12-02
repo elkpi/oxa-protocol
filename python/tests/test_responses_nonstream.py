@@ -419,6 +419,14 @@ class ResponsesNonstreamTest(unittest.TestCase):
         self.assertTrue(any(l.reason == LOSS_UNSUPPORTED_SEMANTIC for l in losses_unknown))
         self.assertIsNone(req_unknown.tools[0].format)
 
+    def test_rejects_explicit_null_audio_sources(self) -> None:
+        for source in ('"audio_url":null', '"file_id":null'):
+            with self.assertRaises((ValueError, TypeError)):
+                decode_request_json(
+                    '{"model":"m","input":[{"role":"user","content":['
+                    '{"type":"input_audio",' + source + "}]}]}"
+                )
+
     def test_encoding_ir_stop_other_is_a_structural_error(self) -> None:
         resp = Response(
             id="resp_1",
@@ -430,6 +438,49 @@ class ResponsesNonstreamTest(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             encode_response(resp)
         self.assertIn("no Responses equivalent", str(cm.exception))
+
+
+def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
+    from oxa.openai.responses import decode_request_json
+
+    content = [
+        {"type": "input_text", "text": "go", "earlier": True},
+        {"type": "input_audio", "audio_url": "https://example.test/clip"},
+    ]
+    key = "input[0].content[1]"
+    first = json.dumps(
+        {key: False, "model": "m", "input": [{"role": "user", "content": content}]}
+    )
+    last = json.dumps(
+        {
+            "model": "m",
+            "input": [{"role": "user", "content": content}],
+            "after": True,
+            key: False,
+        }
+    )
+    cases = [
+        (
+            first,
+            [
+                (key, key, "unmapped-field"),
+                ("input[0].content[0].earlier", "earlier", "unmapped-field"),
+                ("input[0].content[1]", "type", "unsupported-semantic"),
+            ],
+        ),
+        (
+            last,
+            [
+                ("input[0].content[0].earlier", "earlier", "unmapped-field"),
+                ("input[0].content[1]", "type", "unsupported-semantic"),
+                ("after", "after", "unmapped-field"),
+                (key, key, "unmapped-field"),
+            ],
+        ),
+    ]
+    for raw, expected in cases:
+        _, losses = decode_request_json(raw)
+        assert [(loss.path, loss.field, loss.reason) for loss in losses] == expected
 
 
 if __name__ == "__main__":

@@ -677,3 +677,63 @@ func TestGoogleNativeKindLosses(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioNativeOmissionLossesFollowTargetSupport(t *testing.T) {
+	annotation := NativeAnnotation{Source: "future_provider", Kind: "marker", Value: "true"}
+	inlineWav := AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="}
+	inlineOgg := AudioSource{Type: "inline", MediaType: "audio/ogg", Data: "QQ=="}
+	googleRef := AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: "fixture", MediaType: "audio/wav"}
+	openaiRef := AudioSource{Type: "reference", Provider: "openai", ReferenceType: "file_id", Value: "file_1"}
+	cases := []struct {
+		name   string
+		source AudioSource
+		target string
+		want   int
+	}{
+		{"responses inline", inlineWav, "responses", 1},
+		{"responses google reference", googleRef, "responses", 0},
+		{"responses openai reference", openaiRef, "responses", 1},
+		{"chatcompletions wav", inlineWav, "chatcompletions", 1},
+		{"chatcompletions ogg", inlineOgg, "chatcompletions", 0},
+		{"chatcompletions reference", openaiRef, "chatcompletions", 0},
+		{"gemini inline", inlineWav, "gemini", 1},
+		{"gemini google reference", googleRef, "gemini", 1},
+		{"anthropic", inlineWav, "anthropic", 0},
+	}
+	for _, tc := range cases {
+		req := &Request{Messages: []Message{{
+			Role: RoleUser,
+			Content: []Block{AudioBlock{
+				Source: tc.source,
+				Native: []NativeAnnotation{annotation},
+			}},
+		}}}
+		losses, err := OmittedNativeRequestLosses(req, tc.target)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(losses) != tc.want {
+			t.Fatalf("%s: losses = %+v", tc.name, losses)
+		}
+		if tc.want == 1 && (losses[0].Path != "messages[0].content[0].native[0]" || losses[0].Field != "source") {
+			t.Fatalf("%s: loss = %+v", tc.name, losses[0])
+		}
+	}
+}
+
+func TestAudioBlockRejectsPromptCacheBreakpoint(t *testing.T) {
+	req := &Request{Messages: []Message{{
+		Role: RoleUser,
+		Content: []Block{AudioBlock{
+			Source: AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="},
+			Native: []NativeAnnotation{{
+				Source: NativeSourceOpenAI,
+				Kind:   NativeKindPromptCacheBreakpoint,
+				Value:  "{}",
+			}},
+		}},
+	}}}
+	if err := ValidateNativeRequest(req); err == nil {
+		t.Fatal("accepted prompt_cache_breakpoint on an audio block")
+	}
+}

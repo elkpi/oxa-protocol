@@ -86,6 +86,8 @@ func hasNative(b Block) bool {
 		return len(v.Native) > 0
 	case DocumentBlock:
 		return len(v.Native) > 0
+	case AudioBlock:
+		return len(v.Native) > 0
 	case ToolUseBlock:
 		return len(v.Native) > 0
 	case ToolResultBlock:
@@ -602,6 +604,14 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			URL       string             `json:"url,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}{BlockTypeImage, v.MediaType, v.Data, v.URL, v.Native})
+	case AudioBlock:
+		if err := v.Source.Validate(); err != nil {
+			return nil, err
+		}
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			AudioBlock
+		}{BlockTypeAudio, v})
 	case DocumentBlock:
 		return json.Marshal(struct {
 			Type      string             `json:"type"`
@@ -848,6 +858,15 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			return nil, err
 		}
 		return ImageBlock{MediaType: w.MediaType, Data: w.Data, URL: w.URL, Native: w.Native}, nil
+	case BlockTypeAudio:
+		var w AudioBlock
+		if err := json.Unmarshal(data, &w); err != nil {
+			return nil, err
+		}
+		if err := w.Source.Validate(); err != nil {
+			return nil, err
+		}
+		return w, nil
 	case BlockTypeDocument:
 		var w struct {
 			MediaType string             `json:"media_type,omitempty"`
@@ -1112,6 +1131,11 @@ func MarshalRequest(req *Request) ([]byte, error) {
 	}
 	messages := make([]wireMessage, 0, len(req.Messages))
 	for i, m := range req.Messages {
+		if m.Role != RoleUser {
+			if err := rejectAudioBlocks(m.Content, fmt.Sprintf("messages[%d].content", i)); err != nil {
+				return nil, err
+			}
+		}
 		content, err := marshalRequestBlocks(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("messages[%d]: %w", i, err)
@@ -1209,6 +1233,9 @@ func UnmarshalRequest(data []byte) (*Request, error) {
 	}
 	req := &Request{Model: w.Model, Metadata: w.Metadata, Native: w.Native}
 	for _, s := range w.System {
+		if s.Type != "" && s.Type != BlockTypeText {
+			return nil, fmt.Errorf("ir: system blocks must be text blocks")
+		}
 		if s.Role != "" && s.Role != SystemRoleDeveloper {
 			return nil, fmt.Errorf("ir: system role %q is not supported", s.Role)
 		}
@@ -1218,6 +1245,11 @@ func UnmarshalRequest(data []byte) (*Request, error) {
 		content, err := unmarshalRequestBlocks(m.Content)
 		if err != nil {
 			return nil, fmt.Errorf("messages[%d]: %w", i, err)
+		}
+		if m.Role != RoleUser {
+			if err := rejectAudioBlocks(content, fmt.Sprintf("messages[%d].content", i)); err != nil {
+				return nil, err
+			}
 		}
 		req.Messages = append(req.Messages, Message{Role: m.Role, Content: content})
 	}

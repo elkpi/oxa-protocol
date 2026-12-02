@@ -1,0 +1,13 @@
+{
+  "name": "gemini.nonstream.audio-tool-result-request-to-ir",
+  "description": "Gemini functionResponse parts preserve an audio block between text and retain the raw response annotation.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol":"gemini"},
+  "target": {"protocol":"gemini"},
+  "input": {"model":"m","contents":[{"role":"user","parts":[{"text":"Go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"record","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"a","name":"record","response":{"output":""},"parts":[{"text":"clip"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"record","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"clip"},{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}],"native":[{"source":"google","kind":"function_response","value":"{\"output\":\"\"}"}]}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","tool-result","n-aud-3"]
+}

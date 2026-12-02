@@ -92,7 +92,7 @@ console.log("clean ESM consumer import passed");
 import { OxaError, type OxaErrorCode } from "@elkpi/oxa/error";
 import type { ConversionResult } from "@elkpi/oxa/loss";
 import type { ModelMapper } from "@elkpi/oxa/modelmap";
-import type { Request } from "@elkpi/oxa/ir";
+import type { AudioBlock, AudioSource, Request } from "@elkpi/oxa/ir";
 import type { JsonText } from "@elkpi/oxa/json";
 import type { SseEvent } from "@elkpi/oxa/sse";
 import type { StreamDecoder } from "@elkpi/oxa/stream";
@@ -105,7 +105,11 @@ const result: ConversionResult<string> = { value: mapModel(mapper, packageName),
 const values: [readonly Loss[], OxaError, OxaErrorCode, Request?, JsonText?, SseEvent?, StreamDecoder<unknown, unknown>?, ChatCompletionsChunk?, ResponsesStreamEvent?, AnthropicStreamEvent?] = [
   result.losses, new OxaError("invalid-json", "consumer"), "invalid-json",
 ];
+const source: AudioSource = { type: "inline", media_type: "audio/wav", data: "QQ==" };
+const audio: AudioBlock = { type: "audio", source };
+const request: Request = { model: "fixture", messages: [{ role: "user", content: [audio] }] };
 void values;
+void request;
 `,
   );
   writeFileSync(

@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-function-unknown-field-to-ir",
+  "description": "Unknown fields on a function-output audio part are audited while the audio survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"responses"},
+  "input": {"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"rec","arguments":"{}"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_audio","file_id":"file_1","extra":true}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"f","name":"rec","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}}]}]}]},
+  "expected_losses": [{"path":"input[2].output[0].extra","field":"extra","reason":"unmapped-field"}],
+  "tags": ["audio","request","tool-result","audit","n-aud-2"]
+}

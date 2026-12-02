@@ -860,6 +860,39 @@ export function omittedNativeRequestLosses(
   return losses;
 }
 
+const CHAT_AUDIO_MEDIA_TYPES = new Set([
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/vnd.wave",
+  "audio/mpeg",
+  "audio/mp3",
+]);
+
+/** Whether the source survives the target encoder (spec/15 §4.1). */
+function audioRetainedOnTarget(
+  blk: Extract<Block, { type: "audio" }>,
+  target: string,
+): boolean {
+  const source = blk.source;
+  if (target === "responses")
+    return (
+      source.type === "inline" ||
+      (source.provider === "openai" && source.reference_type === "file_id")
+    );
+  if (target === "gemini")
+    return (
+      source.type === "inline" ||
+      (source.provider === "google" && source.reference_type === "file_uri")
+    );
+  if (target === "chatcompletions")
+    return (
+      source.type === "inline" &&
+      CHAT_AUDIO_MEDIA_TYPES.has(source.media_type.toLowerCase())
+    );
+  return false;
+}
+
 function collectBlockOmissions(
   losses: Loss[],
   blk: Block,
@@ -872,6 +905,7 @@ function collectBlockOmissions(
     blk.type === "encrypted_content" ||
     blk.type === "web_search_call" ||
     blk.type === "compaction_item" ||
+    (blk.type === "audio" && !audioRetainedOnTarget(blk, target)) ||
     (blk.type === "tool_reference" && target !== "anthropic") ||
     (blk.type === "document" &&
       target === "chatcompletions" &&
@@ -897,7 +931,11 @@ function collectBlockOmissions(
   });
   if (blk.type === "tool_result") {
     (blk as ToolResultBlock).content.forEach((child, k) => {
-      if (child.type === "document") return;
+      if (
+        child.type === "document" ||
+        (child.type === "audio" && target === "chatcompletions")
+      )
+        return;
       collectBlockOmissions(
         losses,
         child,
@@ -910,16 +948,27 @@ function collectBlockOmissions(
     const out = (blk as CustomToolResultBlock).output;
     if (Array.isArray(out)) {
       out.forEach((child, k) => {
+        if (child.type === "audio" && target === "chatcompletions") return;
         collectBlockOmissions(
           losses,
           child,
-          `${path}.output.content[${k}]`,
+          `${path}.output[${k}]`,
           target,
           false,
         );
       });
     }
   }
+}
+
+export function audioNativeOmissionLosses(
+  block: Extract<Block, { type: "audio" }>,
+  path: string,
+  target: string,
+): readonly Loss[] {
+  const losses: Loss[] = [];
+  collectBlockOmissions(losses, block, path, target, false);
+  return losses;
 }
 
 export function appendGoogleNativeOmissionLoss(

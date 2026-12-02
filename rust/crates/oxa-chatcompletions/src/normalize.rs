@@ -5,16 +5,16 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use oxa_ir::{
-    Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice, ToolChoiceMode,
-    ToolType,
+    AudioSource, Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice,
+    ToolChoiceMode, ToolType,
 };
 
 use crate::error::Error;
 use crate::types::{
     CONTENT_PART_TYPE_FILE, CONTENT_PART_TYPE_IMAGE_URL, CONTENT_PART_TYPE_TEXT, ContentPart,
-    ContentValue, CustomCallWire, FileWire, FunctionWire, ImageURLWire, Message, ROLE_ASSISTANT,
-    ROLE_TOOL, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED, TOOL_TYPE_CUSTOM,
-    TOOL_TYPE_FUNCTION, ToolCall,
+    ContentValue, CustomCallWire, FileWire, FunctionWire, ImageURLWire, InputAudioWire, Message,
+    ROLE_ASSISTANT, ROLE_TOOL, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED,
+    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCall,
 };
 
 pub(crate) fn loss(
@@ -157,6 +157,54 @@ fn decode_content_part(
                 Ok(block) => (vec![block], Vec::new()),
                 Err(image_loss) => (Vec::new(), vec![image_loss]),
             }
+        }
+        "input_audio" => {
+            if !is_user {
+                return Ok((
+                    Vec::new(),
+                    vec![loss(
+                        format!("{path}[{index}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )],
+                ));
+            }
+            let Some(ref audio) = part.input_audio else {
+                return Err(Error::new(format!(
+                    "chatcompletions: {path}[{index}].input_audio is required"
+                )));
+            };
+            if audio.data.is_empty() || audio.format.is_empty() {
+                return Err(Error::new(format!(
+                    "chatcompletions: {path}[{index}].input_audio requires data and format"
+                )));
+            }
+            let media_type = match audio.format.as_str() {
+                "wav" => "audio/wav",
+                "mp3" => "audio/mpeg",
+                _ => {
+                    return Ok((
+                        Vec::new(),
+                        vec![loss(
+                            format!("{path}[{index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )],
+                    ));
+                }
+            };
+            (
+                vec![Block::Audio {
+                    source: AudioSource::Inline {
+                        media_type: media_type.into(),
+                        data: audio.data.clone(),
+                    },
+                    native: Vec::new(),
+                }],
+                Vec::new(),
+            )
         }
         CONTENT_PART_TYPE_FILE => {
             if !is_user {
@@ -668,16 +716,21 @@ pub(crate) fn encode_image_block(
 
 /// N-CC-8 renders normal user content as a string when text-only and as a
 /// parts array when it contains images.
-pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue, Vec<Loss>) {
+pub(crate) fn encode_user_content(
+    blocks: &[Block],
+    positions: &[usize],
+    path: &str,
+) -> (ContentValue, Vec<Loss>) {
     let mut parts: Vec<ContentPart> = Vec::new();
     let mut text = String::new();
     let mut has_image = false;
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
+        let original_index = positions.get(index).copied().unwrap_or(index);
         match block {
             Block::Text { text: value, citations, native, signature, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
-                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                    losses.push(loss(format!("{path}[{original_index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
                 let pcb = oxa_ir::openai_breakpoint_wire(native);
                 if pcb.is_some() {
@@ -695,7 +748,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     let has_openai = cites.iter().any(|c| c.source == "openai");
                     if has_anthropic {
                         losses.push(loss(
-                            format!("{path}[{index}].citations"),
+                            format!("{path}[{original_index}].citations"),
                             "citations",
                             LossReason::UnsupportedSemantic,
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
@@ -703,7 +756,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     }
                     if has_openai {
                         losses.push(loss(
-                            format!("{path}[{index}].citations"),
+                            format!("{path}[{original_index}].citations"),
                             "citations",
                             LossReason::UnsupportedSemantic,
                             "openai text annotations; the target face cannot preserve source locations and replay metadata",
@@ -712,19 +765,19 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
             }
             Block::Compaction { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "Anthropic compaction block cannot be represented on the target face",
             )),
             Block::EncryptedContent { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 oxa_ir::ENCRYPTED_CONTENT_LOSS_DETAIL,
             )),
             Block::RedactedThinking { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "anthropic encrypted thinking replay state; the target face cannot preserve this block",
@@ -739,7 +792,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 media_type.as_deref(),
                 data.as_deref(),
                 url.as_deref(),
-                &format!("{path}[{index}]"),
+                &format!("{path}[{original_index}]"),
             ) {
                 Ok(mut part) => {
                     has_image = true;
@@ -750,6 +803,35 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 Err(image_loss) => losses.push(image_loss),
             },
+            Block::Audio { source, .. } => {
+                let format = match source {
+                    AudioSource::Inline { media_type, .. } => match media_type.to_ascii_lowercase().as_str() {
+                        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+                        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+                        _ => None,
+                    },
+                    AudioSource::Reference { .. } => None,
+                };
+                match (format, source) {
+                    (Some(format), AudioSource::Inline { data, .. }) => {
+                        has_image = true;
+                        parts.push(ContentPart {
+                            kind: "input_audio".into(),
+                            input_audio: Some(InputAudioWire {
+                                data: data.clone(),
+                                format: format.into(),
+                            }),
+                            ..Default::default()
+                        });
+                    }
+                    _ => losses.push(loss(
+                        format!("{path}[{original_index}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )),
+                }
+            }
             Block::Document { file_id, data, url, media_type, native, .. } => {
                 let mut count = 0;
                 if file_id.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
@@ -757,7 +839,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 if data.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
                 if count == 0 {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "IR DocumentBlock carries no supported file source",
@@ -766,7 +848,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if count > 1 {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "IR DocumentBlock carries conflicting file sources",
@@ -775,7 +857,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if url.is_some() {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "Chat Completions file content parts do not support url sources; file dropped",
@@ -784,7 +866,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
                 if data.is_some() && media_type.as_deref().is_some_and(|m| m != "application/pdf") {
                     losses.push(loss(
-                        format!("{path}[{index}]"),
+                        format!("{path}[{original_index}]"),
                         "content",
                         LossReason::UnsupportedSemantic,
                         "Chat Completions file content parts do not support non-PDF media types; file dropped",
@@ -818,19 +900,19 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                 }
             }
             Block::ToolReference { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 "this IR block cannot be rendered in Chat Completions",
             )),
             Block::ServerToolUse { .. } | Block::WebSearchToolResult { .. } => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "type",
                 LossReason::UnsupportedSemantic,
                 oxa_ir::WEB_SEARCH_HISTORY_LOSS_DETAIL,
             )),
             _ => losses.push(loss(
-                format!("{path}[{index}]"),
+                format!("{path}[{original_index}]"),
                 "content",
                 LossReason::UnsupportedSemantic,
                 "this IR block cannot be rendered in a Chat Completions user message",
@@ -884,6 +966,12 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                     }
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("{path}[{index}]"),
+                "content",
+                LossReason::UnsupportedSemantic,
+                "audio cannot be rendered in a Chat Completions assistant message",
+            )),
             Block::Compaction { .. } => losses.push(loss(
                 format!("{path}[{index}]"),
                 "type",
@@ -1075,6 +1163,12 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                                 Err(l) => losses.push(l),
                             }
                         }
+                        Block::Audio { .. } => losses.push(loss(
+                            format!("{path}.output[{index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )),
                         _ => losses.push(loss(
                             format!("{path}.output[{index}]"),
                             "content",
@@ -1129,6 +1223,12 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                     losses.push(loss(format!("{path}.content[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
             }
+            Block::Audio { .. } => losses.push(loss(
+                format!("{path}.content[{index}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                "audio input has no representation on the target face",
+            )),
             _ => losses.push(loss(
                 format!("{path}.content[{index}]"),
                 "content",

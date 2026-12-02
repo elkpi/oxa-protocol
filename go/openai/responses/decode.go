@@ -197,6 +197,9 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 					return nil, nil, err
 				}
 				losses = append(losses, contentLosses...)
+				if len(content) == 0 {
+					content = []ir.Block{ir.TextBlock{Text: ""}}
+				}
 				req.Messages = append(req.Messages, ir.Message{Role: ir.RoleUser, Content: content})
 				i++
 			case RoleAssistant:
@@ -717,11 +720,17 @@ func decodeOutputRun(items []InputItem, start int, decodedResults map[int]ir.Blo
 		if item.Type != ItemTypeFunctionCallOutput {
 			break
 		}
-		output, ok := item.Output.(string)
-		if !ok {
-			return nil, 0, nil, fmt.Errorf("responses: function output must be a string")
+		switch value := item.Output.(type) {
+		case string:
+			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: []ir.Block{ir.TextBlock{Text: value}}})
+		default:
+			blocks, partLosses, err := decodeFunctionOutputParts(value, fmt.Sprintf("input[%d].output", i))
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			losses = append(losses, partLosses...)
+			content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: blocks})
 		}
-		content = append(content, ir.ToolResultBlock{ToolUseID: item.CallID, Content: []ir.Block{ir.TextBlock{Text: output}}})
 		origins = append(origins, i)
 	}
 	appendAdditionalMarkers(req, markers, origins)

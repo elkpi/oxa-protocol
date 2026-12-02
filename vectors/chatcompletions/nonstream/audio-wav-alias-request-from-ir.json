@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-wav-alias-request-from-ir",
+  "description": "A WAV MIME alias maps to Chat format wav without changing the opaque payload.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"chatcompletions"},
+  "target": {"protocol":"chatcompletions"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/x-wav","data":"QQ=="}}]}]},
+  "expected_output": {"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","n-aud-1"]
+}

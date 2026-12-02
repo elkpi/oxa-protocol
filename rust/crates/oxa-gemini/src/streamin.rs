@@ -107,8 +107,8 @@ impl StreamDecoder {
 
     /// Parses one chunk and feeds it.
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
-        let chunk: Chunk =
-            serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: chunk: {err}")))?;
+        let chunk = Chunk::from_text_retained_candidate(raw)
+            .map_err(|err| Error::new(format!("gemini: chunk: {err}")))?;
         self.feed(&chunk)
     }
 

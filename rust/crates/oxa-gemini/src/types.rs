@@ -27,7 +27,10 @@ pub(crate) fn object_text(raw: &RawValue, what: &str) -> Result<String, Error> {
 /// Parses an object into ordered `(key, raw)` pairs, keeping the source
 /// member order. Borrowed `RawValue` values work under `arbitrary_precision`;
 /// owned ones do not, so ownership is taken afterwards.
-pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
+pub(crate) fn borrowed_pairs<'a>(
+    text: &'a str,
+    what: &str,
+) -> Result<Vec<(String, &'a RawValue)>, Error> {
     struct OrderedObject<'a>(Vec<(String, &'a RawValue)>);
 
     impl<'de> serde::Deserialize<'de> for OrderedObject<'de> {
@@ -55,8 +58,11 @@ pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
 
     let parsed: OrderedObject =
         serde_json::from_str(text).map_err(|err| Error::new(format!("gemini: {what}: {err}")))?;
-    Ok(parsed
-        .0
+    Ok(parsed.0)
+}
+
+pub(crate) fn pairs_of(text: &str, what: &str) -> Result<Extra, Error> {
+    Ok(borrowed_pairs(text, what)?
         .into_iter()
         .map(|(key, value)| (key, raw_of(value)))
         .collect())
@@ -104,6 +110,46 @@ fn opt_vec_of<T: FromText>(pairs: &Extra, key: &str, what: &str) -> Result<Vec<T
     match member(pairs, key) {
         Some(raw) => vec_of(raw, what),
         None => Ok(Vec::new()),
+    }
+}
+
+/// Parses only the retained first candidate. Additional candidates are
+/// replaced with placeholders so a malformed dropped candidate cannot fail the
+/// response (N-GM-15).
+fn candidates_of(pairs: &Extra) -> Result<Vec<Candidate>, Error> {
+    let Some(raw) = member(pairs, "candidates") else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<Box<RawValue>> = serde_json::from_str(raw.get())
+        .map_err(|err| Error::new(format!("gemini: candidates: {err}")))?;
+    let mut candidates = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        if index == 0 {
+            candidates.push(
+                Candidate::from_text(item.get())
+                    .map_err(|err| Error::new(format!("gemini: candidates: {err}")))?,
+            );
+        } else {
+            candidates.push(Candidate::default());
+        }
+    }
+    Ok(candidates)
+}
+
+/// Reads a required member that must be a JSON string. A missing member,
+/// `null`, or any other type is an error.
+fn required_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String, Error> {
+    let Some(raw) = member(pairs, key) else {
+        return Err(Error::new(format!("gemini: {what}.{key} is required")));
+    };
+    let value: Value =
+        serde_json::from_str(raw.get()).map_err(|err| Error::new(err.to_string()))?;
+    match value {
+        Value::String(text) if !text.is_empty() => Ok(text),
+        Value::String(_) => Err(Error::new(format!(
+            "gemini: {what}.{key} must not be empty"
+        ))),
+        _ => Err(Error::new(format!("gemini: {what}.{key} must be a string"))),
     }
 }
 
@@ -306,14 +352,12 @@ pub struct Blob {
 }
 
 impl Blob {
-    const KNOWN: &'static [&'static str] = &["mimeType", "data", "displayName"];
+    const KNOWN: &'static [&'static str] = &["mimeType", "data"];
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "blob")?;
         Ok(Blob {
-            mime_type: member(&pairs, "mimeType")
-                .map(string_of)
-                .unwrap_or_default(),
+            mime_type: required_string_member(&pairs, "mimeType", "blob")?,
             data: member(&pairs, "data").map(string_of).unwrap_or_default(),
             extra: unknown_pairs(pairs, Self::KNOWN),
         })
@@ -345,9 +389,7 @@ impl FileData {
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "fileData")?;
         Ok(FileData {
-            mime_type: member(&pairs, "mimeType")
-                .map(string_of)
-                .unwrap_or_default(),
+            mime_type: required_string_member(&pairs, "mimeType", "fileData")?,
             file_uri: member(&pairs, "fileUri").map(string_of).unwrap_or_default(),
             extra: unknown_pairs(pairs, Self::KNOWN),
         })
@@ -901,6 +943,14 @@ impl Response {
     ];
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
+        Self::parse(text, false)
+    }
+
+    pub(crate) fn from_text_retained_candidate(text: &str) -> Result<Self, Error> {
+        Self::parse(text, true)
+    }
+
+    fn parse(text: &str, retained_only: bool) -> Result<Self, Error> {
         let pairs = pairs_of(text, "response")?;
         Ok(Response {
             response_id: member(&pairs, "responseId")
@@ -909,7 +959,11 @@ impl Response {
             model_version: member(&pairs, "modelVersion")
                 .map(string_of)
                 .unwrap_or_default(),
-            candidates: opt_vec_of(&pairs, "candidates", "candidates")?,
+            candidates: if retained_only {
+                candidates_of(&pairs)?
+            } else {
+                opt_vec_of(&pairs, "candidates", "candidates")?
+            },
             prompt_feedback: opt_object(&pairs, "promptFeedback", "promptFeedback")?,
             usage_metadata: opt_object(&pairs, "usageMetadata", "usageMetadata")?,
             model_status: member(&pairs, "modelStatus")

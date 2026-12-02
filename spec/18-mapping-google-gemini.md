@@ -30,9 +30,9 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-5.** `model` resolution follows §2.
 
-**N-GM-6.** `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Audio, video, other document types, and generated images are unsupported media (`N-GM-18`).
+**N-GM-6.** `inlineData`/`fileData` require a non-empty string `mimeType`; a missing, `null`, non-string, or empty value is a structural error. `inlineData`/`fileData` with an `image/*` MIME type map to `ImageBlock`; `application/pdf` maps to `DocumentBlock`. Request-side audio follows [19](19-audio-input.md), N-AUD-3. Video, other document types, generated images, and response-side audio are unsupported media (`N-GM-18`).
 
-**N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `displayName`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR.
+**N-GM-7.** Every part field outside the mapped set (`videoMetadata`, `documentMetadata`, `mediaResolution`, `mediaProcessing`, `partMetadata`, and any unknown field) reports one `unmapped-field` loss at `contents[i].parts[j].<field>` and does not enter the IR. `displayName` and any other unmapped member inside `inlineData` or `fileData` report at their exact source path, `contents[i].parts[j].inlineData.<field>` or `contents[i].parts[j].fileData.<field>`. Media members are audited for every media MIME, not only audio. Unknown members inside `functionCall` and `functionResponse` are audited the same way, at `contents[i].parts[j].functionCall.<field>` and `contents[i].parts[j].functionResponse.<field>`.
 
 **N-GM-8.** A `functionCall` part maps to `ToolUseBlock`. `name` is required. `args`, when present, must be a JSON object and becomes the block's raw `input` text; an absent `args` becomes `"{}"`. `thoughtSignature` maps to the block signature. A missing `id` is synthesized as `gemini_call_<contentIndex>_<partIndex>`; `WithToolUseIDGenerator(prefix, gen)` replaces the suffix and the prefix.
 
@@ -43,9 +43,9 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - Compact JSON removes insignificant whitespace from the original JSON token while preserving member order, number spelling, and string escapes. When original text is unavailable, serialize the in-memory value compactly.
 - `{"output": null}` and `{"error": null}` are present keys and project to `null` (not an empty string).
 - Any other object becomes one `TextBlock` holding its canonical compact JSON.
-- The original `response` text is stored in a `function_response` native annotation on the block.
-- `parts[]`, when present, maps each text, `inlineData`, or `fileData` part to an additional block after the response-derived block. An empty response-derived text block is dropped when `parts[]` is present. An unsupported part kind reports one `unsupported-semantic` loss at `contents[i].parts[j].functionResponse.parts[k]` and does not enter the IR.
-- Encoding is the inverse: one text block whose annotation still projects to both its text and its `IsError` value restores the original `response` object verbatim, including an explicit `null` payload or a body with neither `output` nor `error`; otherwise it writes `{"output": X}` or `{"error": X}`. Multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`.
+- The original `response` text is stored in a `function_response` native annotation on the block when decoding a request. [15](15-native-request-options.md) §2 forbids native annotations in `Response.Content`, so a response candidate maps the same part to the block without the annotation.
+- `parts[]`, when present, maps each text, `inlineData`, or `fileData` part to an additional block after the response-derived block. When the array is non-empty, an empty response-derived text block is omitted for both `output` and `error`. An `error` still sets `IsError` even when its text is omitted. An unsupported part kind reports one `unsupported-semantic` loss at `contents[i].parts[j].functionResponse.parts[k]` and does not enter the IR.
+- Encoding is the inverse: one text block whose annotation still projects to both its text and its `IsError` value restores the original `response` object verbatim, including an explicit `null` payload or a body with neither `output` nor `error`; otherwise it writes `{"output": X}` or `{"error": X}`. Multiple blocks or any non-text block write those blocks to `functionResponse.parts[]` with `response` `{"output": ""}`, or `{"error": ""}` when `IsError` is true.
 - The `tool_use_id` pairs to a preceding call: by `id` when both sides carry one, otherwise by `name` plus encounter order. A missing match or a `name` conflict is a structural error.
 
 **N-GM-10.** Scattered `functionResponse` parts across several consecutive user contents merge into one IR user message at the first such content per INV-4. Intervening user contents, including supported media, merge into that message as well; user contents after the last result-bearing content stay separate. The merged message lists `ToolResultBlock`s in the order of the preceding assistant's `ToolUseBlock`s, regardless of the order the wire presents them (INV-3). A response associated with a call outside that assistant message is a structural error. A `functionResponse` outside user content and an assistant call without a result in its immediately following IR user message are structural errors.
@@ -68,7 +68,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 - `safetySettings[]` maps to the `safety_settings` native kind with the original array text.
 - A request-level field not listed in §2 reports one `unmapped-field` loss at its own path.
 
-**N-GM-15.** Only `candidates[0]` maps to the IR response. Each further candidate reports one `unsupported-semantic` loss at `candidates[i]`.
+**N-GM-15.** Only `candidates[0]` maps to the IR response. Each further candidate reports one `unsupported-semantic` loss at `candidates[i]`. Conversion does not validate discarded candidate contents and preserves the retained candidate's original opaque tokens. This selection is a conversion rule; public wire-object deserialization preserves valid additional candidates.
 
 **N-GM-16.** `responseId` → `Response.ID`; `modelVersion` → `Response.Model`. Both are envelopes and report no loss when absent.
 
@@ -92,7 +92,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-25.** `Params` maps back per `N-GM-14`. `ReasoningEffort: "max"` becomes `XHIGH` with one `degraded` loss. `Verbosity`, `Metadata`, and any unsupported field report one `unmapped-field` loss. More than five stop sequences is a structural error.
 
-**N-GM-26.** Part mappings invert `N-GM-4`, `N-GM-6`, `N-GM-8`, and `N-GM-9`. A signature is written to the part that carries its block. A `ThinkingBlock` becomes a `thought: true` text part and is always written, even when empty. An empty `TextBlock` with no signature, citations, or native data is written as `{"text":""}` only when it is the message's sole block, and omitted otherwise (no loss). A `RefusalBlock` becomes a text part and reports one `degraded` loss. A custom-tool use or result block reports one `unsupported-semantic` loss and is dropped. A `DocumentBlock` whose media is not a PDF and an `ImageBlock` without inline data or a URL are structural errors.
+**N-GM-26.** Part mappings invert `N-GM-4`, `N-GM-6`, `N-GM-8`, and `N-GM-9`. A signature is written to the part that carries its block. A `ThinkingBlock` becomes a `thought: true` text part and is always written, even when empty. An empty `TextBlock` with no signature, citations, or native data is written as `{"text":""}` only when it is the message's sole block, and omitted otherwise (no loss). A `RefusalBlock` becomes a text part and reports one `degraded` loss. A custom-tool use or result block reports one `unsupported-semantic` loss and is dropped. A `DocumentBlock` whose media is not a PDF and an `ImageBlock` without inline data or a URL are structural errors. An `ImageBlock` URL without a `media_type` cannot be written as `fileData` because Gemini requires a `mimeType`; it is omitted with one `unsupported-semantic` loss at the block path, field `media_type`. When every part of a response content is omitted, write an empty `parts` array rather than `null`.
 
 **N-GM-27.** A function-call history step whose first `ToolUseBlock` carries no signature reports one `degraded` loss at the block path; the encoder writes no `thoughtSignature` and never synthesizes a placeholder.
 
@@ -183,6 +183,8 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
 | L29 | topK on Chat Completions or Responses | `native[i]` | `top_k` | `unmapped-field` | `Gemini topK has no target equivalent` |
 | L30 | tool choice naming a dropped tool (E) | `tool_choice` | `tool_choice` | `unsupported-semantic` | `Gemini tool choice names a dropped tool` |
+
+L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 
 `function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss.
 

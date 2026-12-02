@@ -80,6 +80,7 @@ import {
   type TextBlock,
   type TextCitation,
   type ImageBlock,
+  type AudioSource,
   type Message,
   type Params,
   type Request,
@@ -96,6 +97,76 @@ import {
   type CompactionItem,
 } from "./types.js";
 import { validateNativeRequest } from "./native.js";
+
+function isAudioMime(value: string | undefined): boolean {
+  return (
+    value !== undefined &&
+    value.length > 6 &&
+    value.slice(0, 6).toLowerCase() === "audio/"
+  );
+}
+
+function rejectUnknownAudioSourceKeys(
+  source: AudioSource,
+  allowed: readonly string[],
+): void {
+  for (const key of Object.keys(source))
+    if (!allowed.includes(key)) fail("ir: invalid audio source fields");
+}
+
+function validateAudioSource(source: AudioSource): void {
+  if (source.type === "inline") {
+    rejectUnknownAudioSourceKeys(source, ["type", "media_type", "data"]);
+    if (
+      typeof source.media_type !== "string" ||
+      !isAudioMime(source.media_type) ||
+      typeof source.data !== "string" ||
+      source.data.length === 0
+    )
+      fail("ir: invalid inline audio source");
+    return;
+  }
+  if (source.type !== "reference") fail("ir: invalid audio source type");
+  rejectUnknownAudioSourceKeys(source, [
+    "type",
+    "provider",
+    "reference_type",
+    "value",
+    "media_type",
+  ]);
+  if (typeof source.value !== "string" || source.value.length === 0)
+    fail("ir: invalid audio reference");
+  if (
+    source.media_type !== undefined &&
+    (typeof source.media_type !== "string" || !isAudioMime(source.media_type))
+  )
+    fail("ir: invalid audio reference MIME");
+  if (source.provider === "openai") {
+    if (source.reference_type !== "file_id")
+      fail("ir: invalid openai audio reference");
+    return;
+  }
+  if (source.provider === "google") {
+    if (source.reference_type !== "file_uri" || source.media_type === undefined)
+      fail("ir: invalid google audio reference");
+    return;
+  }
+  fail("ir: invalid audio reference provider");
+}
+
+function validateRequestAudioSources(
+  blocks: readonly Block[],
+  path: string,
+): void {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === "audio") validateAudioSource(block.source);
+    else if (block.type === "tool_result")
+      validateRequestAudioSources(block.content, `${path}[${index}].content`);
+    else if (block.type === "custom_tool_result" && Array.isArray(block.output))
+      validateRequestAudioSources(block.output, `${path}[${index}].output`);
+  }
+}
 
 export function encodeRequest(request: Request): JsonObject {
   validateRequest(request);
@@ -373,16 +444,19 @@ export function decodeRequest(document: JsonValue): Request {
             };
           }),
         }),
-    messages: array(root.messages, "request.messages").map((value) => {
+    messages: array(root.messages, "request.messages").map((value, index) => {
       const message = object(value, "request.message");
       const role = string(message.role, "request.message.role");
       if (role !== "user" && role !== "assistant")
         fail("message.role must be user or assistant");
+      const content = array(message.content, "request.message.content").map(
+        decodeRequestBlock,
+      );
+      if (role !== "user")
+        rejectRequestAudio(content, `messages[${index}].content`);
       return {
         role,
-        content: array(message.content, "request.message.content").map(
-          decodeRequestBlock,
-        ),
+        content,
       };
     }),
     ...(root.tool_change_groups === undefined
@@ -625,6 +699,9 @@ export function validateRequest(request: Request): void {
     const message = request.messages[index]!;
     if (message.content.length === 0)
       invalid("messages[" + index + "].content must not be empty");
+    if (message.role !== "user")
+      rejectRequestAudio(message.content, `messages[${index}].content`);
+    validateRequestAudioSources(message.content, `messages[${index}].content`);
     for (const block of message.content) {
       if (
         (block.type === "tool_use" ||
@@ -647,6 +724,23 @@ export function validateRequest(request: Request): void {
         invalid("tool result tool_use_id must not be empty");
     }
     validateToolTurn(request.messages, index);
+  }
+}
+
+function rejectRequestAudio(blocks: readonly Block[], path: string): void {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === "audio")
+      invalid(
+        `ir: ${path}[${index}]: audio is permitted only in user request content`,
+      );
+    else if (block.type === "tool_result")
+      rejectRequestAudio(block.content, `${path}[${index}].content`);
+    else if (
+      block.type === "custom_tool_result" &&
+      typeof block.output !== "string"
+    )
+      rejectRequestAudio(block.output, `${path}[${index}].output`);
   }
 }
 
@@ -791,6 +885,9 @@ function encodeBlock(block: Block): JsonObject {
   if (block.type === "document") {
     fail('ir: unknown block type "document"');
   }
+  if (block.type === "audio") {
+    fail('ir: unknown block type "audio"');
+  }
   return encodeBlockBase(block, encodeBlock);
 }
 
@@ -925,6 +1022,9 @@ function encodeBlockBase(
         ...(block.url === undefined ? {} : { url: block.url }),
         ...(block.file_id === undefined ? {} : { file_id: block.file_id }),
       };
+    case "audio":
+      validateAudioSource(block.source);
+      return { type: "audio", source: block.source };
     case "tool_use":
       return {
         type: "tool_use",
@@ -1010,6 +1110,9 @@ function decodeBlock(value: JsonValue): Block {
   }
   if (block.type === "document") {
     fail('ir: unknown block type "document"');
+  }
+  if (block.type === "audio") {
+    fail('ir: unknown block type "audio"');
   }
   return decodeBlockBase(value, decodeBlock);
 }
@@ -1167,6 +1270,44 @@ function decodeBlockBase(
           ? {}
           : { file_id: string(block.file_id, "block.file_id") }),
       };
+    case "audio": {
+      const source = object(block.source, "block.source");
+      const kind = string(source.type, "block.source.type");
+      const allowed =
+        kind === "inline"
+          ? ["type", "media_type", "data"]
+          : ["type", "provider", "reference_type", "value", "media_type"];
+      if (Object.keys(source).some((key) => !allowed.includes(key)))
+        fail("ir: invalid audio source fields");
+      if (kind === "inline") {
+        const audioSource = {
+          type: "inline" as const,
+          media_type: string(source.media_type, "block.source.media_type"),
+          data: string(source.data, "block.source.data"),
+        };
+        validateAudioSource(audioSource);
+        return { type: "audio", source: audioSource };
+      }
+      if (kind !== "reference") fail("ir: invalid audio source type");
+      const provider = string(source.provider, "block.source.provider");
+      const referenceType = string(
+        source.reference_type,
+        "block.source.reference_type",
+      );
+      const audioSource = {
+        type: "reference" as const,
+        provider,
+        reference_type: referenceType,
+        value: string(source.value, "block.source.value"),
+        ...(source.media_type === undefined
+          ? {}
+          : {
+              media_type: string(source.media_type, "block.source.media_type"),
+            }),
+      } as AudioSource;
+      validateAudioSource(audioSource);
+      return { type: "audio", source: audioSource };
+    }
     case "tool_use":
       return {
         type: "tool_use",
@@ -1195,9 +1336,20 @@ function decodeBlockBase(
             : (array(output, "block.output")
                 .map(childDecoder)
                 .filter(
-                  (b): b is TextBlock | ImageBlock =>
-                    b.type === "text" || b.type === "image",
-                ) as readonly (TextBlock | ImageBlock)[]),
+                  (
+                    b,
+                  ): b is
+                    | TextBlock
+                    | ImageBlock
+                    | Extract<Block, { type: "audio" }> =>
+                    b.type === "text" ||
+                    b.type === "image" ||
+                    b.type === "audio",
+                ) as readonly (
+                | TextBlock
+                | ImageBlock
+                | Extract<Block, { type: "audio" }>
+              )[]),
       };
     }
     case "apply_patch_tool_use":

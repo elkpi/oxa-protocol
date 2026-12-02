@@ -529,6 +529,40 @@ void tool_strict_tests() {
     }
 }
 
+void audio_request_role_tests() {
+    for (const char* source : {
+             R"({"type":"reference","provider":"google","reference_type":"file_uri","value":"u","media_type":"audio/"})",
+             R"({"type":"reference","provider":"openai","reference_type":"file_id","value":"f","media_type":"audio/"})",
+         }) {
+        std::string raw = std::string(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":)") + source + "}]}]}";
+        auto parsed = oxa::json::parse(raw);
+        CHECK(parsed.ok());
+        CHECK(!load_request(*parsed).ok());
+    }
+    for (const char* document : {
+             R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]}]})",
+             R"({"specVersion":"0.3.0","model":"m","system":[{"type":"audio"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]})",
+         }) {
+        auto parsed = oxa::json::parse(document);
+        CHECK(parsed.ok());
+        CHECK(!load_request(*parsed).ok());
+    }
+    auto mixed = oxa::json::parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ==","provider":"openai","reference_type":"file_id","value":"fixture"}}]}]})");
+    CHECK(mixed.ok());
+    CHECK(!load_request(*mixed).ok());
+    Request request;
+    request.model = "m";
+    Message message;
+    message.role = ROLE_ASSISTANT;
+    AudioBlock audio;
+    audio.source.type = "inline";
+    audio.source.media_type = "audio/wav";
+    audio.source.data = "QQ==";
+    message.content.push_back(Block{std::move(audio)});
+    request.messages.push_back(std::move(message));
+    CHECK(!dump_request_checked(request).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -536,6 +570,7 @@ int main() {
     tool_strict_tests();
     part_signature_tests();
     checker_tests();
+    audio_request_role_tests();
     std::puts("test_ir: all checks passed");
     return 0;
 }

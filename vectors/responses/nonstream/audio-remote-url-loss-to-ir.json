@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-remote-url-loss-to-ir",
+  "description": "Codex rejects a remote audio URL; oxa records a loss instead of fetching it.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"responses"},
+  "input": {"model":"m","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"https://example.test/only.mp3"}]},{"role":"user","content":[{"type":"input_audio","audio_url":"https://example.test/a.mp3"},{"type":"input_text","text":"Keep"}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":""}]},{"role":"user","content":[{"type":"text","text":"Keep"}]}]},
+  "expected_losses": [{"path":"input[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"},{"path":"input[1].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","loss","n-aud-2"]
+}

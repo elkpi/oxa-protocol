@@ -7,6 +7,7 @@ import {
 } from "./value.js";
 import { OxaError } from "../error.js";
 import type { Loss } from "../loss.js";
+import { parsePath, type PathSegment } from "./path.js";
 
 /**
  * A field audit spec for one wire object shape. `fields` maps known property
@@ -35,6 +36,7 @@ export interface WireAuditSpec {
 
 export interface WireAudit {
   readonly losses: readonly Loss[];
+  /** Opaque source-order map consumed by `mergeWireLosses`. */
   readonly keyOrder: ReadonlyMap<string, number>;
 }
 
@@ -44,25 +46,31 @@ export interface WireAudit {
  * type-checked or recursed into for unknown keys. Array elements and object
  * members are visited in source encounter order.
  */
-export function auditWire(root: unknown, spec: WireAuditSpec): WireAudit {
+export function auditWire(
+  root: unknown,
+  spec: WireAuditSpec,
+  droppedUnits: readonly string[] = [],
+): WireAudit {
   const losses: Loss[] = [];
   const keyOrder = new Map<string, number>();
   const visit = (
     node: unknown,
     shape: WireAuditSpec | undefined,
     path: string,
+    segments: PathSegment[],
   ): void => {
+    if (path !== "") recordOrder(keyOrder, nodeKey(segments));
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
+    if (path !== "" && droppedUnits.includes(path)) return;
     if (Array.isArray(node)) {
       if (shape.items === undefined) return;
       node.forEach((item, index) =>
-        visit(item, shape.items, `${path}[${index}]`),
+        visit(item, shape.items, `${path}[${index}]`, [...segments, index]),
       );
       return;
     }
     const object = node as JsonObject;
-    recordKey(keyOrder, path);
     let effective = shape;
     if (shape.variant !== undefined) {
       const variant = shape.variant(object);
@@ -72,7 +80,7 @@ export function auditWire(root: unknown, spec: WireAuditSpec): WireAudit {
     if (effective.fields === undefined) return;
     for (const key of sourceKeysOf(object)) {
       const fieldPath = joinPath(path, key);
-      recordKey(keyOrder, fieldPath);
+      recordOrder(keyOrder, fieldKey(segments, key));
       const child = effective.fields[key];
       if (!Object.prototype.hasOwnProperty.call(effective.fields, key)) {
         if (!effective.retainExtra) {
@@ -84,15 +92,27 @@ export function auditWire(root: unknown, spec: WireAuditSpec): WireAudit {
         }
         continue;
       }
-      visit(object[key], child, fieldPath);
+      visit(object[key], child, fieldPath, [...segments, key]);
     }
   };
-  visit(root, spec, "");
+  visit(root, spec, "", []);
   return { losses, keyOrder };
 }
 
-function recordKey(keyOrder: Map<string, number>, path: string): void {
-  if (!keyOrder.has(path)) keyOrder.set(path, keyOrder.size);
+const nodeKey = (segments: readonly PathSegment[]): string =>
+  JSON.stringify(["node", segments]);
+const fieldKey = (parent: readonly PathSegment[], key: string): string =>
+  JSON.stringify(["field", parent, key]);
+
+function recordOrder(keyOrder: Map<string, number>, key: string): void {
+  if (!keyOrder.has(key)) keyOrder.set(key, keyOrder.size);
+}
+
+/** Paths of whole units a converter reported as unsupported (spec/02 §4). */
+export function droppedUnits(losses: readonly Loss[]): string[] {
+  return losses
+    .filter((loss) => loss.reason === "unsupported-semantic")
+    .map((loss) => loss.path);
 }
 
 const lossKey = (loss: Loss): string =>
@@ -142,11 +162,18 @@ function lossKeyOrder(
   loss: Loss,
   keyOrder: ReadonlyMap<string, number>,
 ): number {
-  if (loss.field !== "") {
-    const order = keyOrder.get(joinPath(loss.path, loss.field));
+  let parent: PathSegment[] | undefined;
+  if (loss.path === loss.field) parent = [];
+  else {
+    const suffix = `.${loss.field}`;
+    if (loss.path.endsWith(suffix))
+      parent = parsePath(loss.path.slice(0, -suffix.length));
+  }
+  if (parent !== undefined) {
+    const order = keyOrder.get(fieldKey(parent, loss.field));
     if (order !== undefined) return order;
   }
-  return keyOrder.get(loss.path) ?? maxOrder;
+  return keyOrder.get(nodeKey(parsePath(loss.path))) ?? maxOrder;
 }
 
 function joinPath(base: string, key: string): string {

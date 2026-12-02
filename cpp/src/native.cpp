@@ -261,6 +261,11 @@ struct BlockValidator {
     Status operator()(const DocumentBlock& b) const {
         return validate_annotations(b.native, host, path);
     }
+    Status operator()(const AudioBlock& b) const {
+        auto st = validate_annotations(b.native, host, path);
+        if (!st.ok()) return st;
+        return check_no_prompt_cache_breakpoint(b.native, path);
+    }
     Status operator()(const ToolReferenceBlock& b) const {
         auto st = validate_annotations(b.native, host, path);
         if (!st.ok()) return st;
@@ -662,6 +667,40 @@ void collect_block_omissions(std::vector<Loss>& losses,
                              std::string_view target,
                              bool breakpoint_host);
 
+bool equals_ascii_case_insensitive(std::string_view value, std::string_view lower) {
+    if (value.size() != lower.size()) return false;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        char c = value[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != lower[i]) return false;
+    }
+    return true;
+}
+
+// A dropped audio block absorbs its annotations into the block loss; a
+// retained one reports them individually (spec/15 §4.1).
+bool audio_retained_on_target(const AudioBlock& block, std::string_view target) {
+    const auto& source = block.source;
+    const bool inline_source = source.type == "inline";
+    const auto provider = source.provider.value_or("");
+    const auto reference_type = source.reference_type.value_or("");
+    if (target == "responses") {
+        return inline_source || (provider == "openai" && reference_type == "file_id");
+    }
+    if (target == "gemini") {
+        return inline_source || (provider == "google" && reference_type == "file_uri");
+    }
+    if (target == "chatcompletions") {
+        if (!inline_source) return false;
+        const auto media = source.media_type.value_or("");
+        for (std::string_view candidate : {"audio/wav", "audio/x-wav", "audio/wave",
+                                           "audio/vnd.wave", "audio/mpeg", "audio/mp3"}) {
+            if (equals_ascii_case_insensitive(media, candidate)) return true;
+        }
+    }
+    return false;
+}
+
 struct BlockOmissionCollector {
     std::vector<Loss>& losses;
     std::string_view path;
@@ -690,6 +729,14 @@ struct BlockOmissionCollector {
         }
         for (std::size_t i = 0; i < b.native.size(); ++i) {
             append_omission_loss(losses, b.native[i], std::string(path) + ".native[" + std::to_string(i) + "]", false, std::nullopt, target, breakpoint_host);
+        }
+    }
+    void operator()(const AudioBlock& b) const {
+        if (!audio_retained_on_target(b, target)) return;
+        for (std::size_t i = 0; i < b.native.size(); ++i) {
+            append_omission_loss(losses, b.native[i],
+                                 std::string(path) + ".native[" + std::to_string(i) + "]",
+                                 false, std::nullopt, target, false);
         }
     }
     void operator()(const RedactedThinkingBlock& /*b*/) const {
@@ -757,7 +804,8 @@ struct BlockOmissionCollector {
             append_omission_loss(losses, b.native[i], std::string(path) + ".native[" + std::to_string(i) + "]", false, std::nullopt, target);
         }
         for (std::size_t k = 0; k < b.content.size(); ++k) {
-            if (std::holds_alternative<DocumentBlock>(b.content[k].block)) {
+            if (std::holds_alternative<DocumentBlock>(b.content[k].block) ||
+                (target == "chatcompletions" && std::holds_alternative<AudioBlock>(b.content[k].block))) {
                 continue;
             }
             collect_block_omissions(losses, b.content[k].block, std::string(path) + ".content[" + std::to_string(k) + "]", target, false);
@@ -769,10 +817,11 @@ struct BlockOmissionCollector {
         }
         if (const auto* vec = std::get_if<std::vector<BlockHolder>>(&b.output)) {
             for (std::size_t k = 0; k < vec->size(); ++k) {
-                if (std::holds_alternative<DocumentBlock>((*vec)[k].block)) {
+                if (std::holds_alternative<DocumentBlock>((*vec)[k].block) ||
+                    (target == "chatcompletions" && std::holds_alternative<AudioBlock>((*vec)[k].block))) {
                     continue;
                 }
-                collect_block_omissions(losses, (*vec)[k].block, std::string(path) + ".output.content[" + std::to_string(k) + "]", target, false);
+                collect_block_omissions(losses, (*vec)[k].block, std::string(path) + ".output[" + std::to_string(k) + "]", target, false);
             }
         }
     }
@@ -786,7 +835,27 @@ void collect_block_omissions(std::vector<Loss>& losses,
     std::visit(BlockOmissionCollector{losses, path, target, breakpoint_host}, blk);
 }
 
+void collect_audio_omissions(std::vector<Loss>& losses,
+                             const AudioBlock& block,
+                             std::string_view path,
+                             std::string_view target) {
+    BlockOmissionCollector collector{losses, path, target, false};
+    collector(block);
+}
+
 }  // namespace
+
+Status validate_audio_native(const AudioBlock& block, std::string_view path) {
+    auto st = validate_annotations(block.native, HostType::Content, path);
+    if (!st.ok()) return st;
+    return check_no_prompt_cache_breakpoint(block.native, path);
+}
+
+std::vector<Loss> audio_native_omission_losses(const AudioBlock& block, std::string_view path, std::string_view target) {
+    std::vector<Loss> losses;
+    collect_audio_omissions(losses, block, path, target);
+    return losses;
+}
 
 void append_google_native_loss(std::vector<Loss>& losses, const NativeAnnotation& ann,
                                const std::string& path, std::string_view target) {

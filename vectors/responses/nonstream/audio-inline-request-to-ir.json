@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.audio-inline-request-to-ir",
+  "description": "A Codex Responses inline audio input maps to an opaque audio block.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"model": "test-model", "input": [{"role": "user", "content": [{"type": "input_audio", "audio_url": "data:audio/ogg;base64,QQ=="}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "test-model", "messages": [{"role": "user", "content": [{"type": "audio", "source": {"type": "inline", "media_type": "audio/ogg", "data": "QQ=="}}]}]},
+  "expected_losses": [],
+  "tags": ["audio", "request", "n-aud-2"]
+}

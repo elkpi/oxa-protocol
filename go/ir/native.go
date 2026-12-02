@@ -632,6 +632,9 @@ func validateBlockAnnotations(b Block, path string) error {
 		nat = blk.Native
 	case DocumentBlock:
 		nat = blk.Native
+	case AudioBlock:
+		nat = blk.Native
+		allowBreakpoint = false
 	case ToolUseBlock:
 		nat = blk.Native
 		allowBreakpoint = false
@@ -748,6 +751,28 @@ func OmittedNativeRequestLosses(req *Request, target string) ([]Loss, error) {
 	return losses, nil
 }
 
+// audioRetainedOnTarget reports whether the source survives the target
+// encoder. A dropped audio block absorbs its annotations into the block loss;
+// a retained one reports them individually (spec/15 §4.1).
+func audioRetainedOnTarget(source AudioSource, target string) bool {
+	switch target {
+	case "responses":
+		return source.Type == "inline" || isOpenAIFileReference(source)
+	case "gemini":
+		return source.Type == "inline" || isGeminiFileReference(source)
+	case "chatcompletions":
+		if source.Type != "inline" {
+			return false
+		}
+		switch strings.ToLower(source.MediaType) {
+		case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+			"audio/mpeg", "audio/mp3":
+			return true
+		}
+	}
+	return false
+}
+
 func collectBlockOmissionLosses(losses []Loss, b Block, path string, target string, breakpointHost bool) []Loss {
 	var nat []NativeAnnotation
 	var children []Block
@@ -758,6 +783,11 @@ func collectBlockOmissionLosses(losses []Loss, b Block, path string, target stri
 		nat = blk.Native
 	case DocumentBlock:
 		if target == "chatcompletions" && (blk.URL != "" || (blk.MediaType != "" && blk.MediaType != "application/pdf")) {
+			return losses
+		}
+		nat = blk.Native
+	case AudioBlock:
+		if !audioRetainedOnTarget(blk.Source, target) {
 			return losses
 		}
 		nat = blk.Native
@@ -812,10 +842,21 @@ func collectBlockOmissionLosses(losses []Loss, b Block, path string, target stri
 		if _, ok := child.(DocumentBlock); ok {
 			continue
 		}
+		if _, ok := child.(AudioBlock); ok && target == "chatcompletions" {
+			continue // Chat drops all tool-result audio regardless of MIME.
+		}
 		childPath := fmt.Sprintf("%s.content[%d]", path, k)
+		if _, ok := b.(CustomToolResultBlock); ok {
+			childPath = fmt.Sprintf("%s.output[%d]", path, k)
+		}
 		losses = collectBlockOmissionLosses(losses, child, childPath, target, false)
 	}
 	return losses
+}
+
+// AudioNativeOmissionLosses reports annotations on a retained audio block.
+func AudioNativeOmissionLosses(block AudioBlock, path, target string) []Loss {
+	return collectBlockOmissionLosses(nil, block, path, target, false)
 }
 
 func appendAnnotationLoss(losses []Loss, ann NativeAnnotation, path string, hasActiveBudgetProj bool, currentEffort string, target string, breakpointHost bool) []Loss {

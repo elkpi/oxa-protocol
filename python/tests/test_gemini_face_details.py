@@ -6,12 +6,16 @@ from dataclasses import replace
 
 from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
 from oxa.ir import (
+    AudioBlock,
+    AudioSource,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
     InputJsonDelta,
+    Message,
     MessageStart,
     NativeAnnotation,
+    Request,
     SignatureDelta,
     ThinkingBlock,
     ToolUseBlock,
@@ -21,6 +25,103 @@ from oxa.openai.chatcompletions import StreamEncoder as ChatStreamEncoder
 
 
 class GeminiFaceDetailsTest(unittest.TestCase):
+    def test_encode_rejects_invalid_audio_sources(self) -> None:
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline", media_type="audio/wav"
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data="QQ==",
+                            ),
+                            native=(
+                                NativeAnnotation(
+                                    source="openai",
+                                    kind="prompt_cache_breakpoint",
+                                    value="{}",
+                                ),
+                            ),
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data="QQ==",
+                                provider="openai",
+                                reference_type="file_id",
+                                value="fixture",
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data=7,
+                            )
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(Exception):
+            encode_request(request)
+
+    def test_response_audio_with_non_string_source_is_structural(self) -> None:
+        from oxa.google.gemini import decode_response_json
+
+        raw = (
+            '{"candidates":[{"content":{"parts":[{"text":"ok"},'
+            '{"inlineData":{"mimeType":"audio/wav","data":false}}]},'
+            '"finishReason":"STOP"}]}'
+        )
+        with self.assertRaises(Exception):
+            decode_response_json(raw)
+
     def test_invalid_tool_answer_turns(self) -> None:
         from oxa.google.gemini import decode_request_json
 
@@ -320,6 +421,106 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.feed({"responseId": "r", "modelVersion": "second"})
 
+    def test_audio_media_conflicts_and_nested_loss_order(self) -> None:
+        from oxa.google.gemini import decode_request_json, decode_response_json
+
+        conflict = {"inlineData": {"mimeType": "audio/wav", "data": "QQ=="},
+                    "fileData": {"mimeType": "audio/wav", "fileUri": "fixture"}}
+        for parts in ([conflict], [{"functionResponse": {"name": "f", "id": "c",
+                      "response": {"output": ""}, "parts": [conflict]}}]):
+            contents = [{"role": "user", "parts": [{"text": "go"}]},
+                        {"role": "model", "parts": [{"functionCall": {"name": "f", "id": "c"}}]},
+                        {"role": "user", "parts": parts}]
+            with self.assertRaisesRegex(ValueError, "multiple media sources"):
+                decode_request_json(json.dumps({"model": "m", "contents": contents}))
+        raw = '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([loss.path for loss in losses], [
+            "contents[0].parts[0].inlineData.nested", "contents[0].parts[0].sibling"])
+        dotted = raw[:-1] + ',"contents[0].parts[0].inlineData.nested":false}'
+        _, dotted_losses = decode_request_json(dotted)
+        self.assertEqual([(loss.path, loss.field) for loss in dotted_losses], [
+            ("contents[0].parts[0].inlineData.nested", "nested"),
+            ("contents[0].parts[0].sibling", "sibling"),
+            ("contents[0].parts[0].inlineData.nested", "contents[0].parts[0].inlineData.nested")])
+        dropped = '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}'
+        _, dropped_losses = decode_request_json(dropped)
+        self.assertEqual([(loss.path, loss.reason) for loss in dropped_losses], [
+            ("contents[1].parts[0]", "unsupported-semantic")])
+        response = '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}'
+        decoded, response_losses = decode_response_json(response)
+        self.assertEqual([block.type for block in decoded.content[1].content], [])
+        self.assertEqual(len(response_losses), 1)
+        self.assertEqual(response_losses[0].path,
+                         "candidates[0].content.parts[1].functionResponse.parts[0]")
+
+    def test_image_url_without_mime_is_omitted(self) -> None:
+        request = load_request(
+            {
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "look"},
+                            {"type": "image", "url": "https://example.test/picture"},
+                        ],
+                    }
+                ],
+            }
+        )
+        wire, losses = encode_request(request)
+        self.assertEqual(wire, {"contents": [{"role": "user", "parts": [{"text": "look"}]}]})
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in losses],
+            [("messages[0].content[1]", "media_type", "unsupported-semantic")],
+        )
+
+    def test_dotted_media_members_and_empty_mime(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        raw = '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([loss.field for loss in losses], ["x.y", "after"])
+        with self.assertRaisesRegex(ValueError, "mimeType must not be empty"):
+            decode_request_json(
+                '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"","data":"QQ=="}}]}]}'
+            )
+
+    def test_response_losses_follow_source_order(self) -> None:
+        from oxa.google.gemini import decode_response_json
+
+        raw = '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}'
+        _, losses = decode_response_json(raw)
+        self.assertEqual([loss.field for loss in losses],
+                         ["callExtra", "partExtra", "nestedExtra", "afterParts"])
+
+    def test_function_object_members_and_response_native(self) -> None:
+        from oxa.google.gemini import decode_request_json, decode_response_json
+
+        request = '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}'
+        _, losses = decode_request_json(request)
+        self.assertEqual([(loss.path, loss.field) for loss in losses], [
+            ("contents[1].parts[0].functionCall.callInner", "callInner"),
+            ("contents[2].parts[0].functionResponse.respInner", "respInner"),
+        ])
+        response = '{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}'
+        decoded, response_losses = decode_response_json(response)
+        self.assertEqual(response_losses, [])
+        self.assertEqual(decoded.content[1].native, ())
+
+    def test_image_media_metadata_reports_losses_at_exact_paths(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        raw = '{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}'
+        _, losses = decode_request_json(raw)
+        self.assertEqual([(loss.path, loss.field) for loss in losses], [
+            ("contents[0].parts[0].inlineData.displayName", "displayName"),
+            ("contents[0].parts[0].inlineData.mediaExtra", "mediaExtra"),
+            ("contents[0].parts[1].fileData.fileExtra", "fileExtra"),
+        ])
+
     def test_function_response_parts_decode_to_additional_blocks(self) -> None:
         raw = json.dumps(
             {
@@ -448,6 +649,35 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         part = chunks[-1]["candidates"][0]["content"]["parts"][0]
         self.assertNotIn("id", part["functionCall"])
         self.assertEqual(part["thoughtSignature"], "SIG")
+
+    def test_rejects_empty_audio_and_audits_nested_media_fields(self) -> None:
+        from oxa.google.gemini import decode_request_json
+
+        for part in (
+            '{"inlineData":{"mimeType":"audio/wav","data":""}}',
+            '{"fileData":{"mimeType":"audio/wav","fileUri":""}}',
+            '{"inlineData":{"mimeType":"audio/","data":"QQ=="}}',
+            '{"fileData":{"mimeType":"audio/","fileUri":"https://example.test/f"}}',
+        ):
+            with self.assertRaisesRegex(ValueError, "must not be empty"):
+                decode_request_json(
+                    '{"model":"m","contents":[{"role":"user","parts":[' + part + "]}]}"
+                )
+        _, losses = decode_request_json(
+            '{"model":"m","contents":[{"role":"user","parts":['
+            '{"inlineData":{"mimeType":"audio/wav","extension":true,'
+            '"displayName":"clip","data":"QQ=="}},'
+            '{"fileData":{"mimeType":"audio/wav","fileUri":"fixture",'
+            '"extension":false}}]}]}'
+        )
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in losses],
+            [
+                ("contents[0].parts[0].inlineData.extension", "unmapped-field"),
+                ("contents[0].parts[0].inlineData.displayName", "unmapped-field"),
+                ("contents[0].parts[1].fileData.extension", "unmapped-field"),
+            ],
+        )
 
     def test_thinking_start_signature_reports_at_block_path(self) -> None:
         encoder = ChatStreamEncoder()

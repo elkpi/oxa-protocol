@@ -21,6 +21,22 @@ func unmappedField(path, field string) ir.Loss {
 		fmt.Sprintf("Gemini %s has no IR equivalent", field))
 }
 
+const audioLossDetail = "audio input has no representation on the target face"
+
+func audioLoss(path string) ir.Loss {
+	return loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)
+}
+
+// omittedAudioLoss reports audio dropped from request assistant history with
+// the generic unsupported-media loss, and audio dropped from a retained
+// response candidate with the audio loss detail (spec/19 N-AUD-3).
+func omittedAudioLoss(path string, inResponse bool) ir.Loss {
+	if inResponse {
+		return audioLoss(path)
+	}
+	return loss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")
+}
+
 // DecodeRequest converts a Gemini request body into the IR (spec/18 §3).
 func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error) {
 	o := newOptions(opts...)
@@ -51,6 +67,11 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		losses = append(losses, l...)
 	}
 	out.Messages = mergeScatteredToolResults(out.Messages)
+	for i := range out.Messages {
+		if len(out.Messages[i].Content) == 0 {
+			out.Messages[i].Content = []ir.Block{ir.TextBlock{Text: ""}}
+		}
+	}
 	if err := orderToolResults(out.Messages); err != nil {
 		return nil, nil, err
 	}
@@ -128,10 +149,13 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	}
 	candidate := &wire.Candidates[0]
 	out := &ir.Response{ID: wire.ResponseID, Model: o.models.Map(wire.ModelVersion)}
+	// Only decode the first candidate's content; additional candidates are already
+	// reported as losses above and their content is not validated.
 	if candidate.Content != nil {
 		calls := &callRegistry{}
 		for j := range candidate.Content.Parts {
-			block, l, err := decodePart(o, &candidate.Content.Parts[j], 0, j, ir.RoleAssistant, calls, len(out.Content))
+			block, l, err := decodePart(o, &candidate.Content.Parts[j], 0, j, ir.RoleAssistant, calls, len(out.Content),
+				fmt.Sprintf("candidates[0].content.parts[%d]", j), true)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -173,10 +197,72 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	return out, losses, nil
 }
 
+// maskExtraCandidates replaces candidates[1:] with empty objects before
+// unmarshaling. N-GM-15 maps only candidates[0]; a malformed dropped candidate
+// must not fail the retained one. The original raw bytes still drive loss
+// ordering and extra-field reporting.
+func maskExtraCandidates(raw []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if token != json.Delim('{') {
+		return raw, nil // Let Response's unmarshaler report invalid roots.
+	}
+	var output bytes.Buffer
+	last := 0
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		start := int(decoder.InputOffset())
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		end := int(decoder.InputOffset())
+		if key != "candidates" {
+			continue
+		}
+		var candidates []json.RawMessage
+		if err := json.Unmarshal(value, &candidates); err != nil {
+			return nil, fmt.Errorf("candidates: %w", err)
+		}
+		if len(candidates) <= 1 {
+			continue
+		}
+		for start < end && (raw[start] == ':' || raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
+			start++
+		}
+		output.Write(raw[last:start])
+		output.WriteByte('[')
+		output.Write(candidates[0])
+		for range candidates[1:] {
+			output.WriteString(",{}")
+		}
+		output.WriteByte(']')
+		last = end
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if last == 0 {
+		return raw, nil
+	}
+	output.Write(raw[last:])
+	return output.Bytes(), nil
+}
+
 // DecodeResponseJSON parses a response body and converts it.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	masked, err := maskExtraCandidates(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("gemini: response: %w", err)
+	}
 	var wire Response
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if err := json.Unmarshal(masked, &wire); err != nil {
 		return nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	resp, losses, err := DecodeResponse(&wire, opts...)
@@ -397,7 +483,8 @@ func decodeContent(o *options, c *Content, index int, calls *callRegistry) (ir.M
 	msg := ir.Message{Role: irRole}
 	var losses []ir.Loss
 	for j := range c.Parts {
-		block, l, err := decodePart(o, &c.Parts[j], index, j, irRole, calls, len(msg.Content))
+		block, l, err := decodePart(o, &c.Parts[j], index, j, irRole, calls, len(msg.Content),
+			fmt.Sprintf("contents[%d].parts[%d]", index, j), false)
 		if err != nil {
 			return ir.Message{}, nil, err
 		}
@@ -417,16 +504,6 @@ func partFieldLosses(path string, p *Part) []ir.Loss {
 	for key := range p.Extra {
 		losses = append(losses, unmappedField(path+"."+key, key))
 	}
-	if p.InlineData != nil {
-		for key := range p.InlineData.Extra {
-			losses = append(losses, unmappedField(path+".inlineData."+key, key))
-		}
-	}
-	if p.FileData != nil {
-		for key := range p.FileData.Extra {
-			losses = append(losses, unmappedField(path+".fileData."+key, key))
-		}
-	}
 	if p.FunctionCall != nil {
 		for key := range p.FunctionCall.Extra {
 			losses = append(losses, unmappedField(path+".functionCall."+key, key))
@@ -440,8 +517,36 @@ func partFieldLosses(path string, p *Part) []ir.Loss {
 	return losses
 }
 
-func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, calls *callRegistry, msgPos int) (ir.Block, []ir.Loss, error) {
-	path := fmt.Sprintf("contents[%d].parts[%d]", contentIndex, partIndex)
+func mediaExtraLosses(path, member string, extra map[string]json.RawMessage) []ir.Loss {
+	keys := make([]string, 0, len(extra))
+	for key := range extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	losses := make([]ir.Loss, 0, len(keys))
+	for _, key := range keys {
+		losses = append(losses, unmappedField(path+"."+member+"."+key, key))
+	}
+	return losses
+}
+
+// isAudioMIME reports whether a media MIME type names audio, ignoring ASCII case.
+func isAudioMIME(media string) bool {
+	return strings.HasPrefix(strings.ToLower(media), "audio/")
+}
+
+// inlineMediaLosses audits members of an inlineData object: displayName is a
+// known field that has no IR equivalent, and every other unmapped member is
+// reported at its exact source path.
+func inlineMediaLosses(path string, blob *Blob) []ir.Loss {
+	losses := mediaExtraLosses(path, "inlineData", blob.Extra)
+	if blob.DisplayName != nil || blob.displayNamePresent {
+		losses = append(losses, unmappedField(path+".inlineData.displayName", "displayName"))
+	}
+	return losses
+}
+
+func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, calls *callRegistry, msgPos int, path string, inResponse bool) (ir.Block, []ir.Loss, error) {
 	losses := partFieldLosses(path, p)
 	isThought := p.Thought != nil && *p.Thought
 	kindCount := 0
@@ -501,34 +606,54 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.InlineData.MimeType
+		if media == "" {
+			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
+		}
+		if role != ir.RoleUser && isAudioMIME(media) {
+			return nil, []ir.Loss{omittedAudioLoss(path, inResponse)}, nil
+		}
 		switch {
+		case role == ir.RoleUser && isAudioMIME(media):
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
+			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini part has no supported IR representation")), nil
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini part has no supported IR representation")}, nil
 	}
 	if p.FileData != nil {
 		if p.ThoughtSignature != nil {
 			return nil, nil, fmt.Errorf("gemini: %s media part must not carry a signature", path)
 		}
 		media := p.FileData.MimeType
-		switch {
-		case strings.HasPrefix(media, "image/"):
-			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
-		case media == "application/pdf":
-			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
-		case media == "":
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini part has no supported IR representation")), nil
+		if role != ir.RoleUser && isAudioMIME(media) {
+			return nil, []ir.Loss{omittedAudioLoss(path, inResponse)}, nil
+		}
+		switch {
+		case role == ir.RoleUser && isAudioMIME(media):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
+		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
+		}
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini part has no supported IR representation")}, nil
 	}
 	if len(p.ExecutableCode) > 0 || len(p.CodeExecutionResult) > 0 || len(p.ToolCall) > 0 || len(p.ToolResponse) > 0 {
-		return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-			"Gemini server tool history has no IR equivalent")), nil
+		return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+			"Gemini server tool history has no IR equivalent")}, nil
 	}
 	if p.FunctionCall != nil {
 		call := p.FunctionCall
@@ -582,12 +707,12 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		return nil, nil, fmt.Errorf("gemini: %s functionResponse.response: %w", path, err)
 	}
 	var content []ir.Block
-	if text != "" || isErr || len(fr.Parts) == 0 {
+	if text != "" || len(fr.Parts) == 0 {
 		content = append(content, ir.TextBlock{Text: text})
 	}
 	for k := range fr.Parts {
 		partPath := fmt.Sprintf("%s.functionResponse.parts[%d]", path, k)
-		block, partLosses, err := decodeToolResultPart(&fr.Parts[k], partPath)
+		block, partLosses, err := decodeToolResultPart(&fr.Parts[k], partPath, role == ir.RoleUser, inResponse)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -596,46 +721,82 @@ func decodePart(o *options, p *Part, contentIndex, partIndex int, role ir.Role, 
 		}
 		losses = append(losses, partLosses...)
 	}
+	// Response content cannot carry native annotations (spec/15 §2), so the
+	// original response text is remembered only on request decode.
+	var native []ir.NativeAnnotation
+	if role == ir.RoleUser {
+		native = []ir.NativeAnnotation{{
+			Source: "google", Kind: "function_response", Value: string(trimmed),
+		}}
+	}
 	b := ir.ToolResultBlock{
 		ToolUseID: callID,
 		Content:   content,
 		IsError:   isErr,
-		Native: []ir.NativeAnnotation{{
-			Source: "google", Kind: "function_response", Value: string(trimmed),
-		}},
+		Native:    native,
 	}
 	return b, losses, nil
 }
 
 // decodeToolResultPart maps one functionResponse.parts[] item. Only text and
 // media map to IR; everything else is an unsupported-semantic loss.
-func decodeToolResultPart(p *Part, path string) (ir.Block, []ir.Loss, error) {
+func decodeToolResultPart(p *Part, path string, allowAudio, inResponse bool) (ir.Block, []ir.Loss, error) {
+	if p.InlineData != nil && p.FileData != nil {
+		return nil, nil, fmt.Errorf("gemini: %s carries multiple media sources", path)
+	}
 	losses := partFieldLosses(path, p)
 	if p.Text != nil {
 		return ir.TextBlock{Text: *p.Text}, losses, nil
 	}
 	if p.InlineData != nil {
 		media := p.InlineData.MimeType
+		if media == "" {
+			return nil, nil, fmt.Errorf("gemini: %s inlineData requires mimeType", path)
+		}
 		switch {
+		case isAudioMIME(media):
+			if !allowAudio {
+				return nil, []ir.Loss{omittedAudioLoss(path, inResponse)}, nil
+			}
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
+			return decodeAudioSource(ir.AudioSource{Type: "inline", MediaType: media, Data: p.InlineData.Data}, path, losses)
 		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.ImageBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		case media == "application/pdf":
+			losses = append(losses, inlineMediaLosses(path, p.InlineData)...)
 			return ir.DocumentBlock{MediaType: media, Data: p.InlineData.Data}, losses, nil
 		}
 	}
 	if p.FileData != nil {
 		media := p.FileData.MimeType
-		switch {
-		case strings.HasPrefix(media, "image/"):
-			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
-		case media == "application/pdf":
-			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
-		case media == "":
+		if media == "" {
 			return nil, nil, fmt.Errorf("gemini: %s fileData requires mimeType", path)
 		}
+		switch {
+		case isAudioMIME(media):
+			if !allowAudio {
+				return nil, []ir.Loss{omittedAudioLoss(path, inResponse)}, nil
+			}
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return decodeAudioSource(ir.AudioSource{Type: "reference", Provider: "google", ReferenceType: "file_uri", Value: p.FileData.FileURI, MediaType: media}, path, losses)
+		case strings.HasPrefix(media, "image/"):
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return ir.ImageBlock{MediaType: media, URL: p.FileData.FileURI}, losses, nil
+		case media == "application/pdf":
+			losses = append(losses, mediaExtraLosses(path, "fileData", p.FileData.Extra)...)
+			return ir.DocumentBlock{URL: p.FileData.FileURI}, losses, nil
+		}
 	}
-	return nil, append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
-		"Gemini part has no supported IR representation")), nil
+	return nil, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic,
+		"Gemini part has no supported IR representation")}, nil
+}
+
+func decodeAudioSource(source ir.AudioSource, path string, losses []ir.Loss) (ir.Block, []ir.Loss, error) {
+	if err := source.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("gemini: %s: %w", path, err)
+	}
+	return ir.AudioBlock{Source: source}, losses, nil
 }
 
 func decodeFunctionResponseText(raw []byte) (string, bool, error) {

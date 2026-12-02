@@ -1,8 +1,8 @@
 //! IR → Gemini encode (spec/18 §4, §6).
 
 use oxa_ir::{
-    Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role, StopReason,
-    ToolChoiceMode, ToolType,
+    AudioSource, Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role,
+    StopReason, ToolChoiceMode, ToolType,
 };
 use serde_json::{Map, Value, value::RawValue};
 
@@ -13,6 +13,15 @@ use crate::types::{
     FunctionResponse, GenerationConfig, Part, Request as WireRequest, Response as WireResponse,
     ThinkingConfig, Tool as WireTool, ToolConfig, UsageMetadata,
 };
+
+fn loss_media_type(path: &str, losses: &mut Vec<Loss>) {
+    losses.push(loss(
+        path,
+        "media_type",
+        LossReason::UnsupportedSemantic,
+        "Gemini image URLs require a media type",
+    ));
+}
 
 fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     Loss {
@@ -77,21 +86,22 @@ fn has_tool_result(blocks: &[Block]) -> bool {
     blocks.iter().any(|b| matches!(b, Block::ToolResult { .. }))
 }
 
-fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<oxa_ir::Message> {
-    let mut out: Vec<oxa_ir::Message> = Vec::with_capacity(messages.len());
-    for message in messages {
-        let merge = match out.last() {
-            Some(last) => {
-                last.role == message.role
-                    && !(last.role == Role::User && has_tool_result(&last.content))
-            }
-            None => false,
-        };
+fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<(oxa_ir::Message, Vec<String>)> {
+    let mut out: Vec<(oxa_ir::Message, Vec<String>)> = Vec::with_capacity(messages.len());
+    for (i, message) in messages.iter().enumerate() {
+        let paths = (0..message.content.len())
+            .map(|j| format!("messages[{i}].content[{j}]"))
+            .collect::<Vec<_>>();
+        let merge = out.last().is_some_and(|(last, _)| {
+            last.role == message.role
+                && !(last.role == Role::User && has_tool_result(&last.content))
+        });
         if merge {
-            let last = out.last_mut().expect("checked");
+            let (last, last_paths) = out.last_mut().expect("checked");
             last.content.extend(message.content.clone());
+            last_paths.extend(paths);
         } else {
-            out.push(message.clone());
+            out.push((message.clone(), paths));
         }
     }
     out
@@ -110,14 +120,18 @@ fn raw_object(token: &str, what: &str) -> Result<Box<RawValue>, Error> {
 fn encode_parts(
     config: &Config,
     blocks: &[Block],
-    path: &str,
+    paths: (&str, Option<&[String]>),
     calls: &[(String, EncodedCall)],
     saw_call: &mut bool,
     losses: &mut Vec<Loss>,
+    allow_audio: bool,
 ) -> Result<Vec<Part>, Error> {
     let mut parts = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
-        let loc = format!("{path}[{i}]");
+        let loc = paths.1.map_or_else(
+            || format!("{}[{i}]", paths.0),
+            |original| original[i].clone(),
+        );
         match block {
             Block::Text {
                 text,
@@ -163,6 +177,53 @@ fn encode_parts(
                     ..Part::default()
                 });
             }
+            Block::Audio { source, .. } => {
+                validate_audio_source(source, &loc)?;
+                if !allow_audio {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    ));
+                } else {
+                    let previous = parts.len();
+                    match source {
+                        oxa_ir::AudioSource::Inline { media_type, data } => parts.push(Part {
+                            inline_data: Some(Blob {
+                                mime_type: media_type.clone(),
+                                data: data.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        }),
+                        oxa_ir::AudioSource::Reference {
+                            provider,
+                            reference_type,
+                            value,
+                            media_type,
+                        } if provider == "google" && reference_type == "file_uri" => {
+                            parts.push(Part {
+                                file_data: Some(FileData {
+                                    mime_type: media_type.clone().unwrap_or_default(),
+                                    file_uri: value.clone(),
+                                    extra: Vec::new(),
+                                }),
+                                ..Part::default()
+                            });
+                        }
+                        _ => losses.push(loss(
+                            &loc,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        )),
+                    }
+                    if parts.len() > previous {
+                        losses.extend(oxa_ir::audio_native_omission_losses(block, &loc, "gemini"));
+                    }
+                }
+            }
             Block::Image {
                 media_type,
                 data,
@@ -179,14 +240,18 @@ fn encode_parts(
                         ..Part::default()
                     });
                 } else if let Some(url) = url {
-                    parts.push(Part {
-                        file_data: Some(FileData {
-                            mime_type: media_type.clone().unwrap_or_default(),
-                            file_uri: url.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
+                    if media_type.as_deref().is_none_or(str::is_empty) {
+                        loss_media_type(&loc, losses);
+                    } else {
+                        parts.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: url.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
                 } else {
                     return Err(Error::new(format!(
                         "gemini: {loc} image carries neither data nor url"
@@ -336,7 +401,7 @@ fn encode_function_response(
     native: &[NativeAnnotation],
     path: &str,
     _calls: &[(String, EncodedCall)],
-    _losses: &mut Vec<Loss>,
+    losses: &mut Vec<Loss>,
 ) -> Result<(Box<RawValue>, Vec<Part>, String), Error> {
     let key = if is_error { "error" } else { "output" };
     let mut raw_annotation = String::new();
@@ -378,6 +443,49 @@ fn encode_function_response(
                     ..Part::default()
                 });
             }
+            Block::Audio { source, .. } => {
+                validate_audio_source(source, &inner_path)?;
+                all_text = false;
+                let previous = children.len();
+                match source {
+                    oxa_ir::AudioSource::Inline { media_type, data } => children.push(Part {
+                        inline_data: Some(Blob {
+                            mime_type: media_type.clone(),
+                            data: data.clone(),
+                            extra: Vec::new(),
+                        }),
+                        ..Part::default()
+                    }),
+                    oxa_ir::AudioSource::Reference {
+                        provider,
+                        reference_type,
+                        value,
+                        media_type,
+                    } if provider == "google" && reference_type == "file_uri" => {
+                        children.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: value.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
+                    _ => losses.push(loss(
+                        &inner_path,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )),
+                }
+                if children.len() > previous {
+                    losses.extend(oxa_ir::audio_native_omission_losses(
+                        inner,
+                        &inner_path,
+                        "gemini",
+                    ));
+                }
+            }
             Block::Image {
                 media_type,
                 data,
@@ -395,14 +503,18 @@ fn encode_function_response(
                         ..Part::default()
                     });
                 } else if let Some(url) = url {
-                    children.push(Part {
-                        file_data: Some(FileData {
-                            mime_type: media_type.clone().unwrap_or_default(),
-                            file_uri: url.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
+                    if media_type.as_deref().is_none_or(str::is_empty) {
+                        loss_media_type(&inner_path, losses);
+                    } else {
+                        children.push(Part {
+                            file_data: Some(FileData {
+                                mime_type: media_type.clone().unwrap_or_default(),
+                                file_uri: url.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    }
                 } else {
                     return Err(Error::new(format!(
                         "gemini: {inner_path} image carries neither data nor url"
@@ -481,11 +593,47 @@ fn encode_function_response(
     ))
 }
 
+fn validate_audio_source(source: &AudioSource, loc: &str) -> Result<(), Error> {
+    let invalid = || Error::new(format!("gemini: {loc}: invalid audio source"));
+    match source {
+        AudioSource::Inline { media_type, data } => {
+            if media_type.len() <= 6
+                || !media_type.as_bytes()[..6].eq_ignore_ascii_case(b"audio/")
+                || data.is_empty()
+            {
+                return Err(invalid());
+            }
+        }
+        AudioSource::Reference {
+            provider,
+            reference_type,
+            value,
+            media_type,
+        } => {
+            if value.is_empty() {
+                return Err(invalid());
+            }
+            if let Some(media) = media_type
+                && (media.len() <= 6 || !media.as_bytes()[..6].eq_ignore_ascii_case(b"audio/"))
+            {
+                return Err(invalid());
+            }
+            let valid = (provider == "openai" && reference_type == "file_id")
+                || (provider == "google" && reference_type == "file_uri" && media_type.is_some());
+            if !valid {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Renders an IR request as a Gemini body (spec/18 §4).
 pub fn encode_request(
     request: &oxa_ir::Request,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let mut out = WireRequest::default();
     let dialect = response_schema_dialect(request)?;
@@ -517,7 +665,7 @@ pub fn encode_request(
     }
 
     let calls = index_calls(config, request)?;
-    for (i, message) in merge_same_role(&request.messages).iter().enumerate() {
+    for (message, paths) in merge_same_role(&request.messages).iter() {
         let role = if message.role == Role::Assistant {
             "model"
         } else {
@@ -532,10 +680,11 @@ pub fn encode_request(
         let parts = encode_parts(
             config,
             &message.content,
-            &format!("messages[{i}].content"),
+            ("", Some(paths)),
             &calls,
             &mut saw_call,
             &mut losses,
+            message.role == oxa_ir::Role::User,
         )?;
         content.parts.extend(parts);
         out.contents.push(content);
@@ -1049,10 +1198,11 @@ pub fn encode_response(
     parts.extend(encode_parts(
         config,
         &response.content,
-        "content",
+        ("content", None),
         &empty_calls,
         &mut saw_call,
         &mut losses,
+        false,
     )?);
     let finish_reason = match response.stop_reason {
         StopReason::EndTurn | StopReason::ToolUse => "STOP",

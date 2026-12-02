@@ -35,7 +35,11 @@ import {
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
   type NativeAnnotation,
 } from "../../ir/index.js";
-import { auditWire, mergeWireLosses } from "../../json/wire-audit.js";
+import {
+  auditWire,
+  droppedUnits,
+  mergeWireLosses,
+} from "../../json/wire-audit.js";
 import { stringMetadata } from "../../json/metadata.js";
 import { RESPONSES_REQUEST, RESPONSES_RESPONSE } from "./audit.js";
 import type {
@@ -119,8 +123,8 @@ export function decodeRequest(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Request> {
-  const audit = auditWire(wire, RESPONSES_REQUEST);
   const result = decodeRequestObject(wire, options);
+  const audit = auditWire(wire, RESPONSES_REQUEST, droppedUnits(result.losses));
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -492,12 +496,11 @@ function decodeRequestObject(
             content.push({
               type: "tool_result",
               tool_use_id: callId,
-              content: [
-                {
-                  type: "text",
-                  text: string(current.output, `input[${index}].output`),
-                },
-              ],
+              content: decodeFunctionOutput(
+                current.output,
+                `input[${index}].output`,
+                losses,
+              ),
             });
           index += 1;
         }
@@ -998,8 +1001,12 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const audit = auditWire(wire, RESPONSES_RESPONSE);
   const result = decodeResponseObject(wire, options);
+  const audit = auditWire(
+    wire,
+    RESPONSES_RESPONSE,
+    droppedUnits(result.losses),
+  );
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -1221,6 +1228,7 @@ function decodeResponseObject(
           item.output,
           `output[${index}].output`,
           losses,
+          false,
         ),
       });
     } else {
@@ -2066,6 +2074,7 @@ export function encodeResponse(
           block.output,
           `content[${index}].output`,
           losses,
+          false,
         ),
       });
     } else
@@ -2170,7 +2179,7 @@ function encodeUserMessage(
   losses: Loss[],
   offset = 0,
 ): void {
-  const normal: Block[] = [];
+  const normal: { block: Block; index: number }[] = [];
   const results: {
     readonly block:
       | ToolResultBlock
@@ -2191,7 +2200,7 @@ function encodeUserMessage(
       lastResult = index;
     } else {
       if (firstNormal < 0) firstNormal = index;
-      normal.push(block);
+      normal.push({ block, index: index + offset });
     }
   }
   if (firstNormal >= 0 && firstNormal < lastResult)
@@ -2221,10 +2230,13 @@ function encodeUserMessage(
       continue;
     }
     let output = "";
+    let hasNonText = false;
+    const outputParts: JsonValue[] = [];
     for (let index = 0; index < result.block.content.length; index += 1) {
       const block = result.block.content[index]!;
       if (block.type === "text") {
         output += block.text;
+        outputParts.push({ type: "input_text", text: block.text });
         if (block.signature !== undefined)
           losses.push(
             loss(
@@ -2233,6 +2245,16 @@ function encodeUserMessage(
               "unmapped-field",
             ),
           );
+      } else if (block.type === "audio") {
+        const encoded = encodeResponsesAudio(
+          block,
+          `messages[${messageIndex}].content[${result.index}].content[${index}]`,
+          losses,
+        );
+        if (encoded !== undefined) {
+          hasNonText = true;
+          outputParts.push(encoded);
+        }
       } else
         losses.push(
           loss(
@@ -2253,7 +2275,7 @@ function encodeUserMessage(
     items.push({
       type: "function_call_output",
       call_id: result.block.tool_use_id,
-      output,
+      output: hasNonText ? outputParts : output,
     });
   }
   if (normal.length > 0 || results.length === 0)
@@ -2300,10 +2322,15 @@ function decodeCustomOutput(
   value: JsonValue | undefined,
   path: string,
   losses: Loss[],
+  allowAudio = true,
 ): string | import("../../ir/index.js").CustomToolResultOutput {
   if (typeof value === "string") return value;
   const parts = array(value, path);
-  const output: (Extract<Block, { type: "text" }> | ImageBlock)[] = [];
+  const output: (
+    | Extract<Block, { type: "text" }>
+    | ImageBlock
+    | Extract<Block, { type: "audio" }>
+  )[] = [];
   for (let i = 0; i < parts.length; i++) {
     const part = object(parts[i], `${path}[${i}]`);
     if (part.type === "input_text") {
@@ -2332,6 +2359,16 @@ function decodeCustomOutput(
         losses.push(loss(`${path}[${i}].detail`, "detail", "unmapped-field"));
       continue;
     }
+    if (part.type === "input_audio" && allowAudio) {
+      const audio = decodeResponsesAudio(part, `${path}[${i}]`);
+      if (audio.loss !== undefined) losses.push(audio.loss);
+      else output.push(audio.block!);
+      continue;
+    }
+    if (part.type === "input_audio") {
+      losses.push(audioLoss(`${path}[${i}]`));
+      continue;
+    }
     losses.push({
       path: `${path}[${i}]`,
       field: "type",
@@ -2345,10 +2382,19 @@ function encodeCustomOutput(
   value: string | import("../../ir/index.js").CustomToolResultOutput,
   path: string,
   losses: Loss[],
+  allowAudio = true,
 ): JsonValue {
   if (typeof value === "string") return value;
   return value.flatMap<JsonValue>((part, i) => {
     if (part.type === "text") return [{ type: "input_text", text: part.text }];
+    if (part.type === "audio" && allowAudio) {
+      const encoded = encodeResponsesAudio(part, `${path}[${i}]`, losses);
+      return encoded === undefined ? [] : [encoded];
+    }
+    if (part.type === "audio") {
+      losses.push(audioLoss(`${path}[${i}]`));
+      return [];
+    }
     const image = encodeImage(part);
     if (image === undefined) {
       losses.push(loss(`${path}[${i}]`, "image", "unsupported-semantic"));
@@ -2419,6 +2465,14 @@ function decodeContent(
           ),
         );
       else blocks.push(pcbAnn ? { ...image, native: [pcbAnn] } : image);
+    } else if (part.type === "input_audio") {
+      if (!isUser) {
+        losses.push(audioLoss(`${path}[${index}]`));
+        continue;
+      }
+      const audio = decodeResponsesAudio(part, `${path}[${index}]`);
+      if (audio.loss !== undefined) losses.push(audio.loss);
+      else blocks.push(audio.block!);
     } else if (part.type === "input_file") {
       if (!isUser) {
         losses.push({
@@ -2548,7 +2602,7 @@ function decodeContent(
 }
 
 function encodeUserContent(
-  blocks: readonly Block[],
+  blocks: readonly { block: Block; index: number }[],
   path: string,
   losses: Loss[],
 ): JsonValue {
@@ -2556,8 +2610,7 @@ function encodeUserContent(
   let textBlocks = 0;
   let otherBlocks = 0;
   const parts: JsonValue[] = [];
-  for (let index = 0; index < blocks.length; index += 1) {
-    const block = blocks[index]!;
+  for (const { block, index } of blocks) {
     if (block.type === "text") {
       text += block.text;
       if (block.signature !== undefined)
@@ -2651,6 +2704,12 @@ function encodeUserContent(
           image_url: image,
           ...(pcb !== undefined ? { prompt_cache_breakpoint: pcb } : {}),
         });
+      }
+    } else if (block.type === "audio") {
+      const encoded = encodeResponsesAudio(block, `${path}[${index}]`, losses);
+      if (encoded !== undefined) {
+        otherBlocks += 1;
+        parts.push(encoded);
       }
     } else if (block.type === "document") {
       otherBlocks += 1;
@@ -3578,4 +3637,194 @@ class ReasoningBuilder {
     this.#cur.cipher = cipher;
     this.#cur = undefined;
   }
+}
+
+const AUDIO_LOSS_DETAIL =
+  "audio input has no representation on the target face";
+
+function audioLoss(path: string): Loss {
+  return {
+    path,
+    field: "type",
+    reason: "unsupported-semantic",
+    detail: AUDIO_LOSS_DETAIL,
+  };
+}
+
+function decodeResponsesAudio(
+  part: JsonObject,
+  path: string,
+): {
+  readonly block?: Extract<Block, { type: "audio" }>;
+  readonly loss?: Loss;
+} {
+  const hasURL = part.audio_url !== undefined;
+  const hasFile = part.file_id !== undefined;
+  if (hasURL === hasFile)
+    throw new OxaError(
+      "type-violation",
+      `responses: ${path}: input_audio requires exactly one source`,
+    );
+  if (hasFile) {
+    const id = nonEmptyString(
+      string(part.file_id, `${path}.file_id`),
+      `${path}.file_id`,
+    );
+    return {
+      block: {
+        type: "audio",
+        source: {
+          type: "reference",
+          provider: "openai",
+          reference_type: "file_id",
+          value: id,
+        },
+      },
+    };
+  }
+  const raw = string(part.audio_url, `${path}.audio_url`);
+  const comma = raw.indexOf(",");
+  const header = comma < 0 ? "" : raw.slice(5, comma);
+  const marker = ";base64";
+  if (
+    raw.slice(0, 5).toLowerCase() !== "data:" ||
+    comma < 0 ||
+    header.length <= marker.length ||
+    header.slice(-marker.length).toLowerCase() !== marker
+  )
+    return { loss: audioLoss(path) };
+  let media: string;
+  try {
+    media = decodeURIComponent(header.slice(0, -marker.length));
+  } catch {
+    return { loss: audioLoss(path) };
+  }
+  const data = raw.slice(comma + 1);
+  if (
+    media.length <= 6 ||
+    media.slice(0, 6).toLowerCase() !== "audio/" ||
+    data.length === 0
+  )
+    return { loss: audioLoss(path) };
+  return {
+    block: {
+      type: "audio",
+      source: { type: "inline", media_type: media, data },
+    },
+  };
+}
+
+function escapeMimeToken(value: string, extra: string): string {
+  let encoded = encodeURIComponent(value);
+  for (const [code, char] of [
+    ["%2F", "/"],
+    ["%3D", "="],
+  ] as const)
+    if (extra.includes(char)) encoded = encoded.replaceAll(code, char);
+  return encoded;
+}
+
+function splitMimeParameters(mime: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < mime.length; i++) {
+    const char = mime[i]!;
+    if (inQuotes) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inQuotes = false;
+      continue;
+    }
+    if (char === '"') inQuotes = true;
+    else if (char === ";") {
+      segments.push(mime.slice(start, i));
+      start = i + 1;
+    }
+  }
+  segments.push(mime.slice(start));
+  return segments;
+}
+
+/** Remove ASCII whitespace used as padding around MIME separators (spec/19). */
+function trimMimeSpace(value: string): string {
+  return value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+}
+
+function escapeAudioMime(mime: string): string {
+  const [type, ...parameters] = splitMimeParameters(mime);
+  const encoded = [escapeMimeToken(trimMimeSpace(type ?? ""), "/")];
+  for (const parameter of parameters) {
+    const separator = parameter.indexOf("=");
+    if (separator < 0)
+      encoded.push(escapeMimeToken(trimMimeSpace(parameter), ""));
+    else
+      encoded.push(
+        `${escapeMimeToken(trimMimeSpace(parameter.slice(0, separator)), "")}=${escapeMimeToken(trimMimeSpace(parameter.slice(separator + 1)), "/=")}`,
+      );
+  }
+  return encoded.join(";");
+}
+
+function encodeResponsesAudio(
+  block: Extract<Block, { type: "audio" }>,
+  path: string,
+  losses: Loss[],
+): JsonValue | undefined {
+  if (block.source.type === "inline") {
+    const media = escapeAudioMime(block.source.media_type);
+    return {
+      type: "input_audio",
+      audio_url: `data:${media};base64,${block.source.data}`,
+    };
+  }
+  if (
+    block.source.provider === "openai" &&
+    block.source.reference_type === "file_id"
+  ) {
+    if (block.source.media_type !== undefined)
+      losses.push({
+        path,
+        field: "media_type",
+        reason: "unmapped-field",
+        detail: "OpenAI audio file references carry no media_type",
+      });
+    return { type: "input_audio", file_id: block.source.value };
+  }
+  losses.push({
+    path,
+    field: "type",
+    reason: "unsupported-semantic",
+    detail: AUDIO_LOSS_DETAIL,
+  });
+  return undefined;
+}
+
+function decodeFunctionOutput(
+  value: JsonValue | undefined,
+  path: string,
+  losses: Loss[],
+): Block[] {
+  if (typeof value === "string") return [{ type: "text", text: value }];
+  const parts = array(value, path);
+  const blocks: Block[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = object(parts[index], `${path}[${index}]`);
+    if (part.type === "input_text") {
+      blocks.push({
+        type: "text",
+        text: string(part.text, `${path}[${index}].text`),
+      });
+      continue;
+    }
+    if (part.type === "input_audio") {
+      const audio = decodeResponsesAudio(part, `${path}[${index}]`);
+      if (audio.loss !== undefined) losses.push(audio.loss);
+      else blocks.push(audio.block!);
+      continue;
+    }
+    losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+  }
+  return blocks;
 }

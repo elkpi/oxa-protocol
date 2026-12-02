@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from oxa.ir.types import ToolChange, ToolChangeRef, ToolChangeGroup, ToolChangePart, CompactionBlock
+from oxa.ir.types import (
+    CompactionBlock,
+    ToolChange,
+    ToolChangeGroup,
+    ToolChangePart,
+    ToolChangeRef,
+    validate_audio_source_value,
+)
 
 from oxa.ir.constants import (
     BLOCK_TYPE_CUSTOM_TOOL_RESULT,
@@ -17,6 +24,7 @@ from oxa.ir.constants import (
     BLOCK_TYPE_WEB_SEARCH_CALL,
     BLOCK_TYPE_REFUSAL,
     BLOCK_TYPE_DOCUMENT,
+    BLOCK_TYPE_AUDIO,
     BLOCK_TYPE_IMAGE,
     BLOCK_TYPE_TEXT,
     BLOCK_TYPE_THINKING,
@@ -75,6 +83,8 @@ from oxa.ir.types import (
     Event,
     EventStream,
     DocumentBlock,
+    AudioBlock,
+    AudioSource,
     RefusalBlock,
     ImageBlock,
     InputJsonDelta,
@@ -587,6 +597,34 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             if block.media_type:
                 raise CodecError("document block with file_id must not carry media_type")
             out = {"type": BLOCK_TYPE_DOCUMENT, "file_id": block.file_id}
+    elif isinstance(block, AudioBlock):
+        error = validate_audio_source_value(block.source)
+        if error is not None:
+            raise CodecError(error)
+        if block.source.type == "inline":
+            out = {
+                "type": BLOCK_TYPE_AUDIO,
+                "source": {
+                    "type": "inline",
+                    "media_type": block.source.media_type,
+                    "data": block.source.data,
+                },
+            }
+        else:
+            out = {
+                "type": BLOCK_TYPE_AUDIO,
+                "source": {
+                    "type": "reference",
+                    "provider": block.source.provider,
+                    "reference_type": block.source.reference_type,
+                    "value": block.source.value,
+                    **(
+                        {"media_type": block.source.media_type}
+                        if block.source.media_type is not None
+                        else {}
+                    ),
+                },
+            }
     elif isinstance(block, ToolUseBlock):
         if not block.id:
             raise CodecError("tool_use block requires non-empty id")
@@ -620,8 +658,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             raise CodecError("custom_tool_result block requires non-empty tool_use_id")
         output = block.output
         if isinstance(output, list):
-            if any(not isinstance(b, (TextBlock, ImageBlock)) for b in output):
-                raise CodecError("custom_tool_result output array accepts only text and image blocks")
+            if any(not isinstance(b, (TextBlock, ImageBlock, AudioBlock)) for b in output):
+                raise CodecError("custom_tool_result output array accepts only text, image, and audio blocks")
             output_dumped = [dump_request_block(b) for b in output]
         elif not isinstance(output, str):
             raise CodecError("custom_tool_result output must be a string or array")
@@ -914,6 +952,67 @@ def load_request_block(data: dict[str, Any]) -> Block:
             file_id=data.get("file_id"),
             native=native,
         )
+    if kind == BLOCK_TYPE_AUDIO:
+        source = data.get("source")
+        if not isinstance(source, dict):
+            raise CodecError("audio block requires a source object")
+        source_type = source.get("type")
+        allowed = ({"type", "media_type", "data"} if source_type == "inline" else
+                   {"type", "provider", "reference_type", "value", "media_type"})
+        if source.keys() - allowed:
+            raise CodecError("audio source has unexpected fields")
+        if source_type == "inline":
+            media = source.get("media_type")
+            payload = source.get("data")
+            if (
+                not isinstance(media, str)
+                or not media.lower().startswith("audio/")
+                or media.lower() == "audio/"
+                or not isinstance(payload, str)
+                or not payload
+            ):
+                raise CodecError("audio block has an invalid inline source")
+            return AudioBlock(
+                source=AudioSource(type="inline", media_type=media, data=payload),
+                native=native,
+            )
+        if source_type == "reference":
+            provider = source.get("provider")
+            reference_type = source.get("reference_type")
+            value = source.get("value")
+            media = source.get("media_type")
+            valid = (provider == "openai" and reference_type == "file_id") or (
+                provider == "google"
+                and reference_type == "file_uri"
+                and isinstance(media, str)
+                and len(media) > len("audio/")
+                and media.lower().startswith("audio/")
+            )
+            if (
+                not valid
+                or not isinstance(value, str)
+                or not value
+                or (
+                    media is not None
+                    and (
+                        not isinstance(media, str)
+                        or len(media) <= len("audio/")
+                        or not media.lower().startswith("audio/")
+                    )
+                )
+            ):
+                raise CodecError("audio block has an invalid reference source")
+            return AudioBlock(
+                source=AudioSource(
+                    type="reference",
+                    provider=provider,
+                    reference_type=reference_type,
+                    value=value,
+                    media_type=media,
+                ),
+                native=native,
+            )
+        raise CodecError("audio block has an invalid source type")
     if kind == BLOCK_TYPE_TOOL_USE:
         return ToolUseBlock(
             id=data["id"],
@@ -941,8 +1040,8 @@ def load_request_block(data: dict[str, Any]) -> Block:
             raise CodecError("custom_tool_result requires non-empty tool_use_id")
         if isinstance(output, list):
             blocks = [load_request_block(b) for b in output]
-            if any(not isinstance(b, (TextBlock, ImageBlock)) for b in blocks):
-                raise CodecError("custom_tool_result output array accepts only text and image blocks")
+            if any(not isinstance(b, (TextBlock, ImageBlock, AudioBlock)) for b in blocks):
+                raise CodecError("custom_tool_result output array accepts only text, image, and audio blocks")
             output = blocks
         elif not isinstance(output, str):
             raise CodecError("custom_tool_result output must be a string or array")
@@ -1300,18 +1399,34 @@ def _load_tool_change(data: dict[str, Any]) -> ToolChange:
     return change
 
 
+def _reject_request_audio(blocks: list[Block], path: str) -> None:
+    for index, block in enumerate(blocks):
+        if isinstance(block, AudioBlock):
+            raise CodecError(
+                f"ir: {path}[{index}]: audio is permitted only in user request content"
+            )
+        if isinstance(block, ToolResultBlock):
+            _reject_request_audio(block.content, f"{path}[{index}].content")
+        elif isinstance(block, CustomToolResultBlock) and isinstance(block.output, list):
+            _reject_request_audio(block.output, f"{path}[{index}].output")
+
+
 def dump_request(req: Request) -> dict[str, Any]:
     validate_tool_availability(req)
+    messages: list[dict[str, Any]] = []
+    for index, message in enumerate(req.messages):
+        if message.role != "user":
+            _reject_request_audio(message.content, f"messages[{index}].content")
+        messages.append(
+            {
+                "role": message.role,
+                "content": [dump_request_block(b) for b in message.content],
+            }
+        )
     out: dict[str, Any] = {
         "specVersion": SPEC_VERSION,
         "model": req.model,
-        "messages": [
-            {
-                "role": m.role,
-                "content": [dump_request_block(b) for b in m.content],
-            }
-            for m in req.messages
-        ],
+        "messages": messages,
     }
     if req.native:
         out["native"] = [dump_native_annotation(a) for a in req.native]
@@ -1525,13 +1640,11 @@ def load_request(data: dict[str, Any] | str) -> Request:
             system.append(load_system_block(b))
 
     messages: list[Message] = []
-    for m in raw.get("messages", []):
-        messages.append(
-            Message(
-                role=m["role"],
-                content=[load_request_block(b) for b in m["content"]],
-            )
-        )
+    for index, m in enumerate(raw.get("messages", [])):
+        content = [load_request_block(b) for b in m["content"]]
+        if m["role"] != "user":
+            _reject_request_audio(content, f"messages[{index}].content")
+        messages.append(Message(role=m["role"], content=content))
 
     tools: list[Tool] | None = None
     if "tools" in raw:

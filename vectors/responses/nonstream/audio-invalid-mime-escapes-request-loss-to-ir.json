@@ -1,0 +1,26 @@
+{
+  "name": "responses.nonstream.audio-invalid-mime-escapes-request-loss-to-ir",
+  "description": "Drop audio with malformed percent escapes or invalid UTF-8 in the MIME component while preserving adjacent text.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "responses" },
+  "input": {
+    "model": "m",
+    "input": [{ "role": "user", "content": [
+      { "type": "input_audio", "audio_url": "data:audio/wav;name=%GG;base64,QQ==" },
+      { "type": "input_audio", "audio_url": "data:audio/wav;name=%FF;base64,QQ==" },
+      { "type": "input_text", "text": "Go" }
+    ] }]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{ "type": "text", "text": "Go" }] }]
+  },
+  "expected_losses": [
+    { "path": "input[0].content[0]", "field": "type", "reason": "unsupported-semantic", "detail": "audio input has no representation on the target face" },
+    { "path": "input[0].content[1]", "field": "type", "reason": "unsupported-semantic", "detail": "audio input has no representation on the target face" }
+  ],
+  "tags": ["audio", "request", "n-aud-2", "loss"]
+}

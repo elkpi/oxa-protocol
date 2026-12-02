@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -123,7 +124,7 @@ func TestDecodeRequestMultimodal(t *testing.T) {
 	 {"fileData":{"mimeType":"image/png","fileUri":"https://x/y.png"}},
 	 {"inlineData":{"mimeType":"audio/wav","data":"CCC","displayName":"clip"}},
 	 {"text":"ok","videoMetadata":{"fps":30}}]}]}`)
-	if len(req.Messages[0].Content) != 4 {
+	if len(req.Messages[0].Content) != 5 {
 		t.Fatalf("content = %+v", req.Messages[0].Content)
 	}
 	if _, ok := req.Messages[0].Content[0].(ir.ImageBlock); !ok {
@@ -135,12 +136,15 @@ func TestDecodeRequestMultimodal(t *testing.T) {
 	if img, ok := req.Messages[0].Content[2].(ir.ImageBlock); !ok || img.URL != "https://x/y.png" {
 		t.Fatalf("third = %+v", req.Messages[0].Content[2])
 	}
+	if audio, ok := req.Messages[0].Content[3].(ir.AudioBlock); !ok || audio.Source.Data != "CCC" {
+		t.Fatalf("fourth = %+v", req.Messages[0].Content[3])
+	}
 	got := map[string]bool{}
 	for _, l := range losses {
 		got[l.Path+"|"+l.Field+"|"+string(l.Reason)] = true
 	}
 	for _, want := range []string{
-		"contents[0].parts[3]|type|unsupported-semantic",
+		"contents[0].parts[3].inlineData.displayName|displayName|unmapped-field",
 		"contents[0].parts[4].videoMetadata|videoMetadata|unmapped-field",
 	} {
 		if !got[want] {
@@ -301,5 +305,252 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 	if len(losses) != 1 || losses[0].Path != "candidates[1]" ||
 		losses[0].Detail != "additional candidates are not represented" {
 		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestDecodeResponseMalformedExtraCandidateDoesNotDropFirst(t *testing.T) {
+	body := `{"responseId":"r1","modelVersion":"m","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"index":1,"content":{"role":"model","parts":[{"inlineData":{"mimeType":null,"data":"abc"}}]},"finishReason":"STOP"}]}`
+	resp, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatalf("DecodeResponseJSON: %v", err)
+	}
+	if len(resp.Content) != 1 {
+		t.Fatalf("content = %+v", resp.Content)
+	}
+	tb, ok := resp.Content[0].(ir.TextBlock)
+	if !ok || tb.Text != "ok" {
+		t.Fatalf("content[0] = %+v", resp.Content[0])
+	}
+	if len(losses) != 1 || losses[0].Path != "candidates[1]" ||
+		losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestExtraCandidatePreservesRetainedToolInputBytes(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{ "x": "<tag>&", "n": 1.00 }}}]},"finishReason":"STOP"},{"content":{"parts":[{"inlineData":{"mimeType":null}}]}}]}`
+	resp, _, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input string
+	if err := json.Unmarshal(resp.Content[0].(ir.ToolUseBlock).Input, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input != `{ "x": "<tag>&", "n": 1.00 }` {
+		t.Fatalf("input = %q", input)
+	}
+	decoder := NewStreamDecoder()
+	events, err := decoder.FeedJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if delta, ok := event.(ir.ContentBlockDelta); ok {
+			if tool, ok := delta.Delta.(ir.InputJSONDelta); ok {
+				if err := json.Unmarshal(tool.PartialJSON, &input); err != nil {
+					t.Fatal(err)
+				}
+				if input != `{ "x": "<tag>&", "n": 1.00 }` {
+					t.Fatalf("stream input = %q", input)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("missing tool input delta")
+}
+
+func TestResponseLossesFollowSourceOrder(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}`
+	_, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"callExtra", "partExtra", "nestedExtra", "afterParts"}
+	got := make([]string, len(losses))
+	for i, loss := range losses {
+		got[i] = loss.Field
+	}
+	if len(got) != len(want) {
+		t.Fatalf("fields = %#v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("fields = %#v", got)
+		}
+	}
+}
+
+func TestResponseFunctionResultHasNoNative(t *testing.T) {
+	body := `{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}`
+	resp, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	result, ok := resp.Content[1].(ir.ToolResultBlock)
+	if !ok {
+		t.Fatalf("content = %+v", resp.Content)
+	}
+	if len(result.Native) != 0 {
+		t.Fatalf("response tool result carried native: %+v", result.Native)
+	}
+}
+
+func TestResponseToolAudioIsOmitted(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}`
+	resp, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := resp.Content[1].(ir.ToolResultBlock)
+	if !ok || len(result.Content) != 0 {
+		t.Fatalf("unexpected response content: %#v", resp.Content)
+	}
+	if len(losses) != 1 || losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("losses: %+v", losses)
+	}
+	if losses[0].Path != "candidates[0].content.parts[1].functionResponse.parts[0]" {
+		t.Fatalf("loss path: %s", losses[0].Path)
+	}
+	if losses[0].Detail != audioLossDetail {
+		t.Fatalf("loss detail: %q", losses[0].Detail)
+	}
+}
+
+func TestResponseAudioUsesAudioLossDetail(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}`
+	_, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Detail != audioLossDetail {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestImageMediaMetadataReportsLosses(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"QQ==","displayName":"clip","extra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","other":2}}]}]}`
+	_, losses, err := DecodeRequestJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"contents[0].parts[0].inlineData.displayName",
+		"contents[0].parts[0].inlineData.extra",
+		"contents[0].parts[1].fileData.other",
+	}
+	got := make([]string, len(losses))
+	for i, loss := range losses {
+		got[i] = loss.Path
+	}
+	if len(got) != len(want) {
+		t.Fatalf("paths = %#v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("paths = %#v", got)
+		}
+	}
+}
+
+func TestTypedMediaDecoderAcceptsConstructedParts(t *testing.T) {
+	wire := &Request{Model: "m", Contents: []Content{{
+		Role: "user",
+		Parts: []Part{
+			{InlineData: &Blob{MimeType: "audio/wav", Data: "QQ=="}},
+			{InlineData: &Blob{MimeType: "image/png", Data: "QQ=="}},
+			{FileData: &FileData{MimeType: "audio/wav", FileURI: "fixture"}},
+		},
+	}}}
+	if _, _, err := DecodeRequest(wire); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMediaRequiresStringMimeType(t *testing.T) {
+	for _, part := range []string{
+		`{"inlineData":{"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":42,"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":null,"data":"QQ=="}}`,
+		`{"inlineData":{"mimeType":"","data":"QQ=="}}`,
+		`{"fileData":{"fileUri":"fixture"}}`,
+		`{"fileData":{"mimeType":"","fileUri":"fixture"}}`,
+	} {
+		body := `{"model":"m","contents":[{"role":"user","parts":[` + part + `]}]}`
+		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+			t.Errorf("accepted media without a string mimeType: %s", part)
+		}
+	}
+}
+
+func TestDecodeRequestRejectsNullAudioSource(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"inlineData":null,"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}]}]}`
+	if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+		t.Fatal("accepted an explicit null audio source")
+	}
+}
+
+func TestDroppedModelAudioAbsorbsUnknownFields(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}`
+	_, losses, err := DecodeRequestJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Path != "contents[1].parts[0]" || losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("losses = %+v", losses)
+	}
+	if losses[0].Detail != "Gemini part has no supported IR representation" {
+		t.Fatalf("request assistant audio detail = %q", losses[0].Detail)
+	}
+}
+
+func TestDottedUnknownFieldKeepsNestedLossOrder(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false}`
+	_, losses, err := DecodeRequestJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(losses))
+	for i, loss := range losses {
+		got[i] = loss.Path
+	}
+	want := []string{
+		"contents[0].parts[0].inlineData.nested",
+		"contents[0].parts[0].sibling",
+		"contents[0].parts[0].inlineData.nested",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("paths = %#v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("paths = %#v", got)
+		}
+	}
+	if losses[0].Field != "nested" || losses[2].Field != losses[2].Path {
+		t.Fatalf("fields = %+v", losses)
+	}
+}
+
+func TestDecodeRequestRejectsConflictingToolAudioSources(t *testing.T) {
+	body := `{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"f","id":"c"}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"c","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}]}}]}]}`
+	if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+		t.Fatal("accepted conflicting tool audio sources")
+	}
+}
+
+func TestDecodeRequestRejectsMissingAudioSourceValue(t *testing.T) {
+	for _, part := range []string{
+		`{"inlineData":{"mimeType":"audio/wav"}}`,
+		`{"fileData":{"mimeType":"audio/wav"}}`,
+	} {
+		body := `{"model":"m","contents":[{"role":"user","parts":[` + part + `]}]}`
+		if _, _, err := DecodeRequestJSON([]byte(body)); err == nil {
+			t.Errorf("accepted audio without a source value: %s", part)
+		}
 	}
 }

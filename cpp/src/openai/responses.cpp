@@ -1,8 +1,9 @@
 #include "oxa/openai/responses.hpp"
 #include "responses_audit.hpp"
 
-#include <cstdio>
 #include <algorithm>
+#include <charconv>
+#include <cstdio>
 #include <unordered_set>
 
 namespace oxa::openai::responses {
@@ -102,6 +103,209 @@ bool is_valid_https_url(std::string_view raw) {
     std::size_t end_host = rest.find_first_of("/?#");
     std::string_view host = (end_host == std::string_view::npos) ? rest : rest.substr(0, end_host);
     return !host.empty();
+}
+
+bool is_valid_utf8(std::string_view text) {
+    for (std::size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i++]);
+        if (lead < 0x80) continue;
+        if (lead < 0xC2 || lead > 0xF4) return false;
+        const std::size_t count = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (count > text.size() - i) return false;
+        const auto first = static_cast<unsigned char>(text[i]);
+        // Reject overlong encodings, surrogates, and values above U+10FFFF.
+        if ((lead == 0xE0 && first < 0xA0) || (lead == 0xED && first > 0x9F) ||
+            (lead == 0xF0 && first < 0x90) || (lead == 0xF4 && first > 0x8F)) {
+            return false;
+        }
+        const auto end = i + count;
+        while (i < end) {
+            const auto byte = static_cast<unsigned char>(text[i++]);
+            if (byte < 0x80 || byte > 0xBF) return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string> unescape_audio_mime(std::string_view media) {
+    std::string decoded;
+    decoded.reserve(media.size());
+    for (std::size_t i = 0; i < media.size(); ++i) {
+        if (media[i] != '%') {
+            decoded.push_back(media[i]);
+            continue;
+        }
+        if (media.size() - i < 3) return std::nullopt;
+        unsigned int byte = 0;
+        const auto end = media.data() + i + 3;
+        const auto result = std::from_chars(media.data() + i + 1, end, byte, 16);
+        if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
+        decoded.push_back(static_cast<char>(byte));
+        i += 2;
+    }
+    if (!is_valid_utf8(decoded)) return std::nullopt;
+    return decoded;
+}
+
+std::string escape_mime_token(std::string_view value, std::string_view extra) {
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    constexpr std::string_view unreserved = "-_.!~*'()";
+    std::string encoded;
+    encoded.reserve(value.size());
+    for (const unsigned char byte : value) {
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= '0' && byte <= '9') ||
+            unreserved.find(static_cast<char>(byte)) != unreserved.npos ||
+            extra.find(static_cast<char>(byte)) != extra.npos) {
+            encoded.push_back(static_cast<char>(byte));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hex[byte >> 4]);
+            encoded.push_back(hex[byte & 15]);
+        }
+    }
+    return encoded;
+}
+
+// Splits on semicolons outside quoted strings, so a semicolon inside a
+// parameter value stays part of that value.
+std::vector<std::string_view> split_mime_parameters(std::string_view mime) {
+    std::vector<std::string_view> segments;
+    std::size_t start = 0;
+    bool in_quotes = false;
+    bool escaped = false;
+    for (std::size_t i = 0; i < mime.size(); ++i) {
+        const char c = mime[i];
+        if (in_quotes) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_quotes = true;
+        } else if (c == ';') {
+            segments.push_back(mime.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    segments.push_back(mime.substr(start));
+    return segments;
+}
+
+// Remove ASCII padding around MIME separators (spec/19).
+std::string_view trim_mime_space(std::string_view value) {
+    constexpr std::string_view whitespace = " \t\r\n";
+    const auto first = value.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) return {};
+    const auto last = value.find_last_not_of(whitespace);
+    return value.substr(first, last - first + 1);
+}
+
+std::string escape_audio_mime(std::string_view media) {
+    const auto segments = split_mime_parameters(media);
+    std::string encoded = escape_mime_token(trim_mime_space(segments.front()), "/");
+    for (std::size_t i = 1; i < segments.size(); ++i) {
+        const auto segment = trim_mime_space(segments[i]);
+        encoded.push_back(';');
+        const auto separator = segment.find('=');
+        if (separator == std::string_view::npos) {
+            encoded += escape_mime_token(segment, "");
+        } else {
+            encoded += escape_mime_token(trim_mime_space(segment.substr(0, separator)), "");
+            encoded.push_back('=');
+            encoded += escape_mime_token(trim_mime_space(segment.substr(separator + 1)), "/=");
+        }
+    }
+    return encoded;
+}
+
+StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
+    const json::Value& part, const std::string& path, std::vector<ir::Loss>& losses) {
+    const auto* audio_url = part.find("audio_url");
+    const auto* file_id = part.find("file_id");
+    const bool has_url = audio_url != nullptr;
+    const bool has_file = file_id != nullptr;
+    if (has_url == has_file) {
+        return invalid_argument("responses: " + path + ": input_audio requires exactly one source");
+    }
+    if (has_file) {
+        if (!file_id->is_string() || file_id->as_string().empty()) {
+            return invalid_argument(path + ".file_id must be a non-empty string");
+        }
+        ir::AudioBlock audio;
+        audio.source.type = "reference";
+        audio.source.provider = "openai";
+        audio.source.reference_type = "file_id";
+        audio.source.value = file_id->as_string();
+        return std::optional<ir::AudioBlock>{std::move(audio)};
+    }
+    if (!audio_url->is_string()) return invalid_argument(path + ".audio_url must be a string");
+    const std::string raw = audio_url->as_string();
+    constexpr std::string_view prefix = "data:";
+    constexpr std::string_view marker = ";base64";
+    const std::size_t comma = raw.find(',');
+    bool valid = raw.size() >= prefix.size() && comma != std::string::npos &&
+                 comma > prefix.size() + marker.size();
+    if (valid) {
+        std::string head = raw.substr(0, prefix.size());
+        for (char& c : head) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        valid = head == prefix;
+    }
+    if (valid) {
+        const std::string header = raw.substr(prefix.size(), comma - prefix.size());
+        std::string tail = header.substr(header.size() >= marker.size() ? header.size() - marker.size() : 0);
+        for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        valid = header.size() > marker.size() && tail == marker;
+    }
+    std::string media;
+    std::string data;
+    if (valid) {
+        auto decoded = unescape_audio_mime(
+            std::string_view(raw).substr(prefix.size(), comma - prefix.size() - marker.size()));
+        media = decoded.value_or("");
+        data = raw.substr(comma + 1);
+        std::string lower_media = media;
+        for (char& c : lower_media) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        valid = lower_media.starts_with("audio/") && lower_media.size() > 6 && !data.empty();
+    }
+    if (!valid) {
+        losses.push_back(make_resp_loss(path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                        "audio input has no representation on the target face"));
+        return std::optional<ir::AudioBlock>{};
+    }
+    ir::AudioBlock audio;
+    audio.source.type = "inline";
+    audio.source.media_type = std::move(media);
+    audio.source.data = std::move(data);
+    return std::optional<ir::AudioBlock>{std::move(audio)};
+}
+
+StatusOr<std::optional<json::Value>> encode_resp_audio(
+    const ir::AudioBlock& audio, const std::string& path, std::vector<ir::Loss>& losses) {
+    json::Value part = json::Value::object();
+    part.set("type", json::Value::string("input_audio"));
+    if (audio.source.type == "inline") {
+        part.set("audio_url", json::Value::string("data:" + escape_audio_mime(audio.source.media_type.value_or("")) +
+                                                  ";base64," + audio.source.data.value_or("")));
+        return std::optional<json::Value>{std::move(part)};
+    }
+    if (audio.source.provider.value_or("") == "openai" &&
+        audio.source.reference_type.value_or("") == "file_id") {
+        if (audio.source.media_type.has_value()) {
+            losses.push_back(make_resp_loss(path, "media_type", ir::LOSS_UNMAPPED_FIELD,
+                                            "OpenAI audio file references carry no media_type"));
+        }
+        part.set("file_id", json::Value::string(audio.source.value.value_or("")));
+        return std::optional<json::Value>{std::move(part)};
+    }
+    losses.push_back(make_resp_loss(path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                    "audio input has no representation on the target face"));
+    return std::optional<json::Value>{};
 }
 
 StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_content(
@@ -229,6 +433,15 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                                                     ir::LOSS_UNSUPPORTED_SEMANTIC,
                                                     "only https and base64 data image URLs are supported"));
                 }
+            } else if (kind == "input_audio") {
+                if (!is_user) {
+                    losses.push_back(make_resp_loss(
+                        part_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                        "audio input has no representation on the target face"));
+                    continue;
+                }
+                OXA_ASSIGN_OR_RETURN(auto audio, decode_resp_audio(part, part_path, losses));
+                if (audio.has_value()) blocks.push_back(std::move(*audio));
             } else if (kind == "input_file") {
                 if (!is_user) {
                     losses.push_back(make_resp_loss(
@@ -321,7 +534,8 @@ StatusOr<ir::Block> decode_tool_call_item(const json::Value& item, bool custom) 
 }
 
 StatusOr<std::variant<std::string, std::vector<ir::BlockHolder>>> decode_custom_output(
-    const json::Value& value, const std::string& path, std::vector<ir::Loss>& losses) {
+    const json::Value& value, const std::string& path, std::vector<ir::Loss>& losses,
+    bool allow_audio = true) {
     if (value.is_string()) return std::variant<std::string, std::vector<ir::BlockHolder>>(value.as_string());
     if (!value.is_array()) return invalid_argument("responses: custom tool output must be a string or array");
     std::vector<ir::BlockHolder> parts;
@@ -339,6 +553,12 @@ StatusOr<std::variant<std::string, std::vector<ir::BlockHolder>>> decode_custom_
             losses.insert(losses.end(), decoded.second.begin(), decoded.second.end());
             for (auto& block : decoded.first) if (std::holds_alternative<ir::ImageBlock>(block))
                 parts.push_back(ir::BlockHolder{std::move(block)});
+        } else if (kind == "input_audio" && allow_audio) {
+            OXA_ASSIGN_OR_RETURN(auto audio, decode_resp_audio(part, part_path, losses));
+            if (audio.has_value()) parts.push_back(ir::BlockHolder{std::move(*audio)});
+        } else if (kind == "input_audio") {
+            losses.push_back(make_resp_loss(part_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                            "custom tool output content is not supported"));
         } else {
             losses.push_back(make_resp_loss(part_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                 "custom tool output content is not supported"));
@@ -1171,7 +1391,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 std::string role = role_val && role_val->is_string() ? role_val->as_string() : "";
                 if (role == ROLE_SYSTEM || role == ROLE_DEVELOPER) {
                     std::string path = "input[" + std::to_string(index) + "].content";
-                    OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(item.find("content"), path));
+                    OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(item.find("content"), path, false));
                     auto [blocks, bl_losses] = std::move(c_res);
                     losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                     for (std::size_t child = 0; child < blocks.size(); ++child) {
@@ -1249,7 +1469,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                             std::string crole = cr && cr->is_string() ? cr->as_string() : "";
                             if (crole == "assistant") {
                                 std::string path = "input[" + std::to_string(index) + "].content";
-                                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path));
+                                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                                 auto [blocks, bl_losses] = std::move(c_res);
                                 losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                                 text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
@@ -1328,7 +1548,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         std::string crole = cr && cr->is_string() ? cr->as_string() : "";
                         if (crole == "assistant") {
                             std::string path = "input[" + std::to_string(index) + "].content";
-                            OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path));
+                            OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                             auto [blocks, bl_losses] = std::move(c_res);
                             losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                             text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
@@ -1387,8 +1607,30 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         tr_blocks.push_back(ir::CustomToolResultBlock{cid->as_string(), std::move(output)});
                     } else {
                         ir::ToolResultBlock tr; tr.tool_use_id = cid->as_string();
-                        std::string text = ov && ov->is_string() ? ov->as_string() : "";
-                        tr.content.push_back(ir::BlockHolder{ir::TextBlock{std::move(text)}});
+                        if (!ov || ov->is_string()) {
+                            std::string text = ov && ov->is_string() ? ov->as_string() : "";
+                            tr.content.push_back(ir::BlockHolder{ir::TextBlock{std::move(text)}});
+                        } else if (ov->is_array()) {
+                            const auto& arr = ov->as_array();
+                            for (std::size_t pidx = 0; pidx < arr.size(); ++pidx) {
+                                const auto& part = arr[pidx];
+                                const std::string ppath = "input[" + std::to_string(index) + "].output[" + std::to_string(pidx) + "]";
+                                const auto* pt = part.find("type");
+                                const std::string pkind = pt && pt->is_string() ? pt->as_string() : "";
+                                if (pkind == "input_text") {
+                                    const auto* txt = part.find("text");
+                                    tr.content.push_back(ir::BlockHolder{ir::TextBlock{txt && txt->is_string() ? txt->as_string() : ""}});
+                                } else if (pkind == "input_audio") {
+                                    OXA_ASSIGN_OR_RETURN(auto audio, decode_resp_audio(part, ppath, losses));
+                                    if (audio.has_value()) tr.content.push_back(ir::BlockHolder{std::move(*audio)});
+                                } else {
+                                    losses.push_back(make_resp_loss(ppath, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                                                    "function tool output content is not supported"));
+                                }
+                            }
+                        } else {
+                            return invalid_argument("responses: function_call_output must be a string or array");
+                        }
                         tr_blocks.push_back(std::move(tr));
                     }
                     ++index;
@@ -2134,6 +2376,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 if (image->data.has_value() && !image->data->empty())
                                     part.set("image_url", json::Value::string("data:" + image->media_type.value_or("image/jpeg") + ";base64," + *image->data));
                                 else if (image->url.has_value()) part.set("image_url", json::Value::string(*image->url));
+                            } else if (const auto* audio = std::get_if<ir::AudioBlock>(&inner.block)) {
+                                OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
+                                    *audio,
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(ci) + "]",
+                                    losses));
+                                if (!encoded.has_value()) continue;
+                                part = std::move(*encoded);
                             }
                             parts.push_back(std::move(part));
                         }
@@ -2144,11 +2393,25 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     item.set("type", json::Value::string("function_call_output"));
                     item.set("call_id", json::Value::string(tr->tool_use_id));
                     std::string text;
+                    json::Value output_parts = json::Value::array();
+                    bool has_non_text = false;
                     for (std::size_t ci = 0; ci < tr->content.size(); ++ci) {
                         const auto& inner = tr->content[ci];
                         if (const auto* part = std::get_if<ir::TextBlock>(&inner.block)) {
                             text += part->text;
+                            json::Value p = json::Value::object();
+                            p.set("type", json::Value::string("input_text"));
+                            p.set("text", json::Value::string(part->text));
+                            output_parts.push_back(std::move(p));
                             report_part_signature(losses, part->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]");
+                        } else if (const auto* audio = std::get_if<ir::AudioBlock>(&inner.block)) {
+                            OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
+                                *audio,
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]",
+                                losses));
+                            if (!encoded.has_value()) continue;
+                            has_non_text = true;
+                            output_parts.push_back(std::move(*encoded));
                         } else {
                             losses.push_back(make_resp_loss(
                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(ri) + "].content[" + std::to_string(ci) + "]",
@@ -2156,7 +2419,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 "this IR block cannot be rendered in a Responses function_call_output item"));
                         }
                     }
-                    item.set("output", json::Value::string(std::move(text)));
+                    item.set("output", has_non_text ? std::move(output_parts) : json::Value::string(std::move(text)));
                     if (tr->is_error) losses.push_back(make_resp_loss(
                         "messages[" + std::to_string(i) + "].content[" + std::to_string(ri) + "].is_error",
                         "is_error", ir::LOSS_UNMAPPED_FIELD,
@@ -2184,7 +2447,8 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     mi.set("content", json::Value::string(tb.text));
                 } else {
                     json::Value parts = json::Value::array();
-                    for (const auto* b : normal) {
+                    for (std::size_t nbi = 0; nbi < normal.size(); ++nbi) {
+                        const auto* b = normal[nbi];
                         if (const auto* tb = std::get_if<ir::TextBlock>(b)) {
                             json::Value part = json::Value::object();
                             part.set("type", json::Value::string("input_text"));
@@ -2206,6 +2470,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 part.set("prompt_cache_breakpoint", std::move(*pcb));
                             }
                             parts.push_back(std::move(part));
+                        } else if (const auto* audio = std::get_if<ir::AudioBlock>(b)) {
+                            OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
+                                *audio,
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(start + static_cast<std::size_t>(b - m.content.data())) + "]",
+                                losses));
+                            if (encoded.has_value()) parts.push_back(std::move(*encoded));
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(b)) {
                             json::Value part = json::Value::object();
                             part.set("type", json::Value::string("input_file"));
@@ -2222,7 +2492,18 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             parts.push_back(std::move(part));
                         }
                     }
-                    mi.set("content", std::move(parts));
+                    if (parts.as_array().size() == 1) {
+                        const auto* only = parts.as_array()[0].find("type");
+                        if (only != nullptr && only->is_string() && only->as_string() == "input_text" &&
+                            parts.as_array()[0].find("prompt_cache_breakpoint") == nullptr) {
+                            const auto* txt = parts.as_array()[0].find("text");
+                            mi.set("content", json::Value::string(txt && txt->is_string() ? txt->as_string() : ""));
+                        } else {
+                            mi.set("content", std::move(parts));
+                        }
+                    } else {
+                        mi.set("content", std::move(parts));
+                    }
                 }
                 items.push_back(std::move(mi));
             }
@@ -2643,7 +2924,7 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
                 const auto* cid = item.find("call_id"); const auto* output = item.find("output");
                 if (!cid || !cid->is_string() || cid->as_string().empty() || !output)
                     return invalid_argument("responses: custom_tool_call_output requires non-empty call_id and output");
-                OXA_ASSIGN_OR_RETURN(auto decoded, decode_custom_output(*output, item_path + ".output", losses));
+                OXA_ASSIGN_OR_RETURN(auto decoded, decode_custom_output(*output, item_path + ".output", losses, false));
                 resp.content.push_back(ir::CustomToolResultBlock{cid->as_string(), std::move(decoded)});
             } else if (kind == "apply_patch_call") {
                 const auto* id_val = item.find("id");

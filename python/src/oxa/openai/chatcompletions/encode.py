@@ -207,14 +207,15 @@ def encode_request(
             losses.extend(msg_losses)
         elif message.role == IR_ROLE_USER:
             normal: list[Block] = []
-            results: list[Block] = []
+            normal_positions: list[int] = []
+            results: list[tuple[int, Block]] = []
             first_normal: int | None = None
             last_result: int | None = None
 
             for pos, block in enumerate(message.content):
                 if isinstance(block, (ToolResultBlock, CustomToolResultBlock, ApplyPatchToolResultBlock)):
                     if isinstance(block, (ToolResultBlock, CustomToolResultBlock)):
-                        results.append(block)
+                        results.append((pos, block))
                     else:
                         losses.append(loss(f"messages[{index}].content[{pos}]", "type", LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tool results have no Chat Completions mapping"))
                     last_result = pos
@@ -222,6 +223,7 @@ def encode_request(
                     if first_normal is None:
                         first_normal = pos
                     normal.append(block)
+                    normal_positions.append(pos)
 
             if first_normal is not None and last_result is not None and first_normal < last_result:
                 losses.append(
@@ -233,7 +235,7 @@ def encode_request(
                     )
                 )
 
-            for pos, res in enumerate(results):
+            for pos, res in results:
                 if isinstance(res, CustomToolResultBlock):
                     tool_msg, tool_losses = encode_custom_tool_result(res, f"messages[{index}].content[{pos}]")
                 else:
@@ -242,7 +244,7 @@ def encode_request(
                 losses.extend(tool_losses)
 
             if normal or not results:
-                content, content_losses = encode_user_content(normal, f"messages[{index}].content")
+                content, content_losses = encode_user_content(normal, normal_positions, f"messages[{index}].content")
                 out["messages"].append({"role": ROLE_USER, "content": content})
                 losses.extend(content_losses)
         else:

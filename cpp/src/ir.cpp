@@ -327,6 +327,18 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         }
         return out;
     }
+    if (const auto* audio = std::get_if<AudioBlock>(&b)) {
+        out.set("type", json::Value::string(std::string(BLOCK_TYPE_AUDIO)));
+        json::Value source = json::Value::object();
+        source.set("type", json::Value::string(audio->source.type));
+        if (audio->source.media_type) source.set("media_type", json::Value::string(*audio->source.media_type));
+        if (audio->source.data) source.set("data", json::Value::string(*audio->source.data));
+        if (audio->source.provider) source.set("provider", json::Value::string(*audio->source.provider));
+        if (audio->source.reference_type) source.set("reference_type", json::Value::string(*audio->source.reference_type));
+        if (audio->source.value) source.set("value", json::Value::string(*audio->source.value));
+        out.set("source", std::move(source));
+        return out;
+    }
     if (const auto* tu = std::get_if<ToolUseBlock>(&b)) {
         out.set("type", json::Value::string(std::string(BLOCK_TYPE_TOOL_USE)));
         out.set("id", json::Value::string(tu->id));
@@ -435,6 +447,46 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
 
 }  // namespace
 
+Status validate_audio_source_value(const AudioSource& source, std::string_view path) {
+    auto invalid = [&](const char* message) {
+        return invalid_argument(std::string(path) + ": " + message);
+    };
+    auto valid_media = [](const std::optional<std::string>& media) {
+        if (!media.has_value() || media->size() <= 6) return false;
+        std::string prefix = media->substr(0, 6);
+        for (char& c : prefix) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return prefix == "audio/";
+    };
+    if (source.type == "inline") {
+        if (!valid_media(source.media_type) || !source.data.has_value() ||
+            source.data->empty() || source.provider.has_value() ||
+            source.reference_type.has_value() || source.value.has_value()) {
+            return invalid("audio block has an invalid inline source");
+        }
+        return Status();
+    }
+    if (source.type == "reference") {
+        if (!source.value.has_value() || source.value->empty() ||
+            source.data.has_value()) {
+            return invalid("audio block has an invalid reference source");
+        }
+        if (source.media_type.has_value() && !valid_media(source.media_type)) {
+            return invalid("audio block has an invalid reference source");
+        }
+        const std::string provider = source.provider.value_or("");
+        const std::string reference_type = source.reference_type.value_or("");
+        const bool valid = (provider == "openai" && reference_type == "file_id") ||
+                           (provider == "google" &&
+                            reference_type == "file_uri" &&
+                            source.media_type.has_value());
+        if (!valid) return invalid("audio block has an invalid reference source");
+        return Status();
+    }
+    return invalid("audio block has an invalid source type");
+}
+
 StatusOr<std::vector<Loss>> inspect_web_search_call(const WebSearchCallBlock& block, std::string_view path) {
     if (block.id.empty() || block.status.empty()) return invalid_argument("web_search_call requires non-empty id and status");
     if (!block.extra.is_object()) return invalid_argument("web_search_call extra must be an object");
@@ -491,6 +543,9 @@ json::Value dump_block(const Block& b) {
     }
     if (std::holds_alternative<DocumentBlock>(b)) {
         throw std::invalid_argument("document block is request-side only and forbidden in response content");
+    }
+    if (std::holds_alternative<AudioBlock>(b)) {
+        throw std::invalid_argument("audio block is request-side only and forbidden in response content");
     }
 #endif
     return dump_block_impl(b, [](const Block& inner) { return dump_block(inner); });
@@ -627,6 +682,57 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         }
         return Block(std::move(doc));
     }
+    if (kind == BLOCK_TYPE_AUDIO) {
+        AudioBlock audio;
+        audio.native = std::move(native);
+        const json::Value* source = v.find("source");
+        if (source == nullptr || !source->is_object()) return invalid_argument("audio block requires a source object");
+        OXA_ASSIGN_OR_RETURN(auto type, require_string(*source, "type", "audio source"));
+        audio.source.type = std::move(type);
+        for (const auto& [key, ignored] : source->as_object()) {
+            const bool allowed = audio.source.type == "inline"
+                ? (key == "type" || key == "media_type" || key == "data")
+                : (key == "type" || key == "provider" || key == "reference_type" ||
+                   key == "value" || key == "media_type");
+            if (!allowed) return invalid_argument("audio source has unexpected fields");
+        }
+        if (audio.source.type == "inline") {
+            OXA_ASSIGN_OR_RETURN(auto mt, require_string(*source, "media_type", "inline audio source"));
+            OXA_ASSIGN_OR_RETURN(auto data, require_string(*source, "data", "inline audio source"));
+            std::string lower = mt;
+            for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (lower.rfind("audio/", 0) != 0 || lower.size() <= 6 || data.empty())
+                return invalid_argument("audio block has an invalid inline source");
+            audio.source.media_type = std::move(mt);
+            audio.source.data = std::move(data);
+        } else if (audio.source.type == "reference") {
+            OXA_ASSIGN_OR_RETURN(auto provider, require_string(*source, "provider", "audio reference"));
+            OXA_ASSIGN_OR_RETURN(auto refType, require_string(*source, "reference_type", "audio reference"));
+            OXA_ASSIGN_OR_RETURN(auto value, require_string(*source, "value", "audio reference"));
+            const json::Value* media = source->find("media_type");
+            std::string mediaType;
+            if (media != nullptr) {
+                if (!media->is_string()) return invalid_argument("audio reference media_type must be a string");
+                mediaType = media->as_string();
+                std::string lower = mediaType;
+                for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (lower.rfind("audio/", 0) != 0 || lower.size() <= 6)
+                    return invalid_argument("audio reference media_type must be audio/*");
+            }
+            const bool valid = (provider == "openai" && refType == "file_id") ||
+                               (provider == "google" && refType == "file_uri" && !mediaType.empty());
+            if (!valid || value.empty()) return invalid_argument("audio block has an invalid reference source");
+            audio.source.provider = std::move(provider);
+            audio.source.reference_type = std::move(refType);
+            audio.source.value = std::move(value);
+            if (!mediaType.empty()) audio.source.media_type = std::move(mediaType);
+        } else {
+            return invalid_argument("audio block has an invalid source type");
+        }
+        auto source_status = validate_audio_source_value(audio.source, "audio block");
+        if (!source_status.ok()) return source_status;
+        return Block(std::move(audio));
+    }
     if (kind == BLOCK_TYPE_TOOL_USE) {
         ToolUseBlock tu;
         tu.native = std::move(native);
@@ -661,8 +767,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         else if (output->is_array()) { std::vector<BlockHolder> parts;
             for (const auto& part : output->as_array()) {
                 OXA_ASSIGN_OR_RETURN(Block inner, recurse(part));
-                if (!std::holds_alternative<TextBlock>(inner) && !std::holds_alternative<ImageBlock>(inner))
-                    return invalid_argument("custom_tool_result output accepts only text and image blocks");
+                if (!std::holds_alternative<TextBlock>(inner) && !std::holds_alternative<ImageBlock>(inner) && !std::holds_alternative<AudioBlock>(inner))
+                    return invalid_argument("custom_tool_result output accepts only text, image, and audio blocks");
                 parts.push_back(BlockHolder{std::move(inner)});
             }
             cr.output = std::move(parts);
@@ -815,6 +921,9 @@ StatusOr<Block> load_block(const json::Value& v) {
     }
     if (const auto* t = v.find("type"); t && t->is_string() && t->as_string() == BLOCK_TYPE_DOCUMENT) {
         return invalid_argument("unknown block discriminant: document");
+    }
+    if (const auto* t = v.find("type"); t && t->is_string() && t->as_string() == BLOCK_TYPE_AUDIO) {
+        return invalid_argument("audio block is request-side only");
     }
     return load_block_impl(v, [](const json::Value& inner) { return load_block(inner); }, {});
 }
@@ -1108,6 +1217,32 @@ StatusOr<SystemBlock> load_system_block(const json::Value& v) {
     return sb;
 }
 
+Status reject_request_audio(const std::vector<Block>& blocks, const std::string& path) {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto& block = blocks[i];
+        if (std::holds_alternative<AudioBlock>(block)) {
+            return invalid_argument("ir: " + path + "[" + std::to_string(i) + "]: audio is permitted only in user request content");
+        }
+        if (const auto* tr = std::get_if<ToolResultBlock>(&block)) {
+            for (std::size_t j = 0; j < tr->content.size(); ++j) {
+                if (std::holds_alternative<AudioBlock>(tr->content[j].block)) {
+                    return invalid_argument("ir: " + path + "[" + std::to_string(i) + "].content[" + std::to_string(j) + "]: audio is permitted only in user request content");
+                }
+            }
+        }
+        if (const auto* cr = std::get_if<CustomToolResultBlock>(&block)) {
+            if (const auto* output = std::get_if<std::vector<BlockHolder>>(&cr->output)) {
+                for (std::size_t j = 0; j < output->size(); ++j) {
+                    if (std::holds_alternative<AudioBlock>((*output)[j].block)) {
+                        return invalid_argument("ir: " + path + "[" + std::to_string(i) + "].output[" + std::to_string(j) + "]: audio is permitted only in user request content");
+                    }
+                }
+            }
+        }
+    }
+    return ok_status();
+}
+
 StatusOr<Request> load_request(const json::Value& v) {
     if (!v.is_object()) return invalid_argument("request must be an object");
     OXA_RETURN_IF_ERROR(check_spec_version(v));
@@ -1150,6 +1285,9 @@ StatusOr<Request> load_request(const json::Value& v) {
         for (const auto& cb : content_val.get().as_array()) {
             OXA_ASSIGN_OR_RETURN(Block b, load_request_block(cb));
             m.content.push_back(std::move(b));
+        }
+        if (m.role != ROLE_USER) {
+            OXA_RETURN_IF_ERROR(reject_request_audio(m.content, "messages[" + std::to_string(r.messages.size()) + "].content"));
         }
         r.messages.push_back(std::move(m));
     }

@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-unsupported-fields-to-ir",
+  "description": "A dropped remote audio URL absorbs unknown fields on its part.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"go"},{"type":"input_audio","audio_url":"https://example.test/clip","extra":false}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]},
+  "expected_losses": [{"path":"input[0].content[1]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio", "request", "n-aud-2", "loss"]
+}

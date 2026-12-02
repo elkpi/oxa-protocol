@@ -64,6 +64,7 @@ from oxa.ir import (
     CustomToolResultBlock,
     CustomToolUseBlock,
     DocumentBlock,
+    AudioBlock,
     RefusalBlock,
     ImageBlock,
     Loss,
@@ -357,7 +358,7 @@ def encode_request(
             assert isinstance(first_block, TextBlock)
             content_val: Any = first_block.text
         elif not blocks_wire and message.content:
-            content_val = ""
+            content_val = [{"type": "text", "text": ""}]
         else:
             content_val = blocks_wire
 
@@ -549,6 +550,15 @@ def encode_request_block(
         losses.extend(img_losses)
         if not mapped:
             return None, losses, False
+    elif isinstance(block, AudioBlock):
+        return None, [
+            loss(
+                path,
+                "type",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                "audio input has no representation on the target face",
+            )
+        ], False
     elif isinstance(block, DocumentBlock):
         encoded, doc_losses, mapped = encode_document_block(
             block.media_type, block.data, block.url, block.file_id, path, block.native
@@ -624,11 +634,20 @@ def encode_request_block(
                     wire_content.append(item)
                 elif isinstance(inner, ImageBlock):
                     img_wire, img_losses, mapped = encode_image_block(
-                        inner.media_type, inner.data, inner.url, f"{path}.content[{i}]", inner.native
+                        inner.media_type, inner.data, inner.url, f"{path}.output[{i}]", inner.native
                     )
                     if mapped and img_wire:
                         wire_content.append(img_wire)
                     losses.extend(img_losses)
+                elif isinstance(inner, AudioBlock):
+                    losses.append(
+                        loss(
+                            f"{path}.output[{i}]",
+                            "type",
+                            LOSS_UNSUPPORTED_SEMANTIC,
+                            "audio input has no representation on the target face",
+                        )
+                    )
             encoded = {
                 "type": BLOCK_TYPE_TOOL_RESULT,
                 "tool_use_id": block.tool_use_id,
@@ -920,6 +939,15 @@ def encode_tool_result_block(
             if mapped and img_wire is not None:
                 wire_content.append(img_wire)
             losses.extend(img_losses)
+        elif isinstance(inner, AudioBlock):
+            losses.append(
+                loss(
+                    content_path,
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "audio input has no representation on the target face",
+                )
+            )
         elif isinstance(inner, DocumentBlock):
             doc_wire, doc_losses, mapped = encode_document_block(
                 inner.media_type, inner.data, inner.url, inner.file_id, content_path, inner.native

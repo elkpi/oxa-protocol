@@ -1206,6 +1206,7 @@ pub(crate) fn decode_block(
                     | Block::EncryptedContent { native, .. }
                     | Block::Image { native, .. }
                     | Block::Document { native, .. }
+                    | Block::Audio { native, .. }
                     | Block::ToolReference { native, .. }
                     | Block::ToolUse { native, .. }
                     | Block::CustomToolUse { native, .. }

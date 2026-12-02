@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from oxa.ir.constants import (
+    BLOCK_TYPE_AUDIO,
     BLOCK_TYPE_DOCUMENT,
     BLOCK_TYPE_REDACTED_THINKING,
     BLOCK_TYPE_TOOL_REFERENCE,
@@ -486,6 +487,40 @@ def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
     return losses
 
 
+_CHAT_AUDIO_MEDIA_TYPES = {
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/vnd.wave",
+    "audio/mpeg",
+    "audio/mp3",
+}
+
+
+def _audio_retained_on_target(blk: Any, target: str) -> bool:
+    """Whether the source survives the target encoder (spec/15 §4.1)."""
+    source = getattr(blk, "source", None)
+    if source is None:
+        return False
+    source_type = getattr(source, "type", "")
+    provider = getattr(source, "provider", None)
+    reference_type = getattr(source, "reference_type", None)
+    if target == "responses":
+        return source_type == "inline" or (
+            provider == "openai" and reference_type == "file_id"
+        )
+    if target == "gemini":
+        return source_type == "inline" or (
+            provider == "google" and reference_type == "file_uri"
+        )
+    if target == "chatcompletions":
+        if source_type != "inline":
+            return False
+        media = getattr(source, "media_type", "")
+        return isinstance(media, str) and media.lower() in _CHAT_AUDIO_MEDIA_TYPES
+    return False
+
+
 def _collect_block_omissions(
     losses: list[Loss],
     blk: Any,
@@ -494,7 +529,9 @@ def _collect_block_omissions(
     breakpoint_host: bool,
 ) -> None:
     blk_type = getattr(blk, "type", "")
-    if blk_type == BLOCK_TYPE_REDACTED_THINKING or (
+    if (blk_type == BLOCK_TYPE_AUDIO and not _audio_retained_on_target(blk, target)) or (
+        blk_type == BLOCK_TYPE_REDACTED_THINKING
+    ) or (
         blk_type == BLOCK_TYPE_DOCUMENT
         and target == "chatcompletions"
         and (
@@ -515,7 +552,9 @@ def _collect_block_omissions(
     content = getattr(blk, "content", None)
     if isinstance(content, list):
         for k, child in enumerate(content):
-            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT:
+            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
+                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+            ):
                 continue
             _collect_block_omissions(
                 losses, child, f"{path}.content[{k}]", target, False
@@ -524,11 +563,19 @@ def _collect_block_omissions(
     output = getattr(blk, "output", None)
     if isinstance(output, list):
         for k, child in enumerate(output):
-            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT:
+            if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
+                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+            ):
                 continue
             _collect_block_omissions(
-                losses, child, f"{path}.output.content[{k}]", target, False
+                losses, child, f"{path}.output[{k}]", target, False
             )
+
+
+def audio_native_omission_losses(block: Any, path: str, target: str) -> list[Loss]:
+    losses: list[Loss] = []
+    _collect_block_omissions(losses, block, path, target, False)
+    return losses
 
 
 def _append_omission_loss(

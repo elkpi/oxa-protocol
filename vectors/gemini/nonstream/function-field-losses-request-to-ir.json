@@ -1,0 +1,40 @@
+{
+  "name": "gemini.nonstream.function-field-losses-request-to-ir",
+  "description": "Unknown members inside functionCall and functionResponse report unmapped-field losses at their exact source paths.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "model": "m",
+    "contents": [
+      { "role": "user", "parts": [{ "text": "go" }] },
+      { "role": "model", "parts": [
+        { "functionCall": { "id": "c1", "name": "f", "args": {}, "callInner": 1 } }
+      ] },
+      { "role": "user", "parts": [
+        { "functionResponse": { "id": "c1", "name": "f", "response": {"output":"ok"}, "respInner": 1 } }
+      ] }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "go" }] },
+      { "role": "assistant", "content": [
+        { "type": "tool_use", "id": "c1", "name": "f", "input": "{}" }
+      ] },
+      { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": "c1", "content": [{ "type": "text", "text": "ok" }],
+          "native": [{ "source": "google", "kind": "function_response", "value": "{\"output\":\"ok\"}" }] }
+      ] }
+    ]
+  },
+  "expected_losses": [
+    { "path": "contents[1].parts[0].functionCall.callInner", "field": "callInner", "reason": "unmapped-field", "detail": "Gemini callInner has no IR equivalent" },
+    { "path": "contents[2].parts[0].functionResponse.respInner", "field": "respInner", "reason": "unmapped-field", "detail": "Gemini respInner has no IR equivalent" }
+  ],
+  "tags": ["tools", "request", "n-gm-7", "n-gm-8", "n-gm-9"]
+}

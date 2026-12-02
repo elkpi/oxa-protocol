@@ -11,6 +11,202 @@ import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/inde
 import { encodeRequest as encodeChat } from "../src/openai/chatcompletions/index.js";
 import * as api from "../src/index.js";
 
+test("Gemini orders nested audio field losses by source", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.path),
+    ["contents[0].parts[0].inlineData.nested", "contents[0].parts[0].sibling"],
+  );
+});
+
+test("Gemini keeps dotted unknown fields after nested audio losses", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.field),
+    ["nested", "sibling", "contents[0].parts[0].inlineData.nested"],
+  );
+});
+
+test("Gemini omits response audio and absorbs fields on a dropped part", () => {
+  const dropped =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(dropped).losses.map((loss) => loss.path),
+    ["contents[1].parts[0]"],
+  );
+  const response =
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}';
+  const decoded = api.gemini.decodeResponseJSON(response);
+  const result = decoded.value.content[1];
+  assert.equal(result?.type, "tool_result");
+  if (result?.type === "tool_result") assert.equal(result.content.length, 0);
+  assert.equal(decoded.losses.length, 1);
+});
+
+test("Gemini audits media metadata at exact paths and uses candidate paths", () => {
+  const request =
+    '{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}';
+  assert.deepEqual(
+    api.gemini
+      .decodeRequestJSON(request)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["contents[0].parts[0].inlineData.displayName", "displayName"],
+      ["contents[0].parts[0].inlineData.mediaExtra", "mediaExtra"],
+      ["contents[0].parts[1].fileData.fileExtra", "fileExtra"],
+    ],
+  );
+  const response =
+    '{"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}';
+  const responseLosses = api.gemini.decodeResponseJSON(response).losses;
+  assert.deepEqual(
+    responseLosses.map((loss) => loss.path),
+    ["candidates[0].content.parts[1]"],
+  );
+  assert.equal(
+    responseLosses[0]?.detail,
+    "audio input has no representation on the target face",
+  );
+});
+
+test("Gemini rejects explicit null media members", () => {
+  for (const raw of [
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":null}]}]}',
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"f","id":"c"}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","id":"c","response":{"output":""},"parts":[{"fileData":null}]}}]}]}',
+  ])
+    assert.throws(
+      () => api.gemini.decodeRequestJSON(raw),
+      /media must be an object/,
+    );
+});
+
+test("Gemini response losses follow source order", () => {
+  const raw =
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}';
+  assert.deepEqual(
+    api.gemini.decodeResponseJSON(raw).losses.map((loss) => loss.field),
+    ["callExtra", "partExtra", "nestedExtra", "afterParts"],
+  );
+});
+
+test("Gemini response order ignores a root key that spells a part path", () => {
+  const raw =
+    '{"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}';
+  assert.deepEqual(
+    api.gemini
+      .decodeResponseJSON(raw)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["candidates[0].content.parts[1]", "candidates[0].content.parts[1]"],
+      ["candidates[0].content.parts[0].extra", "extra"],
+      ["candidates[0].content.parts[1]", "type"],
+    ],
+  );
+});
+
+test("Gemini orders dotted media members by their full field name", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}';
+  assert.deepEqual(
+    api.gemini.decodeRequestJSON(raw).losses.map((loss) => loss.field),
+    ["x.y", "after"],
+  );
+  assert.throws(
+    () =>
+      api.gemini.decodeRequestJSON(
+        '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"","data":"QQ=="}}]}]}',
+      ),
+    /mimeType must not be empty/,
+  );
+});
+
+test("Gemini reports nested media errors at the nested path", () => {
+  const raw =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}}]},{"role":"user","parts":[{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"text":"keep"},{"inlineData":null}]}}]}]}';
+  assert.throws(
+    () => api.gemini.decodeRequestJSON(raw),
+    /functionResponse\.parts\[1\]/,
+  );
+});
+
+test("Gemini omits an image URL without a media type", () => {
+  const request = api.ir.decodeRequest({
+    specVersion: "0.3.0",
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look" },
+          { type: "image", url: "https://example.test/picture" },
+        ],
+      },
+    ],
+  });
+  const encoded = encodeRequest(request);
+  assert.deepEqual(encoded.value, {
+    contents: [{ role: "user", parts: [{ text: "look" }] }],
+  });
+  assert.deepEqual(
+    encoded.losses.map((loss) => [loss.path, loss.field, loss.reason]),
+    [["messages[0].content[1]", "media_type", "unsupported-semantic"]],
+  );
+});
+
+test("Gemini audits functionCall and functionResponse members", () => {
+  const request =
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}';
+  assert.deepEqual(
+    api.gemini
+      .decodeRequestJSON(request)
+      .losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["contents[1].parts[0].functionCall.callInner", "callInner"],
+      ["contents[2].parts[0].functionResponse.respInner", "respInner"],
+    ],
+  );
+  const response =
+    '{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}';
+  const decoded = api.gemini.decodeResponseJSON(response);
+  assert.deepEqual(decoded.losses, []);
+  const result = decoded.value.content[1];
+  assert.equal(result?.type, "tool_result");
+  if (result?.type === "tool_result") assert.equal(result.native, undefined);
+});
+
+test("Gemini rejects conflicting audio sources in messages and tool results", () => {
+  const conflict = {
+    inlineData: { mimeType: "audio/wav", data: "QQ==" },
+    fileData: { mimeType: "audio/wav", fileUri: "fixture" },
+  };
+  const inputs = [
+    [{ role: "user", parts: [conflict] }],
+    [
+      { role: "user", parts: [{ text: "go" }] },
+      { role: "model", parts: [{ functionCall: { name: "f", id: "c" } }] },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              name: "f",
+              id: "c",
+              response: { output: "" },
+              parts: [conflict],
+            },
+          },
+        ],
+      },
+    ],
+  ];
+  for (const contents of inputs)
+    assert.throws(() =>
+      api.gemini.decodeRequestJSON(JSON.stringify({ model: "m", contents })),
+    );
+});
+
 test("Gemini rejects unanswered calls and results in model content", () => {
   const prefix = `{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}`;
   for (const suffix of [
@@ -517,4 +713,54 @@ test("Gemini request rejects a missing role after the first content", () => {
     '{"contents":[{"parts":[{"text":"one"}]},{"parts":[{"text":"two"}]}]}',
   ) as JsonObject;
   assert.throws(() => decodeRequest(body));
+});
+
+test("Gemini rejects empty audio source values", () => {
+  for (const part of [
+    { inlineData: { mimeType: "audio/wav", data: "" } },
+    { fileData: { mimeType: "audio/wav", fileUri: "" } },
+  ]) {
+    assert.throws(
+      () =>
+        decodeRequest(
+          parseJson(
+            JSON.stringify({
+              model: "m",
+              contents: [{ role: "user", parts: [part] }],
+            }),
+          ) as JsonObject,
+        ),
+      /must not be empty/,
+    );
+  }
+});
+
+test("Gemini audits nested audio media fields in source order", () => {
+  const { value, losses } = decodeRequest(
+    parseJson(
+      '{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]}',
+    ) as JsonObject,
+  );
+  assert.deepEqual(
+    value.messages[0]?.content.map((block) => block.type),
+    ["audio", "audio"],
+  );
+  assert.deepEqual(
+    losses.map(({ path, reason }) => [path, reason]),
+    [
+      ["contents[0].parts[0].inlineData.extension", "unmapped-field"],
+      ["contents[0].parts[0].inlineData.displayName", "unmapped-field"],
+      ["contents[0].parts[1].fileData.extension", "unmapped-field"],
+    ],
+  );
+});
+
+test("Gemini response audio with a non-string source is a structural error", () => {
+  assert.throws(
+    () =>
+      api.gemini.decodeResponseJSON(
+        '{"candidates":[{"content":{"parts":[{"text":"ok"},{"inlineData":{"mimeType":"audio/wav","data":false}}]},"finishReason":"STOP"}]}',
+      ),
+    /audio source and MIME subtype|must be a string/,
+  );
 });

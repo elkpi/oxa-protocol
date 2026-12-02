@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-reference-loss-from-ir",
+  "description": "An OpenAI file reference cannot be rendered as Chat audio without downloading it.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"chatcompletions"},
+  "target": {"protocol":"chatcompletions"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}},{"type":"text","text":"Listen"}]}]},
+  "expected_output": {"model":"m","messages":[{"role":"user","content":"Listen"}]},
+  "expected_losses": [{"path":"messages[0].content[0]","field":"type","reason":"unsupported-semantic","detail":"audio input has no representation on the target face"}],
+  "tags": ["audio","request","loss","n-aud-1"]
+}

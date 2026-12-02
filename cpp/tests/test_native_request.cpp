@@ -279,6 +279,75 @@ void test_native_omission_unknown_source() {
     CHECK((*losses)[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
 }
 
+void test_audio_native_omission_follows_target_support() {
+    auto request_for = [](oxa::ir::AudioSource source) {
+        oxa::ir::Request req;
+        oxa::ir::AudioBlock audio;
+        audio.source = std::move(source);
+        oxa::ir::NativeAnnotation ann;
+        ann.source = "future_provider";
+        ann.kind = "marker";
+        ann.value = "true";
+        audio.native.push_back(ann);
+        req.messages.push_back(oxa::ir::Message{
+            std::string(oxa::ir::ROLE_USER),
+            {oxa::ir::Block{std::move(audio)}},
+        });
+        return req;
+    };
+    auto inline_source = [](std::string media) {
+        oxa::ir::AudioSource source;
+        source.type = "inline";
+        source.media_type = std::move(media);
+        source.data = "QQ==";
+        return source;
+    };
+    auto reference_source = [](std::string provider, std::string reference_type) {
+        oxa::ir::AudioSource source;
+        source.type = "reference";
+        source.provider = std::move(provider);
+        source.reference_type = std::move(reference_type);
+        source.value = "fixture";
+        source.media_type = "audio/wav";
+        return source;
+    };
+
+    struct Case {
+        const char* target;
+        oxa::ir::AudioSource source;
+        std::size_t want;
+    };
+    const std::vector<Case> cases{
+        {"responses", inline_source("audio/wav"), 1},
+        {"responses", reference_source("google", "file_uri"), 0},
+        {"responses", reference_source("openai", "file_id"), 1},
+        {"chatcompletions", inline_source("audio/wav"), 1},
+        {"chatcompletions", inline_source("audio/ogg"), 0},
+        {"chatcompletions", reference_source("openai", "file_id"), 0},
+        {"gemini", inline_source("audio/wav"), 1},
+        {"gemini", reference_source("google", "file_uri"), 1},
+        {"anthropic", inline_source("audio/wav"), 0},
+    };
+    for (const auto& item : cases) {
+        auto losses = oxa::ir::omitted_native_request_losses(request_for(item.source), item.target);
+        CHECK(losses.ok());
+        CHECK(losses->size() == item.want);
+        if (item.want == 1) {
+            CHECK((*losses)[0].path == "messages[0].content[0].native[0]");
+            CHECK((*losses)[0].field == "source");
+        }
+    }
+
+    auto audio_req = request_for(inline_source("audio/wav"));
+    auto& block = std::get<oxa::ir::AudioBlock>(audio_req.messages[0].content[0]);
+    oxa::ir::NativeAnnotation breakpoint;
+    breakpoint.source = "openai";
+    breakpoint.kind = "prompt_cache_breakpoint";
+    breakpoint.value = "{}";
+    block.native.push_back(breakpoint);
+    CHECK(!oxa::ir::validate_native_request(audio_req).ok());
+}
+
 void test_explicit_effort_only_encodes_to_output_config() {
     auto wire = oxa::json::parse(
         "{\"model\":\"claude-opus-5-5\",\"max_tokens\":16000,"
@@ -737,6 +806,7 @@ int main() {
     test_native_unknown_enum_drops_unit();
     test_native_request_only();
     test_native_omission_unknown_source();
+    test_audio_native_omission_follows_target_support();
     test_explicit_effort_only_encodes_to_output_config();
     test_context_management_recursive_audit();
     test_response_native_isolation();

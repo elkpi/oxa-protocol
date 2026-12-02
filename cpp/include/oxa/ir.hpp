@@ -107,6 +107,7 @@ inline constexpr std::string_view BLOCK_TYPE_REDACTED_THINKING = "redacted_think
 inline constexpr std::string_view BLOCK_TYPE_ENCRYPTED_CONTENT = "encrypted_content";
 inline constexpr std::string_view BLOCK_TYPE_IMAGE = "image";
 inline constexpr std::string_view BLOCK_TYPE_DOCUMENT = "document";
+inline constexpr std::string_view BLOCK_TYPE_AUDIO = "audio";
 inline constexpr std::string_view BLOCK_TYPE_WEB_SEARCH_CALL = "web_search_call";
 inline constexpr std::string_view BLOCK_TYPE_COMPACTION_ITEM = "compaction_item";
 inline constexpr std::string_view BLOCK_TYPE_SERVER_TOOL_USE = "server_tool_use";
@@ -315,6 +316,24 @@ struct DocumentBlock {
         : media_type(std::move(mt)), data(std::move(dt)), url(std::move(u)), file_id(std::move(fid)), native(std::move(nat)) {}
 };
 
+struct AudioSource {
+    std::string type;
+    std::optional<std::string> media_type;
+    std::optional<std::string> data;
+    std::optional<std::string> provider;
+    std::optional<std::string> reference_type;
+    std::optional<std::string> value;
+};
+
+struct AudioBlock {
+    AudioSource source;
+    std::vector<NativeAnnotation> native;
+
+    AudioBlock() = default;
+    explicit AudioBlock(AudioSource src, std::vector<NativeAnnotation> nat = {})
+        : source(std::move(src)), native(std::move(nat)) {}
+};
+
 // ToolUseBlock input is raw JSON text carried opaquely: converters MUST NOT
 // parse or re-serialize it on any conversion path (INV-1).
 struct ToolUseBlock {
@@ -449,7 +468,7 @@ struct ToolReferenceBlock {
         : tool_name(std::move(tname)), native(std::move(nat)) {}
 };
 
-using Block = std::variant<TextBlock, ThinkingBlock, RedactedThinkingBlock, EncryptedContentBlock, ImageBlock, DocumentBlock,
+using Block = std::variant<TextBlock, ThinkingBlock, RedactedThinkingBlock, EncryptedContentBlock, ImageBlock, DocumentBlock, AudioBlock,
                            ToolUseBlock, ToolResultBlock,
                            CustomToolUseBlock, CustomToolResultBlock,
                            ApplyPatchToolUseBlock, ApplyPatchToolResultBlock, WebSearchCallBlock, RefusalBlock, ToolReferenceBlock, CompactionBlock,
@@ -646,6 +665,8 @@ json::Value dump_native_annotation(const NativeAnnotation& ann);
 StatusOr<NativeAnnotation> load_native_annotation(const json::Value& v);
 
 Status validate_native_request(const Request& req);
+Status validate_audio_source_value(const AudioSource& source, std::string_view path);
+Status validate_audio_native(const AudioBlock& block, std::string_view path);
 Status validate_tool_strict(const Request& req);
 std::optional<json::Value> openai_breakpoint_wire(const std::vector<NativeAnnotation>& native);
 
@@ -660,6 +681,7 @@ inline std::string ir_text_value(const std::string& token) {
 }
 
 StatusOr<std::vector<Loss>> omitted_native_request_losses(const Request& req, std::string_view target);
+std::vector<Loss> audio_native_omission_losses(const AudioBlock& block, std::string_view path, std::string_view target);
 // Appends the cross-face losses for one `source: "google"` native annotation
 // (spec/15 §5). `target: "anthropic"` keeps top_k silent because the Anthropic
 // encoder writes it back 1:1; every other Gemini kind reports its shared loss.

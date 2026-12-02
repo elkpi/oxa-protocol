@@ -119,6 +119,55 @@ pub const WEB_SEARCH_HISTORY_LOSS_DETAIL: &str =
     "Anthropic web_search history cannot be represented on the target face";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AudioSource {
+    Inline {
+        #[serde(rename = "media_type")]
+        media_type: String,
+        #[serde(rename = "data")]
+        data: String,
+    },
+    Reference {
+        #[serde(rename = "provider")]
+        provider: String,
+        #[serde(rename = "reference_type")]
+        reference_type: String,
+        #[serde(rename = "value")]
+        value: String,
+        #[serde(
+            rename = "media_type",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        media_type: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for AudioSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inline { media_type, data } => f
+                .debug_struct("Inline")
+                .field("media_type", media_type)
+                .field("data", &format!("[REDACTED len={}]", data.len()))
+                .finish(),
+            Self::Reference {
+                provider,
+                reference_type,
+                value: _,
+                media_type,
+            } => f
+                .debug_struct("Reference")
+                .field("provider", provider)
+                .field("reference_type", reference_type)
+                .field("value", &"[REDACTED]")
+                .field("media_type", media_type)
+                .finish(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Block {
     #[serde(rename = "text")]
@@ -193,6 +242,13 @@ pub enum Block {
         url: Option<String>,
         #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
         file_id: Option<String>,
+        #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
+        native: Vec<NativeAnnotation>,
+    },
+    #[serde(rename = "audio")]
+    Audio {
+        #[serde(rename = "source")]
+        source: AudioSource,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -445,6 +501,7 @@ impl Block {
             | Block::ToolReference { native, .. }
             | Block::Image { native, .. }
             | Block::Document { native, .. }
+            | Block::Audio { native, .. }
             | Block::ToolUse { native, .. }
             | Block::CustomToolUse { native, .. }
             | Block::CustomToolResult { native, .. }
@@ -474,6 +531,11 @@ impl std::fmt::Debug for Block {
                 .field("text", text)
                 .field("citations", citations)
                 .field("logprobs", logprobs)
+                .field("native", native)
+                .finish(),
+            Block::Audio { source, native } => f
+                .debug_struct("Audio")
+                .field("source", source)
                 .field("native", native)
                 .finish(),
             Block::Thinking {

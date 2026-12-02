@@ -96,7 +96,7 @@ func (o CustomToolOutput) MarshalJSON() ([]byte, error) {
 	blocks := make([]json.RawMessage, 0, len(o.Content))
 	for _, b := range o.Content {
 		switch b.(type) {
-		case TextBlock, ImageBlock:
+		case TextBlock, ImageBlock, AudioBlock:
 		default:
 			return nil, fmt.Errorf("ir: custom output cannot contain %T", b)
 		}
@@ -137,7 +137,7 @@ func (o *CustomToolOutput) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		switch b.(type) {
-		case TextBlock, ImageBlock:
+		case TextBlock, ImageBlock, AudioBlock:
 		default:
 			return fmt.Errorf("ir: custom output cannot contain %T", b)
 		}

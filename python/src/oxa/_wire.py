@@ -127,16 +127,32 @@ def raw_field(raw: str | RawDocument, path: str) -> str | None:
     return document.field(path)
 
 
-def _audit(wire: dict[str, Any], face: str, kind: str, document: RawDocument | None):
+def _audit(
+    wire: dict[str, Any],
+    face: str,
+    kind: str,
+    document: RawDocument | None,
+    existing: list[Loss] | tuple[Loss, ...] = (),
+):
     profile = PROFILES[face]
     losses: list[Loss] = []
     positions: dict[tuple[str | int, ...], int] = {}
     if document:
         positions.update(document.key_positions)
+    dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
+    fallback = 1 << 60
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
+        nonlocal fallback
+        if document is not None:
+            token = document.tokens.get(path)
+            if token is not None and path not in positions:
+                positions[path] = token[0]
         if path not in positions:
-            positions[path] = len(positions)
+            positions[path] = fallback
+            fallback += 1
+        if path and format_path(path) in dropped:
+            return
         if not shape:
             return
         if shape == "custom_output":
@@ -209,12 +225,29 @@ def _source_path_tuple(p_tuple: tuple[str | int, ...], positions: dict[tuple[str
 
 def _merge(existing: list[Loss], audit: list[Loss], positions: dict[tuple[str | int, ...], int]) -> list[Loss]:
     seen = {(loss.path, loss.field, loss.reason) for loss in existing}
-    combined = list(existing) + [loss for loss in audit if (loss.path, loss.field, loss.reason) not in seen]
+    combined = list(existing) + [
+        loss for loss in audit if (loss.path, loss.field, loss.reason) not in seen
+    ]
 
     def order(loss: Loss) -> int:
+        # A root key can itself contain dots and brackets. Match that literal
+        # key before parsing the path, so it cannot steal a nested position.
+        if loss.path == loss.field:
+            literal = (loss.path,)
+            if literal in positions:
+                return positions[literal]
         p_tuple = parse_path(loss.path)
-        if loss.reason != "unsupported-semantic":
-            f_tuple = p_tuple if (p_tuple and p_tuple[-1] == loss.field) else p_tuple + (loss.field,)
+        if loss.reason != "unsupported-semantic" and loss.field:
+            # Peel the full field name before parsing the parent path.
+            suffix = "." + loss.field
+            if loss.path.endswith(suffix):
+                f_tuple = parse_path(loss.path[: -len(suffix)]) + (loss.field,)
+            else:
+                f_tuple = (
+                    p_tuple
+                    if (p_tuple and p_tuple[-1] == loss.field)
+                    else p_tuple + (loss.field,)
+                )
             if f_tuple in positions:
                 return positions[f_tuple]
         if p_tuple in positions:
@@ -234,8 +267,8 @@ def audit_decode(face: str, kind: str):
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
             if document is not None and document.data != wire:
                 raise ValueError(f"{face}: raw text does not match the input object")
-            audited, positions = _audit(wire, face, kind, document)
             value, losses = function(wire, document or "", table)
+            audited, positions = _audit(wire, face, kind, document, losses)
             return value, _merge(losses, audited, positions)
         return convert
     return decorate
@@ -255,11 +288,11 @@ def audit_feed(face: str):
             is_skipped = idx in skipped_indexes if idx is not None else False
             if not is_skipped and getattr(self, "_skipped_item", False):
                 is_skipped = True
-            audited, positions = _audit(wire, face, "event", document)
-            if is_skipped:
-                audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
             before = len(self._losses)
             events = function(self, wire, document or "")
+            audited, positions = _audit(wire, face, "event", document, self._losses[before:])
+            if is_skipped:
+                audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
             self._losses[before:] = _merge(self._losses[before:], audited, positions)
             return events
         return feed

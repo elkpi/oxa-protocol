@@ -382,9 +382,9 @@ export function decodeRequest(
     ).entries()) {
       const result = decodePart(
         object(item, `contents[${i}].parts[${j}]`),
-        i,
-        j,
+        { contentIndex: i, partIndex: j },
         calls,
+        role,
       );
       if (result.value !== undefined) blocks.push(result.value);
       losses.push(...result.losses);
@@ -395,7 +395,11 @@ export function decodeRequest(
       content: blocks,
     });
   }
-  messages = mergeToolResultContents(messages);
+  messages = mergeToolResultContents(messages).map((message) =>
+    message.content.length === 0
+      ? { ...message, content: [{ type: "text", text: "" }] }
+      : message,
+  );
   orderToolResults(messages);
   if (wire.safetySettings !== undefined) {
     if (!isJsonArray(wire.safetySettings))

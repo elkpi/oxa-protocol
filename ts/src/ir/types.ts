@@ -109,6 +109,31 @@ export interface DocumentBlock {
   readonly file_id?: string;
   readonly native?: readonly NativeAnnotation[];
 }
+export type AudioSource =
+  | {
+      readonly type: "inline";
+      readonly media_type: string;
+      readonly data: string;
+    }
+  | {
+      readonly type: "reference";
+      readonly provider: "openai";
+      readonly reference_type: "file_id";
+      readonly value: string;
+      readonly media_type?: string;
+    }
+  | {
+      readonly type: "reference";
+      readonly provider: "google";
+      readonly reference_type: "file_uri";
+      readonly value: string;
+      readonly media_type: string;
+    };
+export interface AudioBlock {
+  readonly type: "audio";
+  readonly source: AudioSource;
+  readonly native?: readonly NativeAnnotation[];
+}
 export interface ToolUseBlock {
   readonly type: "tool_use";
   readonly id: string;
@@ -126,7 +151,7 @@ export interface CustomToolUseBlock {
 }
 export type CustomToolResultOutput =
   | string
-  | readonly (TextBlock | ImageBlock)[];
+  | readonly (TextBlock | ImageBlock | AudioBlock)[];
 export interface CustomToolResultBlock {
   readonly type: "custom_tool_result";
   readonly tool_use_id: string;
@@ -247,6 +272,7 @@ export type Block =
   | CompactionBlock
   | ImageBlock
   | DocumentBlock
+  | AudioBlock
   | ToolUseBlock
   | ToolResultBlock
   | CustomToolUseBlock

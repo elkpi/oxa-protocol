@@ -287,7 +287,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 	var losses []ir.Loss
 	var normal []ir.Block
 	var results []ir.Block
-	var resultIndexes []int
+	var normalIndexes, resultIndexes []int
 	lastResult, firstNormal := -1, -1
 	for k, block := range message.Content {
 		switch block.(type) {
@@ -301,6 +301,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 			firstNormal = k
 		}
 		normal = append(normal, block)
+		normalIndexes = append(normalIndexes, k)
 	}
 	if firstNormal >= 0 && firstNormal < lastResult {
 		losses = append(losses, loss(
@@ -332,19 +333,31 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 			continue
 		}
 		result := resultBlock.(ir.ToolResultBlock)
-		output := ""
+		text := ""
+		hasNonText := false
+		var parts []ContentPart
 		for k, block := range result.Content {
-			if text, ok := block.(ir.TextBlock); ok {
-				output += text.Text
-				if text.Signature != "" {
+			switch value := block.(type) {
+			case ir.TextBlock:
+				text += value.Text
+				parts = append(parts, ContentPart{Type: PartTypeInputText, Text: value.Text})
+				if value.Signature != "" {
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
 				}
-				continue
+			case ir.AudioBlock:
+				part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k))
+				losses = append(losses, audioLosses...)
+				if len(audioLosses) > 0 && part.Type == "" {
+					continue
+				}
+				hasNonText = true
+				parts = append(parts, part)
+			default:
+				losses = append(losses, loss(
+					fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), "content", ir.LossUnsupportedSemantic,
+					fmt.Sprintf("IR %T cannot be rendered in a Responses function_call_output item", block),
+				))
 			}
-			losses = append(losses, loss(
-				fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), "content", ir.LossUnsupportedSemantic,
-				fmt.Sprintf("IR %T cannot be rendered in a Responses function_call_output item", block),
-			))
 		}
 		if result.IsError {
 			losses = append(losses, loss(
@@ -352,10 +365,14 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 				"Responses function_call_output items have no is_error field",
 			))
 		}
+		var output any = text
+		if hasNonText {
+			output = parts
+		}
 		*items = append(*items, InputItem{Type: ItemTypeFunctionCallOutput, CallID: result.ToolUseID, Output: output})
 	}
 	if len(normal) > 0 || len(results) == 0 {
-		content, contentLosses := encodeUserContent(normal, path+".content")
+		content, contentLosses := encodeUserContent(normal, normalIndexes, path+".content")
 		*items = append(*items, InputItem{Role: RoleUser, Content: content})
 		losses = append(losses, contentLosses...)
 	}
@@ -364,13 +381,14 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 
 // encodeUserContent renders ordinary user content as a string when it is
 // exactly one text block and as a parts array otherwise (N-R-3, N-R-4).
-func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
+func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir.Loss) {
 	parts := make([]ContentPart, 0, len(blocks))
 	text := ""
 	textBlocks := 0
 	otherBlocks := 0
 	var losses []ir.Loss
-	for i, block := range blocks {
+	for index, block := range blocks {
+		i := indexes[index]
 		switch value := block.(type) {
 		case ir.CompactionBlock:
 			otherBlocks++
@@ -441,6 +459,14 @@ func encodeUserContent(blocks []ir.Block, path string) (any, []ir.Loss) {
 			if pcb := ir.OpenAIBreakpointWire(value.Native); len(pcb) > 0 {
 				part.PromptCacheBreakpoint = pcb
 			}
+			parts = append(parts, part)
+		case ir.AudioBlock:
+			part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i))
+			losses = append(losses, audioLosses...)
+			if part.Type == "" {
+				continue
+			}
+			otherBlocks++
 			parts = append(parts, part)
 		case ir.DocumentBlock:
 			otherBlocks++

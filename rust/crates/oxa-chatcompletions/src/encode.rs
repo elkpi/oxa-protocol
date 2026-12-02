@@ -264,6 +264,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
             }
             oxa_ir::Role::User => {
                 let mut normal: Vec<Block> = Vec::new();
+                let mut normal_positions: Vec<usize> = Vec::new();
                 let mut results: Vec<(usize, Block)> = Vec::new();
                 let mut retained_results = 0usize;
                 // N-CC-9: tool messages are hoisted ahead of the trailing user
@@ -286,6 +287,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                         first_normal = Some(position);
                     }
                     normal.push(block.clone());
+                    normal_positions.push(position);
                 }
                 if let (Some(first), Some(last)) = (first_normal, last_result)
                     && first < last
@@ -320,8 +322,11 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                     losses.extend(result_losses);
                 }
                 if !normal.is_empty() || retained_results == 0 {
-                    let (content, content_losses) =
-                        encode_user_content(&normal, &format!("messages[{index}].content"));
+                    let (content, content_losses) = encode_user_content(
+                        &normal,
+                        &normal_positions,
+                        &format!("messages[{index}].content"),
+                    );
                     out.messages.push(Message {
                         role: ROLE_USER.to_string(),
                         content: Some(content),

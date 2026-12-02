@@ -60,14 +60,24 @@ bool tool_choice_dropped(const ir::Request& req) {
     return true;
 }
 
-std::vector<ir::Message> merge_same_role(const std::vector<ir::Message>& messages) {
-    std::vector<ir::Message> out;
-    for (const auto& message : messages) {
-        if (!out.empty() && out.back().role == message.role &&
-            !(out.back().role == "user" && has_tool_result(out.back().content))) {
-            for (const auto& block : message.content) out.back().content.push_back(block);
+struct MergedMessage {
+    ir::Message message;
+    std::vector<std::string> paths;
+};
+
+std::vector<MergedMessage> merge_same_role(const std::vector<ir::Message>& messages) {
+    std::vector<MergedMessage> out;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const auto& message = messages[i];
+        std::vector<std::string> paths;
+        for (std::size_t j = 0; j < message.content.size(); ++j)
+            paths.push_back("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]");
+        if (!out.empty() && out.back().message.role == message.role &&
+            !(out.back().message.role == "user" && has_tool_result(out.back().message.content))) {
+            for (const auto& block : message.content) out.back().message.content.push_back(block);
+            for (auto& path : paths) out.back().paths.push_back(std::move(path));
         } else {
-            out.push_back(message);
+            out.push_back(MergedMessage{message, std::move(paths)});
         }
     }
     return out;
@@ -102,10 +112,15 @@ StatusOr<json::Value> parse_object_text(std::string_view text, std::string_view 
     return value;
 }
 
+Status validate_audio_source(const ir::AudioSource& source, const std::string& loc) {
+    return ir::validate_audio_source_value(source, "gemini: " + loc);
+}
+
 StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
-    std::vector<ir::Loss>* losses);
+    std::vector<ir::Loss>* losses, bool allow_audio = false,
+    const std::vector<std::string>* original_paths = nullptr);
 
 std::vector<ir::Block> content_of(const ir::ToolResultBlock& result) {
     std::vector<ir::Block> content;
@@ -116,10 +131,11 @@ std::vector<ir::Block> content_of(const ir::ToolResultBlock& result) {
 StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
-    std::vector<ir::Loss>* losses) {
+    std::vector<ir::Loss>* losses, bool allow_audio,
+    const std::vector<std::string>* original_paths) {
     std::vector<json::Value> parts;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
-        const std::string loc = path + "[" + std::to_string(i) + "]";
+        const std::string loc = original_paths ? (*original_paths)[i] : path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
             if (blocks.size() > 1 && text->text.empty() && !text->signature.has_value() &&
@@ -146,6 +162,36 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 part.set("thoughtSignature", json::Value::string(*thinking->signature));
             }
             parts.push_back(std::move(part));
+        } else if (const auto* audio = std::get_if<ir::AudioBlock>(&block)) {
+            auto source_status = validate_audio_source(audio->source, loc);
+            if (!source_status.ok()) return source_status;
+            auto native_status = ir::validate_audio_native(*audio, loc);
+            if (!native_status.ok()) return native_status;
+            json::Value part = json::Value::object();
+            if (!allow_audio) {
+                losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                            "audio input has no representation on the target face"));
+                continue;
+            }
+            if (audio->source.type == "inline") {
+                json::Value blob = json::Value::object();
+                blob.set("mimeType", json::Value::string(audio->source.media_type.value_or("")));
+                blob.set("data", json::Value::string(audio->source.data.value_or("")));
+                part.set("inlineData", std::move(blob));
+            } else if (audio->source.provider.value_or("") == "google" &&
+                       audio->source.reference_type.value_or("") == "file_uri") {
+                json::Value blob = json::Value::object();
+                blob.set("mimeType", json::Value::string(audio->source.media_type.value_or("")));
+                blob.set("fileUri", json::Value::string(audio->source.value.value_or("")));
+                part.set("fileData", std::move(blob));
+            } else {
+                losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                            "audio input has no representation on the target face"));
+                continue;
+            }
+            parts.push_back(std::move(part));
+            auto native_losses = ir::audio_native_omission_losses(*audio, loc, "gemini");
+            losses->insert(losses->end(), native_losses.begin(), native_losses.end());
         } else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
             json::Value part = json::Value::object();
             const std::string mime = image->media_type.value_or("");
@@ -155,6 +201,12 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 blob.set("data", json::Value::string(*image->data));
                 part.set("inlineData", std::move(blob));
             } else if (image->url.has_value()) {
+                if (mime.empty()) {
+                    losses->push_back(make_loss(loc, "media_type",
+                                                std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                                "Gemini image URLs require a media type"));
+                    continue;
+                }
                 json::Value blob = json::Value::object();
                 blob.set("mimeType", json::Value::string(mime));
                 blob.set("fileUri", json::Value::string(*image->url));
@@ -259,7 +311,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
                     bool local_saw = *saw_call;
                     OXA_ASSIGN_OR_RETURN(auto children,
                                          encode_parts(content, loc + ".content", calls, opts,
-                                                      &local_saw, losses));
+                                                      &local_saw, losses, true));
                     json::Value array = json::Value::array();
                     for (auto& child : children) array.push_back(std::move(child));
                     function_response.set("parts", std::move(array));
@@ -271,7 +323,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 bool local_saw = *saw_call;
                 OXA_ASSIGN_OR_RETURN(auto children,
                                      encode_parts(content, loc + ".content", calls, opts,
-                                                  &local_saw, losses));
+                                                  &local_saw, losses, true));
                 json::Value array = json::Value::array();
                 for (auto& child : children) array.push_back(std::move(child));
                 function_response.set("parts", std::move(array));
@@ -531,12 +583,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
     json::Value contents = json::Value::array();
     const auto merged = merge_same_role(req.messages);
     for (std::size_t i = 0; i < merged.size(); ++i) {
-        const std::string role = merged[i].role == "assistant" ? "model" : "user";
+        const std::string role = merged[i].message.role == "assistant" ? "model" : "user";
         bool saw_call = false;
         OXA_ASSIGN_OR_RETURN(auto parts,
-                             encode_parts(merged[i].content,
-                                          "messages[" + std::to_string(i) + "].content", calls,
-                                          opts, &saw_call, &losses));
+                             encode_parts(merged[i].message.content, "", calls,
+                                          opts, &saw_call, &losses, role == "user", &merged[i].paths));
         json::Value content = json::Value::object();
         content.set("role", json::Value::string(role));
         json::Value array = json::Value::array();

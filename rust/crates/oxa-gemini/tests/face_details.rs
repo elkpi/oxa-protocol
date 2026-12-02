@@ -7,6 +7,175 @@ fn config() -> Config {
 }
 
 #[test]
+fn audio_media_conflicts_and_source_order() {
+    let conflict = r#"{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"fileData":{"mimeType":"audio/wav","fileUri":"fixture"}}"#;
+    let direct = format!(r#"{{"model":"m","contents":[{{"role":"user","parts":[{conflict}]}}]}}"#);
+    let nested = format!(
+        r#"{{"model":"m","contents":[{{"role":"user","parts":[{{"text":"go"}}]}},{{"role":"model","parts":[{{"functionCall":{{"name":"f","id":"c"}}}}]}},{{"role":"user","parts":[{{"functionResponse":{{"name":"f","id":"c","response":{{"output":""}},"parts":[{conflict}]}}}}]}}]}}"#
+    );
+    assert!(oxa_gemini::decode_request_json(&direct, &config()).is_err());
+    assert!(oxa_gemini::decode_request_json(&nested, &config()).is_err());
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let paths: Vec<_> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "contents[0].parts[0].inlineData.nested",
+            "contents[0].parts[0].sibling"
+        ]
+    );
+}
+
+#[test]
+fn response_audio_is_dropped_and_dotted_fields_keep_source_order() {
+    let response = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f"}},{"functionResponse":{"id":"c","name":"f","response":{"output":""},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]}}]},"finishReason":"STOP"}]}"#;
+    let (decoded, losses) = oxa_gemini::decode_response_json(response, &config()).unwrap();
+    let oxa_ir::Block::ToolResult { content, .. } = &decoded.content[1] else {
+        panic!("expected tool result");
+    };
+    assert!(content.is_empty());
+    assert_eq!(losses.len(), 1);
+    let dropped = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ=="},"sibling":false}]}]}"#;
+    let (_, dropped_losses) = oxa_gemini::decode_request_json(dropped, &config()).unwrap();
+    assert_eq!(dropped_losses.len(), 1);
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","nested":true},"sibling":false}]}],"contents[0].parts[0].inlineData.nested":false}"#;
+    let (_, ordered) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let fields: Vec<_> = ordered.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(
+        fields,
+        [
+            "nested",
+            "sibling",
+            "contents[0].parts[0].inlineData.nested"
+        ]
+    );
+}
+
+#[test]
+fn response_losses_follow_source_order() {
+    let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}"#;
+    let (_, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    let fields: Vec<_> = losses.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(
+        fields,
+        ["callExtra", "partExtra", "nestedExtra", "afterParts"]
+    );
+}
+
+#[test]
+fn response_order_ignores_a_root_key_that_spells_a_part_path() {
+    let raw = r#"{"candidates[0].content.parts[1]":false,"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"go","extra":false},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}"#;
+    let (_, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    let keys: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.field.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (
+                "candidates[0].content.parts[1]",
+                "candidates[0].content.parts[1]"
+            ),
+            ("candidates[0].content.parts[0].extra", "extra"),
+            ("candidates[0].content.parts[1]", "type"),
+        ]
+    );
+}
+
+#[test]
+fn image_url_without_mime_is_omitted() {
+    let request: oxa_ir::Request = oxa_ir::from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","url":"https://example.test/picture"}]}]}"#,
+    )
+    .unwrap();
+    let (wire, losses) = oxa_gemini::encode_request(&request, &config()).unwrap();
+    let parts = &wire.contents[0].parts;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].text.as_deref(), Some("look"));
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "messages[0].content[1]");
+    assert_eq!(losses[0].field, "media_type");
+}
+
+#[test]
+fn dotted_media_members_keep_source_order() {
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"QQ==","x.y":false},"after":true}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let fields: Vec<_> = losses.iter().map(|loss| loss.field.as_str()).collect();
+    assert_eq!(fields, ["x.y", "after"]);
+}
+
+#[test]
+fn media_requires_a_string_mime_type() {
+    for inline in [
+        r#"{"data":"QQ=="}"#,
+        r#"{"mimeType":42,"data":"QQ=="}"#,
+        r#"{"mimeType":null,"data":"QQ=="}"#,
+        r#"{"mimeType":"","data":"QQ=="}"#,
+    ] {
+        let raw =
+            format!(r#"{{"model":"m","contents":[{{"parts":[{{"inlineData":{inline}}}]}}]}}"#);
+        assert!(
+            oxa_gemini::decode_request_json(&raw, &config()).is_err(),
+            "accepted media without a string mimeType: {inline}"
+        );
+    }
+}
+
+#[test]
+fn function_object_members_and_response_native() {
+    let request = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{},"callInner":1}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"},"respInner":1}}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(request, &config()).unwrap();
+    let paths: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.field.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("contents[1].parts[0].functionCall.callInner", "callInner"),
+            (
+                "contents[2].parts[0].functionResponse.respInner",
+                "respInner"
+            ),
+        ]
+    );
+    let response = r#"{"responseId":"resp_fr","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionResponse":{"id":"c1","name":"f","response":{"output":"ok"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}"#;
+    let (decoded, response_losses) = oxa_gemini::decode_response_json(response, &config()).unwrap();
+    assert!(response_losses.is_empty());
+    let oxa_ir::Block::ToolResult { native, .. } = &decoded.content[1] else {
+        panic!("expected tool result");
+    };
+    assert!(native.is_empty());
+}
+
+#[test]
+fn image_media_metadata_reports_losses_at_exact_paths() {
+    let raw = r#"{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA","displayName":"cat.png","mediaExtra":1}},{"fileData":{"mimeType":"application/pdf","fileUri":"https://example.test/a.pdf","fileExtra":2}}]}],"model":"gemini-2.5-flash"}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(raw, &config()).unwrap();
+    let paths: Vec<_> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "contents[0].parts[0].inlineData.displayName",
+            "contents[0].parts[0].inlineData.mediaExtra",
+            "contents[0].parts[1].fileData.fileExtra",
+        ]
+    );
+}
+
+#[test]
+fn response_audio_uses_the_candidate_source_path() {
+    let raw = r#"{"responseId":"resp_audio","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}"#;
+    let (value, losses) = oxa_gemini::decode_response_json(raw, &config()).unwrap();
+    assert_eq!(value.content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "candidates[0].content.parts[1]");
+}
+
+#[test]
 fn invalid_tool_answer_turns_are_rejected() {
     let prefix = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"a","name":"f"}}]}"#;
     for suffix in [
@@ -500,6 +669,45 @@ fn encoder_rejects_terminal_event_with_open_block() {
 }
 
 #[test]
+fn rejects_empty_audio_and_audits_nested_media_fields() {
+    for part in [
+        r#"{"inlineData":{"mimeType":"audio/wav","data":""}}"#,
+        r#"{"fileData":{"mimeType":"audio/wav","fileUri":""}}"#,
+        r#"{"inlineData":{"mimeType":"audio/","data":"QQ=="}}"#,
+        r#"{"fileData":{"mimeType":"audio/","fileUri":"https://example.test/f"}}"#,
+    ] {
+        let wire = format!(r#"{{"model":"m","contents":[{{"role":"user","parts":[{part}]}}]}}"#);
+        assert!(
+            oxa_gemini::decode_request_json(&wire, &config()).is_err(),
+            "{part}"
+        );
+    }
+    let wire = r#"{"model":"m","contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","extension":true,"displayName":"clip","data":"QQ=="}},{"fileData":{"mimeType":"audio/wav","fileUri":"fixture","extension":false}}]}]}"#;
+    let (_, losses) = oxa_gemini::decode_request_json(wire, &config()).expect("decode");
+    let got: Vec<_> = losses
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.reason))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "contents[0].parts[0].inlineData.extension",
+                oxa_ir::LossReason::UnmappedField
+            ),
+            (
+                "contents[0].parts[0].inlineData.displayName",
+                oxa_ir::LossReason::UnmappedField
+            ),
+            (
+                "contents[0].parts[1].fileData.extension",
+                oxa_ir::LossReason::UnmappedField
+            ),
+        ]
+    );
+}
+
+#[test]
 fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
     // The part-level path rule (spec/20 §9) applies to thinking blocks too.
     let mut cc = oxa_chatcompletions::StreamEncoder::new(&oxa_chatcompletions::Config::default());
@@ -520,4 +728,65 @@ fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
         .expect("block");
     assert_eq!(losses.len(), 1);
     assert_eq!(losses[0].path, "events[1].block");
+}
+
+#[test]
+fn public_response_wire_preserves_all_candidates() {
+    let raw = r#"{"candidates":[{"index":0,"content":{"parts":[{"text":"first"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"second"}]},"finishReason":"MAX_TOKENS"}]}"#;
+    let wire: oxa_gemini::Response = serde_json::from_str(raw).expect("wire");
+    assert_eq!(wire.candidates[1].index, 1);
+    assert_eq!(wire.candidates[1].finish_reason, "MAX_TOKENS");
+    let encoded = serde_json::to_value(&wire).expect("serialize");
+    assert_eq!(
+        encoded["candidates"][1]["content"]["parts"][0]["text"],
+        "second"
+    );
+}
+
+#[test]
+fn encode_rejects_invalid_audio_sources_and_native_hosts() {
+    let text = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}]}"#;
+    let mut request: oxa_ir::Request = oxa_ir::from_json(text).expect("ir");
+    request.messages = vec![oxa_ir::Message {
+        role: oxa_ir::Role::User,
+        content: vec![oxa_ir::Block::Audio {
+            source: oxa_ir::AudioSource::Inline {
+                media_type: "audio/wav".into(),
+                data: String::new(),
+            },
+            native: Vec::new(),
+        }],
+    }];
+    assert!(oxa_gemini::encode_request_json(&request, &config()).is_err());
+
+    request.messages[0].content = vec![oxa_ir::Block::Audio {
+        source: oxa_ir::AudioSource::Inline {
+            media_type: "audio/wav".into(),
+            data: "QQ==".into(),
+        },
+        native: vec![oxa_ir::NativeAnnotation {
+            source: "openai".into(),
+            kind: "prompt_cache_breakpoint".into(),
+            value: "{}".into(),
+            omission: None,
+            projection: None,
+        }],
+    }];
+    assert!(oxa_gemini::encode_request_json(&request, &config()).is_err());
+}
+
+#[test]
+fn malformed_extra_candidate_does_not_fail_the_retained_one() {
+    let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"content":{"role":"model","parts":[{"inlineData":{"mimeType":null}}]}}]}"#;
+
+    let (response, losses) = oxa_gemini::decode_response_json(raw, &config()).expect("response");
+    assert_eq!(response.content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "candidates[1]");
+
+    let mut decoder = StreamDecoder::new(&config());
+    let events = decoder.feed_json(raw).expect("stream chunk");
+    assert!(!events.is_empty());
+    assert_eq!(decoder.losses().len(), 1);
+    assert_eq!(decoder.losses()[0].path, "candidates[1]");
 }

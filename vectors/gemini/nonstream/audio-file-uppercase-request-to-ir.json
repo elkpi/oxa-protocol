@@ -1,0 +1,12 @@
+{
+  "name": "gemini.nonstream.audio-file-uppercase-request-to-ir",
+  "description": "Gemini audio MIME detection is ASCII case-insensitive while the original MIME spelling is preserved.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "gemini"},
+  "input": {"model": "gemini-test", "contents": [{"role": "user", "parts": [{"fileData": {"mimeType": "AUDIO/MPEG", "fileUri": "https://example.test/file"}}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "gemini-test", "messages": [{"role": "user", "content": [{"type": "audio", "source": {"type": "reference", "provider": "google", "reference_type": "file_uri", "value": "https://example.test/file", "media_type": "AUDIO/MPEG"}}]}]},
+  "expected_losses": [],
+  "tags": ["audio", "request", "case-insensitive", "n-aud-3"]
+}

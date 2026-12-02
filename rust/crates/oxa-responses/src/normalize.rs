@@ -4,18 +4,19 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use oxa_ir::{
-    ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, Block, CustomToolOutput,
-    Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice, ToolChoiceMode,
-    ToolType,
+    ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
+    CustomToolOutput, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice,
+    ToolChoiceMode, ToolType,
 };
 
 use crate::error::Error;
 use crate::types::{
     ContentPart, ContentValue, ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT,
     ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT, ITEM_TYPE_MESSAGE,
-    ITEM_TYPE_REASONING, InputItem, OutputPart, OutputValue, PART_TYPE_INPUT_FILE,
-    PART_TYPE_INPUT_IMAGE, PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT, ROLE_USER,
-    TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
+    ITEM_TYPE_REASONING, InputItem, OutputPart, OutputValue, PART_TYPE_INPUT_AUDIO,
+    PART_TYPE_INPUT_FILE, PART_TYPE_INPUT_IMAGE, PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT,
+    ROLE_ASSISTANT, ROLE_USER, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED,
+    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
 };
 
 pub(crate) fn loss(
@@ -165,6 +166,24 @@ fn decode_content_part(
             match decode_image_url(&part.image_url, &format!("{path}[{index}].image_url")) {
                 Ok(block) => (vec![block], Vec::new()),
                 Err(image_loss) => (Vec::new(), vec![image_loss]),
+            }
+        }
+        "input_audio" => {
+            if !is_user {
+                return Ok((
+                    Vec::new(),
+                    vec![loss(
+                        format!("{path}[{index}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "audio input has no representation on the target face",
+                    )],
+                ));
+            }
+            match decode_audio_part(part, &format!("{path}[{index}]"))? {
+                (Some(block), _) => (vec![block], Vec::new()),
+                (None, Some(l)) => (Vec::new(), vec![l]),
+                (None, None) => (Vec::new(), Vec::new()),
             }
         }
         PART_TYPE_INPUT_FILE => {
@@ -953,20 +972,49 @@ pub(crate) fn decode_output_run(
             ))
         })?;
         if item.kind == ITEM_TYPE_FUNCTION_CALL_OUTPUT {
-            let OutputValue::Text(text) = output else {
-                return Err(Error::new(
-                    "responses: function_call_output must be a string",
-                ));
-            };
-            content.push(Block::ToolResult {
-                tool_use_id: item.call_id.clone(),
-                content: vec![Block::Text {
+            let content_blocks = match output {
+                OutputValue::Text(text) => vec![Block::Text {
                     logprobs: None,
                     text: text.clone(),
                     citations: None,
                     native: Vec::new(),
                     signature: None,
                 }],
+                OutputValue::Parts(parts) => {
+                    let mut blocks = Vec::new();
+                    for (j, p) in parts.iter().enumerate() {
+                        let path = format!("input[{index}].output[{j}]");
+                        match p.kind.as_str() {
+                            PART_TYPE_INPUT_TEXT => blocks.push(Block::Text {
+                                logprobs: None,
+                                text: p.text.clone(),
+                                citations: None,
+                                native: Vec::new(),
+                                signature: None,
+                            }),
+                            PART_TYPE_INPUT_AUDIO => {
+                                let (block, item_loss) = decode_audio_part(p, &path)?;
+                                if let Some(block) = block {
+                                    blocks.push(block);
+                                }
+                                if let Some(item_loss) = item_loss {
+                                    losses.push(item_loss);
+                                }
+                            }
+                            _ => losses.push(loss(
+                                path,
+                                "type",
+                                LossReason::UnsupportedSemantic,
+                                "function tool output content is not supported",
+                            )),
+                        }
+                    }
+                    blocks
+                }
+            };
+            content.push(Block::ToolResult {
+                tool_use_id: item.call_id.clone(),
+                content: content_blocks,
                 is_error: None,
                 native: Vec::new(),
             });
@@ -999,6 +1047,15 @@ pub(crate) fn decode_output_run(
                                     native: Vec::new(),
                                     signature: None,
                                 });
+                            }
+                            PART_TYPE_INPUT_AUDIO => {
+                                let (block, item_loss) = decode_audio_part(p, &path)?;
+                                if let Some(block) = block {
+                                    blocks.push(block);
+                                }
+                                if let Some(item_loss) = item_loss {
+                                    losses.push(item_loss);
+                                }
                             }
                             PART_TYPE_INPUT_IMAGE if !p.image_url.is_empty() => {
                                 match decode_image_url(&p.image_url, &format!("{path}.image_url")) {
@@ -1265,7 +1322,11 @@ pub(crate) fn encode_image_block(
 
 /// N-R-3 and N-R-4 render user content as string shorthand only for exactly
 /// one text block; otherwise the supported content parts array is used.
-pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue, Vec<Loss>) {
+fn encode_user_content(
+    blocks: &[Block],
+    positions: &[usize],
+    path: &str,
+) -> (ContentValue, Vec<Loss>) {
     let has_pcb = blocks.iter().any(|b| match b {
         Block::Text { native, .. }
         | Block::Image { native, .. }
@@ -1283,9 +1344,10 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
         ] = blocks
     {
         let mut losses = Vec::new();
+        let index = positions[0];
         if signature.as_ref().is_some_and(|s| !s.is_empty()) {
             losses.push(loss(
-                format!("{path}[0].signature"),
+                format!("{path}[{index}].signature"),
                 "signature",
                 LossReason::UnmappedField,
                 "Responses carries no signature on message content parts or function_call items",
@@ -1298,7 +1360,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
             let has_openai = cites.iter().any(|c| c.source == "openai");
             if has_anthropic {
                 losses.push(loss(
-                    format!("{path}[0].citations"),
+                    format!("{path}[{index}].citations"),
                     "citations",
                     LossReason::UnsupportedSemantic,
                     "anthropic text citations; the target face cannot preserve source locations and replay metadata",
@@ -1306,7 +1368,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
             }
             if has_openai {
                 losses.push(loss(
-                    format!("{path}[0].citations"),
+                    format!("{path}[{index}].citations"),
                     "citations",
                     LossReason::UnsupportedSemantic,
                     "openai text annotations; the target face cannot preserve source locations and replay metadata",
@@ -1317,7 +1379,8 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
     }
     let mut parts = Vec::new();
     let mut losses = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
+    let mut has_non_text = false;
+    for (&index, block) in positions.iter().zip(blocks) {
         match block {
             Block::Text { text, citations, native, signature, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
@@ -1397,10 +1460,17 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     if let Some(v) = oxa_ir::openai_breakpoint_wire(native) {
                         part.prompt_cache_breakpoint = Some(v);
                     }
+                    has_non_text = true;
                     parts.push(part);
                 }
                 Err(image_loss) => losses.push(image_loss),
             },
+            Block::Audio { .. } => {
+                if let Some(part) = encode_audio_part(block, &format!("{path}[{index}]"), &mut losses) {
+                    has_non_text = true;
+                    parts.push(part);
+                }
+            }
             Block::Document { file_id, url, data, native, .. } => {
                 let mut count = 0;
                 if file_id.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
@@ -1434,6 +1504,7 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
                     } else if let Some(d) = data {
                         cp.file_data = Some(d.clone());
                     }
+                    has_non_text = true;
                     parts.push(cp);
                 }
             }
@@ -1445,12 +1516,24 @@ pub(crate) fn encode_user_content(blocks: &[Block], path: &str) -> (ContentValue
             )),
         }
     }
+    if !has_non_text
+        && parts.len() == 1
+        && parts[0].kind == PART_TYPE_INPUT_TEXT
+        && parts[0].prompt_cache_breakpoint.is_none()
+    {
+        return (ContentValue::Text(parts[0].text.clone()), losses);
+    }
     (ContentValue::Parts(parts), losses)
 }
 
 /// N-R-10 hoists function_call_output items ahead of regular user content.
-pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<InputItem>, Vec<Loss>) {
+pub(crate) fn encode_user_message(
+    message: &IrMessage,
+    path: &str,
+    offset: usize,
+) -> (Vec<InputItem>, Vec<Loss>) {
     let mut normal = Vec::new();
+    let mut normal_positions = Vec::new();
     let mut results = Vec::new();
     let mut first = None;
     let mut last = None;
@@ -1461,11 +1544,12 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
                 | Block::CustomToolResult { .. }
                 | Block::ApplyPatchToolResult { .. }
         ) {
-            results.push(b.clone());
+            results.push((i + offset, b));
             last = Some(i);
         } else {
             first.get_or_insert(i);
             normal.push(b.clone());
+            normal_positions.push(i + offset);
         }
     }
     let mut losses = Vec::new();
@@ -1480,7 +1564,7 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
         ));
     }
     let mut items = Vec::new();
-    for (i, b) in results.iter().enumerate() {
+    for &(i, b) in &results {
         match b {
             Block::ToolResult {
                 tool_use_id,
@@ -1489,14 +1573,30 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
                 ..
             } => {
                 let mut out = String::new();
+                let mut output_parts = Vec::new();
+                let mut has_non_text = false;
                 for (inner_idx, inner) in content.iter().enumerate() {
                     if let Block::Text {
                         text, signature, ..
                     } = inner
                     {
                         out.push_str(text);
+                        output_parts.push(ContentPart {
+                            kind: PART_TYPE_INPUT_TEXT.to_string(),
+                            text: text.clone(),
+                            ..Default::default()
+                        });
                         if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                             losses.push(loss(format!("{path}.content[{i}].content[{inner_idx}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
+                        }
+                    } else if matches!(inner, Block::Audio { .. }) {
+                        if let Some(part) = encode_audio_part(
+                            inner,
+                            &format!("{path}.content[{i}].content[{inner_idx}]"),
+                            &mut losses,
+                        ) {
+                            has_non_text = true;
+                            output_parts.push(part);
                         }
                     } else {
                         losses.push(loss(
@@ -1518,7 +1618,11 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
                 items.push(InputItem {
                     kind: ITEM_TYPE_FUNCTION_CALL_OUTPUT.to_string(),
                     call_id: tool_use_id.clone(),
-                    output: Some(OutputValue::Text(out)),
+                    output: Some(if has_non_text {
+                        OutputValue::Parts(output_parts)
+                    } else {
+                        OutputValue::Text(out)
+                    }),
                     ..InputItem::default()
                 });
             }
@@ -1552,6 +1656,15 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
                                     Ok(p) => parts.push(p),
                                     Err(l) => losses.push(l),
                                 },
+                                Block::Audio { .. } => {
+                                    if let Some(part) = encode_audio_part(
+                                        b,
+                                        &format!("{path}.content[{i}].output[{j}]"),
+                                        &mut losses,
+                                    ) {
+                                        parts.push(part);
+                                    }
+                                }
                                 _ => losses.push(loss(
                                     format!("{path}.content[{i}].output[{j}]"),
                                     "type",
@@ -1604,7 +1717,7 @@ pub(crate) fn encode_user_message(message: &IrMessage, path: &str) -> (Vec<Input
         }
     }
     if !normal.is_empty() || results.is_empty() {
-        let (c, l) = encode_user_content(&normal, &format!("{path}.content"));
+        let (c, l) = encode_user_content(&normal, &normal_positions, &format!("{path}.content"));
         items.push(InputItem {
             role: ROLE_USER.to_string(),
             content: Some(c),
@@ -1798,6 +1911,7 @@ pub(crate) fn encode_assistant_message(
             )),
             Block::Image { .. }
             | Block::Document { .. }
+            | Block::Audio { .. }
             | Block::ToolResult { .. }
             | Block::CustomToolResult { .. }
             | Block::ApplyPatchToolResult { .. } => losses.push(loss(
@@ -1912,5 +2026,209 @@ impl ReasoningBuilder {
         };
         self.items[idx].cipher = Some(cipher);
         self.cur = None;
+    }
+}
+
+fn decode_audio_part(
+    part: &ContentPart,
+    path: &str,
+) -> Result<(Option<Block>, Option<Loss>), Error> {
+    let has_url = part.audio_url.is_some() || part.audio_url_present;
+    let has_file = part.file_id.is_some() || part.file_id_present;
+    if has_url == has_file {
+        return Err(Error::new(format!(
+            "responses: {path}: input_audio requires exactly one source"
+        )));
+    }
+    if has_file {
+        let Some(id) = &part.file_id else {
+            return Err(Error::new(format!(
+                "responses: {path}.file_id must be a string"
+            )));
+        };
+        if id.is_empty() {
+            return Err(Error::new(format!("responses: {path}.file_id is empty")));
+        }
+        return Ok((
+            Some(Block::Audio {
+                source: AudioSource::Reference {
+                    provider: "openai".into(),
+                    reference_type: "file_id".into(),
+                    value: id.clone(),
+                    media_type: None,
+                },
+                native: Vec::new(),
+            }),
+            None,
+        ));
+    }
+    let Some(raw) = part.audio_url.as_deref() else {
+        return Err(Error::new(format!(
+            "responses: {path}.audio_url must be a string"
+        )));
+    };
+    let Some(comma) = raw.find(',') else {
+        return Ok((None, Some(audio_loss(path))));
+    };
+    let marker = ";base64";
+    if !raw
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        || comma <= 5 + marker.len()
+        || !raw
+            .get(comma - marker.len()..comma)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(marker))
+    {
+        return Ok((None, Some(audio_loss(path))));
+    }
+    let Some(media) = unescape_audio_mime(&raw[5..comma - marker.len()]) else {
+        return Ok((None, Some(audio_loss(path))));
+    };
+    let data = &raw[comma + 1..];
+    if !media.to_ascii_lowercase().starts_with("audio/") || media.len() <= 6 || data.is_empty() {
+        return Ok((None, Some(audio_loss(path))));
+    }
+    Ok((
+        Some(Block::Audio {
+            source: AudioSource::Inline {
+                media_type: media,
+                data: data.to_string(),
+            },
+            native: Vec::new(),
+        }),
+        None,
+    ))
+}
+
+fn unescape_audio_mime(media: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(media.len());
+    let mut bytes = media.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)? as u8;
+            let low = char::from(bytes.next()?).to_digit(16)? as u8;
+            decoded.push(high << 4 | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn escape_mime_token(value: &str, extra: &str) -> String {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || b"-_.!~*'()".contains(&byte)
+            || extra.as_bytes().contains(&byte)
+        {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[(byte >> 4) as usize]));
+            encoded.push(char::from(HEX[(byte & 15) as usize]));
+        }
+    }
+    encoded
+}
+
+/// Splits on semicolons outside quoted strings, so a semicolon inside a
+/// parameter value stays part of that value.
+fn split_mime_parameters(mime: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (index, char) in mime.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if char == '\\' {
+                escaped = true;
+            } else if char == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if char == '"' {
+            in_quotes = true;
+        } else if char == ';' {
+            segments.push(&mime[start..index]);
+            start = index + 1;
+        }
+    }
+    segments.push(&mime[start..]);
+    segments
+}
+
+/// Remove ASCII padding around MIME separators (spec/19).
+fn trim_mime_space(value: &str) -> &str {
+    value.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
+fn escape_audio_mime(mime: &str) -> String {
+    let segments = split_mime_parameters(mime);
+    let mut encoded = escape_mime_token(trim_mime_space(segments[0]), "/");
+    for segment in &segments[1..] {
+        encoded.push(';');
+        match trim_mime_space(segment).split_once('=') {
+            Some((name, value)) => {
+                encoded.push_str(&escape_mime_token(trim_mime_space(name), ""));
+                encoded.push('=');
+                encoded.push_str(&escape_mime_token(trim_mime_space(value), "/="));
+            }
+            None => encoded.push_str(&escape_mime_token(trim_mime_space(segment), "")),
+        }
+    }
+    encoded
+}
+
+fn audio_loss(path: &str) -> Loss {
+    loss(
+        path.to_string(),
+        "type",
+        LossReason::UnsupportedSemantic,
+        "audio input has no representation on the target face",
+    )
+}
+
+fn encode_audio_part(block: &Block, path: &str, losses: &mut Vec<Loss>) -> Option<ContentPart> {
+    let Block::Audio { source, .. } = block else {
+        return None;
+    };
+    match source {
+        AudioSource::Inline { media_type, data } => Some(ContentPart {
+            kind: PART_TYPE_INPUT_AUDIO.to_string(),
+            audio_url: Some(format!(
+                "data:{};base64,{data}",
+                escape_audio_mime(media_type)
+            )),
+            ..Default::default()
+        }),
+        AudioSource::Reference {
+            provider,
+            reference_type,
+            value,
+            media_type,
+        } if provider == "openai" && reference_type == "file_id" => {
+            if media_type.is_some() {
+                losses.push(loss(
+                    path.to_string(),
+                    "media_type",
+                    LossReason::UnmappedField,
+                    "OpenAI audio file references carry no media_type",
+                ));
+            }
+            Some(ContentPart {
+                kind: PART_TYPE_INPUT_AUDIO.to_string(),
+                file_id: Some(value.clone()),
+                ..Default::default()
+            })
+        }
+        _ => {
+            losses.push(audio_loss(path));
+            None
+        }
     }
 }

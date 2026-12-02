@@ -448,6 +448,11 @@ function blockDocument(block: Block): JsonObject {
         ...(block.data === undefined ? {} : { data: block.data }),
         ...(block.url === undefined ? {} : { url: block.url }),
       };
+    case "audio":
+      return {
+        type: "audio",
+        source: block.source,
+      };
     case "document":
       return {
         type: "document",

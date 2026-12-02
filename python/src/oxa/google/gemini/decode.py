@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, compact_json
+from oxa._wire import RawDocument, compact_json, parse_path
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -17,6 +17,8 @@ from oxa.ir import (
     STOP_REFUSAL,
     STOP_TOOL_USE,
     DocumentBlock,
+    AudioBlock,
+    AudioSource,
     ImageBlock,
     InputTokensDetails,
     Loss,
@@ -129,6 +131,93 @@ class _CallRegistry:
         raise _GeminiError(f"gemini: functionResponse name {name!r} has no matching call")
 
 
+AUDIO_LOSS_DETAIL = "audio input has no representation on the target face"
+
+
+def _audio_loss(loc: str) -> Loss:
+    return Loss(
+        path=loc,
+        field="type",
+        reason=LOSS_UNSUPPORTED_SEMANTIC,
+        detail=AUDIO_LOSS_DETAIL,
+    )
+
+
+def _validate_omitted_audio(part: dict[str, Any], media: dict[str, Any], loc: str) -> None:
+    key = "inlineData" if "inlineData" in part else "fileData"
+    source_key = "data" if key == "inlineData" else "fileUri"
+    value = media.get(source_key)
+    if not isinstance(value, str):
+        raise _GeminiError(f"gemini: {loc}.{key}.{source_key} must be a string")
+    if not value or len(media["mimeType"]) <= len("audio/"):
+        raise _GeminiError(
+            f"gemini: {loc}.{key} audio source and MIME subtype must not be empty"
+        )
+
+
+def _unsupported_part(loc: str) -> Loss:
+    return Loss(
+        path=loc,
+        field="type",
+        reason=LOSS_UNSUPPORTED_SEMANTIC,
+        detail="Gemini part has no supported IR representation",
+    )
+
+
+def _decode_media_part(
+    part: dict[str, Any], loc: str, role: str, losses: list[Loss]
+) -> Any | None:
+    key = "inlineData" if "inlineData" in part else "fileData"
+    media = _object(part[key], f"{loc}.{key}")
+    mime = _string(media.get("mimeType"), f"{loc}.mimeType")
+    if not mime:
+        raise _GeminiError(f"gemini: {loc}.{key}.mimeType must not be empty")
+    lower_mime = mime.lower()
+    if lower_mime.startswith("audio/") and len(mime) <= len("audio/"):
+        raise _GeminiError(f"gemini: {loc} audio MIME subtype must not be empty")
+    source_key = "data" if key == "inlineData" else "fileUri"
+    media_path = f"{loc}.{key}"
+    for field in media:
+        if field not in ("mimeType", source_key):
+            losses.append(_unmapped(f"{media_path}.{field}", field))
+    if role in ("user", "tool") and lower_mime.startswith("audio/"):
+        value = _string(media.get(source_key), f"{media_path}.{source_key}")
+        if not value:
+            raise _GeminiError(
+                f"gemini: {media_path}.{source_key} must not be empty"
+            )
+        if key == "inlineData":
+            return AudioBlock(
+                source=AudioSource(type="inline", media_type=mime, data=value)
+            )
+        return AudioBlock(
+            source=AudioSource(
+                type="reference",
+                provider="google",
+                reference_type="file_uri",
+                value=value,
+                media_type=mime,
+            )
+        )
+    if mime.startswith("image/"):
+        if key == "inlineData":
+            return ImageBlock(
+                media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+            )
+        return ImageBlock(
+            media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
+        )
+    if mime == "application/pdf":
+        if key == "fileData":
+            return DocumentBlock(
+                url=_string(media.get("fileUri"), f"{loc}.fileUri")
+            )
+        return DocumentBlock(
+            media_type=mime, data=_string(media.get("data"), f"{loc}.data")
+        )
+    return None
+
+
 def _decode_part(
     part: dict[str, Any],
     content_index: int,
@@ -137,8 +226,19 @@ def _decode_part(
     losses: list[Loss],
     document: RawDocument | None,
     path: tuple[str | int, ...],
+    role: str = "model",
+    path_prefix: str | None = None,
+    in_response: bool = False,
 ) -> Any | None:
-    loc = f"contents[{content_index}].parts[{part_index}]"
+    loc = path_prefix or f"contents[{content_index}].parts[{part_index}]"
+    loss_start = len(losses)
+    if "inlineData" in part and "fileData" in part:
+        raise _GeminiError(f"gemini: {loc} carries multiple media sources")
+    media = part.get("inlineData", part.get("fileData"))
+    if role != "user" and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        _validate_omitted_audio(part, media, loc)
+        losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
+        return None
     known = {
         "text",
         "thought",
@@ -159,14 +259,14 @@ def _decode_part(
         k in part
         for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
     ):
-        losses.append(
+        losses[loss_start:] = [
             Loss(
                 path=loc,
                 field="type",
                 reason=LOSS_UNSUPPORTED_SEMANTIC,
                 detail="Gemini server tool history has no IR equivalent",
             )
-        )
+        ]
         return None
     signature = part.get("thoughtSignature")
     if signature is not None:
@@ -188,6 +288,9 @@ def _decode_part(
             native_id = _string(native_id, f"{loc}.functionCall.id")
         call_id = native_id or f"{DEFAULT_TOOL_ID_PREFIX}{content_index}_{part_index}"
         calls.add(call_id, name, native_id)
+        for key in call:
+            if key not in {"id", "name", "args"}:
+                losses.append(_unmapped(f"{loc}.functionCall.{key}", key))
         return ToolUseBlock(
             id=call_id, name=name, input=input_text, signature=signature
         )
@@ -203,14 +306,19 @@ def _decode_part(
         text, is_error = _function_response_text(body, body_text)
         content: list[Any] = []
         nested = _array(response.get("parts", []), f"{loc}.functionResponse.parts")
-        if text != "" or not nested or is_error:
+        if text != "" or not nested:
             content.append(TextBlock(text=text))
         for k, item in enumerate(nested):
             nested_path = f"{loc}.functionResponse.parts[{k}]"
             nested_part = _object(item, nested_path)
-            block = _tp_nested_part(nested_part, nested_path, losses)
+            block = _tp_nested_part(
+                nested_part, nested_path, losses, role == "user", in_response
+            )
             if block is not None:
                 content.append(block)
+        for key in response:
+            if key not in {"id", "name", "response", "parts"}:
+                losses.append(_unmapped(f"{loc}.functionResponse.{key}", key))
         return ToolResultBlock(
             tool_use_id=calls.resolve(
                 _string(response["id"], f"{loc}.functionResponse.id")
@@ -224,34 +332,17 @@ def _decode_part(
                 NativeAnnotation(
                     source="google", kind="function_response", value=body_text
                 ),
-            ),
+            )
+            if role == "user"
+            else (),
         )
     if "inlineData" in part or "fileData" in part:
         if signature is not None:
             raise _GeminiError(f"gemini: {loc} media part must not carry a signature")
-        key = "inlineData" if "inlineData" in part else "fileData"
-        media = _object(part[key], f"{loc}.{key}")
-        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
-        location = (
-            {"data": _string(media.get("data"), f"{loc}.data")}
-            if key == "inlineData"
-            else {"url": _string(media.get("fileUri"), f"{loc}.fileUri")}
-        )
-        if mime.startswith("image/"):
-            return ImageBlock(media_type=mime, **location)
-        if mime == "application/pdf":
-            if key == "fileData":
-                return DocumentBlock(**location)
-            return DocumentBlock(media_type=mime, **location)
-        losses.append(
-            Loss(
-                path=loc,
-                field="type",
-                reason=LOSS_UNSUPPORTED_SEMANTIC,
-                detail="Gemini part has no supported IR representation",
-            )
-        )
-        return None
+        block = _decode_media_part(part, loc, role, losses)
+        if block is None:
+            losses[loss_start:] = [_unsupported_part(loc)]
+        return block
     if "text" in part:
         text = _string(part["text"], f"{loc}.text")
         thought = part.get("thought") is True
@@ -262,44 +353,38 @@ def _decode_part(
 
 
 def _tp_nested_part(
-    part: dict[str, Any], loc: str, losses: list[Loss]
+    part: dict[str, Any],
+    loc: str,
+    losses: list[Loss],
+    allow_audio: bool,
+    in_response: bool,
 ) -> Any | None:
+    loss_start = len(losses)
+    if "inlineData" in part and "fileData" in part:
+        raise _GeminiError(f"gemini: {loc} carries multiple media sources")
+    media = part.get("inlineData", part.get("fileData"))
+    if not allow_audio and isinstance(media, dict) and isinstance(media.get("mimeType"), str) and media["mimeType"].lower().startswith("audio/"):
+        _validate_omitted_audio(part, media, loc)
+        losses.append(_audio_loss(loc) if in_response else _unsupported_part(loc))
+        return None
     for key in part:
         if key not in {"text", "inlineData", "fileData"}:
             losses.append(_unmapped(f"{loc}.{key}", key))
     if "text" in part:
         return TextBlock(text=_string(part["text"], f"{loc}.text"))
-    for key in ("inlineData", "fileData"):
-        if key not in part:
-            continue
-        media = _object(part[key], f"{loc}.{key}")
-        mime = _string(media.get("mimeType"), f"{loc}.mimeType")
-        if mime.startswith("image/"):
-            if key == "inlineData":
-                return ImageBlock(
-                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
-                )
-            return ImageBlock(
-                media_type=mime, url=_string(media.get("fileUri"), f"{loc}.fileUri")
-            )
-        if mime == "application/pdf":
-            if key == "inlineData":
-                return DocumentBlock(
-                    media_type=mime, data=_string(media.get("data"), f"{loc}.data")
-                )
-            return DocumentBlock(
-                url=_string(media.get("fileUri"), f"{loc}.fileUri")
-            )
-        if key == "fileData" and not mime:
-            raise _GeminiError(f"gemini: {loc} fileData requires mimeType")
-    losses.append(
+    if "inlineData" in part or "fileData" in part:
+        block = _decode_media_part(part, loc, "tool", losses)
+        if block is None:
+            losses[loss_start:] = [_unsupported_part(loc)]
+        return block
+    losses[loss_start:] = [
         Loss(
             path=loc,
             field="type",
             reason=LOSS_UNSUPPORTED_SEMANTIC,
             detail="Gemini part has no supported IR representation",
         )
-    )
+    ]
     return None
 
 
@@ -800,6 +885,7 @@ def decode_request(
                 losses,
                 document,
                 ("contents", i, "parts", j),
+                role,
             )
             if block is not None:
                 blocks.append(block)
@@ -809,6 +895,9 @@ def decode_request(
         role_name = "assistant" if role == "model" else "user"
         messages.append(Message(role=role_name, content=blocks))
     messages = _merge_tool_result_contents(messages)
+    for message in messages:
+        if not message.content:
+            message.content.append(TextBlock(text=""))
     _order_tool_results(messages)
 
     tools = _decode_tools(wire.get("tools", []), document, losses)
@@ -860,11 +949,37 @@ def decode_request(
     )
 
 
+def _order_json_losses(document: RawDocument, losses: list[Loss]) -> None:
+    def position(loss: Loss) -> int:
+        # A root key can itself contain dots and brackets. Match that literal
+        # key before parsing the path, so it cannot steal a nested field's span.
+        if loss.path == loss.field:
+            literal = (loss.path,)
+            return document.key_positions.get(literal, document.tokens.get(literal, (len(document.text),))[0])
+        path = parse_path(loss.path)
+        if loss.reason != "unsupported-semantic" and loss.field:
+            # Peel the full field name before parsing, so a member that itself
+            # contains dots or brackets stays one segment.
+            suffix = "." + loss.field
+            parent = (
+                parse_path(loss.path[: -len(suffix)])
+                if loss.path.endswith(suffix)
+                else path
+            )
+            field_path = parent + (loss.field,)
+            if field_path in document.key_positions:
+                return document.key_positions[field_path]
+        return document.key_positions.get(path, document.tokens.get(path, (len(document.text),))[0])
+    losses.sort(key=position)
+
+
 def decode_request_json(
     raw_text: str, table: Table | None = None
 ) -> tuple[Request, list[Loss]]:
     document = RawDocument(raw_text)
-    return decode_request(document.data, document.text, table)
+    request, losses = decode_request(document.data, document.text, table)
+    _order_json_losses(document, losses)
+    return request, losses
 
 
 def decode_response(
@@ -949,6 +1064,8 @@ def decode_response(
                 losses,
                 document,
                 ("candidates", 0, "content", "parts", j),
+                path_prefix=f"candidates[0].content.parts[{j}]",
+                in_response=True,
             )
             if block is None:
                 continue
@@ -1035,4 +1152,6 @@ def decode_response_json(
     raw_text: str, table: Table | None = None
 ) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
-    return decode_response(document.data, document.text, table)
+    response, losses = decode_response(document.data, document.text, table)
+    _order_json_losses(document, losses)
+    return response, losses

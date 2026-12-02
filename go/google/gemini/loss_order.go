@@ -30,7 +30,22 @@ func orderTypedLosses(losses []ir.Loss) {
 func orderJSONLosses(raw []byte, losses []ir.Loss) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	positions := map[string]int{}
+	// A loss is keyed by both its node path and, for field losses, the member
+	// name that produced it. The pair keeps a dotted source key (for example
+	// "contents[0].parts[0].inlineData.nested" appearing literally at the root)
+	// from colliding with the nested path of the same spelling.
+	type sourceKey struct {
+		path  string
+		field string
+	}
+	positions := map[sourceKey]int{}
+	record := func(path, field string, offset int) {
+		positions[sourceKey{path, field}] = offset
+		node := sourceKey{path, ""}
+		if _, seen := positions[node]; !seen {
+			positions[node] = offset
+		}
+	}
 	var walk func(string) error
 	walk = func(path string) error {
 		token, err := decoder.Token()
@@ -56,7 +71,7 @@ func orderJSONLosses(raw []byte, losses []ir.Loss) {
 				if path != "" {
 					child = path + "." + name
 				}
-				positions[child] = int(decoder.InputOffset())
+				record(child, name, int(decoder.InputOffset()))
 				if err := walk(child); err != nil {
 					return err
 				}
@@ -64,7 +79,7 @@ func orderJSONLosses(raw []byte, losses []ir.Loss) {
 		case '[':
 			for i := 0; decoder.More(); i++ {
 				child := fmt.Sprintf("%s[%d]", path, i)
-				positions[child] = int(decoder.InputOffset())
+				record(child, "", int(decoder.InputOffset()))
 				if err := walk(child); err != nil {
 					return err
 				}
@@ -78,10 +93,19 @@ func orderJSONLosses(raw []byte, losses []ir.Loss) {
 	if walk("") != nil {
 		return
 	}
-	offset := func(path string) int {
-		for path != "" {
-			if value, ok := positions[path]; ok {
+	offset := func(loss ir.Loss) int {
+		if loss.Reason != ir.LossUnsupportedSemantic {
+			if value, ok := positions[sourceKey{loss.Path, loss.Field}]; ok {
 				return value
+			}
+		}
+		path := loss.Path
+		for {
+			if value, ok := positions[sourceKey{path, ""}]; ok {
+				return value
+			}
+			if path == "" {
+				break
 			}
 			i := strings.LastIndexAny(path, ".[")
 			if i < 0 {
@@ -91,5 +115,5 @@ func orderJSONLosses(raw []byte, losses []ir.Loss) {
 		}
 		return len(raw) + 1
 	}
-	sort.SliceStable(losses, func(i, j int) bool { return offset(losses[i].Path) < offset(losses[j].Path) })
+	sort.SliceStable(losses, func(i, j int) bool { return offset(losses[i]) < offset(losses[j]) })
 }

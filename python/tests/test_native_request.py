@@ -17,6 +17,8 @@ from oxa.openai.responses import (
     encode_request as r_encode_request,
 )
 from oxa.ir import (
+    AudioBlock,
+    AudioSource,
     CompactionBlock,
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -884,6 +886,87 @@ class NativeRequestTest(unittest.TestCase):
             )
         ])
         validate_native_request(req)
+
+    def test_audio_native_omission_follows_target_support(self) -> None:
+        annotation = NativeAnnotation(
+            source="future_provider", kind="marker", value="true"
+        )
+        inline = AudioSource(type="inline", media_type="audio/wav", data="QQ==")
+        ogg = AudioSource(type="inline", media_type="audio/ogg", data="QQ==")
+        google = AudioSource(
+            type="reference",
+            provider="google",
+            reference_type="file_uri",
+            value="fixture",
+            media_type="audio/wav",
+        )
+        openai = AudioSource(
+            type="reference",
+            provider="openai",
+            reference_type="file_id",
+            value="file_1",
+        )
+
+        def request_for(source: AudioSource) -> Request:
+            return Request(
+                model="m",
+                messages=[
+                    Message(
+                        role="user",
+                        content=[
+                            AudioBlock(source=source, native=[annotation])
+                        ],
+                    )
+                ],
+            )
+
+        cases = [
+            ("responses", inline, 1),
+            ("responses", google, 0),
+            ("responses", openai, 1),
+            ("chatcompletions", inline, 1),
+            ("chatcompletions", ogg, 0),
+            ("chatcompletions", openai, 0),
+            ("gemini", inline, 1),
+            ("gemini", google, 1),
+            ("anthropic", inline, 0),
+        ]
+        for target, source, want in cases:
+            losses = omitted_native_request_losses(request_for(source), target)
+            self.assertEqual(len(losses), want, (target, losses))
+            if want == 1:
+                self.assertEqual(
+                    losses[0].path, "messages[0].content[0].native[0]"
+                )
+                self.assertEqual(losses[0].field, "source")
+
+    def test_audio_block_rejects_prompt_cache_breakpoint(self) -> None:
+        req = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(
+                            source=AudioSource(
+                                type="inline",
+                                media_type="audio/wav",
+                                data="QQ==",
+                            ),
+                            native=[
+                                NativeAnnotation(
+                                    source="openai",
+                                    kind="prompt_cache_breakpoint",
+                                    value="{}",
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(CodecError):
+            validate_native_request(req)
 
 
 if __name__ == "__main__":

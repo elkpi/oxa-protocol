@@ -36,9 +36,15 @@ type rawJSONLoss struct {
 	offset int
 }
 
+// rawJSONKey names an object member by its parent path and key, so a literal
+// root key containing dots cannot collide with a nested structural path.
+type rawJSONKey struct {
+	parent, key string
+}
+
 type rawJSONLocations struct {
-	keys   map[string]int
-	values map[string]int
+	keys   map[rawJSONKey]int
+	values map[rawJSONKey]int
 }
 
 var rawMessageType = reflect.TypeOf(json.RawMessage{})
@@ -66,7 +72,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
 	return req, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -85,7 +91,7 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
 	return resp, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -98,12 +104,13 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err := json.Unmarshal(raw, &chunk); err != nil {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
-	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "")
 	before := len(d.losses)
 	events, err := d.Feed(&chunk)
 	if err != nil {
 		return nil, err
 	}
+	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "",
+		droppedUnits(d.losses[before:]))
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
 	d.losses = append(d.losses[:before], ordered...)
 	return events, nil
@@ -277,6 +284,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ContentPartTypeText, ContentPartTypeImageURL:
 				return rawObjectSchema(t, []string{"type", "text", "image_url", "prompt_cache_breakpoint"}, map[string]*rawJSONSchema{
 					"prompt_cache_breakpoint": {fields: map[string]*rawJSONSchema{"mode": nil, "ttl": nil}},
+				}, seen)
+			case "input_audio":
+				return rawObjectSchema(t, []string{"type", "input_audio"}, map[string]*rawJSONSchema{
+					"input_audio": rawObjectSchema(reflect.TypeOf(AudioInputWire{}), []string{"data", "format"}, nil, seen),
 				}, seen)
 			case ContentPartTypeFile:
 				return rawObjectSchema(t, []string{"type", "file", "prompt_cache_breakpoint"}, map[string]*rawJSONSchema{
@@ -488,23 +499,39 @@ func rawObjectSchema(t reflect.Type, allowed []string, overrides map[string]*raw
 	return schema
 }
 
-func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]rawJSONLoss, rawJSONLocations) {
-	locations := rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
+// droppedUnits lists whole units the converter already reported as
+// unsupported; the audit walk does not descend into them (spec/02 §4).
+func droppedUnits(losses []ir.Loss) map[string]bool {
+	var dropped map[string]bool
+	for _, loss := range losses {
+		if loss.Reason == ir.LossUnsupportedSemantic {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[loss.Path] = true
+		}
+	}
+	return dropped
+}
+
+func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
+	locations := rawJSONLocations{keys: make(map[rawJSONKey]int), values: make(map[rawJSONKey]int)}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
 	visit = func(current *rawJSONNode, shape *rawJSONSchema, currentPath string) {
 		if current == nil {
 			return
 		}
-		locations.values[currentPath] = current.start
+		if dropped[currentPath] {
+			return
+		}
 		if shape == nil {
 			return
 		}
 		if shape.variant != nil {
 			for _, field := range current.fields {
-				fieldPath := joinRawJSONPath(currentPath, field.name)
-				locations.keys[fieldPath] = field.keyOffset
-				locations.values[fieldPath] = field.value.start
+				locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
+				locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			}
 			shape = shape.variant(current)
 			if shape == nil {
@@ -516,6 +543,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 				return
 			}
 			for index, item := range current.items {
+				locations.values[rawJSONKey{currentPath, fmt.Sprintf("[%d]", index)}] = item.start
 				visit(item, shape.items, fmt.Sprintf("%s[%d]", currentPath, index))
 			}
 			return
@@ -525,8 +553,8 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 		}
 		for _, field := range current.fields {
 			fieldPath := joinRawJSONPath(currentPath, field.name)
-			locations.keys[fieldPath] = field.keyOffset
-			locations.values[fieldPath] = field.value.start
+			locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
+			locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			child, known := shape.fields[field.name]
 			if !known {
 				losses = append(losses, rawJSONLoss{
@@ -559,15 +587,26 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 	maxInt := int(^uint(0) >> 1)
 	findOffset := func(loss ir.Loss) int {
 		if loss.Field != "" {
-			if offset, ok := locations.keys[joinRawJSONPath(loss.Path, loss.Field)]; ok {
+			if loss.Path == loss.Field {
+				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
+					return offset
+				}
+			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
+				parent := loss.Path[:len(loss.Path)-len(suffix)]
+				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {
+					return offset
+				}
+			}
+		}
+		if parent, key, ok := splitRawJSONPath(loss.Path); ok {
+			if offset, ok := locations.keys[rawJSONKey{parent, key}]; ok {
 				return offset
 			}
 		}
-		if offset, ok := locations.keys[loss.Path]; ok {
-			return offset
-		}
-		if offset, ok := locations.values[loss.Path]; ok {
-			return offset
+		if parent, last, ok := splitRawJSONValuePath(loss.Path); ok {
+			if offset, ok := locations.values[rawJSONKey{parent, last}]; ok {
+				return offset
+			}
 		}
 		return maxInt
 	}
@@ -597,6 +636,36 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 		result[index] = item.loss
 	}
 	return result
+}
+
+// splitRawJSONPath separates the last object-member key of a structural path.
+// Array element paths (ending in "[i]") have no key.
+func splitRawJSONPath(path string) (parent, key string, ok bool) {
+	i := strings.LastIndexAny(path, ".[")
+	if i < 0 {
+		return "", path, path != ""
+	}
+	if path[i] == '[' {
+		return "", "", false
+	}
+	return path[:i], path[i+1:], path[i+1:] != ""
+}
+
+// splitRawJSONValuePath separates the final member or array index of a path.
+func splitRawJSONValuePath(path string) (parent, last string, ok bool) {
+	if path == "" {
+		return "", "", false
+	}
+	if path[len(path)-1] == ']' {
+		if open := strings.LastIndexByte(path, '['); open > 0 {
+			return path[:open], path[open:], true
+		}
+		return "", "", false
+	}
+	if i := strings.LastIndexByte(path, '.'); i >= 0 {
+		return path[:i], path[i+1:], true
+	}
+	return "", path, true
 }
 
 func joinRawJSONPath(base, key string) string {

@@ -497,6 +497,66 @@ fn prompt_cache_options_rejects_invalid_values() {
 }
 
 #[test]
+fn content_part_with_file_id_round_trips_equal() {
+    let part = oxa_responses::ContentPart {
+        kind: "input_file".into(),
+        file_id: Some("fixture".into()),
+        ..Default::default()
+    };
+    let encoded = serde_json::to_string(&part).unwrap();
+    let decoded: oxa_responses::ContentPart = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(part, decoded);
+}
+
+#[test]
+fn input_file_with_null_id_round_trips_equal() {
+    let raw = r#"{"type":"input_file","file_id":null,"file_url":"https://example.test/a.pdf"}"#;
+    let part: oxa_responses::ContentPart = serde_json::from_str(raw).unwrap();
+    let decoded: oxa_responses::ContentPart =
+        serde_json::from_str(&serde_json::to_string(&part).unwrap()).unwrap();
+    assert_eq!(part, decoded);
+}
+
+#[test]
+fn explicit_null_audio_sources_are_rejected_with_path_context() {
+    for source in [r#""audio_url":null"#, r#""file_id":null"#] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio",{source}}}]}}]}}"#
+        );
+        let error = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect_err("accepted a null audio source")
+            .to_string();
+        assert!(
+            error.contains("input[0].content[0]"),
+            "error lacks path: {error}"
+        );
+        assert!(
+            error.contains("must be a string"),
+            "error lacks cause: {error}"
+        );
+    }
+}
+
+#[test]
+fn explicit_null_file_id_stays_absent_for_input_file() {
+    let raw = r#"{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_file","file_id":null,"file_url":"https://example.test/a.pdf"}]}]}"#;
+    let (request, losses) = oxa_responses::decode_request_json(raw, &Config::default())
+        .expect("null file_id must be treated as absent for input_file");
+    assert!(losses.is_empty());
+    assert_eq!(request.messages[0].content.len(), 1);
+}
+
+#[test]
+fn null_audio_in_assistant_history_is_a_loss_not_an_error() {
+    let raw = r#"{"model":"gpt-4o","input":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"output_text","text":"keep"},{"type":"input_audio","audio_url":null}]}]}"#;
+    let (request, losses) = oxa_responses::decode_request_json(raw, &Config::default())
+        .expect("assistant history audio is a loss, not a structural error");
+    assert_eq!(request.messages[1].content.len(), 1);
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "input[1].content[1]");
+}
+
+#[test]
 fn system_breakpoint_emits_items_not_instructions() {
     let req: IrRequest = oxa_ir::from_json(
         r#"{"specVersion":"0.2.0","model":"gpt-4o","system":[{"type":"text","text":"policy","native":[{"source":"openai","kind":"prompt_cache_breakpoint","value":"{\"mode\":\"explicit\"}"}]}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#,

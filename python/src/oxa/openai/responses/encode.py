@@ -354,7 +354,7 @@ def encode_request(
 
     def emit_segment(message: Any, index: int, start: int, end: int) -> None:
         if message.role == IR_ROLE_USER:
-            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]")
+            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]", offset=start)
         elif message.role == IR_ROLE_ASSISTANT:
             msg_items, msg_losses = encode_assistant_message(message.content[start:end], f"messages[{index}].content")
         else:
@@ -363,7 +363,7 @@ def encode_request(
         # Segment-local content indices must still identify the original IR block.
         for item in msg_losses:
             prefix = f"messages[{index}].content["
-            if start and item.field == "signature" and item.path.startswith(prefix):
+            if message.role == IR_ROLE_ASSISTANT and start and item.field == "signature" and item.path.startswith(prefix):
                 block_index, sep, suffix = item.path[len(prefix):].partition("]")
                 if sep and block_index.isdigit():
                     item = replace(item, path=f"{prefix}{int(block_index) + start}]{suffix}")

@@ -152,7 +152,17 @@ export class GeminiStreamDecoder {
             }
             return;
           }
-          const decoded = decodePart(part, 0, index, this.#calls);
+          const decoded = decodePart(
+            part,
+            {
+              contentIndex: 0,
+              partIndex: index,
+              path: `candidates[0].content.parts[${index}]`,
+            },
+            this.#calls,
+            "model",
+            true,
+          );
           if (decoded.value?.type !== "tool_use")
             this.#error("invalid function call");
           let block = decoded.value;

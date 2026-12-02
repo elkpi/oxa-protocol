@@ -189,9 +189,14 @@ export function decodeResponse(
     content.parts.forEach((value, index) => {
       const part = decodePart(
         object(value, `candidates[0].content.parts[${index}]`),
-        0,
-        index,
+        {
+          contentIndex: 0,
+          partIndex: index,
+          path: `candidates[0].content.parts[${index}]`,
+        },
         calls,
+        "model",
+        true,
       );
       if (part.value !== undefined) {
         const last = blocks[blocks.length - 1];
