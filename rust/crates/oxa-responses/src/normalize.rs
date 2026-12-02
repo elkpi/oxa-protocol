@@ -2115,16 +2115,65 @@ fn unescape_audio_mime(media: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-fn escape_audio_mime(media: &str) -> String {
+fn escape_mime_token(value: &str, extra: &str) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";
-    let mut encoded = String::with_capacity(media.len());
-    for byte in media.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()/;=".contains(&byte) {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || b"-_.!~*'()".contains(&byte)
+            || extra.as_bytes().contains(&byte)
+        {
             encoded.push(char::from(byte));
         } else {
             encoded.push('%');
             encoded.push(char::from(HEX[(byte >> 4) as usize]));
             encoded.push(char::from(HEX[(byte & 15) as usize]));
+        }
+    }
+    encoded
+}
+
+/// Splits on semicolons outside quoted strings, so a semicolon inside a
+/// parameter value stays part of that value.
+fn split_mime_parameters(mime: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (index, char) in mime.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if char == '\\' {
+                escaped = true;
+            } else if char == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if char == '"' {
+            in_quotes = true;
+        } else if char == ';' {
+            segments.push(&mime[start..index]);
+            start = index + 1;
+        }
+    }
+    segments.push(&mime[start..]);
+    segments
+}
+
+fn escape_audio_mime(mime: &str) -> String {
+    let segments = split_mime_parameters(mime);
+    let mut encoded = escape_mime_token(segments[0], "/");
+    for segment in &segments[1..] {
+        encoded.push(';');
+        match segment.split_once('=') {
+            Some((name, value)) => {
+                encoded.push_str(&escape_mime_token(name, ""));
+                encoded.push('=');
+                encoded.push_str(&escape_mime_token(value, "/="));
+            }
+            None => encoded.push_str(&escape_mime_token(segment, "")),
         }
     }
     encoded
