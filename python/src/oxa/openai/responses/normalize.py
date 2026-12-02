@@ -1425,17 +1425,23 @@ def _split_mime_parameters(mime: str) -> list[str]:
     return segments
 
 
+def _trim_mime_space(value: str) -> str:
+    """Remove ASCII padding around MIME separators (spec/19)."""
+    return value.strip(" \t\r\n")
+
+
 def _escape_audio_mime(mime: str) -> str:
     segments = _split_mime_parameters(mime)
-    encoded = [_escape_mime_token(segments[0], "/")]
+    encoded = [_escape_mime_token(_trim_mime_space(segments[0]), "/")]
     for segment in segments[1:]:
-        name, separator, value = segment.partition("=")
+        name, separator, value = _trim_mime_space(segment).partition("=")
         if separator:
             encoded.append(
-                f"{_escape_mime_token(name, '')}={_escape_mime_token(value, '/=')}"
+                f"{_escape_mime_token(_trim_mime_space(name), '')}="
+                f"{_escape_mime_token(_trim_mime_space(value), '/=')}"
             )
         else:
-            encoded.append(_escape_mime_token(segment, ""))
+            encoded.append(_escape_mime_token(_trim_mime_space(segment), ""))
     return ";".join(encoded)
 
 
