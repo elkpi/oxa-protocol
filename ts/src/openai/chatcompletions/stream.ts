@@ -153,17 +153,21 @@ export class ChatCompletionsStreamDecoder {
       };
     const choice = chunk.choices[0];
     if (choice === undefined) return [];
-    // delta.role is envelope metadata (spec/20 §3): a repeated (or first-seen)
-    // role is tolerated, while a conflicting non-empty role after start is
-    // structural.
-    if (choice.delta.role !== undefined && choice.delta.role !== "") {
-      if (this.#role === "") this.#role = choice.delta.role;
-      else if (choice.delta.role !== this.#role)
-        this.#lifecycle(
-          this.#finishSeen
-            ? "chunk stream restarted after finish_reason"
-            : "chunk stream already started",
-        );
+    // delta.role is envelope metadata (spec/20 §3): the opening chunk
+    // establishes the stream role; a later identical role is tolerated, while
+    // any other non-empty role after start is a genuine conflict.
+    if (!this.#started) {
+      this.#role = choice.delta.role ?? "";
+    } else if (
+      choice.delta.role !== undefined &&
+      choice.delta.role !== "" &&
+      choice.delta.role !== this.#role
+    ) {
+      this.#lifecycle(
+        this.#finishSeen
+          ? "chunk stream restarted after finish_reason"
+          : "chunk stream already started",
+      );
     }
     const events: Event[] = [];
     if (!this.#started) {

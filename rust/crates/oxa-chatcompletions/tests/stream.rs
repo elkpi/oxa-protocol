@@ -479,6 +479,11 @@ fn stream_decoder_errors() {
     };
     assert!(d.feed(&conflict).is_err());
 
+    // A late first role after a content-only opener is a conflict, not a repeat.
+    let mut d = StreamDecoder::new(&config);
+    d.feed(&chunk_content("hi")).unwrap();
+    assert!(d.feed(&chunk_role("c1", "m")).is_err());
+
     // Tool call non-consecutive index
     let mut d = StreamDecoder::new(&config);
     let bad_call = Chunk {

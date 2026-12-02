@@ -88,20 +88,18 @@ impl StreamDecoder {
         }
 
         let choice = &chunk.choices[0];
-        // delta.role is envelope metadata (spec/20 §3): a repeated (or
-        // first-seen) role is tolerated, while a conflicting non-empty role
-        // after start is structural.
-        if !choice.delta.role.is_empty() {
-            if self.role.is_empty() {
-                self.role = choice.delta.role.clone();
-            } else if choice.delta.role != self.role {
-                if self.finish_seen {
-                    return Err(Error::new(
-                        "chatcompletions: chunk stream restarted after finish_reason",
-                    ));
-                }
-                return Err(Error::new("chatcompletions: chunk stream already started"));
+        // delta.role is envelope metadata (spec/20 §3): the opening chunk
+        // establishes the stream role; a later identical role is tolerated,
+        // while any other non-empty role after start is a genuine conflict.
+        if !self.started {
+            self.role = choice.delta.role.clone();
+        } else if !choice.delta.role.is_empty() && choice.delta.role != self.role {
+            if self.finish_seen {
+                return Err(Error::new(
+                    "chatcompletions: chunk stream restarted after finish_reason",
+                ));
             }
+            return Err(Error::new("chatcompletions: chunk stream already started"));
         }
 
         let mut events = Vec::new();

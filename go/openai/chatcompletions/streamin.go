@@ -90,18 +90,16 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 	}
 
 	choice := chunk.Choices[0]
-	// delta.role is envelope metadata: a repeated (or first-seen) role is
-	// redundant and tolerated, while a genuinely conflicting non-empty role
-	// after stream start is a structural error. See spec/20 §3 (N-S-5).
-	if choice.Delta.Role != "" {
-		if d.role == "" {
-			d.role = choice.Delta.Role
-		} else if choice.Delta.Role != d.role {
-			if d.finishSeen {
-				return nil, fmt.Errorf("chatcompletions: chunk stream restarted after finish_reason")
-			}
-			return nil, fmt.Errorf("chatcompletions: chunk stream already started")
+	// delta.role is envelope metadata: the opening chunk establishes the stream
+	// role; a later identical role is redundant and tolerated, while any other
+	// non-empty role after start is a genuine conflict. See spec/20 §3 (N-S-5).
+	if !d.started {
+		d.role = choice.Delta.Role
+	} else if choice.Delta.Role != "" && choice.Delta.Role != d.role {
+		if d.finishSeen {
+			return nil, fmt.Errorf("chatcompletions: chunk stream restarted after finish_reason")
 		}
+		return nil, fmt.Errorf("chatcompletions: chunk stream already started")
 	}
 
 	var events []ir.Event

@@ -247,6 +247,19 @@ func TestStreamDecoderConflictingRoleRejected(t *testing.T) {
 	}
 }
 
+func TestStreamDecoderLateRoleAfterContentOnlyStartRejected(t *testing.T) {
+	// An opening chunk that omits role establishes an empty stream role, so a
+	// later non-empty role is a conflict, not a tolerated repeat (spec/20 §3).
+	d := NewStreamDecoder()
+	if _, err := d.Feed(chunkContent("hi")); err != nil {
+		t.Fatalf("Feed content: %v", err)
+	}
+	late := &Chunk{Object: "chat.completion.chunk", Choices: []ChoiceDelta{{Delta: DeltaPayload{Role: "assistant"}}}}
+	if _, err := d.Feed(late); err == nil {
+		t.Fatal("late first role after content-only start: want error")
+	}
+}
+
 func TestStreamDecoderUsageBeforeFinish(t *testing.T) {
 	d := NewStreamDecoder()
 	if _, err := d.Feed(chunkRole("id", "m")); err != nil {
