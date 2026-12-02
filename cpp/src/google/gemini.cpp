@@ -27,6 +27,11 @@ ir::Loss unmapped(const std::string& path, const std::string& field) {
                      "Gemini " + field + " has no IR equivalent");
 }
 
+ir::Loss audio_loss(const std::string& path) {
+    return make_loss(path, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                     "audio input has no representation on the target face");
+}
+
 // Places losses at their source locations (spec/02 §4). Losses without a
 // source span keep their collection order.
 void order_losses_by_source(const Value& wire, std::vector<ir::Loss>& losses) {
@@ -142,7 +147,8 @@ struct CallRegistry {
 StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
                                                           const std::string& path,
                                                           std::vector<ir::Loss>* losses,
-                                                          bool allow_audio);
+                                                          bool allow_audio,
+                                                          bool in_response);
 
 bool part_is_audio(const Value& part) {
     const Value* media = member(part, "inlineData");
@@ -246,13 +252,16 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
                                                std::vector<ir::Loss>* losses,
                                                const std::string& base_path,
                                                const Options& opts,
-                                               std::string_view role = "model") {
+                                               std::string_view role = "model",
+                                               bool in_response = false) {
     const std::string loc = base_path;
     const std::size_t loss_start = losses->size();
     if (role != "user" && part_is_audio(part) &&
         !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
-        losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                    "Gemini part has no supported IR representation"));
+        losses->push_back(in_response
+                              ? audio_loss(loc)
+                              : make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                          "Gemini part has no supported IR representation"));
         return std::optional<ir::Block>{};
     }
     static const std::set<std::string_view> known = {
@@ -338,7 +347,8 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
         }
         if (parts != nullptr) {
             OXA_ASSIGN_OR_RETURN(auto nested,
-                                 decode_tool_result_parts(*parts, loc + ".functionResponse.parts", losses, role == "user"));
+                                 decode_tool_result_parts(*parts, loc + ".functionResponse.parts", losses,
+                                                          role == "user", in_response));
             for (auto& block : nested) content.push_back(std::move(block));
         }
         for (auto& block : content) result.content.push_back(ir::BlockHolder{std::move(block)});
@@ -385,7 +395,8 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
 StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
                                                           const std::string& path,
                                                           std::vector<ir::Loss>* losses,
-                                                          bool allow_audio) {
+                                                          bool allow_audio,
+                                                          bool in_response) {
     std::vector<ir::Block> out;
     for (std::size_t i = 0; i < parts.as_array().size(); ++i) {
         const Value& part = parts.as_array()[i];
@@ -394,8 +405,10 @@ StatusOr<std::vector<ir::Block>> decode_tool_result_parts(const Value& parts,
         if (!part.is_object()) return err(loc + " must be an object");
         if (!allow_audio && part_is_audio(part) &&
             !(member(part, "inlineData") != nullptr && member(part, "fileData") != nullptr)) {
-            losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
-                                        "Gemini part has no supported IR representation"));
+            losses->push_back(in_response
+                                  ? audio_loss(loc)
+                                  : make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                              "Gemini part has no supported IR representation"));
             continue;
         }
         for (const auto& [key, value] : part.as_object()) {
@@ -1022,7 +1035,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             OXA_ASSIGN_OR_RETURN(
                 auto block,
                 decode_part(parts->as_array()[j], 0, static_cast<std::int64_t>(j), &calls, &losses,
-                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts, "model"));
+                            "candidates[0].content.parts[" + std::to_string(j) + "]", opts, "model", true));
             if (!block.has_value()) continue;
             if (auto* text = std::get_if<ir::TextBlock>(&*block);
                 text != nullptr && text->text.empty() && text->signature.has_value() &&
