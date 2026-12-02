@@ -5412,7 +5412,7 @@
         "n-aud-3",
         "spec19"
       ],
-      "sha256": "d44e9eff178550961a681f03cadb913a605737602aef6de0d9707e468a1d258b"
+      "sha256": "94096dfb67971e6cca2869c23c64e29fa6f00c0542725e7e03ce5946c5d27822"
     },
     {
       "name": "gemini.nonstream.response-only-id-request-to-ir",
@@ -6522,7 +6522,7 @@
         "request",
         "n-aud-2"
       ],
-      "sha256": "37d33032030de635c3073f489005d878e48ca16026d2cf306a1d6401e16a0e8d"
+      "sha256": "390ee80d3ad134cb98cc3532c1c0289dc9a78c337974fc0b945e272f1759f3d5"
     },
     {
       "name": "responses.nonstream.audio-escaped-mime-request-to-ir",
