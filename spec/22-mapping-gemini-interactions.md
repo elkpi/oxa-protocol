@@ -208,10 +208,11 @@ no open step, or a stop with no open step is a structural error.
 **N-IX-20.** `text` is a text delta and is legal only in `model_output`.
 `thought_summary` reads `content.text` and is legal only in `thought`.
 `thought_signature` is a signature delta on the open text, thinking, or
-tool block. `arguments_delta.arguments` is opaque JSON text and becomes
-`input_json_delta.partial_json` without parsing; it is legal only in
-`function_call`. Any other delta type records one `unsupported-semantic`
-loss.
+tool block; on a buffered tool block it is held until the block opens
+and is emitted after the argument fragments. `arguments_delta.arguments`
+is opaque JSON text and becomes `input_json_delta.partial_json` without
+parsing; it is legal only in `function_call`. Any other delta type
+records one `unsupported-semantic` loss.
 
 **N-IX-21.** `interaction.completed` requires `status`. `completed` is
 `end_turn` and `requires_action` is `tool_use`. Any other status is
@@ -220,7 +221,9 @@ the message delta. Usage on this event follows N-IX-14. Encoding is the
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
-`incomplete`.
+`incomplete`. A block-level `signature` carried on `content_block_start`
+is written as one `thought_signature` delta immediately before
+`step.stop`, because `step.start` has no signature field.
 
 ## 7. Not lossless
 
