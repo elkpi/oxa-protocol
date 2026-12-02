@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MIMEType } from "node:util";
 
 import { chatcompletions } from "../src/index.js";
 
@@ -874,7 +875,7 @@ test("Responses audio MIME escaping keeps parameter separators intact", () => {
             type: "audio",
             source: {
               type: "inline",
-              media_type: 'audio/wav;name="café;50%+";rate=2',
+              media_type: 'audio/wav; name="café;50%+"; rate=2',
               data: "QQ%2B==",
             },
           },
@@ -895,6 +896,14 @@ test("Responses audio MIME escaping keeps parameter separators intact", () => {
       ],
     },
   ]);
+  const audioURL = (
+    (encoded.value.input as readonly JsonObject[])[0]!
+      .content as readonly JsonObject[]
+  )[0]!.audio_url as string;
+  const mime = new MIMEType(audioURL.slice(5, audioURL.indexOf(";base64,")));
+  assert.equal(mime.params.get("name"), "%22caf%C3%A9%3B50%25%2B%22");
+  assert.equal(mime.params.get("rate"), "2");
+  assert.equal(mime.params.get("%20name"), null);
 });
 
 test("Chat audio with an unsupported format reports the audio loss detail", () => {
@@ -989,6 +998,37 @@ test("Chat tool result audio reports the audio loss detail", () => {
   assert.deepEqual(custom.losses, [
     {
       path: "messages[2].content[0].output[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: "audio input has no representation on the target face",
+    },
+  ]);
+});
+
+test("Chat user audio that cannot be encoded reports the audio loss detail", () => {
+  const encoded = chatcompletions.encodeRequest({
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "audio",
+            source: {
+              type: "reference",
+              provider: "openai",
+              reference_type: "file_id",
+              value: "file_1",
+            },
+          },
+          { type: "text", text: "go" },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(encoded.losses, [
+    {
+      path: "messages[0].content[0]",
       field: "type",
       reason: "unsupported-semantic",
       detail: "audio input has no representation on the target face",
