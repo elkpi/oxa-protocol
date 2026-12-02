@@ -4,6 +4,8 @@ import unittest
 
 from dataclasses import replace
 
+from oxa.google.interactions import StreamDecoder as InteractionsStreamDecoder
+from oxa.google.interactions import StreamEncoder as InteractionsStreamEncoder
 from oxa.google.gemini import (
     StreamDecoder as GeminiStreamDecoder,
 )
@@ -42,6 +44,13 @@ from oxa.vectest import (
     run_stream_vector,
 )
 
+INTERACTIONS = {
+    "interactions": (
+        lambda table: InteractionsStreamDecoder(table=table),
+        lambda table: InteractionsStreamEncoder(table=table),
+    ),
+}
+
 FACES = {
     "chatcompletions": (
         lambda table: ChatCompletionsStreamDecoder(table=table),
@@ -70,7 +79,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         total_vectors = 0
-        for face, (dec_factory, enc_factory) in FACES.items():
+        for face, (dec_factory, enc_factory) in {**FACES, **INTERACTIONS}.items():
             vectors = load_vectors(root, face, "stream")
             self.assertGreater(len(vectors), 0, f"expected stream vectors for face {face}")
             total_vectors += len(vectors)
@@ -83,7 +92,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 62, "expected 62 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 65, "expected 65 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()

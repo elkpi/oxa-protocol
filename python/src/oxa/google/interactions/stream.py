@@ -1,0 +1,398 @@
+"""Interactions SSE events ↔ IR events (spec/22 §6, N-IX-18 through N-IX-21)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from oxa.ir import (
+    LOSS_UNMAPPED_FIELD,
+    LOSS_UNMAPPED_VALUE,
+    LOSS_UNSUPPORTED_SEMANTIC,
+    STOP_END_TURN,
+    STOP_OTHER,
+    STOP_TOOL_USE,
+    ContentBlockDelta,
+    ContentBlockStart,
+    ContentBlockStop,
+    Event,
+    InputJsonDelta,
+    Loss,
+    MessageDelta,
+    MessageDone,
+    MessageStart,
+    SignatureDelta,
+    TextBlock,
+    TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
+    ToolUseBlock,
+    Usage,
+)
+from oxa.modelmap import Table
+
+_SERVERS = {
+    "google_search_call",
+    "google_search_result",
+    "code_execution_call",
+    "code_execution_result",
+    "file_search_call",
+    "file_search_result",
+    "url_context_call",
+    "url_context_result",
+    "google_maps_call",
+    "google_maps_result",
+    "mcp_server_tool_call",
+    "mcp_server_tool_result",
+    "retrieval_call",
+    "retrieval_result",
+    "processing_call",
+    "processing_result",
+}
+
+
+class InteractionsStreamError(ValueError):
+    pass
+
+
+def _object(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise InteractionsStreamError(f"interactions: {path} must be an object")
+    return value
+
+
+def _string(value: Any, path: str) -> str:
+    if not isinstance(value, str) or value == "":
+        raise InteractionsStreamError(f"interactions: {path} is required")
+    return value
+
+
+def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
+    if fields is None:
+        return Usage(), []
+    usage_obj = _object(fields, "usage")
+    losses: list[Loss] = []
+    input_tokens = 0
+    output_tokens = 0
+    for key in sorted(usage_obj):
+        if key in ("total_input_tokens", "total_output_tokens"):
+            value = usage_obj[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise InteractionsStreamError(f"interactions: usage {key} must be an integer")
+            if key == "total_input_tokens":
+                input_tokens = value
+            else:
+                output_tokens = value
+        elif key == "total_thought_tokens":
+            losses.append(
+                Loss(
+                    "usage.total_thought_tokens",
+                    "total_thought_tokens",
+                    LOSS_UNMAPPED_FIELD,
+                    "Interactions total_thought_tokens has no confirmed IR equivalent",
+                )
+            )
+        else:
+            losses.append(
+                Loss(
+                    f"usage.{key}",
+                    key,
+                    LOSS_UNMAPPED_FIELD,
+                    f"Interactions {key} has no IR equivalent",
+                )
+            )
+    return Usage(input_tokens=input_tokens, output_tokens=output_tokens), losses
+
+
+class StreamDecoder:
+    """Incrementally converts parsed Interactions events into IR events."""
+
+    def __init__(self, table: Table | None = None) -> None:
+        self._table = table
+        self._id = ""
+        self._model = ""
+        self._started = False
+        self._completed = False
+        self._flushed = False
+        self._next = 0
+        self._open = ""
+        self._tool_id = ""
+        self._tool_name = ""
+        self._args: list[str] = []
+        self._pending: list[Event] = []
+        self._losses: list[Loss] = []
+
+    def losses(self) -> list[Loss]:
+        return list(self._losses)
+
+    def feed(self, event: dict[str, Any], raw_text: str = "") -> list[Event]:
+        del raw_text
+        if self._flushed:
+            raise InteractionsStreamError("interactions: event after Flush")
+        if self._completed:
+            raise InteractionsStreamError("interactions: event after completion")
+        payload = _object(event, "stream event")
+        kind = payload.get("event_type") or payload.get("type")
+        if not isinstance(kind, str) or kind == "":
+            raise InteractionsStreamError("interactions: stream event type is required")
+        if kind == "interaction.created":
+            return self._created(payload.get("interaction"))
+        if kind == "interaction.status_update":
+            return []
+        if kind == "step.start":
+            return self._start(payload)
+        if kind == "step.delta":
+            return self._delta(payload)
+        if kind == "step.stop":
+            return self._stop()
+        if kind == "interaction.completed":
+            return self._complete(payload.get("interaction"))
+        self._losses.append(
+            Loss(
+                "event_type",
+                "event_type",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                f"Interactions stream event {kind} has no IR equivalent",
+            )
+        )
+        return []
+
+    def flush(self) -> list[Event]:
+        if self._flushed:
+            raise InteractionsStreamError("interactions: Flush called twice")
+        self._flushed = True
+        if not self._completed:
+            raise InteractionsStreamError("interactions: stream ended before interaction.completed")
+        return []
+
+    def _created(self, raw: Any) -> list[Event]:
+        interaction = _object(raw, "interaction")
+        identity = _string(interaction.get("id"), "interaction.id")
+        model = _string(interaction.get("model"), "interaction.model")
+        if self._started and (identity != self._id or model != self._model):
+            raise InteractionsStreamError("interactions: stream identity changed")
+        if self._started:
+            return []
+        self._started = True
+        self._id, self._model = identity, model
+        return [MessageStart(id=self._id, model=self._model)]
+
+    def _start(self, event: dict[str, Any]) -> list[Event]:
+        if not self._started:
+            raise InteractionsStreamError("interactions: step before interaction.created")
+        if self._open:
+            raise InteractionsStreamError("interactions: step.start before step.stop")
+        step = _object(event.get("step"), "step")
+        kind = _string(step.get("type"), "step.type")
+        if kind == "model_output":
+            self._open = "text"
+            return [ContentBlockStart(index=self._next, block=TextBlock(text=""))]
+        if kind == "thought":
+            self._open = "thinking"
+            return [ContentBlockStart(index=self._next, block=ThinkingBlock(thinking=""))]
+        if kind == "function_call":
+            self._tool_id = _string(step.get("id"), "function_call.id")
+            self._tool_name = _string(step.get("name"), "function_call.name")
+            self._open = "tool"
+            self._args = []
+            self._pending = []
+            return []
+        detail = (
+            "Interactions server tool step has no IR equivalent"
+            if kind in _SERVERS
+            else f"Interactions stream step {kind} has no IR equivalent"
+        )
+        self._losses.append(Loss("step", "type", LOSS_UNSUPPORTED_SEMANTIC, detail))
+        self._open = "drop"
+        return []
+
+    def _delta(self, event: dict[str, Any]) -> list[Event]:
+        if not self._open:
+            raise InteractionsStreamError("interactions: step.delta without an open step")
+        if self._open == "drop":
+            return []
+        delta = _object(event.get("delta"), "delta")
+        kind = _string(delta.get("type"), "delta.type")
+        if kind == "text":
+            if self._open != "text":
+                raise InteractionsStreamError("interactions: text delta outside model_output")
+            text = delta.get("text", "")
+            if not isinstance(text, str):
+                raise InteractionsStreamError("interactions: text delta must be a string")
+            return [ContentBlockDelta(index=self._next, delta=TextDelta(text=text))]
+        if kind == "thought_summary":
+            if self._open != "thinking":
+                raise InteractionsStreamError("interactions: thought summary outside thought")
+            content = delta.get("content") or {}
+            summary = content.get("text", "") if isinstance(content, dict) else ""
+            if not isinstance(summary, str):
+                raise InteractionsStreamError("interactions: thought summary must be a string")
+            return [ContentBlockDelta(index=self._next, delta=ThinkingDelta(text=summary))]
+        if kind == "thought_signature":
+            if self._open not in ("thinking", "text", "tool"):
+                raise InteractionsStreamError("interactions: signature has no open block")
+            signature = delta.get("signature", "")
+            if not isinstance(signature, str):
+                raise InteractionsStreamError("interactions: signature must be a string")
+            pending = ContentBlockDelta(index=self._next, delta=SignatureDelta(signature=signature))
+            if self._open == "tool":
+                self._pending.append(pending)
+                return []
+            return [pending]
+        if kind == "arguments_delta":
+            if self._open != "tool":
+                raise InteractionsStreamError("interactions: arguments delta outside function_call")
+            arguments = delta.get("arguments", "")
+            if not isinstance(arguments, str):
+                raise InteractionsStreamError("interactions: arguments delta must be a string")
+            self._args.append(arguments)
+            return []
+        self._losses.append(
+            Loss(
+                "delta.type",
+                "type",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                f"Interactions stream delta {kind} has no IR equivalent",
+            )
+        )
+        return []
+
+    def _stop(self) -> list[Event]:
+        if not self._open:
+            raise InteractionsStreamError("interactions: step.stop without an open step")
+        if self._open == "drop":
+            self._open = ""
+            return []
+        events: list[Event] = []
+        if self._open == "tool":
+            fragments = self._args or ["{}"]
+            events.append(
+                ContentBlockStart(
+                    index=self._next,
+                    block=ToolUseBlock(id=self._tool_id, name=self._tool_name, input="".join(fragments)),
+                )
+            )
+            events.extend(
+                ContentBlockDelta(index=self._next, delta=InputJsonDelta(partial_json=fragment))
+                for fragment in fragments
+            )
+            events.extend(self._pending)
+            self._pending = []
+        events.append(ContentBlockStop(index=self._next))
+        self._next += 1
+        self._open = ""
+        return events
+
+    def _complete(self, raw: Any) -> list[Event]:
+        if not self._started:
+            raise InteractionsStreamError("interactions: completion before interaction.created")
+        events: list[Event] = []
+        if self._open:
+            events.extend(self._stop())
+        interaction = _object(raw, "interaction")
+        status = _string(interaction.get("status"), "status")
+        usage, losses = _usage(interaction.get("usage"))
+        self._losses.extend(losses)
+        if status == "completed":
+            stop = STOP_END_TURN
+        elif status == "requires_action":
+            stop = STOP_TOOL_USE
+        else:
+            stop = STOP_OTHER
+            self._losses.append(
+                Loss("status", "status", LOSS_UNMAPPED_VALUE, f"unmapped interaction status {status}")
+            )
+        self._completed = True
+        events.append(MessageDelta(stop_reason=stop, usage=usage))
+        events.append(MessageDone())
+        return events
+
+
+class StreamEncoder:
+    """Renders IR events as parsed Interactions SSE payloads."""
+
+    def __init__(self, table: Table | None = None) -> None:
+        self._table = table
+        self._id = ""
+        self._model = ""
+        self._next = 0
+        self._open = ""
+        self._done = False
+
+    def apply(self, event: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
+        if self._done:
+            raise InteractionsStreamError("interactions: event after message_done")
+        if isinstance(event, MessageStart):
+            self._id, self._model = event.id, event.model
+            return [
+                {
+                    "event_type": "interaction.created",
+                    "interaction": {
+                        "id": self._id,
+                        "model": self._model,
+                        "status": "in_progress",
+                        "object": "interaction",
+                    },
+                }
+            ], []
+        if isinstance(event, ContentBlockStart):
+            if self._open:
+                raise InteractionsStreamError("interactions: content block started before the previous block stopped")
+            block = event.block
+            if isinstance(block, TextBlock):
+                self._open = "model_output"
+            elif isinstance(block, ThinkingBlock):
+                self._open = "thought"
+            elif isinstance(block, ToolUseBlock):
+                self._open = "function_call"
+                return [
+                    {
+                        "event_type": "step.start",
+                        "index": self._next,
+                        "step": {"type": "function_call", "id": block.id, "name": block.name, "arguments": {}},
+                    }
+                ], []
+            else:
+                return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
+            return [{"event_type": "step.start", "index": self._next, "step": {"type": self._open}}], []
+        if isinstance(event, ContentBlockDelta):
+            delta = event.delta
+            if isinstance(delta, TextDelta):
+                payload: dict[str, Any] = {"type": "text", "text": delta.text}
+            elif isinstance(delta, ThinkingDelta):
+                payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
+            elif isinstance(delta, SignatureDelta):
+                payload = {"type": "thought_signature", "signature": delta.signature}
+            elif isinstance(delta, InputJsonDelta):
+                payload = {"type": "arguments_delta", "arguments": delta.partial_json}
+            else:
+                return [], [Loss("delta", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this delta")]
+            return [{"event_type": "step.delta", "index": self._next, "delta": payload}], []
+        if isinstance(event, ContentBlockStop):
+            raw = {"event_type": "step.stop", "index": self._next}
+            self._next += 1
+            self._open = ""
+            return [raw], []
+        if isinstance(event, MessageDelta):
+            if event.stop_reason == STOP_TOOL_USE:
+                status = "requires_action"
+            elif event.stop_reason == STOP_END_TURN:
+                status = "completed"
+            else:
+                raise InteractionsStreamError(f"interactions: stop reason {event.stop_reason} cannot be encoded")
+            return [
+                {
+                    "event_type": "interaction.completed",
+                    "interaction": {
+                        "id": self._id,
+                        "status": status,
+                        "usage": {
+                            "total_input_tokens": event.usage.input_tokens,
+                            "total_output_tokens": event.usage.output_tokens,
+                        },
+                    },
+                }
+            ], []
+        if isinstance(event, MessageDone):
+            self._done = True
+            return [], []
+        raise InteractionsStreamError("interactions: unsupported IR stream event")
