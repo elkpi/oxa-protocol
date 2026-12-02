@@ -1,0 +1,77 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Interactions thought response crosses to a Gemini thought part and keeps the signature.",
+  "expected_losses": [],
+  "expected_output": {
+    "responseId": "int_think",
+    "modelVersion": "m",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Hmm",
+              "thought": true,
+              "thoughtSignature": "SIG"
+            },
+            {
+              "text": "Hello"
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 3,
+      "candidatesTokenCount": 4,
+      "totalTokenCount": 7
+    }
+  },
+  "input": {
+    "id": "int_think",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "type": "thought",
+        "signature": "SIG",
+        "summary": [
+          {
+            "type": "text",
+            "text": "Hmm"
+          }
+        ]
+      },
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.interactions-to-gemini-thinking-response",
+  "source": {
+    "protocol": "interactions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "thinking"
+  ],
+  "target": {
+    "protocol": "gemini"
+  }
+}

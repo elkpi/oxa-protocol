@@ -1,0 +1,115 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Chat Completions tool loop crosses to Interactions function steps.",
+  "expected_losses": [],
+  "expected_output": {
+    "input": [
+      {
+        "content": [
+          {
+            "text": "Weather?",
+            "type": "text"
+          }
+        ],
+        "type": "user_input"
+      },
+      {
+        "content": [
+          {
+            "text": "",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "call_1",
+        "name": "weather",
+        "type": "function_call"
+      },
+      {
+        "call_id": "call_1",
+        "result": "18 C",
+        "type": "function_result"
+      }
+    ],
+    "model": "m",
+    "tools": [
+      {
+        "description": "Weather",
+        "name": "weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "input": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "weather",
+              "arguments": "{\"city\":\"Paris\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "18 C",
+        "tool_call_id": "call_1"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "weather",
+          "description": "Weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.chatcompletions-to-interactions-tool-request",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

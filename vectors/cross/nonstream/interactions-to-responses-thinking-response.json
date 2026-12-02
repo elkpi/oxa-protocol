@@ -1,0 +1,93 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Interactions thought response crosses to a Responses reasoning item.",
+  "expected_losses": [
+    {
+      "path": "content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field",
+      "detail": "Responses reasoning items carry no provider signature"
+    }
+  ],
+  "expected_output": {
+    "id": "int_think",
+    "object": "response",
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {
+        "type": "reasoning",
+        "id": "rs_abc123",
+        "summary": [
+          {
+            "type": "output_text",
+            "text": "Hmm",
+            "annotations": []
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "id": "msg_abc123",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hello",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4,
+      "total_tokens": 7
+    }
+  },
+  "input": {
+    "id": "int_think",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "type": "thought",
+        "signature": "SIG",
+        "summary": [
+          {
+            "type": "text",
+            "text": "Hmm"
+          }
+        ]
+      },
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.interactions-to-responses-thinking-response",
+  "source": {
+    "protocol": "interactions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "thinking"
+  ],
+  "target": {
+    "protocol": "responses"
+  }
+}

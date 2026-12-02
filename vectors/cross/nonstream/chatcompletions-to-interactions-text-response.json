@@ -1,0 +1,60 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Chat Completions text response crosses to an Interactions model_output step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "chatcmpl-1",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "m",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 3,
+      "completion_tokens": 4,
+      "total_tokens": 7
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.chatcompletions-to-interactions-text-response",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "text"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

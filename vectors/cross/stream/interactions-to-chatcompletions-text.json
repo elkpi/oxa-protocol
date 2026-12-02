@@ -1,0 +1,138 @@
+{
+  "name": "cross.stream.interactions-to-chatcompletions-text",
+  "description": "interactions to chatcompletions streaming text through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_stream_text",
+          "model": "claude-sonnet-4-5",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "model_output"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "Verdict: "
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "allow"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_stream_text",
+          "status": "completed",
+          "usage": {
+            "total_input_tokens": 15,
+            "total_output_tokens": 10
+          }
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "id": "msg_stream_text",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "claude-sonnet-4-5",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "msg_stream_text",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "claude-sonnet-4-5",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "Verdict: "
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "msg_stream_text",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "claude-sonnet-4-5",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "allow"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "msg_stream_text",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "claude-sonnet-4-5",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 15,
+          "completion_tokens": 10,
+          "total_tokens": 25
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "text"
+  ]
+}

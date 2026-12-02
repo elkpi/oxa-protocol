@@ -1,0 +1,111 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Anthropic tool loop crosses to Interactions function steps.",
+  "expected_losses": [],
+  "expected_output": {
+    "generation_config": {
+      "max_output_tokens": 64
+    },
+    "input": [
+      {
+        "content": [
+          {
+            "text": "Weather?",
+            "type": "text"
+          }
+        ],
+        "type": "user_input"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "toolu_1",
+        "name": "weather",
+        "type": "function_call"
+      },
+      {
+        "call_id": "toolu_1",
+        "result": "18 C",
+        "type": "function_result"
+      }
+    ],
+    "model": "m",
+    "tools": [
+      {
+        "description": "Weather",
+        "name": "weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "input": {
+    "model": "m",
+    "max_tokens": 64,
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Weather",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather?"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "weather",
+            "input": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "18 C"
+          }
+        ]
+      }
+    ]
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.anthropic-to-interactions-tool-request",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

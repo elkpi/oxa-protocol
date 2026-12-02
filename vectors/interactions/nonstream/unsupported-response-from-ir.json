@@ -1,0 +1,30 @@
+{
+  "name": "interactions.nonstream.unsupported-response-from-ir",
+  "description": "A response block with no Interactions representation is omitted with an explicit loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [{ "type": "refusal", "refusal": "cannot help" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 0, "output_tokens": 0 }
+  },
+  "expected_output": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [],
+    "usage": { "total_input_tokens": 0, "total_output_tokens": 0 }
+  },
+  "expected_losses": [{
+    "path": "content[0]",
+    "field": "type",
+    "reason": "unsupported-semantic"
+  }],
+  "tags": ["response", "loss", "n-ix-17"]
+}

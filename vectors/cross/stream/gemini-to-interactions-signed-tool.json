@@ -1,0 +1,30 @@
+{
+  "name": "cross.stream.gemini-to-interactions-signed-tool",
+  "description": "A signed Gemini function call crosses to Interactions with its argument text and signature.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "events": [
+      {"responseId":"resp_gm_tool","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Looking up."}]}}]},
+      {"responseId":"resp_gm_tool","modelVersion":"gemini-3-pro","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"call_g","name":"weather","args":{"city": "Paris"}},"thoughtSignature":"SIG_TOOL"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":5}}
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {"event_type":"interaction.created","interaction":{"id":"resp_gm_tool","model":"gemini-3-pro","status":"in_progress","object":"interaction"}},
+      {"event_type":"step.start","index":0,"step":{"type":"model_output"}},
+      {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Looking up."}},
+      {"event_type":"step.stop","index":0},
+      {"event_type":"step.start","index":1,"step":{"type":"function_call","id":"call_g","name":"weather","arguments":{}}},
+      {"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{\"city\": \"Paris\"}"}},
+      {"event_type":"step.delta","index":1,"delta":{"type":"thought_signature","signature":"SIG_TOOL"}},
+      {"event_type":"step.stop","index":1},
+      {"event_type":"interaction.completed","interaction":{"id":"resp_gm_tool","status":"requires_action","usage":{"total_input_tokens":7,"total_output_tokens":5}}}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "stream", "response", "tool-arguments", "signature"]
+}

@@ -1,0 +1,48 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Interactions text request crosses to an Anthropic Messages request.",
+  "expected_losses": [],
+  "expected_output": {
+    "model": "m",
+    "system": [
+      {
+        "type": "text",
+        "text": "Be brief."
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 64
+  },
+  "input": {
+    "model": "m",
+    "system_instruction": "Be brief.",
+    "input": "Hello",
+    "generation_config": {
+      "max_output_tokens": 64
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.interactions-to-anthropic-text-request",
+  "source": {
+    "protocol": "interactions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "text"
+  ],
+  "target": {
+    "protocol": "anthropic"
+  }
+}

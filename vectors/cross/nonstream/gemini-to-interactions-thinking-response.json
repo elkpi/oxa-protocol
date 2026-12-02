@@ -1,0 +1,77 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Gemini thought response crosses to an Interactions thought step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "r_think",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "signature": "SIG",
+        "summary": [
+          {
+            "text": "Hmm",
+            "type": "text"
+          }
+        ],
+        "type": "thought"
+      },
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "responseId": "r_think",
+    "modelVersion": "m",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "thought": true,
+              "text": "Hmm",
+              "thoughtSignature": "SIG"
+            },
+            {
+              "text": "Hello"
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 3,
+      "candidatesTokenCount": 4,
+      "totalTokenCount": 7
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.gemini-to-interactions-thinking-response",
+  "source": {
+    "protocol": "gemini"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "thinking"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

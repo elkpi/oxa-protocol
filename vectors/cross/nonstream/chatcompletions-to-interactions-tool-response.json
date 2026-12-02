@@ -1,0 +1,78 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Chat Completions tool-call response crosses to an Interactions function_call step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "chatcmpl-1",
+    "model": "m",
+    "status": "requires_action",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Checking.",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "call_1",
+        "name": "weather",
+        "type": "function_call"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 7,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "m",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 7,
+      "completion_tokens": 4,
+      "total_tokens": 11
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.chatcompletions-to-interactions-tool-response",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

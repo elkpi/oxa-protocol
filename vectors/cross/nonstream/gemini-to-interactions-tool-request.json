@@ -1,0 +1,118 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Gemini function loop crosses to Interactions function steps.",
+  "expected_losses": [],
+  "expected_output": {
+    "input": [
+      {
+        "content": [
+          {
+            "text": "Weather?",
+            "type": "text"
+          }
+        ],
+        "type": "user_input"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "gemini_call_1_0",
+        "name": "weather",
+        "type": "function_call"
+      },
+      {
+        "call_id": "gemini_call_1_0",
+        "result": "18 C",
+        "type": "function_result"
+      }
+    ],
+    "model": "m",
+    "tools": [
+      {
+        "description": "Weather",
+        "name": "weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "input": {
+    "model": "m",
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "weather",
+            "description": "Weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "name": "weather",
+              "args": {
+                "city": "Paris"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "name": "weather",
+              "response": {
+                "output": "18 C"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.gemini-to-interactions-tool-request",
+  "source": {
+    "protocol": "gemini"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

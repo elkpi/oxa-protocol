@@ -1,0 +1,78 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Gemini functionCall response crosses to an Interactions function_call step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "r_tool",
+    "model": "m",
+    "status": "requires_action",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Checking.",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "gemini_call_0_1",
+        "name": "weather",
+        "type": "function_call"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 7,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "responseId": "r_tool",
+    "modelVersion": "m",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Checking."
+            },
+            {
+              "functionCall": {
+                "name": "weather",
+                "args": {
+                  "city": "Paris"
+                }
+              }
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 7,
+      "candidatesTokenCount": 4,
+      "totalTokenCount": 11
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.gemini-to-interactions-tool-response",
+  "source": {
+    "protocol": "gemini"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

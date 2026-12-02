@@ -1,0 +1,56 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Anthropic text response crosses to an Interactions model_output step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "msg_1",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "id": "msg_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "m",
+    "content": [
+      {
+        "type": "text",
+        "text": "Hello"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.anthropic-to-interactions-text-response",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "text"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}
