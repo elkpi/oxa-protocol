@@ -321,7 +321,7 @@ func encodeAudioPart(source ir.AudioSource) (Part, bool) {
 }
 
 func unsupportedAudioInput(path string) ir.Loss {
-	return loss(path, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face")
+	return audioLoss(path)
 }
 
 // functionArgsFromIR unwraps the IR JSON string token without reserializing its contents.

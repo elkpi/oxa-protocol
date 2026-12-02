@@ -307,6 +307,25 @@ func TestDecodeResponseDropsExtraCandidates(t *testing.T) {
 	}
 }
 
+func TestDecodeResponseMalformedExtraCandidateDoesNotDropFirst(t *testing.T) {
+	body := `{"responseId":"r1","modelVersion":"m","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},{"index":1,"content":{"role":"model","parts":[{"inlineData":{"mimeType":null,"data":"abc"}}]},"finishReason":"STOP"}]}`
+	resp, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatalf("DecodeResponseJSON: %v", err)
+	}
+	if len(resp.Content) != 1 {
+		t.Fatalf("content = %+v", resp.Content)
+	}
+	tb, ok := resp.Content[0].(ir.TextBlock)
+	if !ok || tb.Text != "ok" {
+		t.Fatalf("content[0] = %+v", resp.Content[0])
+	}
+	if len(losses) != 1 || losses[0].Path != "candidates[1]" ||
+		losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
 func TestResponseLossesFollowSourceOrder(t *testing.T) {
 	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"functionCall":{"id":"c","name":"f","args":{},"callExtra":null},"partExtra":false},{"functionResponse":{"id":"c","name":"f","response":{"output":"ok"},"parts":[{"text":"detail","nestedExtra":1}],"afterParts":0}}]},"finishReason":"STOP"}]}`
 	_, losses, err := DecodeResponseJSON([]byte(body))
@@ -361,6 +380,20 @@ func TestResponseToolAudioIsOmitted(t *testing.T) {
 	}
 	if losses[0].Path != "candidates[0].content.parts[1].functionResponse.parts[0]" {
 		t.Fatalf("loss path: %s", losses[0].Path)
+	}
+	if losses[0].Detail != audioLossDetail {
+		t.Fatalf("loss detail: %q", losses[0].Detail)
+	}
+}
+
+func TestResponseAudioUsesAudioLossDetail(t *testing.T) {
+	body := `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"},{"inlineData":{"mimeType":"audio/wav","data":"QQ=="}}]},"finishReason":"STOP"}]}`
+	_, losses, err := DecodeResponseJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Detail != audioLossDetail {
+		t.Fatalf("losses = %+v", losses)
 	}
 }
 
@@ -434,6 +467,9 @@ func TestDroppedModelAudioAbsorbsUnknownFields(t *testing.T) {
 	}
 	if len(losses) != 1 || losses[0].Path != "contents[1].parts[0]" || losses[0].Reason != ir.LossUnsupportedSemantic {
 		t.Fatalf("losses = %+v", losses)
+	}
+	if losses[0].Detail != "Gemini part has no supported IR representation" {
+		t.Fatalf("request assistant audio detail = %q", losses[0].Detail)
 	}
 }
 
