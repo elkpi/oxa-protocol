@@ -246,7 +246,10 @@ pub fn decode_response(
                 j,
                 &mut calls,
                 &mut losses,
-                "model",
+                PartContext {
+                    role: "model",
+                    in_response: true,
+                },
                 Some(&format!("candidates[0].content.parts[{j}]")),
             )? {
                 content.push(block);
@@ -538,7 +541,18 @@ fn decode_content(
     };
     let mut blocks = Vec::new();
     for (j, part) in content.parts.iter().enumerate() {
-        if let Some(block) = decode_part(part, index, j, calls, losses, role, None)? {
+        if let Some(block) = decode_part(
+            part,
+            index,
+            j,
+            calls,
+            losses,
+            PartContext {
+                role,
+                in_response: false,
+            },
+            None,
+        )? {
             blocks.push(block);
         }
     }
@@ -548,15 +562,22 @@ fn decode_content(
     })
 }
 
+struct PartContext<'a> {
+    role: &'a str,
+    in_response: bool,
+}
+
 fn decode_part(
     part: &Part,
     content_index: usize,
     part_index: usize,
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
-    role: &str,
+    context: PartContext<'_>,
     path_override: Option<&str>,
 ) -> Result<Option<Block>, Error> {
+    let role = context.role;
+    let in_response = context.in_response;
     let path = path_override
         .map(str::to_string)
         .unwrap_or_else(|| format!("contents[{content_index}].parts[{part_index}]"));
@@ -567,12 +588,11 @@ fn decode_part(
         )));
     }
     if role != "user" && is_audio_part(part) {
-        losses.push(loss(
-            &path,
-            "type",
-            LossReason::UnsupportedSemantic,
-            "Gemini part has no supported IR representation",
-        ));
+        losses.push(if in_response {
+            audio_loss(&path)
+        } else {
+            unsupported_part(&path)
+        });
         return Ok(None);
     }
     for (key, _) in &part.extra {
@@ -631,7 +651,15 @@ fn decode_part(
         }));
     }
     if let Some(response) = &part.function_response {
-        return decode_function_response(response, &path, calls, losses, role == "user").map(Some);
+        return decode_function_response(
+            response,
+            &path,
+            calls,
+            losses,
+            role == "user",
+            in_response,
+        )
+        .map(Some);
     }
     if part.inline_data.is_some() || part.file_data.is_some() {
         let block = decode_media(part, &path, losses, role)?;
@@ -670,6 +698,15 @@ fn unsupported_part(path: &str) -> Loss {
         "type",
         LossReason::UnsupportedSemantic,
         "Gemini part has no supported IR representation",
+    )
+}
+
+fn audio_loss(path: &str) -> Loss {
+    loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "audio input has no representation on the target face",
     )
 }
 
@@ -825,6 +862,7 @@ fn decode_function_response(
     calls: &mut CallRegistry,
     losses: &mut Vec<Loss>,
     request_side: bool,
+    in_response: bool,
 ) -> Result<Block, Error> {
     if response.name.is_empty() {
         return Err(Error::new(format!(
@@ -860,7 +898,9 @@ fn decode_function_response(
     }
     for (k, part) in response.parts.iter().enumerate() {
         let part_path = format!("{path}.functionResponse.parts[{k}]");
-        if let Some(block) = decode_tool_result_part(part, &part_path, losses, request_side)? {
+        if let Some(block) =
+            decode_tool_result_part(part, &part_path, losses, request_side, in_response)?
+        {
             content.push(block);
         }
     }
@@ -890,6 +930,7 @@ fn decode_tool_result_part(
     path: &str,
     losses: &mut Vec<Loss>,
     allow_audio: bool,
+    in_response: bool,
 ) -> Result<Option<Block>, Error> {
     let loss_start = losses.len();
     if part.inline_data.is_some() && part.file_data.is_some() {
@@ -898,12 +939,11 @@ fn decode_tool_result_part(
         )));
     }
     if !allow_audio && is_audio_part(part) {
-        losses.push(loss(
-            path,
-            "type",
-            LossReason::UnsupportedSemantic,
-            "Gemini part has no supported IR representation",
-        ));
+        losses.push(if in_response {
+            audio_loss(path)
+        } else {
+            unsupported_part(path)
+        });
         return Ok(None);
     }
     for (key, _) in &part.extra {
