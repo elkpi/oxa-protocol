@@ -1,0 +1,83 @@
+//! Interactions non-streaming behavior at the public converter boundary.
+
+use std::path::Path;
+
+use oxa_gemini::{Config, interactions};
+
+#[test]
+fn string_request_preserves_user_text_and_system_instruction() {
+    let wire = r#"{"model":"gemini-test","system_instruction":"Be brief.","input":"Hello"}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["model"], "gemini-test");
+    assert_eq!(actual["system"][0]["text"], "Be brief.");
+    assert_eq!(actual["messages"][0]["role"], "user");
+    assert_eq!(actual["messages"][0]["content"][0]["text"], "Hello");
+    assert!(losses.is_empty());
+}
+
+#[test]
+fn previous_interaction_id_is_retained_and_reports_missing_history() {
+    let wire = r#"{"model":"m","previous_interaction_id":"int_1","input":"Next"}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["native"][0]["value"], "\"int_1\"");
+    assert_eq!(losses[0].reason, oxa_ir::LossReason::UnsupportedSemantic);
+    assert_eq!(actual["messages"][0]["content"][0]["text"], "Next");
+}
+
+#[test]
+fn function_call_history_pairs_string_result_and_preserves_argument_text() {
+    let wire = r#"{"model":"m","tools":[{"type":"function","name":"weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}],"input":[{"type":"user_input","content":[{"type":"text","text":"Weather?"}]},{"type":"function_call","id":"fc_1","name":"weather","arguments":{"city":"Paris"}},{"type":"function_result","call_id":"fc_1","result":"18 C"}]}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["messages"][1]["content"][0]["input"], "{\"city\":\"Paris\"}");
+    assert_eq!(actual["messages"][2]["content"][0]["tool_use_id"], "fc_1");
+    assert_eq!(actual["messages"][2]["content"][0]["content"][0]["text"], "18 C");
+    assert_eq!(actual["tools"][0]["name"], "weather");
+    assert!(losses.is_empty());
+}
+
+#[test]
+fn request_with_inline_image_preserves_media_and_text_order() {
+    let wire = r#"{"model":"m","input":[{"type":"image","mime_type":"image/png","data":"AAA"},{"type":"text","text":"Describe"}]}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["messages"][0]["content"], serde_json::json!([{"type":"image","media_type":"image/png","data":"AAA"},{"type":"text","text":"Describe"}]));
+    assert!(losses.is_empty());
+}
+
+#[test]
+fn request_generation_parameters_map_to_ir() {
+    let wire = r#"{"model":"m","input":"Hi","generation_config":{"temperature":0.5,"top_p":0.25,"max_output_tokens":64,"stop_sequences":["END"]}}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["params"], serde_json::json!({"temperature": 0.5, "top_p": 0.25, "max_tokens": 64, "stop_sequences": ["END"]}));
+    assert!(losses.is_empty());
+}
+
+struct InteractionsConverter;
+
+impl oxa_vectest::Converter for InteractionsConverter {
+    fn face(&self) -> &'static str { "interactions" }
+    fn decode_request_wire(&self, wire: &str) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
+        interactions::decode_request_json(wire, &Config::default()).map_err(|err| err.to_string())
+    }
+    fn decode_response_wire(&self, wire: &str) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
+        interactions::decode_response_json(wire, &Config::default()).map_err(|err| err.to_string())
+    }
+    fn encode_request_ir(&self, request: &oxa_ir::Request) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        interactions::encode_request_json(request, &Config::default()).map_err(|err| err.to_string())
+    }
+    fn encode_response_ir(&self, response: &oxa_ir::Response) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        interactions::encode_response_json(response, &Config::default()).map_err(|err| err.to_string())
+    }
+}
+
+#[test]
+fn shared_nonstream_vectors_match_the_public_converter() {
+    match oxa_vectest::run_in(Path::new(env!("CARGO_MANIFEST_DIR")), &InteractionsConverter) {
+        Ok(oxa_vectest::Outcome::Ran(report)) => assert!(report.failures.is_empty(), "{:#?}", report.failures),
+        other => panic!("vector run failed: {other:?}"),
+    }
+}

@@ -4,6 +4,8 @@
 //! imports `oxa-ir`, `oxa-modelmap`, and the standard library plus serde
 //! only, never another face.
 
+pub mod interactions;
+
 mod config;
 mod decode;
 mod encode;
