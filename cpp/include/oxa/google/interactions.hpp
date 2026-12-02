@@ -52,6 +52,7 @@ private:
     std::string model_;
     std::int64_t next_ = 0;
     std::string open_;
+    std::string signature_;
     bool done_ = false;
 };
 

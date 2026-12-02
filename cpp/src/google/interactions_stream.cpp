@@ -239,14 +239,17 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* block_start = std::get_if<ir::ContentBlockStart>(&event)) {
         if (!open_.empty()) return invalid("interactions: content block started before the previous block stopped");
         json::Value step = json::Value::object();
-        if (std::holds_alternative<ir::TextBlock>(block_start->block)) {
+        if (const auto* text = std::get_if<ir::TextBlock>(&block_start->block)) {
             open_ = "model_output";
+            signature_ = text->signature.value_or("");
             step.set("type", json::Value::string(open_));
-        } else if (std::holds_alternative<ir::ThinkingBlock>(block_start->block)) {
+        } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block_start->block)) {
             open_ = "thought";
+            signature_ = thought->signature.value_or("");
             step.set("type", json::Value::string(open_));
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
             open_ = "function_call";
+            signature_ = call->signature.value_or("");
             step.set("type", json::Value::string("function_call"));
             step.set("id", json::Value::string(call->id));
             step.set("name", json::Value::string(call->name));
@@ -271,6 +274,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             content.set("text", json::Value::string(thought->text));
             payload.set("content", std::move(content));
         } else if (const auto* signature = std::get_if<ir::SignatureDelta>(&block_delta->delta)) {
+            signature_.clear();
             payload.set("type", json::Value::string("thought_signature"));
             payload.set("signature", json::Value::string(signature->signature));
         } else if (const auto* arguments = std::get_if<ir::InputJsonDelta>(&block_delta->delta)) {
@@ -285,6 +289,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("delta", std::move(payload));
         events.push_back(std::move(raw));
     } else if (std::holds_alternative<ir::ContentBlockStop>(event)) {
+        if (!signature_.empty()) {
+            json::Value delta = json::Value::object();
+            delta.set("type", json::Value::string("thought_signature"));
+            delta.set("signature", json::Value::string(signature_));
+            json::Value signed_event = event_object("step.delta");
+            signed_event.set("index", json::Value::integer(next_));
+            signed_event.set("delta", std::move(delta));
+            events.push_back(std::move(signed_event));
+            signature_.clear();
+        }
         json::Value raw = event_object("step.stop");
         raw.set("index", json::Value::integer(next_));
         next_ += 1;

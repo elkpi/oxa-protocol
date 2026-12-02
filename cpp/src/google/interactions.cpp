@@ -411,8 +411,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 if (thought->signature.has_value()) step.set("signature", json::Value::string(*thought->signature));
                 input.push_back(std::move(step));
             } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
-                auto arguments = json::parse(call->input); if (!arguments.ok()) return arguments.status();
-                json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", std::move(*arguments)); input.push_back(std::move(step));
+                auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status();
+                if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object");
+                json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); input.push_back(std::move(step));
             } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
         }
         flush();
@@ -471,11 +472,14 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     if (response.stop_reason != "end_turn" && response.stop_reason != "tool_use") return invalid("interactions: stop reason " + response.stop_reason + " cannot be encoded");
     json::Value steps = json::Value::array();
     json::Value content = json::Value::array();
+    std::vector<ir::Loss> losses;
     auto flush = [&]() { if (!content.as_array().empty()) { json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); step.set("content", content); steps.push_back(std::move(step)); content = json::Value::array(); } };
-    for (const ir::Block& block : response.content) {
+    for (std::size_t index = 0; index < response.content.size(); ++index) {
+        const ir::Block& block = response.content[index];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) content.push_back(text_item(text->text));
         else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) { flush(); json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
-        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); auto arguments = json::parse(call->input); if (!arguments.ok()) return arguments.status(); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", std::move(*arguments)); steps.push_back(std::move(step)); }
+        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
+        else losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
     }
     flush();
     json::Value usage = json::Value::object();
@@ -487,7 +491,6 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     out.set("status", json::Value::string(response.stop_reason == "tool_use" ? "requires_action" : "completed"));
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
-    std::vector<ir::Loss> losses;
     if (response.usage.output_tokens_details.has_value()) losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }

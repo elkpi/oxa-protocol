@@ -322,6 +322,18 @@ int main() {
             run_pair(ant, gemini_a, 3);
             run_pair(gemini_b, ant, 3);
         }
+        {
+            GeminiStreamConverter gemini;
+            InteractionsStreamConverter interactions;
+            run_pair(cc, interactions, 1);
+            run_pair(interactions, cc, 1);
+            run_pair(ant, interactions, 3);
+            run_pair(interactions, ant, 1);
+            run_pair(resp, interactions, 1);
+            run_pair(interactions, resp, 1);
+            run_pair(gemini, interactions, 2);
+            run_pair(interactions, gemini, 4);
+        }
         std::printf("test_stream (cross): all cross stream vectors passed\n");
     }
 
