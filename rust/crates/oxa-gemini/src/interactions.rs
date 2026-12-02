@@ -86,21 +86,58 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     }
     if let Some(tools) = object.get("tools") {
         let mut decoded = Vec::new();
-        for tool in tools
+        for (index, tool) in tools
             .as_array()
             .ok_or_else(|| Error::new("interactions: tools must be an array"))?
+            .iter()
+            .enumerate()
         {
             if tool.get("type").and_then(Value::as_str) != Some("function") {
-                return Err(Error::new("interactions: unsupported tool"));
+                losses.push(loss(
+                    &format!("tools[{index}]"),
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions tool has no supported IR representation",
+                ));
+                continue;
             }
-            decoded.push(json!({"name": tool["name"], "description": tool["description"], "input_schema": tool["parameters"]}));
+            let name = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: tools[{index}] function requires a name"
+                    ))
+                })?;
+            let parameters = tool
+                .get("parameters")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: tools[{index}] parameters must be an object"
+                    ))
+                })?;
+            let mut item = json!({"name": name, "input_schema": parameters});
+            if let Some(description) = tool.get("description") {
+                let description = description.as_str().ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: tools[{index}] description must be a string"
+                    ))
+                })?;
+                item["description"] = json!(description);
+            }
+            decoded.push(item);
         }
         result["tools"] = Value::Array(decoded);
     }
-    if let Some(previous) = object
-        .get("previous_interaction_id")
-        .and_then(Value::as_str)
-    {
+    if let Some(previous) = object.get("previous_interaction_id") {
+        let previous = previous
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                Error::new("interactions: previous_interaction_id must be a non-empty string")
+            })?;
         result["native"] = json!([{"source":"google","kind":"previous_interaction_id","value":serde_json::to_string(previous)?,"omission":{"field":"previous_interaction_id","reason":"unsupported-semantic","detail":"Interactions previous_interaction_id has no target equivalent"}}]);
         losses.push(Loss {
             path: "previous_interaction_id".into(),
@@ -118,15 +155,33 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             "Interactions store has no IR equivalent",
         ));
     }
-    if let Some(format) = object.get("response_format")
-        && format.get("type").and_then(Value::as_str) == Some("text")
-        && format.get("mime_type").and_then(Value::as_str) == Some("application/json")
-    {
-        result["params"]["response_format"] = if format.get("schema").is_some() {
-            json!({"type":"json_schema","schema":format["schema"]})
+    if let Some(format) = object.get("response_format") {
+        if !format.is_object() || format.get("type").and_then(Value::as_str) != Some("text") {
+            losses.push(loss(
+                "response_format",
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Interactions response format has no supported IR representation",
+            ));
+        } else if format.get("mime_type").and_then(Value::as_str) == Some("application/json") {
+            result["params"]["response_format"] = if format.get("schema").is_some() {
+                json!({"type":"json_schema","schema":format["schema"]})
+            } else {
+                json!({"type":"json_object"})
+            };
+        } else if matches!(
+            format.get("mime_type").and_then(Value::as_str),
+            None | Some("text/plain")
+        ) {
+            result["params"]["response_format"] = json!({"type":"text"});
         } else {
-            json!({"type":"json_object"})
-        };
+            losses.push(loss(
+                "response_format.mime_type",
+                "mime_type",
+                LossReason::UnmappedValue,
+                "Interactions response MIME type has no IR equivalent",
+            ));
+        }
     }
     for key in object.keys() {
         if !matches!(
@@ -166,72 +221,46 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
     let object = wire
         .as_object()
         .ok_or_else(|| Error::new("interactions: response must be an object"))?;
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::new("interactions: response id is required"))?;
+    let model = object
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::new("interactions: response model is required"))?;
     let mut losses = Vec::new();
     let mut content = Vec::new();
     let mut calls = 0;
     let raw_arguments = raw_step_arguments(raw, "steps")?;
-    if let Some(steps) = object.get("steps").and_then(Value::as_array) {
+    if let Some(steps) = object.get("steps") {
+        let steps = steps
+            .as_array()
+            .ok_or_else(|| Error::new("interactions: steps must be an array"))?;
         for (index, step) in steps.iter().enumerate() {
-            match step.get("type").and_then(Value::as_str) {
-                Some("model_output") => {
-                    if let Some(items) = step.get("content").and_then(Value::as_array) {
-                        for (item_index, item) in items.iter().enumerate() {
-                            let path = format!("steps[{index}].content[{item_index}]");
-                            match item.get("type").and_then(Value::as_str) {
-                                Some("text") => {
-                                    let text = item
-                                        .get("text")
-                                        .and_then(Value::as_str)
-                                        .ok_or_else(|| {
-                                            Error::new(format!(
-                                                "interactions: {path} text is required"
-                                            ))
-                                        })?;
-                                    content.push(json!({"type":"text","text":text}));
-                                    if item.get("annotations").is_some_and(|v| !v.is_null()) {
-                                        losses.push(loss(
-                                            &format!("{path}.annotations"),
-                                            "annotations",
-                                            LossReason::UnmappedField,
-                                            "Interactions text annotations have no IR equivalent",
-                                        ));
-                                    }
-                                }
-                                Some("image" | "document" | "audio" | "video") => {
-                                    losses.push(loss(
-                                        &path,
-                                        "type",
-                                        LossReason::UnsupportedSemantic,
-                                        "Interactions media has no supported IR representation",
-                                    ))
-                                }
-                                Some(_) => losses.push(loss(
-                                    &path,
-                                    "type",
-                                    LossReason::UnsupportedSemantic,
-                                    "Interactions content has no supported IR representation",
-                                )),
-                                None => {
-                                    return Err(Error::new(format!(
-                                        "interactions: {path} content type is required"
-                                    )));
-                                }
-                            }
-                        }
-                    }
+            let path = format!("steps[{index}]");
+            let kind = step
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new(format!("interactions: {path} step type is required")))?;
+            match kind {
+                "user_input" | "function_result" => {
+                    return Err(Error::new(format!(
+                        "interactions: {path} {kind} is not response content"
+                    )));
                 }
-                Some("thought") => content.push(decode_thought(
-                    step,
-                    &format!("steps[{index}]"),
-                    &mut losses,
-                )?),
-                Some("google_search_call") | Some("google_search_result") => losses.push(loss(
-                    &format!("steps[{index}]"),
-                    "type",
-                    LossReason::UnsupportedSemantic,
-                    "Interactions server tool step has no IR equivalent",
-                )),
-                Some("function_call") => {
+                "model_output" => {
+                    let blocks = decode_content_list(
+                        step.get("content"),
+                        &format!("{path}.content"),
+                        &mut losses,
+                    )?;
+                    content.extend(blocks);
+                }
+                "thought" => content.push(decode_thought(step, &path, &mut losses)?),
+                "function_call" => {
                     calls += 1;
                     let arguments = raw_arguments
                         .get(index)
@@ -239,14 +268,23 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
                         .ok_or_else(|| {
                             Error::new("interactions: function_call arguments are required")
                         })?;
-                    if !step["arguments"].is_object() {
+                    if !step.get("arguments").is_some_and(Value::is_object) {
                         return Err(Error::new(
                             "interactions: function_call arguments must be an object",
                         ));
                     }
                     content.push(json!({"type":"tool_use","id":step["id"],"name":step["name"],"input":arguments}));
                 }
-                _ => return Err(Error::new("interactions: unsupported response step")),
+                other => losses.push(loss(
+                    &path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    if is_server_step(other) {
+                        "Interactions server tool step has no IR equivalent"
+                    } else {
+                        "Interactions step has no supported IR representation"
+                    },
+                )),
             }
         }
     }
@@ -283,21 +321,45 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
             "other"
         }
     };
-    let usage = object.get("usage");
-    if usage
-        .and_then(|item| item.get("total_thought_tokens"))
-        .is_some()
-    {
-        losses.push(loss(
-            "usage.total_thought_tokens",
-            "total_thought_tokens",
-            LossReason::UnmappedField,
-            "Interactions total_thought_tokens has no confirmed IR equivalent",
-        ));
+    let mut usage = oxa_ir::Usage::default();
+    if let Some(usage_value) = object.get("usage") {
+        let fields = usage_value
+            .as_object()
+            .ok_or_else(|| Error::new("interactions: usage must be an object"))?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "total_input_tokens" | "total_output_tokens" => {
+                    let count = value.as_i64().ok_or_else(|| {
+                        Error::new(format!("interactions: usage {key} must be an integer"))
+                    })?;
+                    if key == "total_input_tokens" {
+                        usage.input_tokens = count;
+                    } else {
+                        usage.output_tokens = count;
+                    }
+                }
+                "total_thought_tokens" => losses.push(loss(
+                    "usage.total_thought_tokens",
+                    "total_thought_tokens",
+                    LossReason::UnmappedField,
+                    "Interactions total_thought_tokens has no confirmed IR equivalent",
+                )),
+                other => losses.push(loss(
+                    &format!("usage.{other}"),
+                    other,
+                    LossReason::UnmappedField,
+                    &format!("Interactions usage field {other} has no IR equivalent"),
+                )),
+            }
+        }
     }
-    let response = serde_json::from_value(
-        json!({"id": object["id"], "model": config.map_model(object["model"].as_str().unwrap_or("")), "content": content, "stop_reason": stop, "usage": {"input_tokens": usage.and_then(|item| item.get("total_input_tokens")).and_then(Value::as_i64).unwrap_or(0), "output_tokens": usage.and_then(|item| item.get("total_output_tokens")).and_then(Value::as_i64).unwrap_or(0)}}),
-    )?;
+    let response = serde_json::from_value(json!({
+        "id": id,
+        "model": config.map_model(model),
+        "content": content,
+        "stop_reason": stop,
+        "usage": usage,
+    }))?;
     Ok((response, losses))
 }
 
@@ -821,6 +883,12 @@ fn raw_step_arguments(raw: &str, field: &str) -> Result<Vec<Option<String>>, Err
     else {
         return Ok(Vec::new());
     };
+    if items.trim_start().starts_with('{') {
+        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(items)?;
+        return Ok(vec![
+            fields.get("arguments").map(|value| value.get().to_string()),
+        ]);
+    }
     if !items.trim_start().starts_with('[') {
         return Ok(Vec::new());
     }
@@ -868,9 +936,148 @@ fn decode_thought(step: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Va
     Ok(block)
 }
 
+fn is_server_step(kind: &str) -> bool {
+    matches!(
+        kind,
+        "google_search_call"
+            | "google_search_result"
+            | "code_execution_call"
+            | "code_execution_result"
+            | "file_search_call"
+            | "file_search_result"
+            | "url_context_call"
+            | "url_context_result"
+            | "google_maps_call"
+            | "google_maps_result"
+            | "mcp_server_tool_call"
+            | "mcp_server_tool_result"
+            | "retrieval_call"
+            | "retrieval_result"
+            | "processing_call"
+            | "processing_result"
+    )
+}
+
+fn is_step_kind(kind: &str) -> bool {
+    is_server_step(kind)
+        || matches!(
+            kind,
+            "user_input" | "model_output" | "thought" | "function_call" | "function_result"
+        )
+}
+
+fn decode_content_item(
+    item: &Value,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<Value>, Error> {
+    let kind = item
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::new(format!("interactions: {path} content type is required")))?;
+    match kind {
+        "text" => {
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new(format!("interactions: {path} text is required")))?;
+            if item
+                .get("annotations")
+                .is_some_and(|value| !value.is_null())
+            {
+                losses.push(loss(
+                    &format!("{path}.annotations"),
+                    "annotations",
+                    LossReason::UnmappedField,
+                    "Interactions text annotations have no IR equivalent",
+                ));
+            }
+            Ok(Some(json!({"type":"text","text":text})))
+        }
+        "image" => {
+            if item.get("uri").is_some() {
+                losses.push(loss(
+                    path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions image URI has no supported IR representation",
+                ));
+                return Ok(None);
+            }
+            let media_type = item
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new(format!("interactions: {path} image mime_type is required"))
+                })?;
+            let data = item.get("data").and_then(Value::as_str).ok_or_else(|| {
+                Error::new(format!("interactions: {path} image data is required"))
+            })?;
+            Ok(Some(
+                json!({"type":"image","media_type":media_type,"data":data}),
+            ))
+        }
+        "document" => {
+            if item.get("uri").is_some()
+                || item.get("mime_type").and_then(Value::as_str) != Some("application/pdf")
+                || item.get("data").and_then(Value::as_str).is_none()
+            {
+                losses.push(loss(
+                    path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions document has no supported IR representation",
+                ));
+                return Ok(None);
+            }
+            Ok(Some(
+                json!({"type":"document","media_type":"application/pdf","data":item["data"]}),
+            ))
+        }
+        "audio" | "video" => {
+            losses.push(loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Interactions media has no supported IR representation",
+            ));
+            Ok(None)
+        }
+        _ => {
+            losses.push(loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Interactions content has no supported IR representation",
+            ));
+            Ok(None)
+        }
+    }
+}
+
+fn decode_content_list(
+    value: Option<&Value>,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Vec<Value>, Error> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if !value.is_array() {
+        return Err(Error::new(format!("interactions: {path} must be an array")));
+    }
+    let mut blocks = Vec::new();
+    for (index, item) in value.as_array().unwrap_or(&Vec::new()).iter().enumerate() {
+        if let Some(block) = decode_content_item(item, &format!("{path}[{index}]"), losses)? {
+            blocks.push(block);
+        }
+    }
+    Ok(blocks)
+}
+
 fn decode_input(
     input: &Value,
-    _losses: &mut Vec<Loss>,
+    losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
 ) -> Result<Vec<Value>, Error> {
     if let Some(text) = input.as_str() {
@@ -878,51 +1085,125 @@ fn decode_input(
             json!({"role":"user","content":[{"type":"text","text":text}]}),
         ]);
     }
+    if let Some(object) = input.as_object() {
+        if object
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(is_step_kind)
+        {
+            return decode_steps(std::slice::from_ref(input), losses, raw_arguments);
+        }
+        let mut blocks = Vec::new();
+        if let Some(block) = decode_content_item(input, "input", losses)? {
+            blocks.push(block);
+        }
+        if blocks.is_empty() {
+            return Err(Error::new(
+                "interactions: input has no representable content",
+            ));
+        }
+        return Ok(vec![json!({"role":"user","content":blocks})]);
+    }
     let items = input
         .as_array()
         .ok_or_else(|| Error::new("interactions: unsupported input"))?;
+    if items.is_empty() {
+        return Err(Error::new("interactions: input is empty"));
+    }
     if items
         .first()
         .and_then(|item| item.get("type"))
         .and_then(Value::as_str)
-        == Some("user_input")
-        || items
-            .first()
-            .and_then(|item| item.get("type"))
-            .and_then(Value::as_str)
-            == Some("function_call")
+        .is_some_and(is_step_kind)
     {
-        let mut messages = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            match item.get("type").and_then(Value::as_str) {
-                Some("user_input") => messages.push(json!({"role":"user","content":[{"type":"text","text":item["content"][0]["text"]}]})) ,
-                Some("thought") => messages.push(json!({"role":"assistant","content":[decode_thought(item, &format!("input[{index}]"), _losses)?]})),
-                Some("function_call") => {
-                    if !item["arguments"].is_object() { return Err(Error::new("interactions: function_call arguments must be an object")); }
-                    let arguments = raw_arguments.get(index).and_then(Option::as_ref)
-                        .ok_or_else(|| Error::new("interactions: function_call arguments are required"))?;
-                    append_tool_block(&mut messages, "assistant", json!({"type":"tool_use","id":item["id"],"name":item["name"],"input":arguments}));
-                },
-                Some("function_result") => {
-                    let text = item.get("result").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: function result must be text"))?;
-                    let mut result = json!({"type":"tool_result","tool_use_id":item["call_id"],"content":[{"type":"text","text":text}]});
-                    if item.get("is_error") == Some(&json!(true)) { result["is_error"] = json!(true); }
-                    append_tool_block(&mut messages, "user", result);
-                },
-                _ => return Err(Error::new("interactions: unsupported input step")),
-            }
-        }
-        return Ok(messages);
+        return decode_steps(items, losses, raw_arguments);
     }
     let mut blocks = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        match item.get("type").and_then(Value::as_str) {
-            Some("text") => blocks.push(json!({"type":"text","text":item.get("text").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: text is required"))?})),
-            Some("image") if item.get("uri").is_some() => _losses.push(loss(&format!("input[{index}]"), "type", LossReason::UnsupportedSemantic, "Interactions image URI has no supported IR representation")),
-            Some("image") => blocks.push(json!({"type":"image","media_type":item.get("mime_type").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: image mime_type is required"))?,"data":item.get("data").and_then(Value::as_str).ok_or_else(|| Error::new("interactions: image data is required"))?})),
-            Some("document") => blocks.push(json!({"type":"document","media_type":item["mime_type"],"data":item["data"]})),
-            _ => return Err(Error::new("interactions: unsupported input content")),
+        if let Some(block) = decode_content_item(item, &format!("input[{index}]"), losses)? {
+            blocks.push(block);
         }
     }
+    if blocks.is_empty() {
+        return Err(Error::new(
+            "interactions: input has no representable content",
+        ));
+    }
     Ok(vec![json!({"role":"user","content":blocks})])
+}
+
+fn decode_steps(
+    items: &[Value],
+    losses: &mut Vec<Loss>,
+    raw_arguments: &[Option<String>],
+) -> Result<Vec<Value>, Error> {
+    let mut messages = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let path = format!("input[{index}]");
+        let kind = item
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::new(format!("interactions: {path} step type is required")))?;
+        match kind {
+            "user_input" | "model_output" => {
+                let blocks =
+                    decode_content_list(item.get("content"), &format!("{path}.content"), losses)?;
+                if !blocks.is_empty() {
+                    messages.push(json!({
+                        "role": if kind == "user_input" { "user" } else { "assistant" },
+                        "content": blocks,
+                    }));
+                }
+            }
+            "thought" => {
+                let block = decode_thought(item, &path, losses)?;
+                messages.push(json!({"role":"assistant","content":[block]}));
+            }
+            "function_call" => {
+                let arguments = raw_arguments
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| {
+                        Error::new("interactions: function_call arguments are required")
+                    })?;
+                if !item.get("arguments").is_some_and(Value::is_object) {
+                    return Err(Error::new(
+                        "interactions: function_call arguments must be an object",
+                    ));
+                }
+                append_tool_block(
+                    &mut messages,
+                    "assistant",
+                    json!({"type":"tool_use","id":item["id"],"name":item["name"],"input":arguments}),
+                );
+            }
+            "function_result" => {
+                let Some(text) = item.get("result").and_then(Value::as_str) else {
+                    losses.push(loss(
+                        &format!("{path}.result"),
+                        "result",
+                        LossReason::UnsupportedSemantic,
+                        "Interactions function result value has no supported IR representation",
+                    ));
+                    continue;
+                };
+                let mut result = json!({"type":"tool_result","tool_use_id":item["call_id"],"content":[{"type":"text","text":text}]});
+                if item.get("is_error") == Some(&json!(true)) {
+                    result["is_error"] = json!(true);
+                }
+                append_tool_block(&mut messages, "user", result);
+            }
+            other => losses.push(loss(
+                &path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                if is_server_step(other) {
+                    "Interactions server tool step has no IR equivalent"
+                } else {
+                    "Interactions stream step has no IR equivalent"
+                },
+            )),
+        }
+    }
+    Ok(messages)
 }

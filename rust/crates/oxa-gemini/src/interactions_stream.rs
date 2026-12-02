@@ -410,6 +410,9 @@ pub struct StreamEncoder {
     next: i64,
     open: String,
     signature: Option<String>,
+    signature_seen: bool,
+    started: bool,
+    finished: bool,
     done: bool,
 }
 
@@ -419,11 +422,22 @@ impl StreamEncoder {
     }
 
     pub fn apply(&mut self, event: &Event) -> Result<(Vec<Value>, Vec<Loss>), Error> {
-        if self.done {
-            return Err(Error::new("interactions: event after message_done"));
+        let is_start = matches!(event, Event::MessageStart { .. });
+        let is_done = matches!(event, Event::MessageDone { .. });
+        if self.done || (self.finished && !is_done) {
+            return Err(Error::new("interactions: event after stream termination"));
+        }
+        if !self.started && !is_start {
+            return Err(Error::new(
+                "interactions: stream must start with message_start",
+            ));
         }
         match event {
             Event::MessageStart { id, model } => {
+                if self.started {
+                    return Err(Error::new("interactions: duplicate message_start"));
+                }
+                self.started = true;
                 self.id = id.clone();
                 self.model = model.clone();
                 Ok((
@@ -433,12 +447,19 @@ impl StreamEncoder {
                     Vec::new(),
                 ))
             }
-            Event::ContentBlockStart { block, .. } => {
+            Event::ContentBlockStart { block, index } => {
                 if !self.open.is_empty() {
                     return Err(Error::new(
                         "interactions: content block started before the previous block stopped",
                     ));
                 }
+                if *index != self.next {
+                    return Err(Error::new(format!(
+                        "interactions: content block index {index}, want {}",
+                        self.next
+                    )));
+                }
+                self.signature_seen = false;
                 match block {
                     Block::Text { signature, .. } => {
                         self.open = "model_output".into();
@@ -464,6 +485,7 @@ impl StreamEncoder {
                         ));
                     }
                     _ => {
+                        self.open = "drop".into();
                         return Ok((
                             Vec::new(),
                             vec![loss(
@@ -482,17 +504,47 @@ impl StreamEncoder {
                     Vec::new(),
                 ))
             }
-            Event::ContentBlockDelta { delta, .. } => {
+            Event::ContentBlockDelta { index, delta } => {
+                if self.open.is_empty() || *index != self.next {
+                    return Err(Error::new("interactions: delta does not match open block"));
+                }
+                if self.open == "drop" {
+                    return Ok((Vec::new(), Vec::new()));
+                }
+                if self.signature_seen {
+                    return Err(Error::new("interactions: delta after signature"));
+                }
                 let payload = match delta {
-                    Delta::TextDelta { text } => json!({"type":"text","text":text}),
+                    Delta::TextDelta { text } => {
+                        if self.open != "model_output" {
+                            return Err(Error::new(format!(
+                                "interactions: text delta on {} block",
+                                self.open
+                            )));
+                        }
+                        json!({"type":"text","text":text})
+                    }
                     Delta::ThinkingDelta { text } => {
+                        if self.open != "thought" {
+                            return Err(Error::new(format!(
+                                "interactions: thinking delta on {} block",
+                                self.open
+                            )));
+                        }
                         json!({"type":"thought_summary","content":{"type":"text","text":text}})
                     }
                     Delta::SignatureDelta { signature } => {
                         self.signature = None;
+                        self.signature_seen = true;
                         json!({"type":"thought_signature","signature":signature})
                     }
                     Delta::InputJsonDelta { partial_json } => {
+                        if self.open != "function_call" {
+                            return Err(Error::new(format!(
+                                "interactions: input delta on {} block",
+                                self.open
+                            )));
+                        }
                         json!({"type":"arguments_delta","arguments":partial_json})
                     }
                     _ => {
@@ -512,7 +564,17 @@ impl StreamEncoder {
                     Vec::new(),
                 ))
             }
-            Event::ContentBlockStop { .. } => {
+            Event::ContentBlockStop { index } => {
+                if self.open.is_empty() || *index != self.next {
+                    return Err(Error::new("interactions: stop does not match open block"));
+                }
+                if self.open == "drop" {
+                    self.next += 1;
+                    self.open.clear();
+                    self.signature = None;
+                    self.signature_seen = false;
+                    return Ok((Vec::new(), Vec::new()));
+                }
                 let mut events = Vec::new();
                 if let Some(signature) = self.signature.take().filter(|s| !s.is_empty()) {
                     events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_signature","signature":signature}}));
@@ -520,11 +582,18 @@ impl StreamEncoder {
                 events.push(json!({"event_type":"step.stop","index":self.next}));
                 self.next += 1;
                 self.open.clear();
+                self.signature_seen = false;
                 Ok((events, Vec::new()))
             }
             Event::MessageDelta {
                 stop_reason, usage, ..
             } => {
+                if !self.open.is_empty() {
+                    return Err(Error::new("interactions: message_delta with an open block"));
+                }
+                if self.finished {
+                    return Err(Error::new("interactions: duplicate message_delta"));
+                }
                 let status = match stop_reason {
                     StopReason::ToolUse => "requires_action",
                     StopReason::EndTurn => "completed",
@@ -534,6 +603,7 @@ impl StreamEncoder {
                         )));
                     }
                 };
+                self.finished = true;
                 Ok((
                     vec![
                         json!({"event_type":"interaction.completed","interaction":{"id":self.id,"status":status,"usage":{"total_input_tokens":usage.input_tokens,"total_output_tokens":usage.output_tokens}}}),
@@ -542,6 +612,11 @@ impl StreamEncoder {
                 ))
             }
             Event::MessageDone {} => {
+                if !self.finished {
+                    return Err(Error::new(
+                        "interactions: message_done before message_delta",
+                    ));
+                }
                 self.done = true;
                 Ok((Vec::new(), Vec::new()))
             }
