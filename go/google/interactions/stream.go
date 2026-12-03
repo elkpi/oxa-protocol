@@ -41,12 +41,19 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return nil, fmt.Errorf("interactions: stream event: %w", err)
 	}
-	kind, _, err := jsonString(event["event_type"])
-	if err != nil || kind == "" {
-		kind, _, err = jsonString(event["type"])
-		if err != nil || kind == "" {
+	kind := ""
+	if value, present := event["event_type"]; present {
+		parsed, _, err := jsonString(value)
+		if err != nil || parsed == "" {
+			return nil, fmt.Errorf("interactions: stream event event_type must be a non-empty string")
+		}
+		kind = parsed
+	} else {
+		parsed, _, err := jsonString(event["type"])
+		if err != nil || parsed == "" {
 			return nil, fmt.Errorf("interactions: stream event type is required")
 		}
+		kind = parsed
 	}
 	before := len(d.losses)
 	wasDropped := d.open == "drop"
@@ -229,14 +236,14 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		if d.open != "thinking" && d.open != "text" && d.open != "tool" {
 			return nil, fmt.Errorf("interactions: signature has no open block")
 		}
-		if d.signatureSeen {
-			return nil, fmt.Errorf("interactions: second signature on one block")
-		}
-		d.signatureSeen = true
 		signature, present, err := jsonString(delta["signature"])
 		if err != nil || !present || signature == "" {
 			return nil, fmt.Errorf("interactions: thought_signature requires a non-empty signature string")
 		}
+		if d.signatureSeen {
+			return nil, fmt.Errorf("interactions: second signature on one block")
+		}
+		d.signatureSeen = true
 		event := ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: signature}}
 		if d.open == "tool" {
 			d.pending = append(d.pending, event)
@@ -322,6 +329,16 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 	status, present, err := jsonString(interaction["status"])
 	if err != nil || !present || status == "" {
 		return nil, fmt.Errorf("interactions: interaction.completed requires status")
+	}
+	if id, present, err := jsonString(interaction["id"]); err != nil {
+		return nil, fmt.Errorf("interactions: interaction.completed id must be a string")
+	} else if present && id != "" && d.id != "" && id != d.id {
+		return nil, fmt.Errorf("interactions: interaction.completed id %q does not match the stream identity %q", id, d.id)
+	}
+	if model, present, err := jsonString(interaction["model"]); err != nil {
+		return nil, fmt.Errorf("interactions: interaction.completed model must be a string")
+	} else if present && model != "" && d.model != "" && model != d.model {
+		return nil, fmt.Errorf("interactions: interaction.completed model %q does not match the stream identity %q", model, d.model)
 	}
 	// An open tool block would be counted as a retained call when it is stopped.
 	retainedCalls := d.calls
@@ -497,6 +514,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			}
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
 		case ir.SignatureDelta:
+			if delta.Signature == "" {
+				return nil, nil, fmt.Errorf("interactions: signature delta requires a non-empty signature")
+			}
 			e.signature, e.signatureSet = "", true
 			if e.open == "function_call" {
 				e.signaturePending = delta.Signature

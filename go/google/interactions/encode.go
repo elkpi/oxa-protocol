@@ -48,6 +48,9 @@ func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
 		out["generation_config"] = gen
 	}
 	if req.Params.ResponseFormat != nil {
+		if req.Params.ResponseFormat.Strict != nil {
+			enc.loss("params.response_format.strict", "strict", ir.LossUnmappedField, "Interactions has no strict field")
+		}
 		format, err := responseFormat(req.Params.ResponseFormat)
 		if err != nil {
 			return nil, enc.losses, err
@@ -331,6 +334,9 @@ func (e *encoder) tools(tools []ir.Tool) ([]any, error) {
 		item := map[string]any{"type": "function", "name": tool.Name}
 		if tool.Description != "" {
 			item["description"] = tool.Description
+		}
+		if tool.Strict != nil {
+			e.loss(fmt.Sprintf("tools[%d].strict", i), "strict", ir.LossUnmappedField, "Interactions has no strict field")
 		}
 		schema := bytes.TrimSpace(tool.InputSchema)
 		if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {

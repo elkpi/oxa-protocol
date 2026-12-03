@@ -289,6 +289,64 @@ func TestStreamDecoderRejectsEmptySignature(t *testing.T) {
 	}
 }
 
+func TestStreamDecoderEmptySignatureDoesNotPoisonBlock(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""}}`)); err == nil {
+		t.Fatal("expected an error for an empty signature")
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}`)); err != nil {
+		t.Fatalf("a valid signature after a rejected one should succeed: %v", err)
+	}
+}
+
+func TestStreamEventTypeNullDoesNotFallBack(t *testing.T) {
+	d := NewStreamDecoder()
+	if _, err := d.FeedJSON([]byte(`{"event_type":null,"type":"interaction.created","interaction":{"id":"r","model":"m"}}`)); err == nil {
+		t.Fatal("expected a structural error for a null event_type")
+	}
+	if _, err := d.FeedJSON([]byte(`{"type":"interaction.created","interaction":{"id":"r","model":"m"}}`)); err != nil {
+		t.Fatalf("type should be accepted when event_type is absent: %v", err)
+	}
+}
+
+func TestStreamEncoderRejectsEmptySignatureDelta(t *testing.T) {
+	enc := NewStreamEncoder()
+	for _, event := range []ir.Event{streamStart(), streamText(0)} {
+		if _, _, err := enc.Apply(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := enc.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: ""}}); err == nil {
+		t.Fatal("expected an encode error for an empty signature delta")
+	}
+}
+
+func TestStreamCompletionIdentityMismatch(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"id":"other","status":"completed"}}`)); err == nil {
+		t.Fatal("expected a structural error for a foreign completion id")
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"id":"r","status":"completed"}}`)); err != nil {
+		t.Fatalf("a matching completion id should succeed: %v", err)
+	}
+}
+
 func TestStreamCompletionFailureKeepsBlockOpen(t *testing.T) {
 	d := NewStreamDecoder()
 	for _, raw := range []string{

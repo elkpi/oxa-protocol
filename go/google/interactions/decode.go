@@ -176,9 +176,9 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 		}
 		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: text}}}}, nil
 	case '{':
-		if isStep(raw) {
+		if stepLike(raw) {
 			var msgs []ir.Message
-			if err := d.requestStep(raw, "input", &msgs); err != nil {
+			if err := d.requestStep(raw, "input", &msgs, ""); err != nil {
 				return nil, err
 			}
 			if len(msgs) == 0 {
@@ -199,12 +199,15 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 		if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
 			return nil, fmt.Errorf("interactions: input is empty")
 		}
-		if isStep(items[0]) {
+		if stepLike(items[0]) {
 			var msgs []ir.Message
+			prevKind := ""
 			for i, item := range items {
-				if err := d.requestStep(item, fmt.Sprintf("input[%d]", i), &msgs); err != nil {
+				kind, _, _ := step(item)
+				if err := d.requestStep(item, fmt.Sprintf("input[%d]", i), &msgs, prevKind); err != nil {
 					return nil, err
 				}
+				prevKind = kind
 			}
 			if len(msgs) == 0 {
 				return nil, fmt.Errorf("interactions: input has no representable content")
@@ -230,7 +233,7 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 	}
 }
 
-func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Message) error {
+func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Message, prevKind string) error {
 	kind, obj, err := step(raw)
 	if err != nil {
 		return fmt.Errorf("interactions: %s: %w", path, err)
@@ -246,6 +249,16 @@ func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Messa
 			role = ir.RoleAssistant
 		}
 		d.auditUnknown(obj, keySet("type", "content"), path)
+		// A model_output step that immediately follows a function_call step, or a
+		// user_input step that immediately follows a function_result step, joins
+		// that message so one wire turn interleaving text and tool steps maps to
+		// one IR message. Consecutive steps of the same kind stay separate.
+		if n := len(*msgs); n > 0 && role == (*msgs)[n-1].Role &&
+			((kind == "model_output" && prevKind == "function_call") ||
+				(kind == "user_input" && prevKind == "function_result")) {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
+			return nil
+		}
 		*msgs = append(*msgs, ir.Message{Role: role, Content: blocks})
 	case "thought":
 		block, ok, err := d.thought(obj, path)
@@ -629,6 +642,14 @@ func (d *decoder) choice(raw json.RawMessage) (*ir.ToolChoice, error) {
 	if !isJSONObject(raw) {
 		return nil, fmt.Errorf("interactions: tool_choice must be a string or an object")
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("interactions: tool_choice must be a string or an object")
+	}
+	if _, ok := fields["allowed_tools"]; !ok {
+		return nil, fmt.Errorf("interactions: tool_choice object requires allowed_tools")
+	}
+	d.auditUnknown(fields, keySet("allowed_tools"), "generation_config.tool_choice")
 	d.loss("generation_config.tool_choice", "tool_choice", ir.LossDegraded, "allowed tools degrade to auto")
 	return &ir.ToolChoice{Mode: ir.ToolChoiceAuto}, nil
 }
@@ -778,7 +799,38 @@ func validatePairs(msgs []ir.Message) error {
 }
 func isStep(raw json.RawMessage) bool {
 	kind, _, err := step(raw)
-	return err == nil && (serverStep(kind) || kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result")
+	return err == nil && isStepKind(kind)
+}
+
+func isStepKind(kind string) bool {
+	switch kind {
+	case "user_input", "model_output", "thought", "function_call", "function_result":
+		return true
+	}
+	return serverStep(kind)
+}
+
+// stepLike reports whether raw is an object whose `type` should be projected as
+// a step rather than content. Known steps and any string type that is not a
+// content kind project as steps, so an unknown step reports one loss and is
+// dropped instead of rejecting the whole input as an unknown content type.
+func stepLike(raw json.RawMessage) bool {
+	if !isJSONObject(raw) {
+		return false
+	}
+	kind, _, err := step(raw)
+	if err != nil {
+		return false
+	}
+	return isStepKind(kind) || !contentKind(kind)
+}
+
+func contentKind(kind string) bool {
+	switch kind {
+	case "text", "image", "document", "audio", "video":
+		return true
+	}
+	return false
 }
 
 func serverStep(kind string) bool {

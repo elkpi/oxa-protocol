@@ -7,6 +7,83 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+func TestToolChoiceObjectRequiresAllowedTools(t *testing.T) {
+	if _, _, err := DecodeRequestJSON([]byte(`{"model":"m","input":"hi","generation_config":{"tool_choice":{"disable":true}}}`)); err == nil {
+		t.Fatal("expected a structural error for a tool_choice object without allowed_tools")
+	}
+	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":"hi","generation_config":{"tool_choice":{"allowed_tools":[{"name":"f"}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Reason != ir.LossDegraded || losses[0].Path != "generation_config.tool_choice" {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestToolHistoryRoundTrips(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "Weather?"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{
+			ir.ToolUseBlock{ID: "fc_1", Name: "weather", Input: []byte(`"{\"city\":\"Paris\"}"`)},
+			ir.TextBlock{Text: "Checking."},
+		}},
+		{Role: ir.RoleUser, Content: []ir.Block{
+			ir.ToolResultBlock{ToolUseID: "fc_1", Content: []ir.Block{ir.TextBlock{Text: "18 C"}}},
+		}},
+	}}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := DecodeRequestJSON(wire)
+	if err != nil {
+		t.Fatalf("round trip decode failed: %v (wire=%s)", err, wire)
+	}
+	if len(got.Messages) != 3 {
+		t.Fatalf("messages = %+v", got.Messages)
+	}
+	assistant := got.Messages[1]
+	if len(assistant.Content) != 2 {
+		t.Fatalf("assistant content = %+v", assistant.Content)
+	}
+	if _, ok := assistant.Content[0].(ir.ToolUseBlock); !ok {
+		t.Fatalf("expected tool_use first: %+v", assistant.Content)
+	}
+	if _, ok := assistant.Content[1].(ir.TextBlock); !ok {
+		t.Fatalf("expected text second: %+v", assistant.Content)
+	}
+}
+
+func TestInterleavedResultsRoundTrip(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "Run both"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{
+			ir.ToolUseBlock{ID: "a", Name: "f", Input: []byte(`"{}"`)},
+			ir.ToolUseBlock{ID: "b", Name: "g", Input: []byte(`"{}"`)},
+		}},
+		{Role: ir.RoleUser, Content: []ir.Block{
+			ir.ToolResultBlock{ToolUseID: "a", Content: []ir.Block{ir.TextBlock{Text: "1"}}},
+			ir.TextBlock{Text: "combined"},
+			ir.ToolResultBlock{ToolUseID: "b", Content: []ir.Block{ir.TextBlock{Text: "2"}}},
+		}},
+	}}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := DecodeRequestJSON(wire)
+	if err != nil {
+		t.Fatalf("round trip decode failed: %v (wire=%s)", err, wire)
+	}
+	user := got.Messages[len(got.Messages)-1]
+	if len(user.Content) != 3 {
+		t.Fatalf("user content = %+v", user.Content)
+	}
+	if _, ok := user.Content[1].(ir.TextBlock); !ok {
+		t.Fatalf("expected interleaved text in the middle: %+v", user.Content)
+	}
+}
+
 func TestObjectFunctionResultIsStructuralError(t *testing.T) {
 	raw := []byte(`{
 		"model":"m",
