@@ -48,6 +48,12 @@ func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
 		out["generation_config"] = gen
 	}
 	if req.Params.ResponseFormat != nil {
+		if req.Params.ResponseFormat.Name != "" {
+			enc.loss("params.response_format.name", "name", ir.LossUnmappedField, "Interactions response format has no name field")
+		}
+		if req.Params.ResponseFormat.Description != "" {
+			enc.loss("params.response_format.description", "description", ir.LossUnmappedField, "Interactions response format has no description field")
+		}
 		if req.Params.ResponseFormat.Strict != nil {
 			enc.loss("params.response_format.strict", "strict", ir.LossUnmappedField, "Interactions has no strict field")
 		}

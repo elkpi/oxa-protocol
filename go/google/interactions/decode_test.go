@@ -196,7 +196,7 @@ func TestObjectFunctionResultIsStructuralError(t *testing.T) {
 func TestFunctionArgumentsPreserveRawJSONOnEncode(t *testing.T) {
 	arguments := `{ "city": "P\u0061ris", "n": 1e+01 }`
 	call := `{"type":"function_call","id":"c1","name":"weather","arguments":` + arguments + `}`
-	requestRaw := []byte(`{"model":"m","input":[` + call + `,{"type":"function_result","call_id":"c1","result":"ok"}]}`)
+	requestRaw := []byte(`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},` + call + `,{"type":"function_result","call_id":"c1","result":"ok"}]}`)
 	responseRaw := []byte(`{"id":"r","model":"m","status":"requires_action","steps":[` + call + `]}`)
 	request, _, err := DecodeRequestJSON(requestRaw)
 	if err != nil {
@@ -503,11 +503,39 @@ func TestResponseStepAndFormatUnknownMembersAreAudited(t *testing.T) {
 }
 
 func TestDroppedSummaryEntryAbsorbsMembers(t *testing.T) {
-	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"thought","summary":[{"type":"image","data":"AAA","future":1}],"signature":"S"}]}`))
+	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},{"type":"thought","summary":[{"type":"image","data":"AAA","future":1}],"signature":"S"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(losses) != 1 || losses[0].Reason != ir.LossUnsupportedSemantic {
 		t.Fatalf("a dropped summary entry must absorb its members: %+v", losses)
+	}
+}
+
+func TestDroppedStepIsTransparentToJoining(t *testing.T) {
+	raw := []byte(`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"future_step"},{"type":"model_output","content":[{"type":"text","text":"check"}]},{"type":"function_result","call_id":"c","result":"ok"}]}`)
+	req, losses, err := DecodeRequestJSON(raw)
+	if err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if len(req.Messages) != 3 {
+		t.Fatalf("messages = %+v", req.Messages)
+	}
+	if len(req.Messages[1].Content) != 2 {
+		t.Fatalf("assistant content = %+v", req.Messages[1].Content)
+	}
+	if len(losses) != 1 || losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestAssistantFirstInputIsStructuralError(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}`,
+		`{"model":"m","input":{"type":"future_step"}}`,
+	} {
+		if _, _, err := DecodeRequestJSON([]byte(raw)); err == nil {
+			t.Fatalf("expected a structural error for %s", raw)
+		}
 	}
 }

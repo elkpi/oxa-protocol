@@ -43,6 +43,11 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 	if err != nil {
 		return nil, d.losses, err
 	}
+	// INV-2: the projection must start with a user message. Interactions has no
+	// web-search history exception, so an assistant-first projection is invalid.
+	if len(msgs) == 0 || msgs[0].Role != ir.RoleUser {
+		return nil, d.losses, fmt.Errorf("interactions: input must begin with a user message (INV-2)")
+	}
 	if err := validatePairs(msgs); err != nil {
 		return nil, d.losses, err
 	}
@@ -178,7 +183,11 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 	case '{':
 		if stepLike(raw) {
 			var msgs []ir.Message
-			if err := d.requestStep(raw, "input", &msgs, ""); err != nil {
+			kind, obj, err := step(raw)
+			if err != nil {
+				return nil, fmt.Errorf("interactions: input: %w", err)
+			}
+			if err := d.requestStep(kind, obj, "input", &msgs, ""); err != nil {
 				return nil, err
 			}
 			if len(msgs) == 0 {
@@ -203,11 +212,18 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 			var msgs []ir.Message
 			prevKind := ""
 			for i, item := range items {
-				kind, _, _ := step(item)
-				if err := d.requestStep(item, fmt.Sprintf("input[%d]", i), &msgs, prevKind); err != nil {
+				kind, obj, err := step(item)
+				if err != nil {
+					return nil, fmt.Errorf("interactions: input[%d]: %w", i, err)
+				}
+				if err := d.requestStep(kind, obj, fmt.Sprintf("input[%d]", i), &msgs, prevKind); err != nil {
 					return nil, err
 				}
-				prevKind = kind
+				// Dropped (unknown/server) steps leave no IR message, so they
+				// must not break the same-side run used for joining.
+				if recognizedStep(kind) {
+					prevKind = kind
+				}
 			}
 			if len(msgs) == 0 {
 				return nil, fmt.Errorf("interactions: input has no representable content")
@@ -233,10 +249,20 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 	}
 }
 
-func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Message, prevKind string) error {
-	kind, obj, err := step(raw)
-	if err != nil {
-		return fmt.Errorf("interactions: %s: %w", path, err)
+func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path string, msgs *[]ir.Message, prevKind string) error {
+	joinAssistant := func(blocks ...ir.Block) {
+		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
+			return
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: blocks})
+	}
+	joinUser := func(blocks ...ir.Block) {
+		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleUser {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
+			return
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleUser, Content: blocks})
 	}
 	switch kind {
 	case "user_input", "model_output":
@@ -244,51 +270,37 @@ func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Messa
 		if err != nil || len(blocks) == 0 {
 			return err
 		}
-		role := ir.RoleUser
-		if kind == "model_output" {
-			role = ir.RoleAssistant
-		}
 		d.auditUnknown(obj, keySet("type", "content"), path)
-		// A step joins the message open on its side of the conversation: a
-		// model_output step joins an open assistant message (model_output,
-		// thought, or function_call step), and a user_input step joins an open
-		// user message (user_input or function_result step). One wire run of
-		// same-side steps maps to one IR message.
-		if n := len(*msgs); n > 0 && role == (*msgs)[n-1].Role && openSide(prevKind) == role {
-			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
+		if kind == "model_output" {
+			joinAssistant(blocks...)
 			return nil
 		}
-		*msgs = append(*msgs, ir.Message{Role: role, Content: blocks})
+		// A user_input step joins the open user message only inside a tool turn
+		// (the previous step was a function_result). Two plain user messages stay
+		// separate so the message boundary survives.
+		if prevKind == "function_result" {
+			joinUser(blocks...)
+			return nil
+		}
+		*msgs = append(*msgs, ir.Message{Role: ir.RoleUser, Content: blocks})
 	case "thought":
 		block, ok, err := d.thought(obj, path)
 		if err != nil || !ok {
 			return err
 		}
-		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
-			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
-			return nil
-		}
-		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: []ir.Block{block}})
+		joinAssistant(block)
 	case "function_call":
 		block, err := d.call(obj, path)
 		if err != nil {
 			return err
 		}
-		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
-			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
-			return nil
-		}
-		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: []ir.Block{block}})
+		joinAssistant(block)
 	case "function_result":
 		block, ok, err := d.result(obj, path)
 		if err != nil || !ok {
 			return err
 		}
-		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleUser {
-			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
-			return nil
-		}
-		*msgs = append(*msgs, ir.Message{Role: ir.RoleUser, Content: []ir.Block{block}})
+		joinUser(block)
 	default:
 		detail := "Interactions step has no supported IR representation"
 		if serverStep(kind) {
@@ -337,28 +349,17 @@ func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, in
 }
 
 func (d *decoder) contents(raw json.RawMessage, path string) ([]ir.Block, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("interactions: %s must be an array", path)
-	}
-	var blocks []ir.Block
-	for i, item := range items {
-		block, ok, err := d.content(item, fmt.Sprintf("%s[%d]", path, i))
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			blocks = append(blocks, block)
-		}
-	}
-	return blocks, nil
+	return d.contentList(raw, path, true)
 }
 
 // responseContents decodes one step's content items on the response side.
 func (d *decoder) responseContents(raw json.RawMessage, path string) ([]ir.Block, error) {
+	return d.contentList(raw, path, false)
+}
+
+// contentList decodes an array of content items. The request side maps media
+// into the IR; the response side drops media with a loss (see contentSide).
+func (d *decoder) contentList(raw json.RawMessage, path string, request bool) ([]ir.Block, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
@@ -368,7 +369,7 @@ func (d *decoder) responseContents(raw json.RawMessage, path string) ([]ir.Block
 	}
 	var blocks []ir.Block
 	for i, item := range items {
-		block, ok, err := d.contentSide(item, fmt.Sprintf("%s[%d]", path, i), false)
+		block, ok, err := d.contentSide(item, fmt.Sprintf("%s[%d]", path, i), request)
 		if err != nil {
 			return nil, err
 		}
@@ -844,18 +845,15 @@ func isStepKind(kind string) bool {
 	return serverStep(kind)
 }
 
-// openSide reports the message side a step keeps open: assistant steps are
-// model_output, thought, and function_call; user steps are user_input and
-// function_result. A step of that side joins the currently open message
-// instead of starting a new one.
-func openSide(kind string) ir.Role {
+// recognizedStep reports whether a step type projects to IR content. Dropped
+// (unknown or server) steps project nothing and are transparent to the
+// same-side run used when joining adjacent steps.
+func recognizedStep(kind string) bool {
 	switch kind {
-	case "model_output", "thought", "function_call":
-		return ir.RoleAssistant
-	case "user_input", "function_result":
-		return ir.RoleUser
+	case "user_input", "model_output", "thought", "function_call", "function_result":
+		return true
 	}
-	return ""
+	return false
 }
 
 // stepLike reports whether raw is an object whose `type` should be projected as
