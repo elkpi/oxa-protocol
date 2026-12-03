@@ -316,3 +316,30 @@ func TestStreamCompletionFailureKeepsBlockOpen(t *testing.T) {
 		t.Fatalf("expected a content_block_stop on the successful completion, got %+v", events)
 	}
 }
+
+func TestStreamRetryDoesNotDuplicateUsageLoss(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"status":"requires_action","usage":{"total_thought_tokens":5}}}`)); err == nil {
+		t.Fatal("expected a structural error")
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_thought_tokens":5}}}`)); err != nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	count := 0
+	for _, loss := range d.Losses() {
+		if loss.Path == "usage.total_thought_tokens" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly one usage loss after retry, got %d (%+v)", count, d.Losses())
+	}
+}

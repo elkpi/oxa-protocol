@@ -299,3 +299,47 @@ func TestMediaOnlyRequestIsStructuralError(t *testing.T) {
 		t.Fatal("expected an error when only unsupported media remains")
 	}
 }
+
+func TestDuplicateCallIdsAreRejected(t *testing.T) {
+	raw := []byte(`{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_call","id":"c","name":"g","arguments":{}},{"type":"function_result","call_id":"c","result":"1"},{"type":"function_result","call_id":"c","result":"2"}]}`)
+	if _, _, err := DecodeRequestJSON(raw); err == nil {
+		t.Fatal("expected a structural error for duplicate call ids")
+	}
+}
+
+func TestAnnotationsNullReportsLoss(t *testing.T) {
+	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"text","text":"hi","annotations":null}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Path != "input[0].annotations" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestResponseStepAndFormatUnknownMembersAreAudited(t *testing.T) {
+	_, losses, err := DecodeResponseJSON([]byte(`{"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi"}],"future":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Path != "steps[0].future" {
+		t.Fatalf("response step losses = %+v", losses)
+	}
+	_, losses, err = DecodeRequestJSON([]byte(`{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"text/plain","future":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Path != "response_format.future" {
+		t.Fatalf("response_format losses = %+v", losses)
+	}
+}
+
+func TestDroppedSummaryEntryAbsorbsMembers(t *testing.T) {
+	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"thought","summary":[{"type":"image","data":"AAA","future":1}],"signature":"S"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 1 || losses[0].Reason != ir.LossUnsupportedSemantic {
+		t.Fatalf("a dropped summary entry must absorb its members: %+v", losses)
+	}
+}

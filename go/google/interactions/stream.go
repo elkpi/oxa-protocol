@@ -306,13 +306,6 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 	if err != nil || !present || status == "" {
 		return nil, fmt.Errorf("interactions: interaction.completed requires status")
 	}
-	usage := ir.Usage{}
-	if rawUsage, ok := interaction["usage"]; ok {
-		usage, err = streamUsage(rawUsage, &d.losses)
-		if err != nil {
-			return nil, err
-		}
-	}
 	// An open tool block would be counted as a retained call when it is stopped.
 	retainedCalls := d.calls
 	if d.open == "tool" {
@@ -332,6 +325,13 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 	default:
 		stop = ir.StopOther
 		d.losses = append(d.losses, ir.Loss{Path: "status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + status})
+	}
+	usage := ir.Usage{}
+	if rawUsage, ok := interaction["usage"]; ok {
+		usage, err = streamUsage(rawUsage, &d.losses)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var events []ir.Event
 	if d.open != "" {

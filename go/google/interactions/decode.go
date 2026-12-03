@@ -294,7 +294,11 @@ func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, in
 		return nil, 0, fmt.Errorf("interactions: %s %s is not response content", path, kind)
 	case "model_output":
 		blocks, err := d.contents(obj["content"], path+".content")
-		return blocks, 0, err
+		if err != nil {
+			return nil, 0, err
+		}
+		d.auditUnknown(obj, keySet("type", "content"), path)
+		return blocks, 0, nil
 	case "thought":
 		block, ok, err := d.thought(obj, path)
 		if err != nil || !ok {
@@ -349,8 +353,7 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 	}
 	switch kind {
 	case "text":
-		annotations := bytes.TrimSpace(fields["annotations"])
-		if len(annotations) > 0 && !bytes.Equal(annotations, []byte("null")) {
+		if _, present := fields["annotations"]; present {
 			d.loss(path+".annotations", "annotations", ir.LossUnmappedField, "Interactions text annotations have no IR equivalent")
 		}
 		text, present, err := jsonString(fields["text"])
@@ -429,13 +432,13 @@ func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block
 		if err := json.Unmarshal(item, &entry); err != nil {
 			return nil, false, err
 		}
-		var entryFields map[string]json.RawMessage
-		if err := json.Unmarshal(item, &entryFields); err == nil {
-			d.auditUnknown(entryFields, keySet("type", "text"), fmt.Sprintf("%s.summary[%d]", path, i))
-		}
 		if entry.Type != "text" {
 			d.loss(fmt.Sprintf("%s.summary[%d]", path, i), "type", ir.LossUnsupportedSemantic, "Interactions thought summary has no supported IR representation")
 			continue
+		}
+		var entryFields map[string]json.RawMessage
+		if err := json.Unmarshal(item, &entryFields); err == nil {
+			d.auditUnknown(entryFields, keySet("type", "text"), fmt.Sprintf("%s.summary[%d]", path, i))
 		}
 		text += entry.Text
 	}
@@ -654,6 +657,9 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 	}
 	switch format.Mime {
 	case "application/json":
+		if fields := map[string]json.RawMessage{}; json.Unmarshal(raw, &fields) == nil {
+			d.auditUnknown(fields, keySet("type", "mime_type", "schema"), "response_format")
+		}
 		schema := bytes.TrimSpace(format.Schema)
 		if len(schema) == 0 {
 			return &ir.ResponseFormat{Type: ir.ResponseFormatJSONObject}, nil
@@ -663,6 +669,9 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 		}
 		return &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Schema: append(json.RawMessage(nil), schema...)}, nil
 	case "", "text/plain":
+		if fields := map[string]json.RawMessage{}; json.Unmarshal(raw, &fields) == nil {
+			d.auditUnknown(fields, keySet("type", "mime_type", "schema"), "response_format")
+		}
 		return &ir.ResponseFormat{Type: ir.ResponseFormatText}, nil
 	default:
 		d.loss("response_format.mime_type", "mime_type", ir.LossUnmappedValue, "Interactions response MIME type has no IR equivalent")
@@ -739,6 +748,13 @@ func validatePairs(msgs []ir.Message) error {
 				}
 			}
 			continue
+		}
+		seen := map[string]bool{}
+		for _, id := range calls {
+			if id == "" || seen[id] {
+				return fmt.Errorf("interactions: duplicate or empty function call id")
+			}
+			seen[id] = true
 		}
 		if i+1 >= len(msgs) || msgs[i+1].Role != ir.RoleUser {
 			return fmt.Errorf("interactions: function call %s has no result", calls[0])
