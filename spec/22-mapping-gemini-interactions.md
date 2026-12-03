@@ -237,7 +237,12 @@ field `signature`, because Interactions `model_output` and
 `function_call` steps have no signature field. A non-function `Tool`
 reports one `unsupported-semantic` loss and is omitted. A request whose
 steps are all dropped has no encodable `input` and is a structural
-error. The unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs`
+error. An encoded request whose first step is not a `user_input` step is a
+structural error: dropping an unsupported leading user message while a later
+assistant message remains must not produce an assistant-first request that
+this face's own decoder rejects (INV-2). A `Params.ResponseFormat`
+`json_schema` whose `schema` is not a JSON object is a structural error. The
+unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs`
 each report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
 `none` are written to `generation_config.tool_choice`; any other mode
 reports one `unmapped-field` loss and is omitted.
