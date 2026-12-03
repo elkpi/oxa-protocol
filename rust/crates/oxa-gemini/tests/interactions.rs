@@ -1148,3 +1148,77 @@ fn tool_result_concatenates_text_blocks() {
     let (wire, _) = interactions::encode_request_json(&request, &Config::default()).unwrap();
     assert!(wire.contains("\"result\":\"18 C\""), "{wire}");
 }
+
+#[test]
+fn stream_encoder_rejects_custom_fragment_mismatch() {
+    use oxa_ir::{Block, Delta, Event};
+    let mut encoder = interactions::StreamEncoder::new();
+    encoder
+        .apply(&Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    encoder
+        .apply(&Event::ContentBlockStart {
+            index: 0,
+            block: Block::CustomToolUse {
+                id: "c".into(),
+                name: "f".into(),
+                input: "abc".into(),
+                native: Vec::new(),
+            },
+        })
+        .unwrap();
+    encoder
+        .apply(&Event::ContentBlockDelta {
+            index: 0,
+            delta: Delta::CustomToolInputDelta { text: "xyz".into() },
+        })
+        .unwrap();
+    assert!(
+        encoder
+            .apply(&Event::ContentBlockStop { index: 0 })
+            .is_err()
+    );
+}
+
+#[test]
+fn interactions_model_map_applies_on_both_directions() {
+    let mut table = oxa_modelmap::Table::new();
+    table.insert("in", "ir");
+    let config = Config {
+        model_map: table.clone(),
+        ..Default::default()
+    };
+    let (request, _) =
+        interactions::decode_request_json(r#"{"model":"in","input":"hi"}"#, &config).unwrap();
+    assert_eq!(request.model, "ir");
+
+    let mut out_table = oxa_modelmap::Table::new();
+    out_table.insert("ir", "out");
+    let out_config = Config {
+        model_map: out_table,
+        ..Default::default()
+    };
+    let (wire, _) = interactions::encode_request_json(&request, &out_config).unwrap();
+    assert!(wire.contains("\"out\""), "{wire}");
+
+    let mut decoder = interactions::StreamDecoder::with_config(config);
+    let events = decoder
+        .feed_json(r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"in"}}"#)
+        .unwrap();
+    match &events[0] {
+        oxa_ir::Event::MessageStart { model, .. } => assert_eq!(model, "ir"),
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let mut encoder = interactions::StreamEncoder::with_config(out_config);
+    let (values, _) = encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "ir".into(),
+        })
+        .unwrap();
+    assert!(values[0].to_string().contains("\"out\""));
+}

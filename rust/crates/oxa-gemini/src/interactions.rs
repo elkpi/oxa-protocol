@@ -849,6 +849,18 @@ fn request_steps(
                             "Interactions text content has no signature field",
                         ));
                     }
+                    if block
+                        .get("citations")
+                        .and_then(Value::as_array)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        losses.push(loss(
+                            &path,
+                            "citations",
+                            LossReason::UnsupportedSemantic,
+                            "Interactions has no text citation representation",
+                        ));
+                    }
                     content.push(json!({"type":"text","text":block["text"]}))
                 }
                 Some("image") if role == "user" => {
@@ -903,6 +915,18 @@ fn request_steps(
                             "signature",
                             LossReason::UnmappedField,
                             "Interactions model_output steps have no signature field",
+                        ));
+                    }
+                    if block
+                        .get("citations")
+                        .and_then(Value::as_array)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        losses.push(loss(
+                            &path,
+                            "citations",
+                            LossReason::UnsupportedSemantic,
+                            "Interactions has no text citation representation",
                         ));
                     }
                     if !content.is_empty() {
@@ -969,6 +993,18 @@ fn response_steps(
                         "signature",
                         LossReason::UnmappedField,
                         "Interactions model_output steps have no signature field",
+                    ));
+                }
+                if block
+                    .get("citations")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    losses.push(loss(
+                        &path,
+                        "citations",
+                        LossReason::UnsupportedSemantic,
+                        "Interactions has no text citation representation",
                     ));
                 }
                 content.push(json!({"type":"text","text":block["text"]}));
@@ -1591,6 +1627,7 @@ fn decode_steps(
     let mut messages: Vec<Value> = Vec::new();
     let mut prev_kind = "";
     for (index, item) in items.iter().enumerate() {
+        let mut projected = false;
         let path = format!("input[{index}]");
         let kind = item
             .get("type")
@@ -1605,6 +1642,7 @@ fn decode_steps(
                     false,
                 )?;
                 if !blocks.is_empty() {
+                    projected = true;
                     audit_unknown(item, &["type", "content"], &path, losses);
                     if kind == "model_output" {
                         append_blocks(&mut messages, "assistant", blocks);
@@ -1624,6 +1662,7 @@ fn decode_steps(
             "thought" => {
                 let block = decode_thought(item, &path, losses)?;
                 append_tool_block(&mut messages, "assistant", block);
+                projected = true;
             }
             "function_call" => {
                 let arguments = raw_arguments
@@ -1661,6 +1700,7 @@ fn decode_steps(
                     "assistant",
                     json!({"type":"tool_use","id":id,"name":name,"input":arguments}),
                 );
+                projected = true;
             }
             "function_result" => {
                 let Some(text) = item.get("result").and_then(Value::as_str) else {
@@ -1690,6 +1730,7 @@ fn decode_steps(
                     losses,
                 );
                 append_tool_block(&mut messages, "user", result);
+                projected = true;
             }
             other => losses.push(loss(
                 &path,
@@ -1702,12 +1743,10 @@ fn decode_steps(
                 },
             )),
         }
-        // Dropped (unknown/server) steps leave no IR message, so they must not
-        // break the same-side run used for joining.
-        if matches!(
-            kind,
-            "user_input" | "model_output" | "thought" | "function_call" | "function_result"
-        ) {
+        // Only a step that projected IR content advances the joining history.
+        // Dropped steps and steps whose content was entirely dropped stay
+        // transparent to the same-side run.
+        if projected {
             prev_kind = kind;
         }
     }

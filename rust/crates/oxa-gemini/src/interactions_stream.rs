@@ -4,7 +4,7 @@ use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{audit_unknown, usage_losses};
-use crate::Error;
+use crate::{Config, Error};
 
 const SERVERS: &[&str] = &[
     "google_search_call",
@@ -108,6 +108,7 @@ fn usage_of(value: Option<&Value>, losses: &mut Vec<Loss>) -> Result<Usage, Erro
 /// Incrementally converts parsed Interactions events into IR events.
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
+    config: Config,
     id: String,
     model: String,
     started: bool,
@@ -128,6 +129,14 @@ pub struct StreamDecoder {
 impl StreamDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Installs a caller-supplied configuration (spec/03 model table).
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
     }
 
     pub fn losses(&self) -> &[Loss] {
@@ -267,7 +276,8 @@ impl StreamDecoder {
         self.started = true;
         self.id = id.clone();
         self.model = model.clone();
-        Ok(vec![Event::MessageStart { id, model }])
+        let mapped = self.config.map_model(&model);
+        Ok(vec![Event::MessageStart { id, model: mapped }])
     }
 
     fn start(&mut self, event: &Map<String, Value>) -> Result<Vec<Event>, Error> {
@@ -569,6 +579,7 @@ impl StreamDecoder {
 /// Renders IR events as parsed Interactions SSE payloads.
 #[derive(Debug, Default)]
 pub struct StreamEncoder {
+    config: Config,
     id: String,
     model: String,
     next: i64,
@@ -579,6 +590,7 @@ pub struct StreamEncoder {
     signature_seen: bool,
     signature_pending: Option<String>,
     tool_input: String,
+    custom_input: String,
     fragments: Vec<String>,
     calls: i64,
     started: bool,
@@ -633,6 +645,14 @@ impl StreamEncoder {
         Self::default()
     }
 
+    /// Installs a caller-supplied configuration (spec/03 model table).
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
     pub fn apply(&mut self, event: &Event) -> Result<(Vec<Value>, Vec<Loss>), Error> {
         let is_start = matches!(event, Event::MessageStart { .. });
         let is_done = matches!(event, Event::MessageDone { .. });
@@ -657,9 +677,10 @@ impl StreamEncoder {
                 self.started = true;
                 self.id = id.clone();
                 self.model = model.clone();
+                let mapped = self.config.map_model(model);
                 Ok((
                     vec![
-                        json!({"event_type":"interaction.created","interaction":{"id":self.id,"model":self.model,"status":"in_progress","object":"interaction"}}),
+                        json!({"event_type":"interaction.created","interaction":{"id":self.id,"model":mapped,"status":"in_progress","object":"interaction"}}),
                     ],
                     Vec::new(),
                 ))
@@ -744,6 +765,20 @@ impl StreamEncoder {
                             Vec::new(),
                         ));
                     }
+                    Block::CustomToolUse { input, .. } => {
+                        self.custom_input = input.clone();
+                        self.fragments.clear();
+                        self.open = "drop".into();
+                        return Ok((
+                            Vec::new(),
+                            vec![loss(
+                                "block",
+                                "type",
+                                LossReason::UnsupportedSemantic,
+                                "Interactions has no representation for this block",
+                            )],
+                        ));
+                    }
                     _ => {
                         self.open = "drop".into();
                         return Ok((
@@ -775,28 +810,26 @@ impl StreamEncoder {
                     ));
                 }
                 if self.open == "drop" {
+                    if self.block_kind == "custom" {
+                        match delta {
+                            Delta::CustomToolInputDelta { text } => {
+                                self.fragments.push(text.clone());
+                            }
+                            _ => {
+                                return Err(Error::new(
+                                    "interactions: delta type does not match the open block",
+                                ));
+                            }
+                        }
+                    }
                     return Ok((Vec::new(), Vec::new()));
                 }
                 if self.signature_seen {
                     return Err(Error::new("interactions: delta after signature"));
                 }
                 let payload = match delta {
-                    Delta::TextDelta { text } => {
-                        if self.open != "model_output" {
-                            return Err(Error::new(format!(
-                                "interactions: text delta on {} block",
-                                self.open
-                            )));
-                        }
-                        json!({"type":"text","text":text})
-                    }
+                    Delta::TextDelta { text } => json!({"type":"text","text":text}),
                     Delta::ThinkingDelta { text } => {
-                        if self.open != "thought" {
-                            return Err(Error::new(format!(
-                                "interactions: thinking delta on {} block",
-                                self.open
-                            )));
-                        }
                         json!({"type":"thought_summary","content":{"type":"text","text":text}})
                     }
                     Delta::SignatureDelta { signature } => {
@@ -814,12 +847,6 @@ impl StreamEncoder {
                         json!({"type":"thought_signature","signature":signature})
                     }
                     Delta::InputJsonDelta { partial_json } => {
-                        if self.open != "function_call" {
-                            return Err(Error::new(format!(
-                                "interactions: input delta on {} block",
-                                self.open
-                            )));
-                        }
                         self.fragments.push(partial_json.clone());
                         json!({"type":"arguments_delta","arguments":partial_json})
                     }
@@ -846,12 +873,19 @@ impl StreamEncoder {
                     return Err(Error::new("interactions: stop does not match open block"));
                 }
                 if self.open == "drop" {
+                    if self.block_kind == "custom" && self.fragments.concat() != self.custom_input {
+                        return Err(Error::new(
+                            "interactions: custom tool input does not match delta fragments",
+                        ));
+                    }
                     self.next += 1;
                     self.open.clear();
                     self.block_kind.clear();
                     self.citation_lossed = false;
                     self.signature = None;
                     self.signature_seen = false;
+                    self.custom_input.clear();
+                    self.fragments.clear();
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let mut events = Vec::new();
