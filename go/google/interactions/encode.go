@@ -34,6 +34,9 @@ func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
 	if len(steps) == 0 {
 		return nil, enc.losses, fmt.Errorf("interactions: request has no encodable input")
 	}
+	if first, ok := steps[0].(map[string]any); !ok || first["type"] != "user_input" {
+		return nil, enc.losses, fmt.Errorf("interactions: request must begin with a user message (INV-2)")
+	}
 	out["input"] = steps
 	if len(req.Tools) > 0 {
 		tools, err := enc.tools(req.Tools)
@@ -395,10 +398,11 @@ func (e *encoder) generation(req *ir.Request) map[string]any {
 func responseFormat(format *ir.ResponseFormat) (map[string]any, error) {
 	switch format.Type {
 	case ir.ResponseFormatJSONSchema:
-		if len(bytes.TrimSpace(format.Schema)) == 0 {
-			return nil, fmt.Errorf("interactions: json_schema response format requires a schema")
+		schema := bytes.TrimSpace(format.Schema)
+		if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {
+			return nil, fmt.Errorf("interactions: json_schema response format requires an object schema")
 		}
-		return map[string]any{"type": "text", "mime_type": "application/json", "schema": json.RawMessage(bytes.TrimSpace(format.Schema))}, nil
+		return map[string]any{"type": "text", "mime_type": "application/json", "schema": json.RawMessage(schema)}, nil
 	case ir.ResponseFormatJSONObject:
 		return map[string]any{"type": "text", "mime_type": "application/json"}, nil
 	case ir.ResponseFormatText, "":

@@ -411,12 +411,15 @@ func TestEncodeMediaReferencesAreLosses(t *testing.T) {
 }
 
 func TestEncodeDropsBlockSignatureWithLoss(t *testing.T) {
-	req := &ir.Request{Model: "m", Messages: []ir.Message{{Role: ir.RoleAssistant, Content: []ir.Block{ir.TextBlock{Text: "x", Signature: "SIG"}}}}}
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{ir.TextBlock{Text: "x", Signature: "SIG"}}},
+	}}
 	raw, losses, err := EncodeRequestJSON(req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Reason != ir.LossUnmappedField || losses[0].Path != "messages[0].content[0]" {
+	if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Reason != ir.LossUnmappedField || losses[0].Path != "messages[1].content[0]" {
 		t.Fatalf("request losses = %+v", losses)
 	}
 	if strings.Contains(string(raw), "SIG") {
@@ -537,5 +540,19 @@ func TestAssistantFirstInputIsStructuralError(t *testing.T) {
 		if _, _, err := DecodeRequestJSON([]byte(raw)); err == nil {
 			t.Fatalf("expected a structural error for %s", raw)
 		}
+	}
+}
+
+func TestEncoderRejectsAssistantFirstAndArraySchema(t *testing.T) {
+	assistantFirst := &ir.Request{Model: "m", Messages: []ir.Message{{Role: ir.RoleAssistant, Content: []ir.Block{ir.TextBlock{Text: "x"}}}}}
+	if _, _, err := EncodeRequestJSON(assistantFirst); err == nil {
+		t.Fatal("expected an encode error for an assistant-first request")
+	}
+	arraySchema := &ir.Request{Model: "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Params:   ir.Params{ResponseFormat: &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Schema: []byte(`[]`)}},
+	}
+	if _, _, err := EncodeRequestJSON(arraySchema); err == nil {
+		t.Fatal("expected an encode error for a non-object response-format schema")
 	}
 }
