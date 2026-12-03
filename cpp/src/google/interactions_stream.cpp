@@ -152,15 +152,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
         body = ir::TextDelta{text->as_string()};
     } else if (kind == "thought_summary") {
         if (open_ != "thinking") return invalid("interactions: thought summary outside thought");
-        std::string text;
-        if (const json::Value* content = field(*delta, "content")) {
-            if (!content->is_object()) return invalid("interactions: content must be an object");
-            if (const json::Value* summary = field(*content, "text")) {
-                if (!summary->is_string()) return invalid("interactions: thought summary must be a string");
-                text = summary->as_string();
-            }
-        }
-        body = ir::ThinkingDelta{std::move(text)};
+        const json::Value* content = field(*delta, "content");
+        if (content == nullptr || !content->is_object()) return invalid("interactions: thought summary requires content.text");
+        const json::Value* summary = field(*content, "text");
+        if (summary == nullptr || !summary->is_string()) return invalid("interactions: thought summary requires content.text");
+        body = ir::ThinkingDelta{summary->as_string()};
     } else if (kind == "thought_signature") {
         if (open_ != "thinking" && open_ != "text" && open_ != "tool") return invalid("interactions: signature has no open block");
         const json::Value* signature = field(*delta, "signature");
@@ -201,6 +197,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::stop() {
         }
         events.insert(events.end(), pending_.begin(), pending_.end());
         pending_.clear();
+        ++calls_;
     }
     events.push_back(ir::Event{ir::ContentBlockStop{next_}});
     next_ += 1;
@@ -219,8 +216,12 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
     OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
     OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
     std::string stop_reason = std::string(ir::STOP_END_TURN);
-    if (status == "requires_action") stop_reason = std::string(ir::STOP_TOOL_USE);
-    else if (status != "completed") {
+    if (status == "completed") {
+        if (calls_ > 0) return invalid("interactions: completed stream contains a function call");
+    } else if (status == "requires_action") {
+        if (calls_ == 0) return invalid("interactions: requires_action stream has no function call");
+        stop_reason = std::string(ir::STOP_TOOL_USE);
+    } else {
         stop_reason = std::string(ir::STOP_OTHER);
         losses_.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status));
     }
@@ -239,6 +240,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     std::vector<ir::Loss> losses;
     if (const auto* start = std::get_if<ir::MessageStart>(&event)) {
         if (started_) return invalid("interactions: duplicate message_start");
+        if (start->id.empty() || start->model.empty()) return invalid("interactions: message_start requires id and model");
         started_ = true;
         id_ = start->id;
         model_ = start->model;
@@ -264,6 +266,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             signature_ = thought->signature.value_or("");
             step.set("type", json::Value::string(open_));
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
+            if (call->id.empty() || call->name.empty()) return invalid("interactions: tool block requires id and name");
+            auto parsed_input = json::parse(call->input);
+            if (!parsed_input.ok() || !parsed_input->is_object()) return invalid("interactions: tool input must be a JSON object");
             tool_input_ = call->input;
             fragments_.clear();
             open_ = "function_call";

@@ -267,10 +267,10 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
         std::vector<ir::Tool> decoded;
         for (std::size_t i = 0; i < tools->as_array().size(); ++i) {
             const json::Value& tool = tools->as_array()[i];
-            if (!tool.is_object() || tool.get("type") == nullptr || !tool.get("type")->is_string()) {
+            if (!tool.is_object()) {
                 return invalid("interactions: tools[" + std::to_string(i) + "] must be an object");
             }
-            if (tool.get("type")->as_string() != "function") {
+            if (tool.get("type") == nullptr || !tool.get("type")->is_string() || tool.get("type")->as_string() != "function") {
                 losses.push_back(make_loss("tools[" + std::to_string(i) + "]", "type", "unsupported-semantic", "Interactions tool has no supported IR representation"));
                 continue;
             }

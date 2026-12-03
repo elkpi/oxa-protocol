@@ -39,6 +39,7 @@ private:
     std::string tool_name_;
     std::vector<std::string> args_;
     std::vector<ir::Event> pending_;
+    int calls_ = 0;
     std::vector<ir::Loss> losses_;
 };
 

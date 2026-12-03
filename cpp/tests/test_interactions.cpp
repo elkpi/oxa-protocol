@@ -259,6 +259,98 @@ int main() {
         }
         if (!cache_read || !cache_creation) return 47;
     }
+    const std::vector<std::string> extra_malformed_requests = {
+        R"({"model":"m","input":"hi","generation_config":{"stop_sequences":[null]}})",
+        R"({"model":"m","input":[{"type":"text","text":null}]})",
+    };
+    for (const auto& wire : extra_malformed_requests) {
+        auto parsed_case = oxa::json::parse(wire);
+        if (!parsed_case.ok() || oxa::google::interactions::decode_request(*parsed_case).ok()) {
+            std::cerr << "expected structural error: " << wire << '\n';
+            return 50;
+        }
+    }
+    const std::vector<std::string> extra_malformed_responses = {
+        R"({"id":"r","model":"m","status":"completed","usage":null})",
+    };
+    for (const auto& wire : extra_malformed_responses) {
+        auto parsed_case = oxa::json::parse(wire);
+        if (!parsed_case.ok() || oxa::google::interactions::decode_response(*parsed_case).ok()) {
+            std::cerr << "expected structural error: " << wire << '\n';
+            return 51;
+        }
+    }
+    auto run_stream = [](const std::vector<std::string>& events) {
+        oxa::google::interactions::StreamDecoder decoder;
+        for (const auto& text : events) {
+            auto parsed = oxa::json::parse(text);
+            if (!parsed.ok()) return false;
+            if (!decoder.feed(*parsed).ok()) return false;
+        }
+        return decoder.flush().ok();
+    };
+    const std::string stream_created = R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})";
+    const std::string stream_completed = R"({"event_type":"interaction.completed","interaction":{"status":"completed"}})";
+    const std::string stream_start = R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})";
+    const std::string stream_stop = R"({"event_type":"step.stop","index":0})";
+    const std::string stream_tool_start = R"({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}})";
+    const std::vector<std::vector<std::string>> rejected_streams = {
+        {stream_created, stream_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"text"}})", stream_stop, stream_completed},
+        {stream_created, stream_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":null}})", stream_stop, stream_completed},
+        {stream_created, R"({"event_type":"step.start","index":0,"step":{"type":"thought"}})", R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_summary"}})", stream_stop, stream_completed},
+        {stream_created, stream_tool_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":null}})", stream_stop, R"({"event_type":"interaction.completed","interaction":{"status":"requires_action"}})"},
+        {stream_created, stream_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature"}})", stream_stop, stream_completed},
+        {stream_created, R"({"event_type":"interaction.completed","interaction":{"status":"completed","usage":null}})"},
+        {stream_created, stream_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}})", stream_stop, R"({"event_type":"interaction.completed","interaction":{"status":"requires_action"}})"},
+    };
+    for (const auto& events : rejected_streams) {
+        if (run_stream(events)) {
+            std::cerr << "expected a stream structural error\n";
+            return 52;
+        }
+    }
+    if (!run_stream({stream_created, stream_start, R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}})", stream_stop, stream_completed})) {
+        std::cerr << "well-formed text stream was rejected\n";
+        return 53;
+    }
+    if (!run_stream({stream_created, stream_tool_start, stream_stop, R"({"event_type":"interaction.completed","interaction":{"status":"requires_action"}})"})) {
+        std::cerr << "well-formed tool stream was rejected\n";
+        return 54;
+    }
+    {
+        auto encodes = [](const std::vector<oxa::ir::Event>& events) {
+            oxa::google::interactions::StreamEncoder encoder;
+            for (const auto& event : events) {
+                if (!encoder.apply(event).ok()) return false;
+            }
+            return true;
+        };
+        struct TextDeltaCase {
+            std::vector<oxa::ir::Event> events;
+        };
+        const oxa::ir::MessageStart start{"i", "m"};
+        const oxa::ir::MessageStart empty_id{"", "m"};
+        const oxa::ir::MessageStart empty_model{"i", ""};
+        auto tool_start = [](const std::string& id, const std::string& name, const std::string& input) {
+            oxa::ir::ContentBlockStart block{0, oxa::ir::Block{oxa::ir::ToolUseBlock{id, name, input}}};
+            return block;
+        };
+        const std::vector<std::vector<oxa::ir::Event>> invalid_encodes = {
+            {empty_id},
+            {empty_model},
+            {start, tool_start("", "f", "{}")},
+            {start, tool_start("c", "", "{}")},
+            {start, tool_start("c", "f", "null")},
+            {start, tool_start("c", "f", "[]")},
+            {start, tool_start("c", "f", "{a:}")},
+        };
+        for (const auto& events : invalid_encodes) {
+            if (encodes(events)) {
+                std::cerr << "expected an encoder structural error\n";
+                return 55;
+            }
+        }
+    }
     std::cout << "ok\n";
     return 0;
 }
