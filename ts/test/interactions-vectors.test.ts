@@ -326,3 +326,82 @@ function string(value: JsonValue | undefined, name: string): string {
   if (typeof value !== "string") throw new Error(`${name}: expected string`);
   return value;
 }
+
+test("rejects malformed field types on every Interactions input", () => {
+  const requestCases = [
+    `{"model":"m","input":"hi","system_instruction":null}`,
+    `{"model":"m","input":"hi","tools":null}`,
+    `{"model":"m","input":"hi","tools":{}}`,
+    `{"model":"m","input":"hi","tools":[5]}`,
+    `{"model":"m","input":"hi","generation_config":null}`,
+    `{"model":"m","input":"hi","generation_config":{"temperature":"0.5"}}`,
+    `{"model":"m","input":"hi","generation_config":{"temperature":null}}`,
+    `{"model":"m","input":"hi","generation_config":{"top_p":true}}`,
+    `{"model":"m","input":"hi","generation_config":{"max_output_tokens":1.7}}`,
+    `{"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}}`,
+    `{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}`,
+    `{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}`,
+    `{"model":"m","input":"hi","generation_config":{"tool_choice":null}}`,
+    `{"model":"m","input":"hi","generation_config":{"tool_choice":5}}`,
+    `{"model":"m","input":"hi","response_format":null}`,
+    `{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":null}}`,
+    `{"model":"m","input":[{"type":"text"}]}`,
+    `{"model":"m","input":[5]}`,
+    `{"model":"m","input":[{"type":"thought","summary":[5]}]}`,
+    `{"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]}`,
+    `{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]}`,
+    `{"model":"m","input":[{"type":"image","mime_type":"image/png"}]}`,
+  ];
+  for (const wire of requestCases)
+    assert.throws(() => decodeRequest(object(parseJson(wire), wire)), wire);
+  const responseCases = [
+    `{"id":"r","model":"m","status":"completed","usage":[1,2]}`,
+    `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}`,
+    `{"id":"r","model":"m","status":"completed","steps":[5]}`,
+  ];
+  for (const wire of responseCases)
+    assert.throws(() => decodeResponse(object(parseJson(wire), wire)), wire);
+});
+
+test("validates encoded tools, tool_use, and unmapped params", () => {
+  const user = [
+    { role: "user", content: [{ type: "text", text: "hi" }] },
+  ] as const;
+  const invalid = [
+    { model: "m", messages: user, tools: [{ type: "function", name: "f" }] },
+    {
+      model: "m",
+      messages: user,
+      tools: [{ type: "function", name: "f", input_schema: [] }],
+    },
+    {
+      model: "m",
+      messages: user,
+      tools: [{ type: "function", name: "", input_schema: {} }],
+    },
+    {
+      model: "m",
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "", name: "", input: jsonText("{}") },
+          ],
+        },
+      ],
+    },
+  ];
+  for (const request of invalid)
+    assert.throws(() => encodeRequest(request as never));
+  const request = decodeIrRequest(
+    parseJson(
+      `{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"params":{"verbosity":"low","logprobs":true,"top_logprobs":3}}`,
+    ),
+  );
+  const encoded = encodeRequest(request);
+  assert.deepEqual(encoded.losses.map((loss) => loss.path).sort(), [
+    "params.logprobs",
+    "params.top_logprobs",
+    "params.verbosity",
+  ]);
+});

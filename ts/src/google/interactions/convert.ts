@@ -334,6 +334,33 @@ export function encodeResponse(
         "Interactions reasoning token detail has no confirmed wire field",
       ),
     );
+  if (response.usage.cache_read_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_read_input_tokens",
+        "cache_read_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache read token field",
+      ),
+    );
+  if (response.usage.cache_creation_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_creation_input_tokens",
+        "cache_creation_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache creation token field",
+      ),
+    );
+  if (response.usage.input_tokens_details?.cached_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cached_tokens",
+        "cached_tokens",
+        "unmapped-field",
+        "Interactions has no cached token detail field",
+      ),
+    );
   return {
     value: {
       id: response.id,
@@ -573,7 +600,9 @@ function thought(
     else thinking += text(entry.text, `${path}.summary[${index}].text`);
   });
   const signature =
-    typeof step.signature === "string" ? step.signature : undefined;
+    step.signature === undefined
+      ? undefined
+      : text(step.signature, `${path}.signature`);
   if (!thinking && !signature)
     fail(`interactions: ${path} thought requires summary text or a signature`);
   return { type: "thinking", thinking, ...(signature ? { signature } : {}) };
@@ -608,6 +637,8 @@ function result(
 ): Block | undefined {
   const callId = text(step.call_id, `${path}.call_id`);
   if (!callId) fail(`interactions: ${path} function_result requires call_id`);
+  if (step.is_error !== undefined && typeof step.is_error !== "boolean")
+    fail(`interactions: ${path}.is_error must be a boolean`);
   if (typeof step.result !== "string") {
     losses.push(
       loss(
@@ -642,7 +673,7 @@ function tools(value: JsonValue, losses: Loss[]): Tool[] {
     }
     return [
       {
-        name: text(tool.name, `tools[${index}].name`),
+        name: toolName(text(tool.name, `tools[${index}].name`), index),
         input_schema: obj(tool.parameters, `tools[${index}].parameters`),
         ...(typeof tool.description === "string"
           ? { description: tool.description }
@@ -650,6 +681,10 @@ function tools(value: JsonValue, losses: Loss[]): Tool[] {
       },
     ];
   });
+}
+function toolName(name: string, index: number): string {
+  if (!name) fail(`interactions: tools[${index}].name must be non-empty`);
+  return name;
 }
 function generation(value: JsonObject, losses: Loss[]) {
   const params: NonNullable<Request["params"]> = {};
@@ -690,6 +725,7 @@ function generation(value: JsonObject, losses: Loss[]) {
     else
       fail(`interactions: tool_choice ${value.tool_choice} is not supported`);
   } else if (value.tool_choice !== undefined) {
+    obj(value.tool_choice, "generation_config.tool_choice");
     losses.push(
       loss(
         "generation_config.tool_choice",
@@ -896,14 +932,16 @@ function requestSteps(
             content: [{ type: "text", text: block.text }],
           });
         else if (block.type === "thinking") stepsOut.push(encodeThought(block));
-        else if (block.type === "tool_use")
+        else if (block.type === "tool_use") {
+          if (!block.id || !block.name)
+            fail("interactions: tool_use requires id and name");
           stepsOut.push({
             type: "function_call",
             id: block.id,
             name: block.name,
             arguments: parsedObject(block.input),
           });
-        else
+        } else
           losses.push(
             loss(
               `messages[${i}]`,
@@ -930,6 +968,8 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
       stepsOut.push(encodeThought(block));
     } else if (block.type === "tool_use") {
       flush();
+      if (!block.id || !block.name)
+        fail("interactions: tool_use requires id and name");
       stepsOut.push({
         type: "function_call",
         id: block.id,
@@ -1001,6 +1041,9 @@ function encodeTools(toolsIn: readonly Tool[], losses: Loss[]): JsonObject[] {
     }
     if (!("name" in tool) || !tool.name)
       fail("interactions: tool requires a name");
+    if (!("input_schema" in tool) || !tool.input_schema)
+      fail(`interactions: tools[${index}] requires an object input_schema`);
+    obj(tool.input_schema, `tools[${index}].input_schema`);
     return [
       {
         type: "function",
@@ -1008,9 +1051,7 @@ function encodeTools(toolsIn: readonly Tool[], losses: Loss[]): JsonObject[] {
         ...("description" in tool && tool.description
           ? { description: tool.description }
           : {}),
-        ...("input_schema" in tool && tool.input_schema
-          ? { parameters: tool.input_schema }
-          : {}),
+        parameters: tool.input_schema,
       },
     ];
   });
@@ -1032,6 +1073,33 @@ function encodeGeneration(request: Request, losses: Loss[]): JsonObject {
         "reasoning_effort",
         "unmapped-field",
         "Interactions has no reasoning_effort field",
+      ),
+    );
+  if (params?.verbosity)
+    losses.push(
+      loss(
+        "params.verbosity",
+        "verbosity",
+        "unmapped-field",
+        "Interactions has no verbosity field",
+      ),
+    );
+  if (params?.logprobs !== undefined)
+    losses.push(
+      loss(
+        "params.logprobs",
+        "logprobs",
+        "unmapped-field",
+        "Interactions has no logprobs field",
+      ),
+    );
+  if (params?.top_logprobs !== undefined)
+    losses.push(
+      loss(
+        "params.top_logprobs",
+        "top_logprobs",
+        "unmapped-field",
+        "Interactions has no top_logprobs field",
       ),
     );
   if (request.tool_choice) {
