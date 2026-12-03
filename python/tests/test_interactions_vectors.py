@@ -104,6 +104,21 @@ class InteractionsVectorsTest(unittest.TestCase):
                 )
             )
 
+    def test_stream_rejects_wrong_native_index_and_argument_mismatch(self) -> None:
+        for kind in ("model_output", "google_search_call"):
+            for event in ({"event_type": "step.stop", "index": 8}, {"event_type": "step.delta", "index": 8, "delta": {"type": "text", "text": "x"}}):
+                decoder = StreamDecoder()
+                decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+                decoder.feed({"event_type": "step.start", "index": 0, "step": {"type": kind}})
+                with self.assertRaises(interactions.InteractionsStreamError):
+                    decoder.feed(event)
+        encoder = StreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        encoder.apply(ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input='{"n":7}')))
+        encoder.apply(ContentBlockDelta(index=0, delta=InputJsonDelta(partial_json="{}")))
+        with self.assertRaises(interactions.InteractionsStreamError):
+            encoder.apply(ContentBlockStop(index=0))
+
     def test_stream_encoder_rejects_out_of_grammar_ir(self) -> None:
         start = MessageStart(id="s", model="m")
         text = ContentBlockStart(index=0, block=TextBlock(text=""))
@@ -152,7 +167,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 21)
+        self.assertEqual(len(vectors), 22)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

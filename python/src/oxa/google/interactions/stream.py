@@ -114,6 +114,7 @@ class StreamDecoder:
         self._completed = False
         self._flushed = False
         self._next = 0
+        self._native_index: int | None = None
         self._open = ""
         self._tool_id = ""
         self._tool_name = ""
@@ -143,6 +144,7 @@ class StreamDecoder:
         if kind == "step.delta":
             return self._delta(payload)
         if kind == "step.stop":
+            self._check_index(payload)
             return self._stop()
         if kind == "interaction.completed":
             return self._complete(payload.get("interaction"))
@@ -181,6 +183,10 @@ class StreamDecoder:
             raise InteractionsStreamError("interactions: step before interaction.created")
         if self._open:
             raise InteractionsStreamError("interactions: step.start before step.stop")
+        index = event.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise InteractionsStreamError("interactions: step.start requires a non-negative index")
+        self._native_index = index
         step = _object(event.get("step"), "step")
         kind = _string(step.get("type"), "step.type")
         if kind == "model_output":
@@ -208,6 +214,7 @@ class StreamDecoder:
     def _delta(self, event: dict[str, Any]) -> list[Event]:
         if not self._open:
             raise InteractionsStreamError("interactions: step.delta without an open step")
+        self._check_index(event)
         if self._open == "drop":
             return []
         delta = _object(event.get("delta"), "delta")
@@ -255,6 +262,11 @@ class StreamDecoder:
             )
         )
         return []
+
+    def _check_index(self, event: dict[str, Any]) -> None:
+        index = event.get("index")
+        if not self._open or isinstance(index, bool) or not isinstance(index, int) or index != self._native_index:
+            raise InteractionsStreamError("interactions: step index does not match open step")
 
     def _stop(self) -> list[Event]:
         if not self._open:
@@ -318,6 +330,9 @@ class StreamEncoder:
         self._open = ""
         self._signature = ""
         self._signature_seen = False
+        self._signature_pending = ""
+        self._tool_input = ""
+        self._fragments: list[str] = []
         self._started = False
         self._finished = False
         self._done = False
@@ -359,6 +374,8 @@ class StreamEncoder:
             elif isinstance(block, ThinkingBlock):
                 self._open = "thought"
             elif isinstance(block, ToolUseBlock):
+                self._tool_input = block.input
+                self._fragments = []
                 self._open = "function_call"
                 return [
                     {
@@ -389,10 +406,14 @@ class StreamEncoder:
                 payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
             elif isinstance(delta, SignatureDelta):
                 self._signature, self._signature_seen = "", True
+                if self._open == "function_call":
+                    self._signature_pending = delta.signature
+                    return [], []
                 payload = {"type": "thought_signature", "signature": delta.signature}
             elif isinstance(delta, InputJsonDelta):
                 if self._open != "function_call":
                     raise InteractionsStreamError(f"interactions: input delta on {self._open} block")
+                self._fragments.append(delta.partial_json)
                 payload = {"type": "arguments_delta", "arguments": delta.partial_json}
             else:
                 return [], [Loss("delta", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this delta")]
@@ -402,14 +423,21 @@ class StreamEncoder:
                 raise InteractionsStreamError("interactions: stop does not match open block")
             if self._open == "drop":
                 self._next += 1
-                self._open, self._signature, self._signature_seen = "", "", False
+                self._open, self._signature, self._signature_seen, self._signature_pending = "", "", False, ""
                 return [], []
             events = []
+            if self._open == "function_call":
+                if self._fragments and "".join(self._fragments) != self._tool_input:
+                    raise InteractionsStreamError("interactions: tool input does not match delta fragments")
+                if not self._fragments:
+                    events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "arguments_delta", "arguments": self._tool_input}})
             if self._signature:
                 events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_signature", "signature": self._signature}})
+            if self._signature_pending:
+                events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_signature", "signature": self._signature_pending}})
             events.append({"event_type": "step.stop", "index": self._next})
             self._next += 1
-            self._open, self._signature, self._signature_seen = "", "", False
+            self._open, self._signature, self._signature_seen, self._signature_pending = "", "", False, ""
             return events, []
         if isinstance(event, MessageDelta):
             if self._open:
