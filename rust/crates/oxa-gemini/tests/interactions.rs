@@ -1222,3 +1222,28 @@ fn interactions_model_map_applies_on_both_directions() {
         .unwrap();
     assert!(values[0].to_string().contains("\"out\""));
 }
+
+#[test]
+fn response_logprobs_reports_loss() {
+    let response = oxa_ir::Response {
+        id: "r".into(),
+        model: "m".into(),
+        content: vec![oxa_ir::Block::Text {
+            text: "x".into(),
+            citations: None,
+            logprobs: Some("[{\"token\":\"x\",\"logprob\":-1}]".into()),
+            signature: None,
+            native: Vec::new(),
+        }],
+        stop_reason: oxa_ir::StopReason::EndTurn,
+        stop_sequence: None,
+        usage: Default::default(),
+    };
+    let (wire, losses) = interactions::encode_response_json(&response, &Config::default()).unwrap();
+    assert!(wire.contains("\"text\":\"x\""), "{wire}");
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.path == "content[0]" && l.field == "logprobs")
+    );
+}

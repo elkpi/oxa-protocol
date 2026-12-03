@@ -306,6 +306,15 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     Ok((request, losses))
 }
 
+fn citation_loss_at(path: &str) -> Loss {
+    loss(
+        path,
+        "citations",
+        LossReason::UnsupportedSemantic,
+        "Interactions has no text citation representation",
+    )
+}
+
 fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     Loss {
         path: path.into(),
@@ -682,6 +691,20 @@ pub fn encode_request_json(
                 out["previous_interaction_id"] = json!(previous);
                 continue;
             }
+            if value
+                .get("tool_choice")
+                .and_then(|choice| choice.get("disable_parallel"))
+                .is_some()
+                && (annotation.get("kind").and_then(Value::as_str)
+                    == Some("disable_parallel_tool_use")
+                    || annotation
+                        .get("omission")
+                        .and_then(|omission| omission.get("field"))
+                        .and_then(Value::as_str)
+                        == Some("disable_parallel_tool_use"))
+            {
+                continue;
+            }
             if let Some(omission) = annotation.get("omission") {
                 losses.push(loss(
                     &format!("native[{index}]"),
@@ -866,12 +889,7 @@ fn request_steps(
                         .and_then(Value::as_array)
                         .is_some_and(|v| !v.is_empty())
                     {
-                        losses.push(loss(
-                            &path,
-                            "citations",
-                            LossReason::UnsupportedSemantic,
-                            "Interactions has no text citation representation",
-                        ));
+                        losses.push(citation_loss_at(&path));
                     }
                     content.push(json!({"type":"text","text":block["text"]}))
                 }
@@ -934,12 +952,7 @@ fn request_steps(
                         .and_then(Value::as_array)
                         .is_some_and(|v| !v.is_empty())
                     {
-                        losses.push(loss(
-                            &path,
-                            "citations",
-                            LossReason::UnsupportedSemantic,
-                            "Interactions has no text citation representation",
-                        ));
+                        losses.push(citation_loss_at(&path));
                     }
                     if !content.is_empty() {
                         steps.push(json!({"type":"user_input","content":content}));
@@ -1012,11 +1025,18 @@ fn response_steps(
                     .and_then(Value::as_array)
                     .is_some_and(|v| !v.is_empty())
                 {
+                    losses.push(citation_loss_at(&path));
+                }
+                if block
+                    .get("logprobs")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+                {
                     losses.push(loss(
                         &path,
-                        "citations",
-                        LossReason::UnsupportedSemantic,
-                        "Interactions has no text citation representation",
+                        "logprobs",
+                        LossReason::UnmappedField,
+                        "Interactions has no logprobs field",
                     ));
                 }
                 content.push(json!({"type":"text","text":block["text"]}));
@@ -1153,12 +1173,7 @@ fn function_result(block: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty())
         {
-            losses.push(loss(
-                &format!("{path}.content[{index}]"),
-                "citations",
-                LossReason::UnsupportedSemantic,
-                "Interactions has no text citation representation",
-            ));
+            losses.push(citation_loss_at(&format!("{path}.content[{index}]")));
         }
         result_text.push_str(text);
     }
