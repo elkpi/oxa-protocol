@@ -905,14 +905,30 @@ test("encoder rejects an assistant-first request", () => {
   );
 });
 
-test("a huge single content run decodes without a call-stack error", () => {
+test("a huge merged content run decodes without a call-stack error", () => {
   const item = { type: "text", text: "x" };
   const steps = [
     { type: "user_input", content: [item] },
+    { type: "model_output", content: [item] },
     { type: "model_output", content: Array(130000).fill(item) },
   ];
   const result = decodeRequest(
     object(parseJson(JSON.stringify({ model: "m", input: steps })), "request"),
   );
-  assert.equal(result.value.messages[1]!.content.length, 130000);
+  // The second model_output merges into the first assistant message.
+  assert.equal(result.value.messages[1]!.content.length, 130001);
+});
+
+test("a huge response content run decodes without a call-stack error", () => {
+  const item = { type: "text", text: "x" };
+  const response = {
+    id: "r",
+    model: "m",
+    status: "completed",
+    steps: [{ type: "model_output", content: Array(130000).fill(item) }],
+  };
+  const result = decodeResponse(
+    object(parseJson(JSON.stringify(response)), "response"),
+  );
+  assert.equal(result.value.content.length, 130000);
 });

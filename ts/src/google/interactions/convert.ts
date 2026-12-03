@@ -281,7 +281,9 @@ export function decodeResponse(wire: JsonObject): ConversionResult<Response> {
       `steps[${index}]`,
       losses,
     );
-    content.push(...decoded.blocks);
+    // Push one at a time: spreading a raw content array can exceed the
+    // call-stack argument limit and drop a valid large response.
+    for (const block of decoded.blocks) content.push(block);
     calls += decoded.calls;
   }
   for (const key of Object.keys(wire))

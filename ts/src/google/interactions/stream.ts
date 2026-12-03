@@ -1,5 +1,5 @@
 import { OxaError } from "../../error.js";
-import type { Block, Event } from "../../ir/index.js";
+import type { Block, Event, Usage } from "../../ir/index.js";
 import {
   integer,
   isJsonArray,
@@ -34,6 +34,41 @@ const servers = new Set([
 
 function fail(message: string): never {
   throw new OxaError("stream-lifecycle", message);
+}
+
+// Usage details the Interactions wire envelope cannot carry, mirroring the
+// non-streaming response encoder.
+function usageLosses(usage: Usage): Loss[] {
+  const losses: Loss[] = [];
+  if (usage.output_tokens_details?.reasoning_tokens !== undefined)
+    losses.push({
+      path: "usage.reasoning_tokens",
+      field: "reasoning_tokens",
+      reason: "unmapped-field",
+      detail: "Interactions reasoning token detail has no confirmed wire field",
+    });
+  if (usage.cache_read_input_tokens !== undefined)
+    losses.push({
+      path: "usage.cache_read_input_tokens",
+      field: "cache_read_input_tokens",
+      reason: "unmapped-field",
+      detail: "Interactions has no cache read token field",
+    });
+  if (usage.cache_creation_input_tokens !== undefined)
+    losses.push({
+      path: "usage.cache_creation_input_tokens",
+      field: "cache_creation_input_tokens",
+      reason: "unmapped-field",
+      detail: "Interactions has no cache creation token field",
+    });
+  if (usage.input_tokens_details?.cached_tokens !== undefined)
+    losses.push({
+      path: "usage.cached_tokens",
+      field: "cached_tokens",
+      reason: "unmapped-field",
+      detail: "Interactions has no cached token detail field",
+    });
+  return losses;
 }
 
 function object(value: JsonValue | undefined, path: string): JsonObject {
@@ -588,16 +623,29 @@ export class InteractionsStreamEncoder {
           ],
         };
       }
-      return {
-        value: [
-          {
-            event_type: "step.start",
-            index: integer(BigInt(this.#next)),
-            step: { type: this.#open },
+      const value: JsonObject[] = [
+        {
+          event_type: "step.start",
+          index: integer(BigInt(this.#next)),
+          step: { type: this.#open },
+        },
+      ];
+      if (block.type === "text" && block.text)
+        value.push({
+          event_type: "step.delta",
+          index: integer(BigInt(this.#next)),
+          delta: { type: "text", text: block.text },
+        });
+      else if (block.type === "thinking" && block.thinking)
+        value.push({
+          event_type: "step.delta",
+          index: integer(BigInt(this.#next)),
+          delta: {
+            type: "thought_summary",
+            content: { type: "text", text: block.thinking },
           },
-        ],
-        losses: [],
-      };
+        });
+      return { value, losses: [] };
     }
     if (event.type === "content_block_delta") {
       if (this.#open === "" || event.index !== this.#next)
@@ -742,7 +790,7 @@ export class InteractionsStreamEncoder {
             },
           },
         ],
-        losses: [],
+        losses: usageLosses(event.usage),
       };
     }
     if (event.type === "message_done") {
