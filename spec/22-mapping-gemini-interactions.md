@@ -189,7 +189,14 @@ use and result become `function_call` and `function_result`. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
-and an object `input_schema`; a violation is a structural error. The
+and an object `input_schema`; a violation is a structural error. An
+`ImageBlock` carrying only a URL, and a `DocumentBlock` carrying a URL
+or `file_id`, have no supported Interactions form — only base64 images
+and base64 PDFs are mapped — so each reports one `unsupported-semantic`
+loss and is omitted. A `TextBlock` or `ToolUseBlock` carrying a
+non-empty `signature` reports one `unmapped-field` loss at the block,
+field `signature`, because Interactions `model_output` and
+`function_call` steps have no signature field. The
 unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs` each
 report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
 `none` are written to `generation_config.tool_choice`; any other mode
@@ -208,7 +215,11 @@ is a structural error on encode. `max_tokens` MUST NOT be emitted as
 `incomplete`. The Interactions usage envelope carries only the two
 totals; `CacheReadInputTokens`, `CacheCreationInputTokens`,
 `InputTokensDetails.CachedTokens`, and `OutputTokensDetails.ReasoningTokens`
-each report one `unmapped-field` loss at their own paths.
+each report one `unmapped-field` loss at their own paths. Encoding also
+enforces the N-IX-13 invariant: a `tool_use` response with no retained
+function call, or an `end_turn` response with a retained function call,
+is a structural error. A `TextBlock` carrying a non-empty `signature`
+reports one `unmapped-field` loss at the block, field `signature`.
 
 ## 6. Streaming
 
@@ -249,7 +260,10 @@ is opaque JSON text and becomes `input_json_delta.partial_json` without
 parsing; it is legal only in `function_call`. A `text`, `arguments`, or
 `signature` member that is missing or not a string is a structural
 error, and `thought_summary` requires a `content.text` string. Any other
-delta type records one `unsupported-semantic` loss.
+delta type records one `unsupported-semantic` loss. A
+`thought_signature` closes its block: any later `text`, `thought_summary`,
+or `arguments_delta` on that block, or a second `thought_signature`, is a
+structural error.
 
 **N-IX-21.** `interaction.completed` requires `status`. `completed` is
 `end_turn` and `requires_action` is `tool_use`. Any other status is
@@ -271,7 +285,9 @@ is written as one `thought_signature` delta immediately before
 `step.stop`, because `step.start` has no signature field. An encoder
 requires a non-empty `message_start` id and model and a tool block with
 a non-empty id and name and an object-valued input; a violation is a
-structural error. An encoder
+structural error. An encoder rejects a `tool_use` completion with no
+retained tool block, or an `end_turn` completion with a retained tool
+block, mirroring N-IX-13. An encoder
 MUST validate INV-5 and INV-6 itself before writing native events: it
 rejects an event before `message_start`, a duplicate `message_start`, a
 non-contiguous block index, a delta or stop whose index does not match
