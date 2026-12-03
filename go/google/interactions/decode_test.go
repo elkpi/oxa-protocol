@@ -556,3 +556,14 @@ func TestEncoderRejectsAssistantFirstAndArraySchema(t *testing.T) {
 		t.Fatal("expected an encode error for a non-object response-format schema")
 	}
 }
+
+func TestEncoderRejectsRequestThatBecomesAssistantFirstAfterDropping(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.ImageBlock{URL: "https://example.invalid/p.png"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{ir.TextBlock{Text: "summary"}}},
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "next"}}},
+	}}
+	if _, _, err := EncodeRequestJSON(req); err == nil {
+		t.Fatal("expected an encode error when dropping the leading user message yields an assistant-first request")
+	}
+}

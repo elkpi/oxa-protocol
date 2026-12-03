@@ -1,6 +1,7 @@
 package interactions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -452,5 +453,54 @@ func TestUsageTypeErrorDoesNotCommitLosses(t *testing.T) {
 		if d.Losses()[i].Path != path {
 			t.Fatalf("unexpected loss order: %+v", d.Losses())
 		}
+	}
+}
+
+func TestStreamEncoderEmitsInitialBlockContent(t *testing.T) {
+	enc := NewStreamEncoder()
+	if _, _, err := enc.Apply(streamStart()); err != nil {
+		t.Fatal(err)
+	}
+	events, losses, err := enc.Apply(ir.ContentBlockStart{Index: 0, Block: ir.TextBlock{Text: "opening"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 || len(events) != 2 {
+		t.Fatalf("events=%d losses=%d", len(events), len(losses))
+	}
+	if !strings.Contains(string(events[1]), `"text":"opening"`) {
+		t.Fatalf("initial text not emitted: %s", events[1])
+	}
+
+	enc = NewStreamEncoder()
+	if _, _, err := enc.Apply(streamStart()); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err = enc.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ThinkingBlock{Thinking: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || !strings.Contains(string(events[1]), `"thought_summary"`) {
+		t.Fatalf("initial thinking not emitted: %v", events)
+	}
+}
+
+func TestStreamEncoderReportsGranularUsageLosses(t *testing.T) {
+	enc := NewStreamEncoder()
+	detail := int64(9)
+	if _, _, err := enc.Apply(streamStart()); err != nil {
+		t.Fatal(err)
+	}
+	_, losses, err := enc.Apply(ir.MessageDelta{StopReason: ir.StopEndTurn, Usage: ir.Usage{InputTokens: 1, OutputTokens: 2, CacheReadInputTokens: &detail,
+		InputTokensDetails: &ir.InputTokensDetails{CachedTokens: &detail}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, l := range losses {
+		paths[l.Path] = true
+	}
+	if !paths["usage.cache_read_input_tokens"] || !paths["usage.cached_tokens"] || len(losses) != 2 {
+		t.Fatalf("usage losses = %+v", losses)
 	}
 }

@@ -465,11 +465,18 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: content block index %d, want %d", event.Index, e.next)
 		}
 		e.signatureSet = false
+		var initial json.RawMessage
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
 			e.open, e.signature = "model_output", block.Signature
+			if block.Text != "" {
+				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "text", "text": block.Text}})
+			}
 		case ir.ThinkingBlock:
 			e.open, e.signature = "thought", block.Signature
+			if block.Thinking != "" {
+				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": block.Thinking}}})
+			}
 		case ir.ToolUseBlock:
 			if block.ID == "" || block.Name == "" {
 				return nil, nil, fmt.Errorf("interactions: tool block requires id and name")
@@ -491,7 +498,11 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			e.open = "drop"
 			return nil, []ir.Loss{{Path: "block", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this block"}}, nil
 		}
-		return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": e.open}})}, nil, nil
+		start := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": e.open}})
+		if initial != nil {
+			return []json.RawMessage{start, initial}, nil, nil
+		}
+		return []json.RawMessage{start}, nil, nil
 	case ir.ContentBlockDelta:
 		if e.open == "" || event.Index != e.next {
 			return nil, nil, fmt.Errorf("interactions: delta does not match open block")
@@ -589,7 +600,21 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
 		}
 		e.finished = true
-		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, nil, nil
+		var losses []ir.Loss
+		for _, l := range []struct {
+			present             bool
+			path, field, detail string
+		}{
+			{event.Usage.OutputTokensDetails != nil && event.Usage.OutputTokensDetails.ReasoningTokens != nil, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"},
+			{event.Usage.CacheReadInputTokens != nil, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"},
+			{event.Usage.CacheCreationInputTokens != nil, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"},
+			{event.Usage.InputTokensDetails != nil && event.Usage.InputTokensDetails.CachedTokens != nil, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"},
+		} {
+			if l.present {
+				losses = append(losses, ir.Loss{Path: l.path, Field: l.field, Reason: ir.LossUnmappedField, Detail: l.detail})
+			}
+		}
+		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, losses, nil
 	case ir.MessageDone:
 		if !e.finished {
 			return nil, nil, fmt.Errorf("interactions: message_done before message_delta")
