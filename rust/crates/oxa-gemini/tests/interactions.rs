@@ -841,3 +841,143 @@ fn completion_identity_mismatch_is_rejected() {
         )
         .unwrap();
 }
+
+#[test]
+fn tool_call_with_text_run_and_thought_round_trips() {
+    let mut schema = serde_json::Map::new();
+    schema.insert("type".into(), serde_json::json!("object"));
+    let request = oxa_ir::Request {
+        model: "m".into(),
+        system: Vec::new(),
+        messages: vec![
+            oxa_ir::Message {
+                role: oxa_ir::Role::User,
+                content: vec![oxa_ir::Block::Text {
+                    text: "Weather?".into(),
+                    citations: None,
+                    logprobs: None,
+                    native: Vec::new(),
+                    signature: None,
+                }],
+            },
+            oxa_ir::Message {
+                role: oxa_ir::Role::Assistant,
+                content: vec![
+                    oxa_ir::Block::ToolUse {
+                        id: "fc_1".into(),
+                        name: "weather".into(),
+                        input: "{}".into(),
+                        native: Vec::new(),
+                        signature: None,
+                    },
+                    oxa_ir::Block::Text {
+                        text: "Checking.".into(),
+                        citations: None,
+                        logprobs: None,
+                        native: Vec::new(),
+                        signature: None,
+                    },
+                    oxa_ir::Block::Text {
+                        text: "Still checking.".into(),
+                        citations: None,
+                        logprobs: None,
+                        native: Vec::new(),
+                        signature: None,
+                    },
+                    oxa_ir::Block::Thinking {
+                        thinking: "Hmm".into(),
+                        signature: None,
+                        native: Vec::new(),
+                    },
+                ],
+            },
+            oxa_ir::Message {
+                role: oxa_ir::Role::User,
+                content: vec![oxa_ir::Block::ToolResult {
+                    tool_use_id: "fc_1".into(),
+                    content: vec![oxa_ir::Block::Text {
+                        text: "18 C".into(),
+                        citations: None,
+                        logprobs: None,
+                        native: Vec::new(),
+                        signature: None,
+                    }],
+                    is_error: None,
+                    native: Vec::new(),
+                }],
+            },
+        ],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    };
+    let (wire, _) = interactions::encode_request_json(&request, &Config::default()).unwrap();
+    let (got, _) = interactions::decode_request_json(&wire, &Config::default()).unwrap();
+    let shapes: Vec<(String, usize)> = got
+        .messages
+        .iter()
+        .map(|message| {
+            (
+                serde_json::to_value(message.role)
+                    .unwrap()
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                serde_json::to_value(message).unwrap()["content"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        vec![
+            ("user".into(), 1),
+            ("assistant".into(), 4),
+            ("user".into(), 1),
+        ]
+    );
+}
+
+#[test]
+fn response_media_is_dropped_with_loss() {
+    let raw = r#"{"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"chart"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"document","mime_type":"application/pdf","data":"AA=="}]}]}"#;
+    let (response, losses) = interactions::decode_response_json(raw, &Config::default()).unwrap();
+    let actual = serde_json::to_value(&response).unwrap();
+    let kinds: Vec<&str> = actual["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|block| block["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["text"]);
+    assert_eq!(losses.len(), 2);
+    assert!(
+        losses
+            .iter()
+            .all(|item| item.reason == oxa_ir::LossReason::UnsupportedSemantic)
+    );
+}
+
+#[test]
+fn completion_empty_id_is_rejected() {
+    let mut decoder = interactions::StreamDecoder::new();
+    decoder
+        .feed_json(r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}"#)
+        .unwrap();
+    assert!(decoder
+        .feed_json(
+            r#"{"event_type":"interaction.completed","interaction":{"id":"","status":"completed"}}"#,
+        )
+        .is_err());
+    decoder
+        .feed_json(
+            r#"{"event_type":"interaction.completed","interaction":{"id":null,"status":"completed"}}"#,
+        )
+        .unwrap();
+}

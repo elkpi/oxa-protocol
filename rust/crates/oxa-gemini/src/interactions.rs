@@ -352,7 +352,7 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
                     )));
                 }
                 "model_output" => {
-                    let blocks = decode_content_list(
+                    let blocks = decode_response_content_list(
                         step.get("content"),
                         &format!("{path}.content"),
                         &mut losses,
@@ -1319,6 +1319,16 @@ fn is_content_kind(kind: &str) -> bool {
     matches!(kind, "text" | "image" | "document" | "audio" | "video")
 }
 
+/// The message side a step keeps open. A step of that side joins the currently
+/// open message instead of starting a new one.
+fn open_side(kind: &str) -> Option<&str> {
+    match kind {
+        "model_output" | "thought" | "function_call" => Some("assistant"),
+        "user_input" | "function_result" => Some("user"),
+        _ => None,
+    }
+}
+
 /// Whether an object should project as a step rather than content. Known steps
 /// and any non-empty string type that is not a content kind project as steps,
 /// so an unknown step reports one loss instead of rejecting the whole input as
@@ -1439,6 +1449,39 @@ fn decode_content_list(
     Ok(blocks)
 }
 
+/// Response-side content: media items report one loss and are dropped, because
+/// Interactions media is request-side only in this face.
+fn decode_response_content_list(
+    value: Option<&Value>,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Vec<Value>, Error> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if !value.is_array() {
+        return Err(Error::new(format!("interactions: {path} must be an array")));
+    }
+    let mut blocks = Vec::new();
+    for (index, item) in value.as_array().unwrap_or(&Vec::new()).iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        if matches!(kind, "image" | "document" | "audio" | "video") {
+            losses.push(loss(
+                &item_path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                "Interactions media is request-side only and has no response representation",
+            ));
+            continue;
+        }
+        if let Some(block) = decode_content_item(item, &item_path, losses)? {
+            blocks.push(block);
+        }
+    }
+    Ok(blocks)
+}
+
 fn decode_input(
     input: &Value,
     losses: &mut Vec<Loss>,
@@ -1514,8 +1557,7 @@ fn decode_steps(
                     let joins = messages
                         .last()
                         .is_some_and(|m| m["role"].as_str() == Some(role))
-                        && ((kind == "model_output" && prev_kind == "function_call")
-                            || (kind == "user_input" && prev_kind == "function_result"));
+                        && open_side(prev_kind) == Some(role);
                     if joins {
                         if let Some(arr) = messages
                             .last_mut()
@@ -1533,7 +1575,7 @@ fn decode_steps(
             }
             "thought" => {
                 let block = decode_thought(item, &path, losses)?;
-                messages.push(json!({"role":"assistant","content":[block]}));
+                append_tool_block(&mut messages, "assistant", block);
             }
             "function_call" => {
                 let arguments = raw_arguments

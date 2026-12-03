@@ -506,7 +506,7 @@ impl StreamDecoder {
             let id = value.as_str().ok_or_else(|| {
                 Error::new("interactions: interaction.completed id must be a string")
             })?;
-            if !id.is_empty() && !self.id.is_empty() && id != self.id {
+            if !self.id.is_empty() && id != self.id {
                 return Err(Error::new(
                     "interactions: interaction.completed id does not match the stream identity",
                 ));
@@ -516,7 +516,7 @@ impl StreamDecoder {
             let model = value.as_str().ok_or_else(|| {
                 Error::new("interactions: interaction.completed model must be a string")
             })?;
-            if !model.is_empty() && !self.model.is_empty() && model != self.model {
+            if !self.model.is_empty() && model != self.model {
                 return Err(Error::new(
                     "interactions: interaction.completed model does not match the stream identity",
                 ));
