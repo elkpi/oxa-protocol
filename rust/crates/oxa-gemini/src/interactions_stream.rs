@@ -417,7 +417,6 @@ impl StreamDecoder {
         }
         let interaction = object(raw, "interaction")?;
         let status = required_str(interaction.get("status"), "status")?;
-        let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
         let retained_calls = self.calls + if self.open == "tool" { 1 } else { 0 };
         let stop_reason = match status.as_str() {
             "completed" => {
@@ -446,6 +445,7 @@ impl StreamDecoder {
                 StopReason::Other
             }
         };
+        let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
         let mut events = Vec::new();
         if !self.open.is_empty() {
             events.extend(self.stop()?);

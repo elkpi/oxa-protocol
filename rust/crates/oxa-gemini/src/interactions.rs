@@ -209,6 +209,12 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
                 "Interactions response format has no supported IR representation",
             ));
         } else if format.get("mime_type").and_then(Value::as_str) == Some("application/json") {
+            audit_unknown(
+                format,
+                &["type", "mime_type", "schema"],
+                "response_format",
+                &mut losses,
+            );
             result["params"]["response_format"] = if let Some(schema) = format.get("schema") {
                 if !schema.is_object() {
                     return Err(Error::new(
@@ -223,6 +229,12 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             format.get("mime_type").and_then(Value::as_str),
             None | Some("text/plain")
         ) {
+            audit_unknown(
+                format,
+                &["type", "mime_type", "schema"],
+                "response_format",
+                &mut losses,
+            );
             result["params"]["response_format"] = json!({"type":"text"});
         } else {
             losses.push(loss(
@@ -327,6 +339,7 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
                         &format!("{path}.content"),
                         &mut losses,
                     )?;
+                    audit_unknown(step, &["type", "content"], &path, &mut losses);
                     content.extend(blocks);
                 }
                 "thought" => content.push(decode_thought(step, &path, &mut losses)?),
@@ -1124,6 +1137,16 @@ fn validate_function_pairs(messages: &[Value]) -> Result<(), Error> {
             .filter(|block| block["type"] == "tool_use")
             .map(|block| block["id"].as_str().unwrap_or(""))
             .collect();
+        if !calls.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            for id in &calls {
+                if id.is_empty() || !seen.insert(*id) {
+                    return Err(Error::new(
+                        "interactions: duplicate or empty function call id",
+                    ));
+                }
+            }
+        }
         if calls.is_empty() {
             if blocks.iter().any(|block| block["type"] == "tool_result") {
                 return Err(Error::new(
@@ -1272,10 +1295,7 @@ fn decode_content_item(
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::new(format!("interactions: {path} text is required")))?;
-            if item
-                .get("annotations")
-                .is_some_and(|value| !value.is_null())
-            {
+            if item.get("annotations").is_some() {
                 losses.push(loss(
                     &format!("{path}.annotations"),
                     "annotations",
