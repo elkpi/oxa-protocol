@@ -50,7 +50,7 @@ fn function_arguments_preserve_raw_json_through_request_and_response() {
     let call =
         format!(r#"{{"type":"function_call","id":"c1","name":"weather","arguments":{args}}}"#);
     let request_wire = format!(
-        r#"{{"model":"m","input":[{call},{{"type":"function_result","call_id":"c1","result":"ok"}}]}}"#
+        r#"{{"model":"m","input":[{{"type":"user_input","content":[{{"type":"text","text":"hi"}}]}},{call},{{"type":"function_result","call_id":"c1","result":"ok"}}]}}"#
     );
     let response_wire =
         format!(r#"{{"id":"r","model":"m","status":"requires_action","steps":[{call}]}}"#);
@@ -59,7 +59,7 @@ fn function_arguments_preserve_raw_json_through_request_and_response() {
     let (response, _) =
         interactions::decode_response_json(&response_wire, &Config::default()).unwrap();
     assert_eq!(
-        serde_json::to_value(&request).unwrap()["messages"][0]["content"][0]["input"],
+        serde_json::to_value(&request).unwrap()["messages"][1]["content"][0]["input"],
         args
     );
     assert_eq!(
@@ -93,12 +93,12 @@ fn thinking_and_function_calls_survive_a_response_round_trip() {
 
 #[test]
 fn parallel_function_calls_and_results_share_messages_in_order() {
-    let wire = r#"{"model":"m","input":[{"type":"function_call","id":"c1","name":"first","arguments":{}},{"type":"function_call","id":"c2","name":"second","arguments":{}},{"type":"function_result","call_id":"c1","result":"one"},{"type":"function_result","call_id":"c2","result":"two"}]}"#;
+    let wire = r#"{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},{"type":"function_call","id":"c1","name":"first","arguments":{}},{"type":"function_call","id":"c2","name":"second","arguments":{}},{"type":"function_result","call_id":"c1","result":"one"},{"type":"function_result","call_id":"c2","result":"two"}]}"#;
     let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
     let value = serde_json::to_value(request).unwrap();
-    assert_eq!(value["messages"].as_array().unwrap().len(), 2);
-    assert_eq!(value["messages"][0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(value["messages"].as_array().unwrap().len(), 3);
     assert_eq!(value["messages"][1]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(value["messages"][2]["content"].as_array().unwrap().len(), 2);
     assert!(losses.is_empty());
 }
 
@@ -980,4 +980,54 @@ fn completion_empty_id_is_rejected() {
             r#"{"event_type":"interaction.completed","interaction":{"id":null,"status":"completed"}}"#,
         )
         .unwrap();
+}
+
+#[test]
+fn response_format_schema_source_text_round_trips() {
+    let raw = r#"{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{ "type" : "object", "title" : "Test" }}}"#;
+    let config = Config::default();
+    let (request, _) = interactions::decode_request_json(raw, &config).unwrap();
+    let (wire, _) = interactions::encode_request_json(&request, &config).unwrap();
+    assert!(
+        wire.contains(r#"{ "type" : "object", "title" : "Test" }"#),
+        "{wire}"
+    );
+    let mut edited = request.clone();
+    if let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) = edited
+        .params
+        .as_mut()
+        .and_then(|p| p.response_format.as_mut())
+        && let Some(value) = schema.get_mut("title")
+    {
+        *value = serde_json::json!("Edited");
+    }
+    assert!(interactions::encode_request_json(&edited, &config).is_err());
+}
+
+#[test]
+fn assistant_first_input_is_a_structural_error() {
+    let config = Config::default();
+    for wire in [
+        r#"{"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}"#,
+        r#"{"model":"m","input":{"type":"future_step"}}"#,
+    ] {
+        assert!(
+            interactions::decode_request_json(wire, &config).is_err(),
+            "{wire}"
+        );
+    }
+}
+
+#[test]
+fn dropped_step_is_transparent_to_joining() {
+    let wire = r#"{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"future_step"},{"type":"model_output","content":[{"type":"text","text":"check"}]},{"type":"function_result","call_id":"c","result":"ok"}]}"#;
+    let (request, losses) = interactions::decode_request_json(wire, &Config::default()).unwrap();
+    let value = serde_json::to_value(request).unwrap();
+    assert_eq!(value["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(value["messages"][1]["content"].as_array().unwrap().len(), 2);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.reason == oxa_ir::LossReason::UnsupportedSemantic)
+    );
 }

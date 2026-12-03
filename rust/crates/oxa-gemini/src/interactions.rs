@@ -5,7 +5,7 @@ mod stream_impl;
 pub use stream_impl::{StreamDecoder, StreamEncoder};
 
 use crate::{Config, Error};
-use oxa_ir::{Loss, LossReason, Request, Response};
+use oxa_ir::{Loss, LossReason, Request, Response, ResponseFormat};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -26,6 +26,14 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     let mut losses = Vec::new();
     let raw_arguments = raw_step_arguments(raw, "input")?;
     let messages = decode_input(input, &mut losses, &raw_arguments)?;
+    // INV-2: the projection must start with a user message. Interactions has
+    // no web-search history exception, so an assistant-first projection is
+    // invalid.
+    if messages.first().and_then(|m| m["role"].as_str()) != Some("user") {
+        return Err(Error::new(
+            "interactions: input must begin with a user message (INV-2)",
+        ));
+    }
     validate_function_pairs(&messages)?;
     let mut result = json!({"model": config.map_model(model), "messages": messages});
     if let Some(instruction) = object.get("system_instruction") {
@@ -282,7 +290,18 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             ));
         }
     }
-    let request = serde_json::from_value(result)?;
+    let mut request: Request = serde_json::from_value(result)?;
+    // Preserve the response_format schema source text for JSON-text callers
+    // (spec/01 §3.7.1). The sidecar is in-memory only.
+    if let Some(ResponseFormat::JsonSchema { schema_raw, .. }) = request
+        .params
+        .as_mut()
+        .and_then(|p| p.response_format.as_mut())
+    {
+        *schema_raw = oxa_ir::raw_json_at(raw, &["response_format", "schema"])
+            .map_err(|e| Error::new(e.to_string()))?
+            .map(str::to_owned);
+    }
     crate::decode::order_json_losses(raw, &mut losses)?;
     Ok((request, losses))
 }
@@ -568,6 +587,30 @@ pub fn encode_request_json(
             }
         }
         if let Some(format) = params.get("response_format") {
+            if format
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+            {
+                losses.push(loss(
+                    "params.response_format.name",
+                    "name",
+                    LossReason::UnmappedField,
+                    "Interactions response format has no name field",
+                ));
+            }
+            if format
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+            {
+                losses.push(loss(
+                    "params.response_format.description",
+                    "description",
+                    LossReason::UnmappedField,
+                    "Interactions response format has no description field",
+                ));
+            }
             if format.get("strict").is_some_and(|value| !value.is_null()) {
                 losses.push(loss(
                     "params.response_format.strict",
@@ -650,10 +693,26 @@ pub fn encode_request_json(
             }
         }
     }
-    Ok((
-        serialize_steps_with_raw_arguments(out, "input", &raw_arguments)?,
-        losses,
-    ))
+    let text = serialize_steps_with_raw_arguments(out, "input", &raw_arguments)?;
+    // Restore the response_format schema source text for JSON-text callers
+    // (spec/01 §3.7.1). The sidecar is in-memory only.
+    if let Some(ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = request
+        .params
+        .as_ref()
+        .and_then(|p| p.response_format.as_ref())
+    {
+        let text = oxa_ir::insert_schema_raw(
+            text,
+            &["response_format", "schema"],
+            schema,
+            schema_raw.as_deref(),
+        )
+        .map_err(|e| Error::new(e.to_string()))?;
+        return Ok((text, losses));
+    }
+    Ok((text, losses))
 }
 
 pub fn encode_response_json(
@@ -1149,15 +1208,19 @@ fn encode_response_format(format: &Value) -> Result<Value, Error> {
     }
 }
 
-fn append_tool_block(messages: &mut Vec<Value>, role: &str, block: Value) {
+fn append_blocks(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     if let Some(message) = messages.last_mut()
         && message["role"] == role
         && let Some(content) = message["content"].as_array_mut()
     {
-        content.push(block);
+        content.extend(blocks);
         return;
     }
-    messages.push(json!({"role":role,"content":[block]}));
+    messages.push(json!({"role":role,"content":blocks}));
+}
+
+fn append_tool_block(messages: &mut Vec<Value>, role: &str, block: Value) {
+    append_blocks(messages, role, vec![block]);
 }
 
 fn validate_function_pairs(messages: &[Value]) -> Result<(), Error> {
@@ -1317,16 +1380,6 @@ fn is_step_kind(kind: &str) -> bool {
 
 fn is_content_kind(kind: &str) -> bool {
     matches!(kind, "text" | "image" | "document" | "audio" | "video")
-}
-
-/// The message side a step keeps open. A step of that side joins the currently
-/// open message instead of starting a new one.
-fn open_side(kind: &str) -> Option<&str> {
-    match kind {
-        "model_output" | "thought" | "function_call" => Some("assistant"),
-        "user_input" | "function_result" => Some("user"),
-        _ => None,
-    }
 }
 
 /// Whether an object should project as a step rather than content. Known steps
@@ -1549,27 +1602,18 @@ fn decode_steps(
                     decode_content_list(item.get("content"), &format!("{path}.content"), losses)?;
                 if !blocks.is_empty() {
                     audit_unknown(item, &["type", "content"], &path, losses);
-                    let role = if kind == "user_input" {
-                        "user"
+                    if kind == "model_output" {
+                        append_blocks(&mut messages, "assistant", blocks);
+                    } else if prev_kind == "function_result"
+                        && messages
+                            .last()
+                            .is_some_and(|m| m["role"].as_str() == Some("user"))
+                    {
+                        // Join the open user message only inside a tool turn;
+                        // two plain user messages stay separate.
+                        append_blocks(&mut messages, "user", blocks);
                     } else {
-                        "assistant"
-                    };
-                    let joins = messages
-                        .last()
-                        .is_some_and(|m| m["role"].as_str() == Some(role))
-                        && open_side(prev_kind) == Some(role);
-                    if joins {
-                        if let Some(arr) = messages
-                            .last_mut()
-                            .and_then(|m| m["content"].as_array_mut())
-                        {
-                            arr.extend(blocks);
-                        }
-                    } else {
-                        messages.push(json!({
-                            "role": role,
-                            "content": blocks,
-                        }));
+                        messages.push(json!({"role": "user", "content": blocks}));
                     }
                 }
             }
@@ -1654,7 +1698,19 @@ fn decode_steps(
                 },
             )),
         }
-        prev_kind = kind;
+        // Dropped (unknown/server) steps leave no IR message, so they must not
+        // break the same-side run used for joining.
+        if matches!(
+            kind,
+            "user_input" | "model_output" | "thought" | "function_call" | "function_result"
+        ) {
+            prev_kind = kind;
+        }
+    }
+    if messages.is_empty() {
+        return Err(Error::new(
+            "interactions: input has no representable content",
+        ));
     }
     Ok(messages)
 }
