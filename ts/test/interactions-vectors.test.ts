@@ -341,6 +341,8 @@ test("rejects malformed field types on every Interactions input", () => {
     `{"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}}`,
     `{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}`,
     `{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}`,
+    `{"model":"m","input":"hi","generation_config":{"stop_sequences":[null]}}`,
+    `{"model":"m","input":[{"type":"text","text":null}]}`,
     `{"model":"m","input":"hi","generation_config":{"tool_choice":null}}`,
     `{"model":"m","input":"hi","generation_config":{"tool_choice":5}}`,
     `{"model":"m","input":"hi","response_format":null}`,
@@ -357,10 +359,112 @@ test("rejects malformed field types on every Interactions input", () => {
   const responseCases = [
     `{"id":"r","model":"m","status":"completed","usage":[1,2]}`,
     `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}`,
+    `{"id":"r","model":"m","status":"completed","usage":null}`,
     `{"id":"r","model":"m","status":"completed","steps":[5]}`,
   ];
   for (const wire of responseCases)
     assert.throws(() => decodeResponse(object(parseJson(wire), wire)), wire);
+});
+
+test("stream decoder requires delta fields and a consistent status", () => {
+  const created = `{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`;
+  const completed = `{"event_type":"interaction.completed","interaction":{"status":"completed"}}`;
+  const start = (kind: string, extra = "") =>
+    `{"event_type":"step.start","index":0,"step":{"type":"${kind}"${extra}}}`;
+  const stop = `{"event_type":"step.stop","index":0}`;
+  const run = (events: readonly string[]) => {
+    const decoder = new InteractionsStreamDecoder();
+    for (const event of events) decoder.Feed(object(parseJson(event), "event"));
+    decoder.Flush();
+  };
+  const rejected = [
+    [
+      created,
+      start("model_output"),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"text"}}`,
+      stop,
+      completed,
+    ],
+    [
+      created,
+      start("model_output"),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":null}}`,
+      stop,
+      completed,
+    ],
+    [
+      created,
+      start("thought"),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary"}}`,
+      stop,
+      completed,
+    ],
+    [
+      created,
+      start("function_call", `,"id":"c","name":"f"`),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":null}}`,
+      stop,
+      `{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+    ],
+    [
+      created,
+      start("model_output"),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature"}}`,
+      stop,
+      completed,
+    ],
+    [
+      created,
+      `{"event_type":"interaction.completed","interaction":{"status":"completed","usage":null}}`,
+    ],
+    [
+      created,
+      start("model_output"),
+      `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}}`,
+      stop,
+      `{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+    ],
+  ];
+  for (const events of rejected)
+    assert.throws(() => run(events), JSON.stringify(events));
+  run([
+    created,
+    start("model_output"),
+    `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}}`,
+    stop,
+    completed,
+  ]);
+  run([
+    created,
+    start("function_call", `,"id":"c","name":"f"`),
+    stop,
+    `{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+  ]);
+});
+
+test("stream encoder validates identity and tool blocks", () => {
+  const start = { type: "message_start", id: "i", model: "m" } as const;
+  const toolStart = (id: string, name: string, input: string) =>
+    ({
+      type: "content_block_start",
+      index: 0,
+      block: { type: "tool_use", id, name, input: jsonText(input) },
+    }) as const;
+  const cases = [
+    [{ type: "message_start", id: "", model: "m" }],
+    [{ type: "message_start", id: "i", model: "" }],
+    [start, toolStart("", "f", "{}")],
+    [start, toolStart("c", "", "{}")],
+    [start, toolStart("c", "f", "null")],
+    [start, toolStart("c", "f", "[]")],
+    [start, toolStart("c", "f", "{a:}")],
+  ] as const;
+  for (const events of cases) {
+    const encoder = new InteractionsStreamEncoder();
+    assert.throws(() => {
+      for (const event of events) encoder.Apply(event as never);
+    });
+  }
 });
 
 test("validates encoded tools, tool_use, and unmapped params", () => {

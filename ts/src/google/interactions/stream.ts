@@ -5,6 +5,7 @@ import {
   isJsonArray,
   isJsonNumber,
   jsonText,
+  parseJson,
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
@@ -112,6 +113,7 @@ export class InteractionsStreamDecoder {
   #toolName = "";
   #args: string[] = [];
   #pending: Event[] = [];
+  #calls = 0;
   readonly #losses: Loss[] = [];
 
   Losses(): readonly Loss[] {
@@ -240,11 +242,10 @@ export class InteractionsStreamDecoder {
     if (kind === "thought_summary") {
       if (this.#open !== "thinking")
         fail("interactions: thought summary outside thought");
-      const content =
-        delta.content === undefined ? {} : object(delta.content, "content");
-      const text = content.text ?? "";
-      if (typeof text !== "string")
-        fail("interactions: thought summary must be a string");
+      const content = object(delta.content, "content");
+      if (typeof content.text !== "string")
+        fail("interactions: thought summary requires content.text");
+      const text = content.text;
       return [
         {
           type: "content_block_delta",
@@ -325,6 +326,7 @@ export class InteractionsStreamDecoder {
         });
       }
       events.push(...this.#pending);
+      this.#calls += 1;
       this.#pending = [];
     }
     events.push({ type: "content_block_stop", index: this.#next });
@@ -343,8 +345,14 @@ export class InteractionsStreamDecoder {
     const parsed = usageOf(interaction.usage);
     this.#losses.push(...parsed.losses);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
-    if (status === "requires_action") stop = "tool_use";
-    else if (status !== "completed") {
+    if (status === "completed") {
+      if (this.#calls > 0)
+        fail("interactions: completed stream contains a function call");
+    } else if (status === "requires_action") {
+      if (this.#calls === 0)
+        fail("interactions: requires_action stream has no function call");
+      stop = "tool_use";
+    } else {
       stop = "other";
       this.#losses.push({
         path: "status",
@@ -386,6 +394,8 @@ export class InteractionsStreamEncoder {
       fail("interactions: stream must start with message_start");
     if (event.type === "message_start") {
       if (this.#started) fail("interactions: duplicate message_start");
+      if (!event.id || !event.model)
+        fail("interactions: message_start requires id and model");
       this.#started = true;
       this.#id = event.id;
       this.#model = event.model;
@@ -425,6 +435,21 @@ export class InteractionsStreamEncoder {
       if (block.type === "text") this.#open = "model_output";
       else if (block.type === "thinking") this.#open = "thought";
       else if (block.type === "tool_use") {
+        if (!block.id || !block.name)
+          fail("interactions: tool block requires id and name");
+        let parsedInput: JsonValue;
+        try {
+          parsedInput = parseJson(block.input);
+        } catch {
+          fail("interactions: tool input must be a JSON object");
+        }
+        if (
+          parsedInput == null ||
+          typeof parsedInput !== "object" ||
+          isJsonArray(parsedInput) ||
+          isJsonNumber(parsedInput)
+        )
+          fail("interactions: tool input must be a JSON object");
         this.#toolInput = block.input;
         this.#fragments = [];
         this.#open = "function_call";
