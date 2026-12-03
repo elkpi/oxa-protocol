@@ -3,7 +3,9 @@
 
 #include <cstdio>
 #include <iostream>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace {
 
@@ -45,7 +47,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 22) return 7;
+    if (!report->failures.empty() || report->executed != 24) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -154,6 +156,108 @@ int main() {
         unsupported->losses[0].reason != "unsupported-semantic") {
         std::cerr << "unsupported response block was not reported\n";
         return 13;
+    }
+    const std::vector<std::string> malformed_requests = {
+        R"({"model":"m","input":"hi","system_instruction":null})",
+        R"({"model":"m","input":"hi","tools":null})",
+        R"({"model":"m","input":"hi","tools":{}})",
+        R"({"model":"m","input":"hi","tools":[5]})",
+        R"({"model":"m","input":"hi","generation_config":null})",
+        R"({"model":"m","input":"hi","generation_config":{"temperature":"0.5"}})",
+        R"({"model":"m","input":"hi","generation_config":{"temperature":null}})",
+        R"({"model":"m","input":"hi","generation_config":{"top_p":true}})",
+        R"({"model":"m","input":"hi","generation_config":{"max_output_tokens":1.7}})",
+        R"({"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}})",
+        R"({"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}})",
+        R"({"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}})",
+        R"({"model":"m","input":"hi","generation_config":{"tool_choice":null}})",
+        R"({"model":"m","input":"hi","generation_config":{"tool_choice":5}})",
+        R"({"model":"m","input":"hi","response_format":null})",
+        R"({"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":null}})",
+        R"({"model":"m","input":[{"type":"text"}]})",
+        R"({"model":"m","input":[5]})",
+        R"({"model":"m","input":[{"type":"thought","summary":[5]}]})",
+        R"({"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]})",
+        R"({"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]})",
+        R"({"model":"m","input":[{"type":"image","mime_type":"image/png"}]})",
+    };
+    for (const auto& wire : malformed_requests) {
+        auto parsed_case = oxa::json::parse(wire);
+        if (!parsed_case.ok() || oxa::google::interactions::decode_request(*parsed_case).ok()) {
+            std::cerr << "expected structural error: " << wire << '\n';
+            return 40;
+        }
+    }
+    const std::vector<std::string> malformed_responses = {
+        R"({"id":"r","model":"m","status":"completed","usage":[1,2]})",
+        R"({"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}})",
+        R"({"id":"r","model":"m","status":"completed","usage":{"total_output_tokens":1.7}})",
+        R"({"id":"r","model":"m","status":"completed","steps":[5]})",
+    };
+    for (const auto& wire : malformed_responses) {
+        auto parsed_case = oxa::json::parse(wire);
+        if (!parsed_case.ok() || oxa::google::interactions::decode_response(*parsed_case).ok()) {
+            std::cerr << "expected structural error: " << wire << '\n';
+            return 41;
+        }
+    }
+    oxa::ir::Request invalid_tool_request;
+    invalid_tool_request.model = "m";
+    oxa::ir::Message invalid_tool_message;
+    invalid_tool_message.role = "user";
+    invalid_tool_message.content.push_back(oxa::ir::TextBlock{"hi"});
+    invalid_tool_request.messages.push_back(invalid_tool_message);
+    oxa::ir::Tool invalid_tool;
+    invalid_tool.name = "f";
+    invalid_tool_request.tools = std::vector<oxa::ir::Tool>{invalid_tool};
+    if (oxa::google::interactions::encode_request(invalid_tool_request).ok()) {
+        std::cerr << "tool without input_schema was encoded\n";
+        return 42;
+    }
+    oxa::ir::Request invalid_call_request;
+    invalid_call_request.model = "m";
+    oxa::ir::Message invalid_call_message;
+    invalid_call_message.role = "assistant";
+    invalid_call_message.content.push_back(oxa::ir::ToolUseBlock{"", "", "{}"});
+    invalid_call_request.messages.push_back(invalid_call_message);
+    if (oxa::google::interactions::encode_request(invalid_call_request).ok()) {
+        std::cerr << "tool_use with empty id was encoded\n";
+        return 43;
+    }
+    oxa::ir::Request unmapped_params_request;
+    unmapped_params_request.model = "m";
+    unmapped_params_request.messages.push_back(invalid_tool_message);
+    oxa::ir::Params unmapped_params;
+    unmapped_params.verbosity = "low";
+    unmapped_params.logprobs = true;
+    unmapped_params.top_logprobs = 3;
+    unmapped_params_request.params = unmapped_params;
+    auto unmapped = oxa::google::interactions::encode_request(unmapped_params_request);
+    if (!unmapped.ok()) return 44;
+    {
+        bool verbosity = false, logprobs = false, top_logprobs = false;
+        for (const auto& loss : unmapped->losses) {
+            verbosity = verbosity || loss.path == "params.verbosity";
+            logprobs = logprobs || loss.path == "params.logprobs";
+            top_logprobs = top_logprobs || loss.path == "params.top_logprobs";
+        }
+        if (!verbosity || !logprobs || !top_logprobs) return 45;
+    }
+    oxa::ir::Response usage_response;
+    usage_response.id = "r";
+    usage_response.model = "m";
+    usage_response.stop_reason = "end_turn";
+    usage_response.usage.cache_read_input_tokens = 3;
+    usage_response.usage.cache_creation_input_tokens = 4;
+    auto usage_encoded = oxa::google::interactions::encode_response(usage_response);
+    if (!usage_encoded.ok()) return 46;
+    {
+        bool cache_read = false, cache_creation = false;
+        for (const auto& loss : usage_encoded->losses) {
+            cache_read = cache_read || loss.path == "usage.cache_read_input_tokens";
+            cache_creation = cache_creation || loss.path == "usage.cache_creation_input_tokens";
+        }
+        if (!cache_read || !cache_creation) return 47;
     }
     std::cout << "ok\n";
     return 0;

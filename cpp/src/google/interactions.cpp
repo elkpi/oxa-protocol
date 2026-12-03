@@ -156,7 +156,12 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
             losses.push_back(make_loss(path + ".result", "result", "unsupported-semantic", "Interactions function result value has no supported IR representation"));
             return Status();
         }
-        ir::ToolResultBlock tool_result{call_id->as_string(), {ir::BlockHolder{ir::TextBlock{result->as_string()}}}, step.get("is_error") != nullptr && step.get("is_error")->as_bool()};
+        bool is_error = false;
+        if (const json::Value* flag = step.get("is_error")) {
+            if (!flag->is_bool()) return invalid("interactions: " + path + " is_error must be a boolean");
+            is_error = flag->as_bool();
+        }
+        ir::ToolResultBlock tool_result{call_id->as_string(), {ir::BlockHolder{ir::TextBlock{result->as_string()}}}, is_error};
         append_block(messages, "user", std::move(tool_result));
         return Status();
     }
@@ -262,7 +267,10 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
         std::vector<ir::Tool> decoded;
         for (std::size_t i = 0; i < tools->as_array().size(); ++i) {
             const json::Value& tool = tools->as_array()[i];
-            if (!tool.is_object() || tool.get("type") == nullptr || !tool.get("type")->is_string() || tool.get("type")->as_string() != "function") {
+            if (!tool.is_object() || tool.get("type") == nullptr || !tool.get("type")->is_string()) {
+                return invalid("interactions: tools[" + std::to_string(i) + "] must be an object");
+            }
+            if (tool.get("type")->as_string() != "function") {
                 losses.push_back(make_loss("tools[" + std::to_string(i) + "]", "type", "unsupported-semantic", "Interactions tool has no supported IR representation"));
                 continue;
             }
@@ -286,16 +294,33 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
     bool has_params = false;
     if (const json::Value* generation = wire.get("generation_config")) {
         if (!generation->is_object()) return invalid("interactions: generation_config must be an object");
-        if (const json::Value* temperature = generation->get("temperature")) { params.temperature = as_number(*temperature); has_params = true; }
-        if (const json::Value* top_p = generation->get("top_p")) { params.top_p = as_number(*top_p); has_params = true; }
-        if (const json::Value* max_tokens = generation->get("max_output_tokens")) { params.max_tokens = max_tokens->as_int(); has_params = true; }
+        if (const json::Value* temperature = generation->get("temperature")) {
+            if (!temperature->is_number()) return invalid("interactions: temperature must be a number");
+            params.temperature = as_number(*temperature);
+            has_params = true;
+        }
+        if (const json::Value* top_p = generation->get("top_p")) {
+            if (!top_p->is_number()) return invalid("interactions: top_p must be a number");
+            params.top_p = as_number(*top_p);
+            has_params = true;
+        }
+        if (const json::Value* max_tokens = generation->get("max_output_tokens")) {
+            if (!max_tokens->is_int()) return invalid("interactions: max_output_tokens must be an integer");
+            params.max_tokens = max_tokens->as_int();
+            has_params = true;
+        }
         if (const json::Value* stops = generation->get("stop_sequences")) {
+            if (!stops->is_array()) return invalid("interactions: stop_sequences must be an array of strings");
             std::vector<std::string> values;
-            for (const json::Value& stop : stops->as_array()) values.push_back(stop.as_string());
+            for (const json::Value& stop : stops->as_array()) {
+                if (!stop.is_string()) return invalid("interactions: stop_sequences must be an array of strings");
+                values.push_back(stop.as_string());
+            }
             params.stop_sequences = std::move(values);
             has_params = true;
         }
         if (const json::Value* choice = generation->get("tool_choice")) {
+            if (!choice->is_string() && !choice->is_object()) return invalid("interactions: tool_choice must be a string or an object");
             std::string mode = choice->is_string() ? choice->as_string() : "object";
             if (mode == "auto" || mode == "any" || mode == "none") request.tool_choice = ir::ToolChoice{mode};
             else {
@@ -310,15 +335,22 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
         }
     }
     if (const json::Value* format = wire.get("response_format")) {
-        if (!format->is_object() || format->get("type") == nullptr || format->get("type")->as_string() != "text") {
+        if (format->is_array()) {
             losses.push_back(make_loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"));
-        } else if (format->get("mime_type") != nullptr && format->get("mime_type")->as_string() == "application/json") {
+        } else if (!format->is_object()) {
+            return invalid("interactions: response_format must be an object or an array");
+        } else if (format->get("type") == nullptr || !format->get("type")->is_string() || format->get("type")->as_string() != "text") {
+            losses.push_back(make_loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"));
+        } else if (format->get("mime_type") != nullptr && format->get("mime_type")->is_string() && format->get("mime_type")->as_string() == "application/json") {
             ir::ResponseFormat response_format;
-            if (format->get("schema") != nullptr) { response_format.type = "json_schema"; response_format.schema = *format->get("schema"); }
-            else response_format.type = "json_object";
+            if (const json::Value* schema = format->get("schema")) {
+                if (!schema->is_object()) return invalid("interactions: response_format schema must be an object");
+                response_format.type = "json_schema";
+                response_format.schema = *schema;
+            } else response_format.type = "json_object";
             params.response_format = std::move(response_format);
             has_params = true;
-        } else if (format->get("mime_type") == nullptr || format->get("mime_type")->as_string() == "text/plain") {
+        } else if (format->get("mime_type") == nullptr || (format->get("mime_type")->is_string() && format->get("mime_type")->as_string() == "text/plain")) {
             ir::ResponseFormat text_format;
             text_format.type = "text";
             params.response_format = std::move(text_format);
@@ -395,8 +427,14 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
     response.stop_reason = std::move(stop);
     if (const json::Value* usage = wire.get("usage")) {
         if (!usage->is_object()) return invalid("interactions: usage must be an object");
-        if (usage->get("total_input_tokens") != nullptr) response.usage.input_tokens = usage->get("total_input_tokens")->as_int();
-        if (usage->get("total_output_tokens") != nullptr) response.usage.output_tokens = usage->get("total_output_tokens")->as_int();
+        if (usage->get("total_input_tokens") != nullptr) {
+            if (!usage->get("total_input_tokens")->is_int()) return invalid("interactions: usage total_input_tokens must be an integer");
+            response.usage.input_tokens = usage->get("total_input_tokens")->as_int();
+        }
+        if (usage->get("total_output_tokens") != nullptr) {
+            if (!usage->get("total_output_tokens")->is_int()) return invalid("interactions: usage total_output_tokens must be an integer");
+            response.usage.output_tokens = usage->get("total_output_tokens")->as_int();
+        }
         for (const auto& [key, _] : usage->as_object()) {
             if (key == "total_thought_tokens") losses.push_back(make_loss("usage.total_thought_tokens", key, "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"));
             else if (key != "total_input_tokens" && key != "total_output_tokens") losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions usage field " + key + " has no IR equivalent"));
@@ -441,6 +479,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 if (thought->signature.has_value()) step.set("signature", json::Value::string(*thought->signature));
                 input.push_back(std::move(step));
             } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
+                if (call->id.empty() || call->name.empty()) return invalid("interactions: messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "] tool_use requires id and name");
                 auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status();
                 if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object");
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); input.push_back(std::move(step));
@@ -463,6 +502,8 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
     if (request.tools.has_value()) {
         json::Value tools = json::Value::array();
         for (const ir::Tool& tool : *request.tools) {
+            if (tool.name.empty()) return invalid("interactions: tool requires a name");
+            if (!tool.input_schema.is_object()) return invalid("interactions: tool requires an object input_schema");
             json::Value item = json::Value::object(); item.set("type", json::Value::string("function")); item.set("name", json::Value::string(tool.name));
             if (tool.has_description) item.set("description", json::Value::string(tool.description));
             item.set("parameters", tool.input_schema);
@@ -484,6 +525,10 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 else format.set("mime_type", json::Value::string("text/plain"));
                 out.set("response_format", std::move(format));
             }
+            if (request.params->reasoning_effort.has_value()) losses.push_back(make_loss("params.reasoning_effort", "reasoning_effort", "unmapped-field", "Interactions has no reasoning_effort field"));
+            if (request.params->verbosity.has_value()) losses.push_back(make_loss("params.verbosity", "verbosity", "unmapped-field", "Interactions has no verbosity field"));
+            if (request.params->logprobs.has_value()) losses.push_back(make_loss("params.logprobs", "logprobs", "unmapped-field", "Interactions has no logprobs field"));
+            if (request.params->top_logprobs.has_value()) losses.push_back(make_loss("params.top_logprobs", "top_logprobs", "unmapped-field", "Interactions has no top_logprobs field"));
         }
         if (request.tool_choice.has_value()) {
             if (request.tool_choice->mode == "auto" || request.tool_choice->mode == "any" || request.tool_choice->mode == "none") generation.set("tool_choice", json::Value::string(request.tool_choice->mode));
@@ -511,7 +556,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
         const ir::Block& block = response.content[index];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) content.push_back(text_item(text->text));
         else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) { if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty"); flush(); json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
-        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
+        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); if (call->id.empty() || call->name.empty()) return invalid("interactions: content[" + std::to_string(index) + "] tool_use requires id and name"); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
         else losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
     }
     flush();
@@ -525,6 +570,9 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
     if (response.usage.output_tokens_details.has_value()) losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
+    if (response.usage.cache_read_input_tokens.has_value()) losses.push_back(make_loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"));
+    if (response.usage.cache_creation_input_tokens.has_value()) losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
+    if (response.usage.input_tokens_details.has_value()) losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
