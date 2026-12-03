@@ -62,18 +62,21 @@ field means no system blocks. A non-string value is a structural error;
 
 - a string becomes one user message with one `TextBlock`;
 - one content item or a content array becomes one user message, in order;
-- a step array maps each step in order. A `model_output` step joins the
-  current assistant message when one is open (the previous step was a
-  `model_output`, `thought`, or `function_call` step); otherwise it opens
-  one. A `user_input` step joins the current user message when one is
-  open (the previous step was a `user_input` or `function_result` step);
-  otherwise it opens one. `thought` and `function_call` steps always open
-  or join assistant messages under the same rule, and `function_result`
-  always opens or joins user messages, so one wire run of same-side steps
-  maps to one IR message. A step array is recognized when its first item
-  is an object whose `type` is a string that is not a content type, so an
-  unknown step type at the head reports one loss and is dropped without
-  discarding the later steps.
+- a step array maps each step in order. A `model_output` step joins the open
+  assistant message (one is open after any `model_output`, `thought`, or
+  `function_call` step) and otherwise opens one; `thought` and `function_call`
+  steps likewise open or join an assistant message. A `function_result` step
+  joins the open user message and otherwise opens one. A `user_input` step joins
+  the open user message only inside a tool turn — when the immediately preceding
+  step is a `function_result` — and otherwise opens a new user message, so two
+  plain user messages stay separate. A dropped (unknown or server-tool) step
+  projects nothing and is transparent to this joining history. A step array is
+  recognized when its first item is an object whose `type` is a string that is
+  not a content type, so an unknown step type at the head reports one loss and
+  is dropped without discarding the later steps. The projected messages MUST be
+  non-empty and begin with a user message (INV-2); Interactions has no
+  web-search history exception, so an assistant-first projection is a structural
+  error.
 
 An absent or `null` `input` is a structural error. A content item uses
 N-IX-4.
@@ -220,9 +223,11 @@ on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
 and an object `input_schema`; a violation is a structural error. A
 function `Tool` carrying `strict` reports one `unmapped-field` loss at
-field `strict`, and a `Params.ResponseFormat` carrying `strict` reports
-one `unmapped-field` loss at `params.response_format`, field `strict`,
-because Interactions has no strict field. An
+field `strict`, and a `Params.ResponseFormat` carrying a non-empty `name`
+or `description` reports one `unmapped-field` loss each at
+`params.response_format`, fields `name` and `description`, while a
+non-nil `strict` reports one at field `strict`, because Interactions
+response formats have no name, description, or strict field. An
 `ImageBlock` carrying only a URL, and a `DocumentBlock` carrying a URL
 or `file_id`, have no supported Interactions form — only base64 images
 and base64 PDFs are mapped — so each reports one `unsupported-semantic`
@@ -358,5 +363,8 @@ use `interaction.status` and `interaction.usage.<field>` as their paths.
 
 URI media, non-string function results, `incomplete`, server-tool steps,
 generated media, and `total_thought_tokens` have conservative behavior
-above. They are not supported losslessly. No Interactions rule is
-pending on missing wire evidence.
+above. They are not supported losslessly. Message boundaries are also not
+fully representable: the wire has no marker between adjacent same-role steps,
+so two adjacent assistant messages, or an independent user message directly
+after a tool-result message, share a wire form and decode into one message
+(N-IX-3). No Interactions rule is pending on missing wire evidence.
