@@ -11,7 +11,7 @@
       {"event_type":"step.start","index":0,"step":{"type":"model_output"}},
       {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Hello","future":null}},
       {"event_type":"step.stop","index":0,"future_stop":0},
-      {"event_type":"interaction.completed","interaction":{"id":"int_stream","status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":4}}}
+      {"event_type":"interaction.completed","interaction":{"id":"int_stream","status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":4,"future_usage":null}}}
     ]
   },
   "expected_ir": {
@@ -28,7 +28,8 @@
   "expected_losses": [
     {"path":"interaction.future_created","field":"future_created","reason":"unmapped-field"},
     {"path":"delta.future","field":"future","reason":"unmapped-field"},
-    {"path":"future_stop","field":"future_stop","reason":"unmapped-field"}
+    {"path":"future_stop","field":"future_stop","reason":"unmapped-field"},
+    {"path":"interaction.usage.future_usage","field":"future_usage","reason":"unmapped-field"}
   ],
   "tags": ["text", "stream", "n-ix-stream"]
 }
