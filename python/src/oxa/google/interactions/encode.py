@@ -30,7 +30,7 @@ from oxa.google.interactions.decode import InteractionsError
 class _RawObject(dict[str, Any]):
     def __init__(self, raw: str) -> None:
         try:
-            value = json.loads(raw)
+            value = json.loads(raw, parse_constant=_reject_constant)
         except (ValueError, TypeError) as exc:
             raise InteractionsError("interactions: tool arguments must be a JSON object") from exc
         if not isinstance(value, dict):
@@ -197,6 +197,8 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                 if isinstance(block, TextBlock):
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+                    if block.citations:
+                        losses.append(Loss(f"messages[{i}].content[{j}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
                     steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
                 elif isinstance(block, ThinkingBlock):
                     steps.append(_thought(block))
@@ -223,6 +225,8 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
         if isinstance(block, TextBlock):
             if block.signature:
                 losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+            if block.citations:
+                losses.append(Loss(f"content[{index}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
             content.append({"type": "text", "text": block.text})
         elif isinstance(block, ThinkingBlock):
             flush()
@@ -244,6 +248,8 @@ def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None
     if isinstance(block, TextBlock):
         if block.signature:
             losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
+        if block.citations:
+            losses.append(Loss(path, "citations", "unsupported-semantic", "Interactions has no text citation representation"))
         return {"type": "text", "text": block.text}
     if isinstance(block, ImageBlock):
         if block.url or not block.data or not block.media_type:

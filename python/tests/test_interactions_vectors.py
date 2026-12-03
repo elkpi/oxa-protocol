@@ -414,13 +414,44 @@ class InteractionsVectorsTest(unittest.TestCase):
         wire, _ = encode_request_json(request)
         self.assertIn('{ "type" : "object" , "title" : "Test" }', wire)
 
+    def test_stream_encoder_rejects_custom_fragment_mismatch(self) -> None:
+        from oxa.ir import CustomToolInputDelta, CustomToolUseBlock
+
+        encoder = StreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        encoder.apply(ContentBlockStart(index=0, block=CustomToolUseBlock(id="c", name="f", input="abc")))
+        encoder.apply(ContentBlockDelta(index=0, delta=CustomToolInputDelta(text="xyz")))
+        with self.assertRaises(interactions.InteractionsStreamError):
+            encoder.apply(ContentBlockStop(index=0))
+
+        encoder = StreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        encoder.apply(ContentBlockStart(index=0, block=CustomToolUseBlock(id="c", name="f", input="abc")))
+        encoder.apply(ContentBlockDelta(index=0, delta=CustomToolInputDelta(text="ab")))
+        encoder.apply(ContentBlockDelta(index=0, delta=CustomToolInputDelta(text="c")))
+        encoder.apply(ContentBlockStop(index=0))
+
+    def test_model_map_applies_on_both_directions(self) -> None:
+        from oxa.modelmap import Table
+
+        request, _ = decode_request({"model": "in", "input": "hi"}, table=Table({"in": "ir"}))
+        self.assertEqual(request.model, "ir")
+        wire, _ = encode_request_json(request, table=Table({"ir": "out"}))
+        self.assertIn('"out"', wire)
+        decoder = StreamDecoder(Table({"in": "ir"}))
+        events = decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "in"}})
+        self.assertEqual(events[0].model, "ir")
+        encoder = StreamEncoder(Table({"ir": "out"}))
+        wire_events, _ = encoder.apply(MessageStart(id="r", model="ir"))
+        self.assertIn('"out"', json.dumps(wire_events))
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 43)
+        self.assertEqual(len(vectors), 45)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

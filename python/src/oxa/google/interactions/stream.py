@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa._wire import _reject_constant
 from oxa.google.interactions.decode import _audit_unknown, _order_json_losses, _source_document
 from oxa.google.interactions.encode import _usage_losses
 from oxa.ir import (
@@ -473,6 +474,7 @@ class StreamEncoder:
         self._signature_seen = False
         self._signature_pending = ""
         self._tool_input = ""
+        self._custom_input = ""
         self._fragments: list[str] = []
         self._calls = 0
         self._started = False
@@ -525,7 +527,7 @@ class StreamEncoder:
                 if not block.id or not block.name:
                     raise InteractionsStreamError("interactions: tool block requires id and name")
                 try:
-                    parsed_input = json.loads(block.input)
+                    parsed_input = json.loads(block.input, parse_constant=_reject_constant)
                 except (TypeError, ValueError) as exc:
                     raise InteractionsStreamError("interactions: tool input must be a JSON object") from exc
                 if not isinstance(parsed_input, dict):
@@ -540,6 +542,11 @@ class StreamEncoder:
                         "step": {"type": "function_call", "id": block.id, "name": block.name, "arguments": {}},
                     }
                 ], []
+            elif isinstance(block, CustomToolUseBlock):
+                self._custom_input = block.input
+                self._fragments = []
+                self._open = "drop"
+                return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
             else:
                 self._open = "drop"
                 return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
@@ -559,17 +566,18 @@ class StreamEncoder:
             if not _delta_fits_block(self._block_kind, event.delta):
                 raise InteractionsStreamError("interactions: delta type does not match the open block")
             if self._open == "drop":
+                if self._block_kind == "custom":
+                    delta = event.delta
+                    if not isinstance(delta, CustomToolInputDelta):
+                        raise InteractionsStreamError("interactions: delta type does not match the open block")
+                    self._fragments.append(delta.text)
                 return [], []
             if self._signature_seen:
                 raise InteractionsStreamError("interactions: delta after signature")
             delta = event.delta
             if isinstance(delta, TextDelta):
-                if self._open != "model_output":
-                    raise InteractionsStreamError(f"interactions: text delta on {self._open} block")
                 payload: dict[str, Any] = {"type": "text", "text": delta.text}
             elif isinstance(delta, ThinkingDelta):
-                if self._open != "thought":
-                    raise InteractionsStreamError(f"interactions: thinking delta on {self._open} block")
                 payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
             elif isinstance(delta, SignatureDelta):
                 if not delta.signature:
@@ -580,8 +588,6 @@ class StreamEncoder:
                     return [], []
                 payload = {"type": "thought_signature", "signature": delta.signature}
             elif isinstance(delta, InputJsonDelta):
-                if self._open != "function_call":
-                    raise InteractionsStreamError(f"interactions: input delta on {self._open} block")
                 self._fragments.append(delta.partial_json)
                 payload = {"type": "arguments_delta", "arguments": delta.partial_json}
             elif isinstance(delta, CitationDelta):
@@ -596,8 +602,11 @@ class StreamEncoder:
             if not self._open or event.index != self._next:
                 raise InteractionsStreamError("interactions: stop does not match open block")
             if self._open == "drop":
+                if self._block_kind == "custom" and "".join(self._fragments) != self._custom_input:
+                    raise InteractionsStreamError("interactions: custom tool input does not match delta fragments")
                 self._next += 1
                 self._open, self._block_kind, self._signature, self._signature_seen, self._signature_pending, self._citation_lossed = "", "", "", False, "", False
+                self._custom_input, self._fragments = "", []
                 return [], []
             events = []
             if self._open == "function_call":

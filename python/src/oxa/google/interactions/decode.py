@@ -38,15 +38,6 @@ _STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "f
 _CONTENT = {"text", "image", "document", "audio", "video"}
 
 
-_RECOGNIZED = {"user_input", "model_output", "thought", "function_call", "function_result"}
-
-
-def _recognized_kind(kind: Any) -> str:
-    """Return kind when it projects to IR content, else empty. Dropped (unknown
-    or server) steps are transparent to the same-side run used for joining."""
-    return kind if isinstance(kind, str) and kind in _RECOGNIZED else ""
-
-
 def _step_like(value: Any) -> bool:
     """Whether an object's ``type`` should project as a step, not content.
 
@@ -226,12 +217,12 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
             messages = []
             prev_kind = ""
             for index, step in enumerate(value):
-                _request_step(step, f"input[{index}]", messages, losses, document, prev_kind)
-                # Dropped (unknown/server) steps leave no IR message, so they
-                # must not break the same-side run used for joining.
-                recognized = _recognized_kind(step.get("type")) if isinstance(step, dict) else ""
-                if recognized:
-                    prev_kind = recognized
+                projected = _request_step(step, f"input[{index}]", messages, losses, document, prev_kind)
+                # Only a step that projected IR content advances the joining
+                # history. Dropped (unknown/server) steps and steps whose content
+                # was entirely dropped stay transparent to the same-side run.
+                if projected:
+                    prev_kind = step.get("type")
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
             return messages
@@ -249,7 +240,8 @@ def _raise(message: str) -> list[Message]:
 def _request_step(
     step: Any, path: str, messages: list[Message], losses: list[Loss],
     document: RawDocument | None, prev_kind: str,
-) -> None:
+) -> bool:
+    """Project one step; return True when it contributed IR content."""
     step = _object(step, path)
     kind = step.get("type")
     if not isinstance(kind, str) or not kind:
@@ -262,6 +254,8 @@ def _request_step(
                 messages[-1].content.extend(blocks)
             else:
                 messages.append(Message("assistant", blocks))
+            return True
+        return False
     elif kind == "user_input":
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
         if blocks:
@@ -273,6 +267,8 @@ def _request_step(
                 messages[-1].content.extend(blocks)
             else:
                 messages.append(Message("user", blocks))
+            return True
+        return False
     elif kind == "thought":
         block = _thought(step, path, losses)
         if block:
@@ -280,22 +276,27 @@ def _request_step(
                 messages[-1].content.append(block)
             else:
                 messages.append(Message("assistant", [block]))
+            return True
+        return False
     elif kind == "function_call":
         block = _call(step, path, document, losses)
         if messages and messages[-1].role == "assistant":
             messages[-1].content.append(block)
         else:
             messages.append(Message("assistant", [block]))
+        return True
     elif kind == "function_result":
         block = _result(step, path, losses)
         if block is None:
-            return
+            return False
         if messages and messages[-1].role == "user":
             messages[-1].content.append(block)
         else:
             messages.append(Message("user", [block]))
+        return True
     else:
         losses.append(Loss(path, "type", "unsupported-semantic", "Interactions server tool step has no IR equivalent" if kind in _SERVER else "Interactions step has no supported IR representation"))
+        return False
 
 
 def _response_step(
