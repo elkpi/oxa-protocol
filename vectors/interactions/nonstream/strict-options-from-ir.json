@@ -1,0 +1,45 @@
+{
+  "name": "interactions.nonstream.strict-options-from-ir",
+  "description": "A tool strict flag and a response_format strict flag each report one unmapped-field loss and are omitted.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"hi"}]}
+    ],
+    "tools": [
+      {"name":"f","input_schema":{"type":"object"},"strict":true}
+    ],
+    "params": {
+      "response_format": {
+        "type": "json_schema",
+        "strict": true,
+        "schema": {"type":"object","properties":{"x":{"type":"string"}}}
+      }
+    }
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"hi"}]}
+    ],
+    "tools": [
+      {"type":"function","name":"f","parameters":{"type":"object"}}
+    ],
+    "response_format": {
+      "type": "text",
+      "mime_type": "application/json",
+      "schema": {"type":"object","properties":{"x":{"type":"string"}}}
+    }
+  },
+  "expected_losses": [
+    {"path":"tools[0].strict","field":"strict","reason":"unmapped-field","detail":"Interactions has no strict field"},
+    {"path":"params.response_format.strict","field":"strict","reason":"unmapped-field","detail":"Interactions has no strict field"}
+  ],
+  "tags": ["request", "tools", "strict", "n-ix-15"]
+}

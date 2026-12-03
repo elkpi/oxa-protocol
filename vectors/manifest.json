@@ -6411,6 +6411,39 @@
       "sha256": "376866899baa2dacf2bc3dd0461f59b2595d84bf2e9a5a6dcec5a7d84736f311"
     },
     {
+      "name": "interactions.nonstream.strict-options-from-ir",
+      "file": "interactions/nonstream/strict-options-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "strict",
+        "n-ix-15"
+      ],
+      "sha256": "2cc8fedcbe6d170bc6032e2c027d10e28a0df69a73744b6eae73601a7025ce45"
+    },
+    {
+      "name": "interactions.nonstream.text-between-results-from-ir",
+      "file": "interactions/nonstream/text-between-results-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-15"
+      ],
+      "sha256": "b9a6aa855a7e10f1579186e6c28fbc7e373654397a4973f34adcd24ed7efbc75"
+    },
+    {
+      "name": "interactions.nonstream.text-between-results-to-ir",
+      "file": "interactions/nonstream/text-between-results-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-7"
+      ],
+      "sha256": "cf4ea503752c6506a6c88abc113e22573c06de63a90d1dc13f1790c8e98b917e"
+    },
+    {
       "name": "interactions.nonstream.text-request-from-ir",
       "file": "interactions/nonstream/text-request-from-ir.json",
       "tags": [
@@ -6486,6 +6519,28 @@
       "sha256": "545b7c285936c49fa6edcbda5341633494be4f392d86db0cf24e43cc5158a0c5"
     },
     {
+      "name": "interactions.nonstream.tool-call-then-text-from-ir",
+      "file": "interactions/nonstream/tool-call-then-text-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-15"
+      ],
+      "sha256": "ad59bb5408731634fcc482469d0f9b147559930e601df8604768387a8c98dde6"
+    },
+    {
+      "name": "interactions.nonstream.tool-call-then-text-to-ir",
+      "file": "interactions/nonstream/tool-call-then-text-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-7"
+      ],
+      "sha256": "5291dff89ad2b1624afd4be536b6890a39f20094661ccd7e0130a271ee4eb924"
+    },
+    {
       "name": "interactions.nonstream.tool-loop-request-to-ir",
       "file": "interactions/nonstream/tool-loop-request-to-ir.json",
       "tags": [
@@ -6495,6 +6550,16 @@
         "n-ix-8"
       ],
       "sha256": "322f0c3fcebf8c5ccddf01aac87ae1f1e6df41010f4bd30d71e5e97c105f7ec8"
+    },
+    {
+      "name": "interactions.nonstream.unknown-first-step-to-ir",
+      "file": "interactions/nonstream/unknown-first-step-to-ir.json",
+      "tags": [
+        "request",
+        "n-ix-3",
+        "n-ix-5"
+      ],
+      "sha256": "75a248e856d16ed6b49829d5640e4e2b17d4660f69b720ec4a038939f3d0b8b7"
     },
     {
       "name": "interactions.nonstream.unmapped-params-from-ir",
