@@ -87,17 +87,18 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	if err != nil {
 		return nil, enc.losses, err
 	}
-	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
-		enc.loss("usage.reasoning_tokens", "reasoning_tokens", ir.LossUnmappedField, "Interactions reasoning token detail has no confirmed wire field")
-	}
-	if resp.Usage.CacheReadInputTokens != nil {
-		enc.loss("usage.cache_read_input_tokens", "cache_read_input_tokens", ir.LossUnmappedField, "Interactions has no cache read token field")
-	}
-	if resp.Usage.CacheCreationInputTokens != nil {
-		enc.loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", ir.LossUnmappedField, "Interactions has no cache creation token field")
-	}
-	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
-		enc.loss("usage.cached_tokens", "cached_tokens", ir.LossUnmappedField, "Interactions has no cached token detail field")
+	for _, l := range []struct {
+		present             bool
+		path, field, detail string
+	}{
+		{resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"},
+		{resp.Usage.CacheReadInputTokens != nil, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"},
+		{resp.Usage.CacheCreationInputTokens != nil, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"},
+		{resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"},
+	} {
+		if l.present {
+			enc.loss(l.path, l.field, ir.LossUnmappedField, l.detail)
+		}
 	}
 	raw, err := marshalWire(map[string]any{
 		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
@@ -330,17 +331,18 @@ func (e *encoder) generation(req *ir.Request) map[string]any {
 			e.loss("tool_choice", "tool_choice", ir.LossUnmappedField, "Interactions has no equivalent tool choice")
 		}
 	}
-	if req.Params.ReasoningEffort != "" {
-		e.loss("params.reasoning_effort", "reasoning_effort", ir.LossUnmappedField, "Interactions has no reasoning_effort field")
-	}
-	if req.Params.Verbosity != "" {
-		e.loss("params.verbosity", "verbosity", ir.LossUnmappedField, "Interactions has no verbosity field")
-	}
-	if req.Params.Logprobs != nil {
-		e.loss("params.logprobs", "logprobs", ir.LossUnmappedField, "Interactions has no logprobs field")
-	}
-	if req.Params.TopLogprobs != nil {
-		e.loss("params.top_logprobs", "top_logprobs", ir.LossUnmappedField, "Interactions has no top_logprobs field")
+	for _, l := range []struct {
+		present             bool
+		path, field, detail string
+	}{
+		{req.Params.ReasoningEffort != "", "params.reasoning_effort", "reasoning_effort", "Interactions has no reasoning_effort field"},
+		{req.Params.Verbosity != "", "params.verbosity", "verbosity", "Interactions has no verbosity field"},
+		{req.Params.Logprobs != nil, "params.logprobs", "logprobs", "Interactions has no logprobs field"},
+		{req.Params.TopLogprobs != nil, "params.top_logprobs", "top_logprobs", "Interactions has no top_logprobs field"},
+	} {
+		if l.present {
+			e.loss(l.path, l.field, ir.LossUnmappedField, l.detail)
+		}
 	}
 	return gen
 }
