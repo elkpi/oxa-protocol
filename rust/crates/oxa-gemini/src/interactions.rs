@@ -42,29 +42,60 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         for (source, target) in [
             ("temperature", "temperature"),
             ("top_p", "top_p"),
-            ("max_output_tokens", "max_tokens"),
             ("stop_sequences", "stop_sequences"),
         ] {
             if let Some(value) = generation.get(source) {
+                let valid = match source {
+                    "stop_sequences" => value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string)),
+                    _ => value.is_number(),
+                };
+                if !valid {
+                    return Err(Error::new(format!(
+                        "interactions: generation_config {source} has the wrong type"
+                    )));
+                }
                 params.insert(target.to_string(), value.clone());
             }
         }
+        if let Some(value) = generation.get("max_output_tokens") {
+            if !(value.is_i64() || value.is_u64()) {
+                return Err(Error::new(
+                    "interactions: generation_config max_output_tokens must be an integer",
+                ));
+            }
+            params.insert("max_tokens".to_string(), value.clone());
+        }
         if let Some(choice) = generation.get("tool_choice") {
-            let mode = choice.as_str().unwrap_or("object");
-            if matches!(mode, "auto" | "any" | "none") {
-                result["tool_choice"] = json!({"mode": mode});
-            } else {
+            if let Some(mode) = choice.as_str() {
+                if matches!(mode, "auto" | "any" | "none") {
+                    result["tool_choice"] = json!({"mode": mode});
+                } else {
+                    losses.push(loss(
+                        "generation_config.tool_choice",
+                        "tool_choice",
+                        LossReason::Degraded,
+                        if mode == "validated" {
+                            "validated tool choice degrades to auto"
+                        } else {
+                            "allowed tools degrade to auto"
+                        },
+                    ));
+                    result["tool_choice"] = json!({"mode":"auto"});
+                }
+            } else if choice.is_object() {
                 losses.push(loss(
                     "generation_config.tool_choice",
                     "tool_choice",
                     LossReason::Degraded,
-                    if mode == "validated" {
-                        "validated tool choice degrades to auto"
-                    } else {
-                        "allowed tools degrade to auto"
-                    },
+                    "allowed tools degrade to auto",
                 ));
                 result["tool_choice"] = json!({"mode":"auto"});
+            } else {
+                return Err(Error::new(
+                    "interactions: tool_choice must be a string or an object",
+                ));
             }
         }
         for key in generation.keys() {
@@ -92,6 +123,9 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             .iter()
             .enumerate()
         {
+            let tool = tool.as_object().ok_or_else(|| {
+                Error::new(format!("interactions: tools[{index}] must be an object"))
+            })?;
             if tool.get("type").and_then(Value::as_str) != Some("function") {
                 losses.push(loss(
                     &format!("tools[{index}]"),
@@ -156,7 +190,12 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         ));
     }
     if let Some(format) = object.get("response_format") {
-        if !format.is_object() || format.get("type").and_then(Value::as_str) != Some("text") {
+        if !format.is_object() && !format.is_array() {
+            return Err(Error::new(
+                "interactions: response_format must be an object or an array",
+            ));
+        }
+        if format.is_array() || format.get("type").and_then(Value::as_str) != Some("text") {
             losses.push(loss(
                 "response_format",
                 "type",
@@ -164,8 +203,13 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
                 "Interactions response format has no supported IR representation",
             ));
         } else if format.get("mime_type").and_then(Value::as_str) == Some("application/json") {
-            result["params"]["response_format"] = if format.get("schema").is_some() {
-                json!({"type":"json_schema","schema":format["schema"]})
+            result["params"]["response_format"] = if let Some(schema) = format.get("schema") {
+                if !schema.is_object() {
+                    return Err(Error::new(
+                        "interactions: response_format schema must be an object",
+                    ));
+                }
+                json!({"type":"json_schema","schema":schema})
             } else {
                 json!({"type":"json_object"})
             };
@@ -443,6 +487,30 @@ pub fn encode_request_json(
                 "Interactions has no reasoning_effort field",
             ));
         }
+        if params.get("verbosity").is_some() {
+            losses.push(loss(
+                "params.verbosity",
+                "verbosity",
+                LossReason::UnmappedField,
+                "Interactions has no verbosity field",
+            ));
+        }
+        if params.get("logprobs").is_some() {
+            losses.push(loss(
+                "params.logprobs",
+                "logprobs",
+                LossReason::UnmappedField,
+                "Interactions has no logprobs field",
+            ));
+        }
+        if params.get("top_logprobs").is_some() {
+            losses.push(loss(
+                "params.top_logprobs",
+                "top_logprobs",
+                LossReason::UnmappedField,
+                "Interactions has no top_logprobs field",
+            ));
+        }
         if let Some(format) = params.get("response_format") {
             out["response_format"] = encode_response_format(format)?;
         }
@@ -566,6 +634,39 @@ pub fn encode_response_json(
             "Interactions reasoning token detail has no confirmed wire field",
         ));
     }
+    for (path, key, detail) in [
+        (
+            "usage.cache_read_input_tokens",
+            "cache_read_input_tokens",
+            "Interactions has no cache read token field",
+        ),
+        (
+            "usage.cache_creation_input_tokens",
+            "cache_creation_input_tokens",
+            "Interactions has no cache creation token field",
+        ),
+    ] {
+        if value
+            .get("usage")
+            .and_then(|usage| usage.get(key))
+            .is_some()
+        {
+            losses.push(loss(path, key, LossReason::UnmappedField, detail));
+        }
+    }
+    if value
+        .get("usage")
+        .and_then(|usage| usage.get("input_tokens_details"))
+        .and_then(|details| details.get("cached_tokens"))
+        .is_some()
+    {
+        losses.push(loss(
+            "usage.cached_tokens",
+            "cached_tokens",
+            LossReason::UnmappedField,
+            "Interactions has no cached token detail field",
+        ));
+    }
     let out = json!({"id":value["id"],"model":value["model"],"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
     Ok((
         serialize_steps_with_raw_arguments(out, "steps", &raw_arguments)?,
@@ -622,8 +723,7 @@ fn request_steps(
                     steps.push(thought_step(block, &path)?);
                 }
                 Some("tool_use") => {
-                    steps.push(function_call(block, &path)?);
-                    raw_arguments.push(block["input"].as_str().unwrap_or("").trim().to_string());
+                    push_function_call(&mut steps, raw_arguments, block, &path)?;
                 }
                 _ => losses.push(loss(
                     &path,
@@ -663,8 +763,7 @@ fn response_steps(
                     steps.push(json!({"type":"model_output","content":content}));
                     content = Vec::new();
                 }
-                steps.push(function_call(block, &path)?);
-                raw_arguments.push(block["input"].as_str().unwrap_or("").trim().to_string());
+                push_function_call(&mut steps, raw_arguments, block, &path)?;
             }
             _ => losses.push(loss(
                 &path,
@@ -696,12 +795,50 @@ fn thought_step(block: &Value, path: &str) -> Result<Value, Error> {
     Ok(step)
 }
 
+fn push_function_call(
+    steps: &mut Vec<Value>,
+    raw_arguments: &mut Vec<String>,
+    block: &Value,
+    path: &str,
+) -> Result<(), Error> {
+    // One call site must emit the step and its raw argument together, or the
+    // positional backfill in `serialize_steps_with_raw_arguments` drifts.
+    steps.push(function_call(block, path)?);
+    raw_arguments.push(
+        block
+            .get("input")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    );
+    Ok(())
+}
+
 fn function_call(block: &Value, path: &str) -> Result<Value, Error> {
+    let id = block
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            Error::new(format!(
+                "interactions: {path} tool_use requires id and name"
+            ))
+        })?;
+    let name = block
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            Error::new(format!(
+                "interactions: {path} tool_use requires id and name"
+            ))
+        })?;
     let arguments = object_text(
         block.get("input").and_then(Value::as_str).unwrap_or(""),
         path,
     )?;
-    Ok(json!({"type":"function_call","id":block["id"],"name":block["name"],"arguments":arguments}))
+    Ok(json!({"type":"function_call","id":id,"name":name,"arguments":arguments}))
 }
 
 fn function_result(block: &Value, path: &str) -> Result<Value, Error> {
@@ -802,7 +939,16 @@ fn encode_tools(tools: &[Value], losses: &mut Vec<Loss>) -> Result<Vec<Value>, E
             item["description"] = json!(description);
         }
         if let Some(schema) = tool.get("input_schema") {
+            if !schema.is_object() {
+                return Err(Error::new(format!(
+                    "interactions: tools[{index}] requires an object input_schema"
+                )));
+            }
             item["parameters"] = schema.clone();
+        } else {
+            return Err(Error::new(format!(
+                "interactions: tools[{index}] requires an object input_schema"
+            )));
         }
         out.push(item);
     }
@@ -935,7 +1081,15 @@ fn decode_thought(step: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Va
             })?);
         }
     }
-    let signature = step.get("signature").and_then(Value::as_str).unwrap_or("");
+    let signature = match step.get("signature") {
+        None => "",
+        Some(Value::String(value)) => value.as_str(),
+        Some(_) => {
+            return Err(Error::new(format!(
+                "interactions: {path} signature must be a string"
+            )));
+        }
+    };
     if text.is_empty() && signature.is_empty() {
         return Err(Error::new(format!(
             "interactions: {path} thought requires summary text or a signature"
@@ -1183,10 +1337,28 @@ fn decode_steps(
                         "interactions: function_call arguments must be an object",
                     ));
                 }
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        Error::new(format!(
+                            "interactions: {path} function_call requires id and name"
+                        ))
+                    })?;
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        Error::new(format!(
+                            "interactions: {path} function_call requires id and name"
+                        ))
+                    })?;
                 append_tool_block(
                     &mut messages,
                     "assistant",
-                    json!({"type":"tool_use","id":item["id"],"name":item["name"],"input":arguments}),
+                    json!({"type":"tool_use","id":id,"name":name,"input":arguments}),
                 );
             }
             "function_result" => {
@@ -1200,8 +1372,15 @@ fn decode_steps(
                     continue;
                 };
                 let mut result = json!({"type":"tool_result","tool_use_id":item["call_id"],"content":[{"type":"text","text":text}]});
-                if item.get("is_error") == Some(&json!(true)) {
-                    result["is_error"] = json!(true);
+                match item.get("is_error") {
+                    None => {}
+                    Some(Value::Bool(true)) => result["is_error"] = json!(true),
+                    Some(Value::Bool(false)) => {}
+                    Some(_) => {
+                        return Err(Error::new(format!(
+                            "interactions: {path} is_error must be a boolean"
+                        )));
+                    }
                 }
                 append_tool_block(&mut messages, "user", result);
             }

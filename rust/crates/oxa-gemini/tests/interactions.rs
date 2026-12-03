@@ -505,3 +505,91 @@ fn shared_nonstream_vectors_match_the_public_converter() {
         other => panic!("vector run failed: {other:?}"),
     }
 }
+
+#[test]
+fn malformed_field_types_are_structural_errors() {
+    let config = Config::default();
+    let request_cases = [
+        r#"{"model":"m","input":"hi","system_instruction":null}"#,
+        r#"{"model":"m","input":"hi","tools":null}"#,
+        r#"{"model":"m","input":"hi","tools":{}}"#,
+        r#"{"model":"m","input":"hi","tools":[5]}"#,
+        r#"{"model":"m","input":"hi","generation_config":null}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"temperature":"0.5"}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"temperature":null}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"top_p":true}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"max_output_tokens":1.7}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"tool_choice":null}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"tool_choice":5}}"#,
+        r#"{"model":"m","input":"hi","response_format":null}"#,
+        r#"{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":null}}"#,
+        r#"{"model":"m","input":[{"type":"text"}]}"#,
+        r#"{"model":"m","input":[5]}"#,
+        r#"{"model":"m","input":[{"type":"thought","summary":[5]}]}"#,
+        r#"{"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]}"#,
+        r#"{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]}"#,
+        r#"{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":null}]}"#,
+        r#"{"model":"m","input":[{"type":"image","mime_type":"image/png"}]}"#,
+    ];
+    for wire in request_cases {
+        assert!(
+            interactions::decode_request_json(wire, &config).is_err(),
+            "{wire}"
+        );
+    }
+    let response_cases = [
+        r#"{"id":"r","model":"m","status":"completed","usage":[1,2]}"#,
+        r#"{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}"#,
+        r#"{"id":"r","model":"m","status":"completed","usage":{"total_output_tokens":1.7}}"#,
+        r#"{"id":"r","model":"m","status":"completed","steps":[5]}"#,
+    ];
+    for wire in response_cases {
+        assert!(
+            interactions::decode_response_json(wire, &config).is_err(),
+            "{wire}"
+        );
+    }
+}
+
+#[test]
+fn encoders_validate_tools_tool_use_and_unmapped_params() {
+    let config = Config::default();
+    let invalid_requests = [
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f"}]}"#,
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f","input_schema":[]}]}"#,
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"","input_schema":{}}]}"#,
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"","name":"","input":"{}"}]}]}"#,
+    ];
+    for wire in invalid_requests {
+        let request: oxa_ir::Request = serde_json::from_str(wire).unwrap();
+        assert!(
+            interactions::encode_request_json(&request, &config).is_err(),
+            "{wire}"
+        );
+    }
+    let request: oxa_ir::Request = serde_json::from_str(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"params":{"verbosity":"low","logprobs":true,"top_logprobs":3}}"#,
+    )
+    .unwrap();
+    let (_, losses) = interactions::encode_request_json(&request, &config).unwrap();
+    let paths: Vec<&str> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    for expected in ["params.verbosity", "params.logprobs", "params.top_logprobs"] {
+        assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
+    }
+    let response: oxa_ir::Response = serde_json::from_str(
+        r#"{"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4,"input_tokens_details":{"cached_tokens":5}}}"#,
+    )
+    .unwrap();
+    let (_, losses) = interactions::encode_response_json(&response, &config).unwrap();
+    let paths: Vec<&str> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    for expected in [
+        "usage.cache_read_input_tokens",
+        "usage.cache_creation_input_tokens",
+        "usage.cached_tokens",
+    ] {
+        assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
+    }
+}
