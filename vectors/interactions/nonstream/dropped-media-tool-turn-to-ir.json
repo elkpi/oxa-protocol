@@ -1,0 +1,40 @@
+{
+  "name": "interactions.nonstream.dropped-media-tool-turn-to-ir",
+  "description": "A user_input step whose only content is dropped media does not break tool-result pairing: the following text still joins the open tool-result user message and a second result pairs with its call.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"q"}]},
+      {"type":"function_call","id":"a","name":"f","arguments":{}},
+      {"type":"function_call","id":"b","name":"f","arguments":{}},
+      {"type":"function_result","call_id":"a","result":"ra"},
+      {"type":"user_input","content":[{"type":"audio","mime_type":"audio/wav","data":"AA=="}]},
+      {"type":"user_input","content":[{"type":"text","text":"context"}]},
+      {"type":"function_result","call_id":"b","result":"rb"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"q"}]},
+      {"role":"assistant","content":[
+        {"type":"tool_use","id":"a","name":"f","input":"{}"},
+        {"type":"tool_use","id":"b","name":"f","input":"{}"}
+      ]},
+      {"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"ra"}]},
+        {"type":"text","text":"context"},
+        {"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"rb"}]}
+      ]}
+    ]
+  },
+  "expected_losses": [
+    {"path":"input[4].content[0]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "tools", "n-ix-3", "n-ix-4"]
+}
