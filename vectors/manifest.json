@@ -6300,6 +6300,16 @@
       "sha256": "4b108e19ccfa07b2699cc4f1f304d0868911402021ce1cb7599e035bb1275197"
     },
     {
+      "name": "interactions.nonstream.named-tool-choice-from-ir",
+      "file": "interactions/nonstream/named-tool-choice-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-15"
+      ],
+      "sha256": "2c8c77a7cb2a6199ce299369615ac5893b0af69bbb52c77894676ced5b0e443c"
+    },
+    {
       "name": "interactions.nonstream.previous-id-request-to-ir",
       "file": "interactions/nonstream/previous-id-request-to-ir.json",
       "tags": [
@@ -6483,6 +6493,27 @@
         "n-ix-stream"
       ],
       "sha256": "158cf2846469188a59a6639cee203de25c6455b2424b8e590315de450c69e35e"
+    },
+    {
+      "name": "interactions.stream.tool-shorthand-from-ir",
+      "file": "interactions/stream/tool-shorthand-from-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "n-ix-21"
+      ],
+      "sha256": "93c5eb976ade5eeffd93692a0c3adfd177b48a9ccf7a2b32809df3351edb37cb"
+    },
+    {
+      "name": "interactions.stream.tool-signature-from-ir",
+      "file": "interactions/stream/tool-signature-from-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "signature",
+        "n-ix-21"
+      ],
+      "sha256": "e488d8db2c4c4c8fb7bab8c6106bb30ffc8df7ac985d3b26433dc7651a5d1aa9"
     },
     {
       "name": "interactions.stream.tool-to-ir",

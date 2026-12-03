@@ -1,0 +1,30 @@
+{
+  "name": "interactions.stream.tool-shorthand-from-ir",
+  "description": "An IR tool block without fragments emits its complete input as one argument delta.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {"type":"message_start","id":"r","model":"m"},
+      {"type":"content_block_start","index":0,"block":{"type":"tool_use","id":"c","name":"f","input":"{\"n\":7}"}},
+      {"type":"content_block_stop","index":0},
+      {"type":"message_delta","stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}},
+      {"type":"message_done"}
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {"event_type":"interaction.created","interaction":{"id":"r","model":"m","status":"in_progress","object":"interaction"}},
+      {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f","arguments":{}}},
+      {"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"n\":7}"}},
+      {"event_type":"step.stop","index":0},
+      {"event_type":"interaction.completed","interaction":{"id":"r","status":"requires_action","usage":{"total_input_tokens":0,"total_output_tokens":0}}}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "tools", "n-ix-21"]
+}

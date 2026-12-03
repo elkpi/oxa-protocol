@@ -93,7 +93,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 65, "expected 65 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 67, "expected 67 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()
