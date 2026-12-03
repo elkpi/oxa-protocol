@@ -622,3 +622,64 @@ func TestModelMapAppliesOnBothDirections(t *testing.T) {
 		t.Fatalf("stream encode model not mapped: %s", encoded[0])
 	}
 }
+
+func TestDisableParallelNativeOmissionIsNotDuplicated(t *testing.T) {
+	disabled := true
+	base := &ir.Request{
+		Model:      "m",
+		Messages:   []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		ToolChoice: &ir.ToolChoice{Mode: ir.ToolChoiceAuto, DisableParallel: &disabled},
+		Native: []ir.NativeAnnotation{{
+			Source: "anthropic", Kind: "disable_parallel_tool_use", Value: `"true"`,
+			Omission: &ir.NativeOmission{Field: "disable_parallel_tool_use", Reason: ir.LossUnmappedField},
+		}},
+	}
+	_, losses, err := EncodeRequestJSON(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, l := range losses {
+		if l.Field == "disable_parallel" || l.Field == "disable_parallel_tool_use" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one parallel-tool loss, got %d: %+v", count, losses)
+	}
+	base.ToolChoice = &ir.ToolChoice{Mode: ir.ToolChoiceAuto}
+	if _, losses, err = EncodeRequestJSON(base); err != nil {
+		t.Fatal(err)
+	}
+	count = 0
+	for _, l := range losses {
+		if l.Field == "disable_parallel" || l.Field == "disable_parallel_tool_use" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("native-only omission must report one loss, got %d: %+v", count, losses)
+	}
+}
+
+func TestResponseLogprobsReportsLoss(t *testing.T) {
+	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn, Content: []ir.Block{
+		ir.TextBlock{Text: "x", Logprobs: `[{"token":"x","logprob":-1}]`},
+	}}
+	wire, losses, err := EncodeResponseJSON(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"text":"x"`) {
+		t.Fatalf("text was not preserved: %s", wire)
+	}
+	found := false
+	for _, l := range losses {
+		if l.Path == "content[0]" && l.Field == "logprobs" && l.Reason == ir.LossUnmappedField {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a logprobs loss: %+v", losses)
+	}
+}

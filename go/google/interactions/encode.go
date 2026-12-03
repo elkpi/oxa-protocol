@@ -76,6 +76,10 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 			out["previous_interaction_id"] = previous
 			continue
 		}
+		if req.ToolChoice != nil && req.ToolChoice.DisableParallel != nil &&
+			(ann.Kind == "disable_parallel_tool_use" || (ann.Omission != nil && ann.Omission.Field == "disable_parallel_tool_use")) {
+			continue
+		}
 		if ann.Omission != nil {
 			enc.loss(fmt.Sprintf("native[%d]", i), ann.Omission.Field, ann.Omission.Reason, ann.Omission.Detail)
 			continue
@@ -206,6 +210,10 @@ func (e *encoder) loss(path, field string, reason ir.LossReason, detail string) 
 	e.losses = append(e.losses, ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail})
 }
 
+func (e *encoder) citationLoss(path string) {
+	e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+}
+
 func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 	var steps []any
 	for i, msg := range msgs {
@@ -246,7 +254,7 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 				}
 				if len(block.Citations) > 0 {
-					e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+					e.citationLoss(path)
 				}
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
@@ -291,7 +299,10 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 				e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 			}
 			if len(block.Citations) > 0 {
-				e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+				e.citationLoss(path)
+			}
+			if block.Logprobs != "" {
+				e.loss(path, "logprobs", ir.LossUnmappedField, "Interactions has no logprobs field")
 			}
 			content = append(content, map[string]any{"type": "text", "text": block.Text})
 		case ir.ThinkingBlock:
@@ -329,7 +340,7 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 			e.loss(path, "signature", ir.LossUnmappedField, "Interactions text content has no signature field")
 		}
 		if len(block.Citations) > 0 {
-			e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+			e.citationLoss(path)
 		}
 		return map[string]any{"type": "text", "text": block.Text}, true, nil
 	case ir.ImageBlock:
@@ -446,7 +457,7 @@ func functionResult(result ir.ToolResultBlock, path string, e *encoder) (map[str
 			return nil, fmt.Errorf("function result content must be text")
 		}
 		if len(textBlock.Citations) > 0 {
-			e.loss(fmt.Sprintf("%s.content[%d]", path, index), "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+			e.citationLoss(fmt.Sprintf("%s.content[%d]", path, index))
 		}
 		text.WriteString(textBlock.Text)
 	}
