@@ -242,7 +242,9 @@ non-empty `signature` reports one `unmapped-field` loss at the block,
 field `signature`, because Interactions `model_output` and
 `function_call` steps have no signature field. A `TextBlock` carrying
 `citations` reports one `unsupported-semantic` loss at the block, field
-`citations`, because Interactions text has no citation representation. A non-function `Tool`
+`citations`, because Interactions text has no citation representation; a
+`TextBlock` inside a `ToolResultBlock` carrying `citations` reports the same
+loss at its nested content path (`messages[i].content[j].content[k]`). A non-function `Tool`
 reports one `unsupported-semantic` loss and is omitted. A request whose
 steps are all dropped has no encodable `input` and is a structural
 error. An encoded request whose first step is not a `user_input` step is a
@@ -253,7 +255,10 @@ this face's own decoder rejects (INV-2). A `Params.ResponseFormat`
 unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs`
 each report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
 `none` are written to `generation_config.tool_choice`; any other mode
-reports one `unmapped-field` loss and is omitted.
+reports one `unmapped-field` loss and is omitted. A `ToolChoice` whose
+`disable_parallel` is explicitly set reports one `unmapped-field` loss at
+`tool_choice`, field `disable_parallel`, because Interactions has no parallel
+tool control.
 
 **N-IX-16.** `previous_interaction_id` is written only from its native
 annotation. Encoding it to any other face reports one
@@ -359,9 +364,11 @@ reports exactly one `unsupported-semantic` loss at that block, field
 Interactions has no text-citation stream delta. A delta whose type does not
 match the open block — including any delta on a block that admits none, even
 when that block is dropped — is a structural error (INV-5, [01 §5.2]). A
-dropped custom tool block still validates its invariant: its opaque-text
-fragments MUST concatenate to its input, and a mismatch is a structural error
-even though the block is dropped ([01 §5.2]). Usage
+dropped custom tool block still validates its invariant: when at least one
+opaque-text fragment is supplied, the fragments MUST concatenate to its input,
+and a mismatch is a structural error even though the block is dropped; a
+non-string (including `null`) custom fragment or block input is a structural
+error ([01 §5.2], [13](13-custom-tools.md) §2). Usage
 members the completion
 envelope cannot carry (`cache_read_input_tokens`, `cache_creation_input_tokens`,
 `cached_tokens`, `reasoning_tokens`) report one `unmapped-field` loss each on
