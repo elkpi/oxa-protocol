@@ -278,7 +278,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 9);
+        CHECK(r->executed == 10);
     }
 
     // 4. Cross stream lane: source native events -> IR -> target native events

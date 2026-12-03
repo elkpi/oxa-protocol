@@ -467,7 +467,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* block_stop = std::get_if<ir::ContentBlockStop>(&event)) {
         if (open_.empty() || block_stop->index != next_) return invalid("interactions: stop does not match open block");
         if (open_ == "drop") {
-            if (block_kind_ == "custom") {
+            if (block_kind_ == "custom" && !fragments_.empty()) {
                 std::string joined;
                 for (const auto& fragment : fragments_) joined += fragment;
                 if (joined != custom_input_) return invalid("interactions: custom tool input does not match delta fragments");

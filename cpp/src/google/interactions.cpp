@@ -567,9 +567,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                     step.set("call_id", json::Value::string(result->tool_use_id));
                     if (result->content.empty()) return invalid("interactions: function result requires one text block");
                     std::string result_text;
-                    for (const auto& part : result->content) {
+                    for (std::size_t k = 0; k < result->content.size(); ++k) {
+                        const auto& part = result->content[k];
                         const auto* text_result = std::get_if<ir::TextBlock>(&part.block);
                         if (text_result == nullptr) return invalid("interactions: function result content must be text");
+                        if (text_result->citations.has_value() && !text_result->citations->empty()) {
+                            losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]", "citations", "unsupported-semantic", "Interactions has no text citation representation"));
+                        }
                         result_text += text_result->text;
                     }
                     step.set("result", json::Value::string(std::move(result_text)));
@@ -688,6 +692,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
         if (request.tool_choice.has_value()) {
             if (request.tool_choice->mode == "auto" || request.tool_choice->mode == "any" || request.tool_choice->mode == "none") generation.set("tool_choice", json::Value::string(request.tool_choice->mode));
             else losses.push_back(make_loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"));
+            if (request.tool_choice->disable_parallel.has_value()) losses.push_back(make_loss("tool_choice", "disable_parallel", "unmapped-field", "Interactions has no parallel tool control"));
         }
         if (!generation.as_object().empty()) out.set("generation_config", std::move(generation));
     }
