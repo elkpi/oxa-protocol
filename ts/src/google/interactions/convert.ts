@@ -325,42 +325,35 @@ export function encodeResponse(
   response: Response,
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
-  if (response.usage.output_tokens_details)
-    losses.push(
-      loss(
+  const usageLosses: ReadonlyArray<readonly [boolean, string, string, string]> =
+    [
+      [
+        response.usage.output_tokens_details !== undefined,
         "usage.reasoning_tokens",
         "reasoning_tokens",
-        "unmapped-field",
         "Interactions reasoning token detail has no confirmed wire field",
-      ),
-    );
-  if (response.usage.cache_read_input_tokens !== undefined)
-    losses.push(
-      loss(
+      ],
+      [
+        response.usage.cache_read_input_tokens !== undefined,
         "usage.cache_read_input_tokens",
         "cache_read_input_tokens",
-        "unmapped-field",
         "Interactions has no cache read token field",
-      ),
-    );
-  if (response.usage.cache_creation_input_tokens !== undefined)
-    losses.push(
-      loss(
+      ],
+      [
+        response.usage.cache_creation_input_tokens !== undefined,
         "usage.cache_creation_input_tokens",
         "cache_creation_input_tokens",
-        "unmapped-field",
         "Interactions has no cache creation token field",
-      ),
-    );
-  if (response.usage.input_tokens_details?.cached_tokens !== undefined)
-    losses.push(
-      loss(
+      ],
+      [
+        response.usage.input_tokens_details?.cached_tokens !== undefined,
         "usage.cached_tokens",
         "cached_tokens",
-        "unmapped-field",
         "Interactions has no cached token detail field",
-      ),
-    );
+      ],
+    ];
+  for (const [present, path, field, detail] of usageLosses)
+    if (present) losses.push(loss(path, field, "unmapped-field", detail));
   return {
     value: {
       id: response.id,
@@ -1066,42 +1059,35 @@ function encodeGeneration(request: Request, losses: Loss[]): JsonObject {
     out.max_output_tokens = integer(params.max_tokens);
   if (params?.stop_sequences?.length)
     out.stop_sequences = [...params.stop_sequences];
-  if (params?.reasoning_effort)
-    losses.push(
-      loss(
+  const paramLosses: ReadonlyArray<readonly [boolean, string, string, string]> =
+    [
+      [
+        Boolean(params?.reasoning_effort),
         "params.reasoning_effort",
         "reasoning_effort",
-        "unmapped-field",
         "Interactions has no reasoning_effort field",
-      ),
-    );
-  if (params?.verbosity)
-    losses.push(
-      loss(
+      ],
+      [
+        Boolean(params?.verbosity),
         "params.verbosity",
         "verbosity",
-        "unmapped-field",
         "Interactions has no verbosity field",
-      ),
-    );
-  if (params?.logprobs !== undefined)
-    losses.push(
-      loss(
+      ],
+      [
+        params?.logprobs !== undefined,
         "params.logprobs",
         "logprobs",
-        "unmapped-field",
         "Interactions has no logprobs field",
-      ),
-    );
-  if (params?.top_logprobs !== undefined)
-    losses.push(
-      loss(
+      ],
+      [
+        params?.top_logprobs !== undefined,
         "params.top_logprobs",
         "top_logprobs",
-        "unmapped-field",
         "Interactions has no top_logprobs field",
-      ),
-    );
+      ],
+    ];
+  for (const [present, path, field, detail] of paramLosses)
+    if (present) losses.push(loss(path, field, "unmapped-field", detail));
   if (request.tool_choice) {
     if (
       request.tool_choice.mode === "auto" ||
