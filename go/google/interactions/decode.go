@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
@@ -105,6 +106,7 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
 		}
 	}
+	orderJSONLosses(raw, d.losses)
 	return req, d.losses, nil
 }
 
@@ -158,6 +160,7 @@ func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
 			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
 		}
 	}
+	orderJSONLosses(raw, d.losses)
 	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: usage}, d.losses, nil
 }
 
@@ -243,6 +246,7 @@ func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Messa
 		if kind == "model_output" {
 			role = ir.RoleAssistant
 		}
+		d.auditUnknown(obj, keySet("type", "content"), path)
 		*msgs = append(*msgs, ir.Message{Role: role, Content: blocks})
 	case "thought":
 		block, ok, err := d.thought(obj, path)
@@ -353,6 +357,7 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 		if err != nil || !present {
 			return nil, false, fmt.Errorf("interactions: %s text must be a string", path)
 		}
+		d.auditUnknown(fields, keySet("type", "text", "annotations"), path)
 		return ir.TextBlock{Text: text}, true, nil
 	case "image":
 		uri, _, err := jsonString(fields["uri"])
@@ -374,6 +379,7 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 		if data == "" || mime == "" {
 			return nil, false, fmt.Errorf("interactions: %s image requires data and mime_type", path)
 		}
+		d.auditUnknown(fields, keySet("type", "data", "mime_type", "uri"), path)
 		return ir.ImageBlock{MediaType: mime, Data: data}, true, nil
 	case "document":
 		uri, _, err := jsonString(fields["uri"])
@@ -392,6 +398,7 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
 			return nil, false, nil
 		}
+		d.auditUnknown(fields, keySet("type", "data", "mime_type", "uri"), path)
 		return ir.DocumentBlock{MediaType: mime, Data: data}, true, nil
 	case "audio", "video":
 		d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions media has no supported IR representation")
@@ -422,6 +429,10 @@ func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block
 		if err := json.Unmarshal(item, &entry); err != nil {
 			return nil, false, err
 		}
+		var entryFields map[string]json.RawMessage
+		if err := json.Unmarshal(item, &entryFields); err == nil {
+			d.auditUnknown(entryFields, keySet("type", "text"), fmt.Sprintf("%s.summary[%d]", path, i))
+		}
 		if entry.Type != "text" {
 			d.loss(fmt.Sprintf("%s.summary[%d]", path, i), "type", ir.LossUnsupportedSemantic, "Interactions thought summary has no supported IR representation")
 			continue
@@ -431,6 +442,7 @@ func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block
 	if text == "" && signature == "" {
 		return nil, false, fmt.Errorf("interactions: %s thought requires summary text or a signature", path)
 	}
+	d.auditUnknown(obj, keySet("type", "summary", "signature"), path)
 	return ir.ThinkingBlock{Thinking: text, Signature: signature}, true, nil
 }
 
@@ -454,6 +466,7 @@ func (d *decoder) call(obj map[string]json.RawMessage, path string) (ir.ToolUseB
 	if err != nil {
 		return ir.ToolUseBlock{}, err
 	}
+	d.auditUnknown(obj, keySet("type", "id", "name", "arguments"), path)
 	return ir.ToolUseBlock{ID: id, Name: name, Input: token}, nil
 }
 
@@ -480,6 +493,7 @@ func (d *decoder) result(obj map[string]json.RawMessage, path string) (ir.ToolRe
 	if err != nil {
 		return ir.ToolResultBlock{}, false, err
 	}
+	d.auditUnknown(obj, keySet("type", "call_id", "result", "is_error"), path)
 	return ir.ToolResultBlock{ToolUseID: id, IsError: isError, Content: []ir.Block{ir.TextBlock{Text: text}}}, true, nil
 }
 
@@ -521,6 +535,7 @@ func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
 				got.Description = description
 			}
 		}
+		d.auditUnknown(fields, keySet("type", "name", "description", "parameters"), fmt.Sprintf("tools[%d]", i))
 		tools = append(tools, got)
 	}
 	return tools, nil
@@ -710,15 +725,19 @@ func (d *decoder) usage(raw json.RawMessage) (ir.Usage, error) {
 }
 
 func validatePairs(msgs []ir.Message) error {
-	answered := map[string]bool{}
-	for i, msg := range msgs {
+	for i := 0; i < len(msgs); i++ {
 		var calls []string
-		for _, block := range msg.Content {
+		for _, block := range msgs[i].Content {
 			if call, ok := block.(ir.ToolUseBlock); ok {
 				calls = append(calls, call.ID)
 			}
 		}
 		if len(calls) == 0 {
+			for _, block := range msgs[i].Content {
+				if _, ok := block.(ir.ToolResultBlock); ok {
+					return fmt.Errorf("interactions: tool result does not answer the immediately preceding assistant message")
+				}
+			}
 			continue
 		}
 		if i+1 >= len(msgs) || msgs[i+1].Role != ir.RoleUser {
@@ -737,19 +756,11 @@ func validatePairs(msgs []ir.Message) error {
 			if results[j] != calls[j] {
 				return fmt.Errorf("interactions: function result %s does not match call %s", results[j], calls[j])
 			}
-			answered[calls[j]] = true
 		}
-	}
-	for _, msg := range msgs {
-		for _, block := range msg.Content {
-			if result, ok := block.(ir.ToolResultBlock); ok && !answered[result.ToolUseID] {
-				return fmt.Errorf("interactions: tool result does not answer the preceding assistant message")
-			}
-		}
+		i++
 	}
 	return nil
 }
-
 func isStep(raw json.RawMessage) bool {
 	kind, _, err := step(raw)
 	return err == nil && (serverStep(kind) || kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result")
@@ -821,4 +832,114 @@ func sortedKeys(obj map[string]json.RawMessage) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// orderJSONLosses reorders losses to follow the source document order, keyed by
+// each loss's source location. It mirrors the Gemini face's ordering pass so a
+// raw JSON input reports losses in encounter order (spec/02 §4).
+func orderJSONLosses(raw []byte, losses []ir.Loss) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	type sourceKey struct{ path, field string }
+	positions := map[sourceKey]int{}
+	record := func(path, field string, offset int) {
+		positions[sourceKey{path, field}] = offset
+		node := sourceKey{path, ""}
+		if _, seen := positions[node]; !seen {
+			positions[node] = offset
+		}
+	}
+	var walk func(string) error
+	walk = func(path string) error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := token.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			for decoder.More() {
+				keyToken, err := decoder.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := keyToken.(string)
+				if !ok {
+					return fmt.Errorf("invalid object key")
+				}
+				child := name
+				if path != "" {
+					child = path + "." + name
+				}
+				record(child, name, int(decoder.InputOffset()))
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for i := 0; decoder.More(); i++ {
+				child := fmt.Sprintf("%s[%d]", path, i)
+				record(child, "", int(decoder.InputOffset()))
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("invalid delimiter")
+		}
+		_, err = decoder.Token()
+		return err
+	}
+	if walk("") != nil {
+		return
+	}
+	offset := func(loss ir.Loss) int {
+		if loss.Reason != ir.LossUnsupportedSemantic {
+			if value, ok := positions[sourceKey{loss.Path, loss.Field}]; ok {
+				return value
+			}
+		}
+		path := loss.Path
+		for {
+			if value, ok := positions[sourceKey{path, ""}]; ok {
+				return value
+			}
+			if path == "" {
+				break
+			}
+			i := strings.LastIndexAny(path, ".[")
+			if i < 0 {
+				break
+			}
+			path = path[:i]
+		}
+		return len(raw) + 1
+	}
+	sort.SliceStable(losses, func(i, j int) bool { return offset(losses[i]) < offset(losses[j]) })
+}
+
+// auditUnknown reports one unmapped-field loss for each member of fields that is
+// not in known, at the exact source path.
+func (d *decoder) auditUnknown(fields map[string]json.RawMessage, known map[string]struct{}, path string) {
+	for key := range fields {
+		if _, ok := known[key]; ok {
+			continue
+		}
+		p := key
+		if path != "" {
+			p = path + "." + key
+		}
+		d.loss(p, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
+	}
+}
+
+func keySet(keys ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		set[key] = struct{}{}
+	}
+	return set
 }

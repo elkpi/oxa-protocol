@@ -273,3 +273,46 @@ func TestStreamEncoderStatusMatchesCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamDecoderRejectsEmptySignature(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""}}`)); err == nil {
+		t.Fatal("expected an error for an empty signature")
+	}
+}
+
+func TestStreamCompletionFailureKeepsBlockOpen(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`)); err == nil {
+		t.Fatal("expected a structural error")
+	}
+	events, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`))
+	if err != nil {
+		t.Fatalf("retry should succeed: %v", err)
+	}
+	sawStop := false
+	for _, event := range events {
+		if stop, ok := event.(ir.ContentBlockStop); ok && stop.Index == 0 {
+			sawStop = true
+		}
+	}
+	if !sawStop {
+		t.Fatalf("expected a content_block_stop on the successful completion, got %+v", events)
+	}
+}

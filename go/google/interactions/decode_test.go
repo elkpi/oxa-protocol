@@ -133,7 +133,7 @@ func TestMalformedUsageTypesAreStructuralErrors(t *testing.T) {
 	}
 }
 
-func TestUnknownTopLevelKeysHaveDeterministicLossOrder(t *testing.T) {
+func TestUnknownTopLevelKeysFollowSourceOrder(t *testing.T) {
 	raw := []byte(`{"model":"m","input":"hi","zz":1,"aa":2,"mm":3}`)
 	var first string
 	for i := 0; i < 20; i++ {
@@ -156,8 +156,26 @@ func TestUnknownTopLevelKeysHaveDeterministicLossOrder(t *testing.T) {
 			t.Fatalf("loss order changed: %q vs %q", first, order)
 		}
 	}
-	if first != "aa,mm,zz" {
+	if first != "zz,aa,mm" {
 		t.Fatalf("unexpected loss order: %q", first)
+	}
+}
+
+func TestNestedUnknownFieldsAreAuditedInSourceOrder(t *testing.T) {
+	raw := []byte(`{"model":"m","input":{"type":"text","text":"hi","new_field":2},"z":1,"a":3}`)
+	_, losses, err := DecodeRequestJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, loss := range losses {
+		if loss.Reason == ir.LossUnmappedField {
+			paths = append(paths, loss.Path)
+		}
+	}
+	want := []string{"input.new_field", "z", "a"}
+	if strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("paths = %v, want %v", paths, want)
 	}
 }
 
@@ -265,5 +283,19 @@ func TestEncodeResponseStatusMatchesRetainedCalls(t *testing.T) {
 	}
 	if _, _, err := EncodeResponseJSON(&ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse, Content: []ir.Block{tool}}); err != nil {
 		t.Fatalf("valid tool_use response rejected: %v", err)
+	}
+}
+
+func TestStaleToolResultAcrossTurnsIsRejected(t *testing.T) {
+	raw := []byte(`{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"first"},{"type":"model_output","content":[{"type":"text","text":"done"}]},{"type":"function_result","call_id":"c","result":"stale"}]}`)
+	if _, _, err := DecodeRequestJSON(raw); err == nil {
+		t.Fatal("expected a structural error for a stale tool result")
+	}
+}
+
+func TestMediaOnlyRequestIsStructuralError(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.ImageBlock{URL: "https://example.invalid/p.png"}}}}}
+	if _, _, err := EncodeRequestJSON(req); err == nil {
+		t.Fatal("expected an error when only unsupported media remains")
 	}
 }

@@ -1,6 +1,7 @@
 package interactions
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -216,8 +217,8 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		}
 		d.signatureSeen = true
 		signature, present, err := jsonString(delta["signature"])
-		if err != nil || !present {
-			return nil, fmt.Errorf("interactions: thought_signature requires a signature string")
+		if err != nil || !present || signature == "" {
+			return nil, fmt.Errorf("interactions: thought_signature requires a non-empty signature string")
 		}
 		event := ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: signature}}
 		if d.open == "tool" {
@@ -297,14 +298,6 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 	if !d.started {
 		return nil, fmt.Errorf("interactions: completion before interaction.created")
 	}
-	var events []ir.Event
-	if d.open != "" {
-		stopped, err := d.stop()
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, stopped...)
-	}
 	var interaction map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &interaction); err != nil {
 		return nil, fmt.Errorf("interactions: interaction.completed must be an object")
@@ -320,20 +313,33 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 			return nil, err
 		}
 	}
+	// An open tool block would be counted as a retained call when it is stopped.
+	retainedCalls := d.calls
+	if d.open == "tool" {
+		retainedCalls++
+	}
 	stop := ir.StopEndTurn
 	switch status {
 	case "completed":
-		if d.calls > 0 {
+		if retainedCalls > 0 {
 			return nil, fmt.Errorf("interactions: completed stream contains a function call")
 		}
 	case "requires_action":
-		if d.calls == 0 {
+		if retainedCalls == 0 {
 			return nil, fmt.Errorf("interactions: requires_action stream has no function call")
 		}
 		stop = ir.StopToolUse
 	default:
 		stop = ir.StopOther
 		d.losses = append(d.losses, ir.Loss{Path: "status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + status})
+	}
+	var events []ir.Event
+	if d.open != "" {
+		stopped, err := d.stop()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, stopped...)
 	}
 	d.completed = true
 	events = append(events, ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{})
@@ -485,8 +491,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				return nil, nil, fmt.Errorf("interactions: input delta on %s block", e.open)
 			}
 			var fragment string
-			if err := json.Unmarshal(delta.PartialJSON, &fragment); err != nil {
-				return nil, nil, fmt.Errorf("interactions: input delta must be a JSON string: %w", err)
+			trimmed := bytes.TrimSpace(delta.PartialJSON)
+			if len(trimmed) == 0 || trimmed[0] != '"' || json.Unmarshal(delta.PartialJSON, &fragment) != nil {
+				return nil, nil, fmt.Errorf("interactions: input delta must be a JSON string")
 			}
 			e.fragmentSeen = true
 			e.toolFragments.WriteString(fragment)
