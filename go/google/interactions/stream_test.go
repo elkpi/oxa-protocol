@@ -29,6 +29,7 @@ func TestStreamEncoderRejectsOutOfGrammarIR(t *testing.T) {
 		{"delta before block start", []ir.Event{streamStart(), streamDelta(0, ir.TextDelta{Text: "a"}), streamMessageDelta(), streamDone()}},
 		{"input delta on a text block", []ir.Event{streamStart(), streamText(0), streamDelta(0, ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}), streamStop(0), streamMessageDelta(), streamDone()}},
 		{"text delta on a tool block", []ir.Event{streamStart(), streamTool(0), streamDelta(0, ir.TextDelta{Text: "a"}), streamStop(0), streamMessageDelta(), streamDone()}},
+		{"delta on a dropped block", []ir.Event{streamStart(), ir.ContentBlockStart{Index: 0, Block: ir.ImageBlock{MediaType: "image/png", Data: "QQ=="}}, streamDelta(0, ir.TextDelta{Text: "a"}), streamStop(0), streamMessageDelta(), streamDone()}},
 		{"delta with a foreign index", []ir.Event{streamStart(), streamText(0), streamDelta(1, ir.TextDelta{Text: "a"}), streamStop(0), streamMessageDelta(), streamDone()}},
 		{"stop with a foreign index", []ir.Event{streamStart(), streamText(0), streamStop(1), streamMessageDelta(), streamDone()}},
 		{"message_delta with an open block", []ir.Event{streamStart(), streamText(0), streamMessageDelta()}},
@@ -482,6 +483,24 @@ func TestStreamEncoderEmitsInitialBlockContent(t *testing.T) {
 	}
 	if len(events) != 2 || !strings.Contains(string(events[1]), `"thought_summary"`) {
 		t.Fatalf("initial thinking not emitted: %v", events)
+	}
+}
+
+func TestStreamEncoderReportsOneCitationLossPerBlock(t *testing.T) {
+	enc := NewStreamEncoder()
+	if _, _, err := enc.Apply(streamStart()); err != nil {
+		t.Fatal(err)
+	}
+	citation := ir.TextCitation{Source: "anthropic", Value: `{"type":"char_location","cited_text":"x","document_index":0}`}
+	_, losses, err := enc.Apply(ir.ContentBlockStart{Index: 0, Block: ir.TextBlock{Text: "a", Citations: []ir.TextCitation{citation}}})
+	if err != nil || len(losses) != 1 || losses[0].Path != "block" || losses[0].Field != "citations" {
+		t.Fatalf("start losses = %+v, err = %v", losses, err)
+	}
+	for i := 0; i < 2; i++ {
+		_, losses, err = enc.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.CitationDelta{Citation: citation}})
+		if err != nil || len(losses) != 0 {
+			t.Fatalf("citation delta %d losses = %+v, err = %v", i, losses, err)
+		}
 	}
 }
 

@@ -421,9 +421,11 @@ type StreamEncoder struct {
 	id, model        string
 	next             int
 	open             string
+	blockKind        string
 	signature        string
 	signatureSet     bool
 	signaturePending string
+	citationLossed   bool
 	toolInput        string
 	toolFragments    strings.Builder
 	fragmentSeen     bool
@@ -431,6 +433,60 @@ type StreamEncoder struct {
 	started          bool
 	finished         bool
 	done             bool
+}
+
+// streamBlockKind names the IR block for delta/block validation.
+func streamBlockKind(block ir.Block) string {
+	switch block.(type) {
+	case ir.TextBlock:
+		return "text"
+	case ir.ThinkingBlock:
+		return "thinking"
+	case ir.ToolUseBlock:
+		return "tool"
+	case ir.CustomToolUseBlock:
+		return "custom"
+	case ir.ApplyPatchToolUseBlock:
+		return "apply_patch"
+	case ir.ImageBlock:
+		return "image"
+	case ir.DocumentBlock:
+		return "document"
+	case ir.RedactedThinkingBlock:
+		return "redacted"
+	default:
+		return "other"
+	}
+}
+
+// deltaFitsBlock reports whether a delta is legal for the block kind under
+// spec/01 §5.2. A delta on any other combination is a structural error.
+func deltaFitsBlock(kind string, delta ir.Delta) bool {
+	switch kind {
+	case "text":
+		switch delta.(type) {
+		case ir.TextDelta, ir.CitationDelta, ir.SignatureDelta:
+			return true
+		}
+	case "thinking":
+		switch delta.(type) {
+		case ir.ThinkingDelta, ir.SignatureDelta:
+			return true
+		}
+	case "tool":
+		switch delta.(type) {
+		case ir.InputJSONDelta, ir.SignatureDelta:
+			return true
+		}
+	case "custom":
+		_, ok := delta.(ir.CustomToolInputDelta)
+		return ok
+	}
+	return false
+}
+
+func citationLoss() ir.Loss {
+	return ir.Loss{Path: "block", Field: "citations", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no text citation representation"}
 }
 
 // NewStreamEncoder returns an encoder for one IR event stream.
@@ -465,10 +521,17 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: content block index %d, want %d", event.Index, e.next)
 		}
 		e.signatureSet = false
+		e.blockKind = streamBlockKind(event.Block)
+		e.citationLossed = false
 		var initial json.RawMessage
+		var losses []ir.Loss
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
 			e.open, e.signature = "model_output", block.Signature
+			if len(block.Citations) > 0 {
+				losses = append(losses, citationLoss())
+				e.citationLossed = true
+			}
 			if block.Text != "" {
 				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "text", "text": block.Text}})
 			}
@@ -500,12 +563,15 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		start := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": e.open}})
 		if initial != nil {
-			return []json.RawMessage{start, initial}, nil, nil
+			return []json.RawMessage{start, initial}, losses, nil
 		}
-		return []json.RawMessage{start}, nil, nil
+		return []json.RawMessage{start}, losses, nil
 	case ir.ContentBlockDelta:
 		if e.open == "" || event.Index != e.next {
 			return nil, nil, fmt.Errorf("interactions: delta does not match open block")
+		}
+		if !deltaFitsBlock(e.blockKind, event.Delta) {
+			return nil, nil, fmt.Errorf("interactions: delta type does not match the open block")
 		}
 		if e.open == "drop" {
 			return nil, nil, nil
@@ -546,8 +612,14 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			e.fragmentSeen = true
 			e.toolFragments.WriteString(fragment)
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
+		case ir.CitationDelta:
+			if e.citationLossed {
+				return nil, nil, nil
+			}
+			e.citationLossed = true
+			return nil, []ir.Loss{citationLoss()}, nil
 		default:
-			return nil, []ir.Loss{{Path: "delta", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this delta"}}, nil
+			return nil, nil, fmt.Errorf("interactions: unsupported delta for the open block")
 		}
 	case ir.ContentBlockStop:
 		if e.open == "" || event.Index != e.next {
@@ -555,7 +627,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		if e.open == "drop" {
 			e.next++
-			e.open, e.signature, e.signatureSet = "", "", false
+			e.open, e.blockKind, e.signature, e.signatureSet, e.citationLossed = "", "", "", false, false
 			return nil, nil, nil
 		}
 		var events []json.RawMessage
@@ -576,7 +648,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.next}))
 		e.next++
-		e.open, e.signature, e.signatureSet, e.signaturePending = "", "", false, ""
+		e.open, e.blockKind, e.signature, e.signatureSet, e.signaturePending, e.citationLossed = "", "", "", false, "", false
 		return events, nil, nil
 	case ir.MessageDelta:
 		if e.open != "" {

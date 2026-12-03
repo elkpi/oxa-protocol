@@ -422,14 +422,18 @@ func responseFormat(format *ir.ResponseFormat) (map[string]any, error) {
 }
 
 func functionResult(result ir.ToolResultBlock) (map[string]any, error) {
-	if result.ToolUseID == "" || len(result.Content) != 1 {
+	if result.ToolUseID == "" || len(result.Content) == 0 {
 		return nil, fmt.Errorf("function result requires one content block")
 	}
-	text, ok := result.Content[0].(ir.TextBlock)
-	if !ok {
-		return nil, fmt.Errorf("function result content must be text")
+	var text strings.Builder
+	for _, block := range result.Content {
+		textBlock, ok := block.(ir.TextBlock)
+		if !ok {
+			return nil, fmt.Errorf("function result content must be text")
+		}
+		text.WriteString(textBlock.Text)
 	}
-	out := map[string]any{"type": "function_result", "call_id": result.ToolUseID, "result": text.Text}
+	out := map[string]any{"type": "function_result", "call_id": result.ToolUseID, "result": text.String()}
 	if result.IsError {
 		out["is_error"] = true
 	}

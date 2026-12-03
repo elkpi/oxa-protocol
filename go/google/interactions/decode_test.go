@@ -54,6 +54,27 @@ func TestToolHistoryRoundTrips(t *testing.T) {
 	}
 }
 
+func TestToolResultConcatenatesTextBlocks(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "Weather?"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{ir.ToolUseBlock{ID: "fc_1", Name: "weather", Input: []byte(`"{}"`)}}},
+		{Role: ir.RoleUser, Content: []ir.Block{ir.ToolResultBlock{ToolUseID: "fc_1", Content: []ir.Block{
+			ir.TextBlock{Text: "18 "}, ir.TextBlock{Text: "C"},
+		}}}},
+	}}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"result":"18 C"`) {
+		t.Fatalf("tool result was not concatenated: %s", wire)
+	}
+	req.Messages[2].Content[0] = ir.ToolResultBlock{ToolUseID: "fc_1", Content: []ir.Block{ir.ImageBlock{MediaType: "image/png", Data: "QQ=="}}}
+	if _, _, err := EncodeRequestJSON(req); err == nil {
+		t.Fatal("expected a structural error for non-text tool result content")
+	}
+}
+
 func TestInterleavedResultsRoundTrip(t *testing.T) {
 	req := &ir.Request{Model: "m", Messages: []ir.Message{
 		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "Run both"}}},
