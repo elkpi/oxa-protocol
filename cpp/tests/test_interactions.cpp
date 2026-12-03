@@ -567,6 +567,35 @@ int main() {
         auto assistant_first = oxa::json::parse(R"({"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"x"}]}]})");
         if (!assistant_first.ok() || oxa::google::interactions::decode_request(*assistant_first).ok()) return 420;
     }
+    {
+        auto req = oxa::json::parse(R"({"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"Q"}]},{"type":"function_call","id":"c","name":"f","arguments":{ "n" : 3 }},{"type":"function_result","call_id":"c","result":"ok"}]})");
+        if (!req.ok()) return 421;
+        auto decoded = oxa::google::interactions::decode_request(*req);
+        if (!decoded.ok()) return 422;
+        auto encoded = oxa::google::interactions::encode_request(decoded->value);
+        if (!encoded.ok() || !oxa::google::interactions::decode_request(encoded->value).ok()) {
+            std::cerr << "in-process tool request round trip failed\n";
+            return 423;
+        }
+        auto res = oxa::json::parse(R"({"id":"r","model":"m","status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f","arguments":{ "n" : 3 }}]})");
+        if (!res.ok()) return 424;
+        auto rdec = oxa::google::interactions::decode_response(*res);
+        if (!rdec.ok()) return 425;
+        auto renc = oxa::google::interactions::encode_response(rdec->value);
+        if (!renc.ok() || !oxa::google::interactions::decode_response(renc->value).ok()) {
+            std::cerr << "in-process tool response round trip failed\n";
+            return 426;
+        }
+        auto wide = oxa::json::parse_lossless(R"({"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{"maximum":9223372036854775808}}})");
+        if (!wide.ok()) return 427;
+        auto wdec = oxa::google::interactions::decode_request(*wide);
+        if (!wdec.ok()) return 428;
+        auto wenc = oxa::google::interactions::encode_request(wdec->value);
+        if (!wenc.ok() || !oxa::google::interactions::decode_request(wenc->value).ok()) {
+            std::cerr << "in-process wide schema round trip failed\n";
+            return 429;
+        }
+    }
     std::cout << "ok\n";
     return 0;
 }

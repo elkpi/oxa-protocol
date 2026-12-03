@@ -53,6 +53,18 @@ std::string raw_object(const json::Value& value) {
     return slice.empty() ? json::serialize(value) : std::string(slice);
 }
 
+// A value that is a JSON object, or a raw source span that parses to one. The
+// encoder emits raw spans to preserve source bytes, so the decoder must accept
+// them without a serialization round trip.
+bool object_like(const json::Value& value) {
+    if (value.is_object()) return true;
+    if (value.is_raw()) {
+        auto parsed = json::parse_lossless(value.as_raw_text());
+        return parsed.ok() && parsed->is_object();
+    }
+    return false;
+}
+
 StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses, bool response = false) {
     if (!item.is_object() || item.get("type") == nullptr || !item.get("type")->is_string()) return invalid("interactions: " + path + " content type is required");
     const std::string& kind = item.get("type")->as_string();
@@ -132,7 +144,7 @@ StatusOr<ir::ToolUseBlock> function_call(const json::Value& step, const std::str
     const json::Value* id = step.get("id");
     const json::Value* name = step.get("name");
     const json::Value* args = step.get("arguments");
-    if (id == nullptr || !id->is_string() || id->as_string().empty() || name == nullptr || !name->is_string() || name->as_string().empty() || args == nullptr || !args->is_object()) {
+    if (id == nullptr || !id->is_string() || id->as_string().empty() || name == nullptr || !name->is_string() || name->as_string().empty() || args == nullptr || !object_like(*args)) {
         return invalid("interactions: " + path + " function_call requires id, name, and object arguments");
     }
     if (args->raw_slice().empty()) {
@@ -426,7 +438,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
                 // the source text) as long as it parses to an object; store a
                 // plain object that still carries the source span for re-encode.
                 if (schema->is_raw()) {
-                    auto parsed = json::parse(schema->as_raw_text());
+                    auto parsed = json::parse_lossless(schema->as_raw_text());
                     if (!parsed.ok() || !parsed->is_object()) return invalid("interactions: response_format schema must be an object");
                     response_format.type = "json_schema";
                     response_format.schema = *parsed;

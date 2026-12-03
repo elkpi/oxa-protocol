@@ -323,14 +323,36 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (block_start->index != next_) return invalid("interactions: content block index " + std::to_string(block_start->index) + ", want " + std::to_string(next_));
         signature_seen_ = false;
         json::Value step = json::Value::object();
+        std::optional<json::Value> initial_delta;
         if (const auto* text = std::get_if<ir::TextBlock>(&block_start->block)) {
             open_ = "model_output";
             signature_ = text->signature.value_or("");
             step.set("type", json::Value::string(open_));
+            if (!text->text.empty()) {
+                json::Value delta = json::Value::object();
+                delta.set("type", json::Value::string("text"));
+                delta.set("text", json::Value::string(text->text));
+                json::Value ev = event_object("step.delta");
+                ev.set("index", json::Value::integer(next_));
+                ev.set("delta", std::move(delta));
+                initial_delta = std::move(ev);
+            }
         } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block_start->block)) {
             open_ = "thought";
             signature_ = thought->signature.value_or("");
             step.set("type", json::Value::string(open_));
+            if (!thought->thinking.empty()) {
+                json::Value content = json::Value::object();
+                content.set("type", json::Value::string("text"));
+                content.set("text", json::Value::string(thought->thinking));
+                json::Value delta = json::Value::object();
+                delta.set("type", json::Value::string("thought_summary"));
+                delta.set("content", std::move(content));
+                json::Value ev = event_object("step.delta");
+                ev.set("index", json::Value::integer(next_));
+                ev.set("delta", std::move(delta));
+                initial_delta = std::move(ev);
+            }
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
             if (call->id.empty() || call->name.empty()) return invalid("interactions: tool block requires id and name");
             auto parsed_input = json::parse(call->input);
@@ -352,6 +374,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("index", json::Value::integer(next_));
         raw.set("step", std::move(step));
         events.push_back(std::move(raw));
+        if (initial_delta.has_value()) events.push_back(std::move(*initial_delta));
     } else if (const auto* block_delta = std::get_if<ir::ContentBlockDelta>(&event)) {
         if (open_.empty() || block_delta->index != next_) return invalid("interactions: delta does not match open block");
         if (open_ == "drop") return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
@@ -464,6 +487,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         json::Value raw = event_object("interaction.completed");
         raw.set("interaction", std::move(interaction));
         events.push_back(std::move(raw));
+        if (message->usage.output_tokens_details.has_value())
+            losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
+        if (message->usage.cache_read_input_tokens.has_value())
+            losses.push_back(make_loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"));
+        if (message->usage.cache_creation_input_tokens.has_value())
+            losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
+        if (message->usage.input_tokens_details.has_value())
+            losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
         finished_ = true;
     } else if (std::holds_alternative<ir::MessageDone>(event)) {
         if (!finished_) return invalid("interactions: message_done before message_delta");
