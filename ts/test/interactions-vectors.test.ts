@@ -981,3 +981,31 @@ test("rejects a dropped custom tool fragment mismatch and maps models", () => {
   } as Event);
   assert.match(JSON.stringify(created.value), /"out"/);
 });
+
+test("response text logprobs report a loss", () => {
+  const response = {
+    id: "r",
+    model: "m",
+    content: [
+      { type: "text", text: "x", logprobs: '[{"token":"x","logprob":-1}]' },
+    ],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 0n, output_tokens: 0n },
+  } as never;
+  const encoded = (
+    encodeResponse as unknown as (r: never) => {
+      value: JsonObject;
+      losses: readonly Loss[];
+    }
+  )(response);
+  assert.deepEqual(encoded.value.steps, [
+    { type: "model_output", content: [{ type: "text", text: "x" }] },
+  ]);
+  assert.deepEqual(
+    compareLosses(
+      [{ path: "content[0]", field: "logprobs", reason: "unmapped-field" }],
+      encoded.losses,
+    ),
+    undefined,
+  );
+});

@@ -57,6 +57,15 @@ const steps = new Set([
 function fail(message: string): never {
   throw new OxaError("type-violation", message);
 }
+
+function citationLossAt(path: string): Loss {
+  return loss(
+    path,
+    "citations",
+    "unsupported-semantic",
+    "Interactions has no text citation representation",
+  );
+}
 function obj(value: JsonValue | undefined, path: string): JsonObject {
   if (
     value == null ||
@@ -397,6 +406,12 @@ export function encodeRequest(
       if (typeof previous !== "string" || !previous)
         fail("interactions: previous_interaction_id annotation is invalid");
       out.previous_interaction_id = previous;
+    } else if (
+      request.tool_choice?.disable_parallel !== undefined &&
+      (annotation.kind === "disable_parallel_tool_use" ||
+        annotation.omission?.field === "disable_parallel_tool_use")
+    ) {
+      continue;
     } else
       losses.push(
         annotation.omission
@@ -1125,12 +1140,7 @@ function requestSteps(
               fail("interactions: function result content must be text");
             if (part.citations?.length)
               losses.push(
-                loss(
-                  `messages[${i}].content[${j}].content[${k}]`,
-                  "citations",
-                  "unsupported-semantic",
-                  "Interactions has no text citation representation",
-                ),
+                citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
               );
             resultText += part.text;
           });
@@ -1163,14 +1173,7 @@ function requestSteps(
               ),
             );
           if (block.citations?.length)
-            losses.push(
-              loss(
-                `messages[${i}].content[${j}]`,
-                "citations",
-                "unsupported-semantic",
-                "Interactions has no text citation representation",
-              ),
-            );
+            losses.push(citationLossAt(`messages[${i}].content[${j}]`));
           stepsOut.push({
             type: "model_output",
             content: [{ type: "text", text: block.text }],
@@ -1227,12 +1230,14 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
           ),
         );
       if (block.citations?.length)
+        losses.push(citationLossAt(`content[${index}]`));
+      if (block.logprobs)
         losses.push(
           loss(
             `content[${index}]`,
-            "citations",
-            "unsupported-semantic",
-            "Interactions has no text citation representation",
+            "logprobs",
+            "unmapped-field",
+            "Interactions has no logprobs field",
           ),
         );
       content.push({ type: "text", text: block.text });
@@ -1286,15 +1291,7 @@ function encodeContent(
           "Interactions text content has no signature field",
         ),
       );
-    if (block.citations?.length)
-      losses.push(
-        loss(
-          path,
-          "citations",
-          "unsupported-semantic",
-          "Interactions has no text citation representation",
-        ),
-      );
+    if (block.citations?.length) losses.push(citationLossAt(path));
     return { type: "text", text: block.text };
   }
   if (block.type === "image" && block.data && block.media_type)
