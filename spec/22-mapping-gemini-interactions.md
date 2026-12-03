@@ -62,14 +62,18 @@ field means no system blocks. A non-string value is a structural error;
 
 - a string becomes one user message with one `TextBlock`;
 - one content item or a content array becomes one user message, in order;
-- a step array maps each step in order. Steps of the same kind stay as
-  separate messages; a `model_output` step that immediately follows a
-  `function_call` step joins that assistant message, and a `user_input`
-  step that immediately follows a `function_result` step joins that user
-  message. A step array is recognized when its first item is an object
-  whose `type` is a string that is not a content type, so an unknown step
-  type at the head reports one loss and is dropped without discarding the
-  later steps.
+- a step array maps each step in order. A `model_output` step joins the
+  current assistant message when one is open (the previous step was a
+  `model_output`, `thought`, or `function_call` step); otherwise it opens
+  one. A `user_input` step joins the current user message when one is
+  open (the previous step was a `user_input` or `function_result` step);
+  otherwise it opens one. `thought` and `function_call` steps always open
+  or join assistant messages under the same rule, and `function_result`
+  always opens or joins user messages, so one wire run of same-side steps
+  maps to one IR message. A step array is recognized when its first item
+  is an object whose `type` is a string that is not a content type, so an
+  unknown step type at the head reports one loss and is dropped without
+  discarding the later steps.
 
 An absent or `null` `input` is a structural error. A content item uses
 N-IX-4.
@@ -122,11 +126,12 @@ structural error.
 type is a structural error. A function tool (`type: "function"`) becomes
 a function `Tool`. `name` is required and non-empty. `description` is
 optional. `parameters` is required and MUST be a JSON object; it is
-stored verbatim as `input_schema`. A tool with no `name` or no object
-`parameters` is a structural error, because the IR requires
-`input_schema` on function tools. An entry that is not an object is a
-structural error; an object whose `type` is missing, `null`, or not
-`"function"` reports one `unsupported-semantic` loss and is dropped.
+stored verbatim as `input_schema`. A tool with no
+`name` or no object `parameters` is a structural error, because the IR
+requires `input_schema` on function tools. An entry that is not an
+object is a structural error; an object whose `type` is missing, `null`,
+or not `"function"` reports one `unsupported-semantic` loss and is
+dropped.
 
 **N-IX-9.** `generation_config` maps `temperature`, `top_p`,
 `max_output_tokens`, and `stop_sequences` to the same-named IR params
@@ -167,7 +172,11 @@ payload. An empty value is a structural error. `store` reports one
 **N-IX-12.** `id` maps to `Response.ID` and `model` to `Response.Model`.
 Either missing or empty is a structural error. `steps` map by N-IX-5
 through N-IX-7, producing the response content in encounter order. A
-`user_input` step in a response is a structural error. Unknown members of
+`user_input` step in a response is a structural error. Media content —
+`image`, `document`, `audio`, and `video` items — is request-side only in
+this face: a media item in a response `model_output` reports one
+`unsupported-semantic` loss and is dropped, while surrounding text is
+kept. Unknown members of
 every recognized object — content items, steps, thought summaries,
 function calls and results, tool declarations, `generation_config`,
 `response_format`, and `usage` — report one `unmapped-field` loss at
@@ -300,12 +309,13 @@ structural error.
 **N-IX-21.** `interaction.completed` requires `status`. `completed` is
 `end_turn` and `requires_action` is `tool_use`. Any other status is
 `other` plus one `unmapped-value` loss. A completion that carries an
-`interaction.id` or `interaction.model` that differs from the identity
-established by `interaction.created` is a structural error. A
-`requires_action` completion
-with no retained function call, or a `completed` completion with a
-retained function call, is a structural error, mirroring N-IX-13. An
-open step is stopped before
+`interaction.id` or `interaction.model` whose value differs from the
+identity established by `interaction.created` is a structural error: an
+explicit empty string differs from a non-empty identity, while an absent
+or `null` member is accepted. A `requires_action` completion with no
+retained function call, or a `completed` completion with a retained
+function call, is a structural error, mirroring N-IX-13. An open step is
+stopped before
 the message delta. A completion that fails status or usage validation
 leaves the open step unclosed and commits no losses from that event. A
 corrected completion can close the step and report its losses once. Usage on this event follows N-IX-14. Encoding is the
