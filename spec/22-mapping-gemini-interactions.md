@@ -320,7 +320,8 @@ path, even for an explicit `null`. The completion's usage members follow
 N-IX-14. An unsupported event or nested unit absorbs its own members, and
 deltas for dropped steps remain ignored. When source positions are available,
 losses from one event follow the JSON member encounter order. Earlier events'
-losses stay in their original order.
+losses stay in their original order. Completion status and usage losses
+use `interaction.status` and `interaction.usage.<field>` as their paths.
 
 ## 7. Not lossless
 
