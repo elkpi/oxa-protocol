@@ -165,7 +165,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
         if (signature_seen_) return invalid("interactions: second signature on one block");
         signature_seen_ = true;
         const json::Value* signature = field(*delta, "signature");
-        if (signature == nullptr || !signature->is_string()) return invalid("interactions: signature must be a string");
+        if (signature == nullptr || !signature->is_string() || signature->as_string().empty()) return invalid("interactions: signature must be a non-empty string");
         ir::Event pending{ir::ContentBlockDelta{next_, ir::Delta{ir::SignatureDelta{signature->as_string()}}}};
         if (open_ == "tool") {
             pending_.push_back(std::move(pending));
@@ -214,23 +214,24 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::stop() {
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw) {
     if (!started_) return invalid("interactions: completion before interaction.created");
-    std::vector<ir::Event> events;
-    if (!open_.empty()) {
-        OXA_ASSIGN_OR_RETURN(auto stopped, stop());
-        events.insert(events.end(), stopped.begin(), stopped.end());
-    }
     if (!raw.is_object()) return invalid("interactions: interaction must be an object");
     OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
     OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
+    const int retained_calls = calls_ + (open_ == "tool" ? 1 : 0);
     std::string stop_reason = std::string(ir::STOP_END_TURN);
     if (status == "completed") {
-        if (calls_ > 0) return invalid("interactions: completed stream contains a function call");
+        if (retained_calls > 0) return invalid("interactions: completed stream contains a function call");
     } else if (status == "requires_action") {
-        if (calls_ == 0) return invalid("interactions: requires_action stream has no function call");
+        if (retained_calls == 0) return invalid("interactions: requires_action stream has no function call");
         stop_reason = std::string(ir::STOP_TOOL_USE);
     } else {
         stop_reason = std::string(ir::STOP_OTHER);
         losses_.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status));
+    }
+    std::vector<ir::Event> events;
+    if (!open_.empty()) {
+        OXA_ASSIGN_OR_RETURN(auto stopped, stop());
+        events.insert(events.end(), stopped.begin(), stopped.end());
     }
     completed_ = true;
     events.push_back(ir::Event{ir::MessageDelta{stop_reason, std::nullopt, usage}});
