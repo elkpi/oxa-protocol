@@ -120,6 +120,27 @@ function isStep(value: JsonValue): boolean {
   );
 }
 
+const contentKinds = new Set(["text", "image", "document", "audio", "video"]);
+
+// A step array is recognized by a non-content string `type` at its head, so an
+// unknown step reports one loss instead of rejecting the whole input as an
+// unknown content type.
+function stepLike(value: JsonValue): boolean {
+  if (
+    value == null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  )
+    return false;
+  const kind = value.type;
+  return (
+    typeof kind === "string" &&
+    kind !== "" &&
+    (steps.has(kind) || !contentKinds.has(kind))
+  );
+}
+
 export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
   const losses: Loss[] = [];
   if (typeof wire.model !== "string" || !wire.model)
@@ -314,8 +335,19 @@ export function encodeRequest(request: Request): ConversionResult<JsonObject> {
   }
   const gen = encodeGeneration(request, losses);
   if (Object.keys(gen).length) out.generation_config = gen;
-  if (request.params?.response_format)
-    out.response_format = encodeFormat(request.params.response_format);
+  if (request.params?.response_format) {
+    const rf = request.params.response_format;
+    if (rf.type === "json_schema" && rf.strict !== undefined)
+      losses.push(
+        loss(
+          "params.response_format.strict",
+          "strict",
+          "unmapped-field",
+          "Interactions has no strict field",
+        ),
+      );
+    out.response_format = encodeFormat(rf);
+  }
   for (const [index, annotation] of (request.native ?? []).entries()) {
     if (
       annotation.source === "google" &&
@@ -406,16 +438,20 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
     return [{ role: "user", content: [{ type: "text", text: value }] }];
   if (isJsonArray(value)) {
     if (!value.length) fail("interactions: input is empty");
-    if (isStep(value[0]!)) {
+    if (stepLike(value[0]!)) {
       const messages: Message[] = [];
-      value.forEach((step, index) =>
+      let prevKind = "";
+      value.forEach((step, index) => {
         requestStep(
           obj(step, `input[${index}]`),
           `input[${index}]`,
           messages,
           losses,
-        ),
-      );
+          prevKind,
+        );
+        const raw = step as JsonObject;
+        prevKind = typeof raw.type === "string" ? raw.type : "";
+      });
       if (!messages.length)
         fail("interactions: input has no representable content");
       return messages;
@@ -429,9 +465,9 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
     return [{ role: "user", content }];
   }
   const single = obj(value, "input");
-  if (isStep(single)) {
+  if (stepLike(single)) {
     const messages: Message[] = [];
-    requestStep(single, "input", messages, losses);
+    requestStep(single, "input", messages, losses, "");
     return messages;
   }
   const block = contentBlock(single, "input", losses);
@@ -443,16 +479,25 @@ function requestStep(
   path: string,
   messages: Message[],
   losses: Loss[],
+  prevKind: string,
 ): void {
   const kind = text(step.type, `${path}.type`);
   if (kind === "user_input" || kind === "model_output") {
     const content = contentList(step.content, `${path}.content`, losses);
     if (content.length) {
       auditUnknown(step, ["type", "content"], path, losses);
-      messages.push({
-        role: kind === "user_input" ? "user" : "assistant",
-        content,
-      });
+      const role = kind === "user_input" ? "user" : "assistant";
+      const last = messages.at(-1);
+      const joins =
+        last?.role === role &&
+        ((kind === "model_output" && prevKind === "function_call") ||
+          (kind === "user_input" && prevKind === "function_result"));
+      if (joins)
+        messages[messages.length - 1] = {
+          ...last,
+          content: [...last.content, ...content],
+        };
+      else messages.push({ role, content });
     }
     return;
   }
@@ -777,7 +822,19 @@ function generation(value: JsonObject, losses: Loss[]) {
     else
       fail(`interactions: tool_choice ${value.tool_choice} is not supported`);
   } else if (value.tool_choice !== undefined) {
-    obj(value.tool_choice, "generation_config.tool_choice");
+    const choiceObj = obj(value.tool_choice, "generation_config.tool_choice");
+    if (!("allowed_tools" in choiceObj))
+      fail("interactions: tool_choice object requires allowed_tools");
+    for (const key of Object.keys(choiceObj))
+      if (key !== "allowed_tools")
+        losses.push(
+          loss(
+            `generation_config.tool_choice.${key}`,
+            key,
+            "unmapped-field",
+            `Interactions ${key} has no IR equivalent`,
+          ),
+        );
     losses.push(
       loss(
         "generation_config.tool_choice",
@@ -1164,6 +1221,15 @@ function encodeTools(toolsIn: readonly Tool[], losses: Loss[]): JsonObject[] {
     if (!("input_schema" in tool) || !tool.input_schema)
       fail(`interactions: tools[${index}] requires an object input_schema`);
     obj(tool.input_schema, `tools[${index}].input_schema`);
+    if ("strict" in tool && tool.strict !== undefined)
+      losses.push(
+        loss(
+          `tools[${index}].strict`,
+          "strict",
+          "unmapped-field",
+          "Interactions has no strict field",
+        ),
+      );
     return [
       {
         type: "function",

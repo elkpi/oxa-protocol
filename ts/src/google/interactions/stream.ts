@@ -126,21 +126,36 @@ export class InteractionsStreamDecoder {
   Feed(event: JsonObject): readonly Event[] {
     const before = this.#losses.length;
     const wasDropped = this.#open === "drop";
+    const kind = this.#eventKind(event);
     let events: readonly Event[];
     try {
-      events = this.#feed(event);
+      events = this.#feed(event, kind);
     } catch (error) {
       this.#losses.length = before;
       throw error;
     }
-    this.#auditEvent(event, wasDropped);
+    this.#auditEvent(event, kind, wasDropped);
     const ordered = orderJsonLosses(event, this.#losses.splice(before));
     for (const item of ordered) this.#losses.push(item);
     return events;
   }
 
-  #auditEvent(event: JsonObject, wasDropped: boolean): void {
-    const kind = event.event_type ?? event.type;
+  #eventKind(event: JsonObject): string {
+    if ("event_type" in event) {
+      const kind = event.event_type;
+      if (typeof kind !== "string" || kind === "")
+        fail(
+          "interactions: stream event event_type must be a non-empty string",
+        );
+      return kind;
+    }
+    const kind = event.type;
+    if (typeof kind !== "string" || kind === "")
+      fail("interactions: stream event type is required");
+    return kind;
+  }
+
+  #auditEvent(event: JsonObject, kind: string, wasDropped: boolean): void {
     const envelope = ["event_type", "type"];
     if (kind === "interaction.created" || kind === "interaction.completed") {
       auditUnknown(event, [...envelope, "interaction"], "", this.#losses);
@@ -189,12 +204,9 @@ export class InteractionsStreamDecoder {
     }
   }
 
-  #feed(event: JsonObject): readonly Event[] {
+  #feed(event: JsonObject, kind: string): readonly Event[] {
     if (this.#flushed) fail("interactions: event after Flush");
     if (this.#completed) fail("interactions: event after completion");
-    const kind = event.event_type ?? event.type;
-    if (typeof kind !== "string" || kind === "")
-      fail("interactions: stream event type is required");
     if (kind === "interaction.created") return this.#created(event.interaction);
     if (kind === "interaction.status_update") return [];
     if (kind === "step.start") return this.#start(event);
@@ -334,10 +346,10 @@ export class InteractionsStreamDecoder {
       ) {
         fail("interactions: signature has no open block");
       }
-      if (this.#sigSeen) fail("interactions: second signature on one block");
-      this.#sigSeen = true;
       if (typeof delta.signature !== "string" || delta.signature === "")
         fail("interactions: signature must be a non-empty string");
+      if (this.#sigSeen) fail("interactions: second signature on one block");
+      this.#sigSeen = true;
       const pending: Event = {
         type: "content_block_delta",
         index: this.#next,
@@ -416,6 +428,22 @@ export class InteractionsStreamDecoder {
       fail("interactions: completion before interaction.created");
     const interaction = object(raw, "interaction");
     const status = requiredString(interaction.status, "status");
+    if (interaction.id !== undefined && interaction.id !== null) {
+      if (typeof interaction.id !== "string")
+        fail("interactions: interaction.completed id must be a string");
+      if (interaction.id && this.#id && interaction.id !== this.#id)
+        fail(
+          "interactions: interaction.completed id does not match the stream identity",
+        );
+    }
+    if (interaction.model !== undefined && interaction.model !== null) {
+      if (typeof interaction.model !== "string")
+        fail("interactions: interaction.completed model must be a string");
+      if (interaction.model && this.#model && interaction.model !== this.#model)
+        fail(
+          "interactions: interaction.completed model does not match the stream identity",
+        );
+    }
     const retainedCalls = this.#calls + (this.#open === "tool" ? 1 : 0);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
     if (status === "completed") {
@@ -590,6 +618,8 @@ export class InteractionsStreamEncoder {
           content: { type: "text", text: delta.text },
         };
       } else if (delta.type === "signature_delta") {
+        if (!delta.signature)
+          fail("interactions: signature delta requires a non-empty signature");
         this.#signature = "";
         this.#signatureSeen = true;
         if (this.#open === "function_call") {

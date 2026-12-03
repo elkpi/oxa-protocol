@@ -244,7 +244,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 30);
+  assert.equal(vectors.length, 36);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(
@@ -648,5 +648,137 @@ test("request losses follow raw member order across nested objects", () => {
   assert.deepEqual(
     result.losses.map((loss) => loss.path),
     ["z", "input[0].future", "a"],
+  );
+});
+
+test("stream event_type null does not fall back to type", () => {
+  const decoder = new InteractionsStreamDecoder();
+  assert.throws(() =>
+    decoder.Feed(
+      object(
+        parseJson(
+          '{"event_type":null,"type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+        ),
+        "event",
+      ),
+    ),
+  );
+});
+
+test("empty signature does not poison the block", () => {
+  const decoder = new InteractionsStreamDecoder();
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+      ),
+      "event",
+    ),
+  );
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"step.start","index":0,"step":{"type":"model_output"}}',
+      ),
+      "event",
+    ),
+  );
+  assert.throws(() =>
+    decoder.Feed(
+      object(
+        parseJson(
+          '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""}}',
+        ),
+        "event",
+      ),
+    ),
+  );
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}',
+      ),
+      "event",
+    ),
+  );
+});
+
+test("completion identity mismatch is rejected", () => {
+  const decoder = new InteractionsStreamDecoder();
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+      ),
+      "event",
+    ),
+  );
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"step.start","index":0,"step":{"type":"model_output"}}',
+      ),
+      "event",
+    ),
+  );
+  assert.throws(() =>
+    decoder.Feed(
+      object(
+        parseJson(
+          '{"event_type":"interaction.completed","interaction":{"id":"other","status":"completed"}}',
+        ),
+        "event",
+      ),
+    ),
+  );
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.completed","interaction":{"id":"r","status":"completed"}}',
+      ),
+      "event",
+    ),
+  );
+});
+
+test("tool_choice object requires allowed_tools", () => {
+  assert.throws(() =>
+    decodeRequest(
+      object(
+        parseJson(
+          '{"model":"m","input":"hi","generation_config":{"tool_choice":{"disable":true}}}',
+        ),
+        "request",
+      ),
+    ),
+  );
+  const result = decodeRequest(
+    object(
+      parseJson(
+        '{"model":"m","input":"hi","generation_config":{"tool_choice":{"allowed_tools":[{"name":"f"}]}}}',
+      ),
+      "request",
+    ),
+  );
+  assert.deepEqual(
+    result.losses.map((loss) => [loss.path, loss.reason]),
+    [["generation_config.tool_choice", "degraded"]],
+  );
+});
+
+test("empty signature delta is rejected by the encoder", () => {
+  const encoder = new InteractionsStreamEncoder();
+  encoder.Apply({ type: "message_start", id: "s", model: "m" } as never);
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "text", text: "" },
+  } as never);
+  assert.throws(() =>
+    encoder.Apply({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "signature_delta", signature: "" },
+    } as never),
   );
 });
