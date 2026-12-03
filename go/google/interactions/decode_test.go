@@ -95,6 +95,9 @@ func TestMalformedFieldTypesAreStructuralErrors(t *testing.T) {
 		"stop_sequences string":          `{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}`,
 		"stop_sequences null":            `{"model":"m","input":"hi","generation_config":{"stop_sequences":null}}`,
 		"stop_sequences non-string item": `{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}`,
+		"stop_sequences null item":       `{"model":"m","input":"hi","generation_config":{"stop_sequences":[null]}}`,
+		"text without text":              `{"model":"m","input":[{"type":"text"}]}`,
+		"text null":                      `{"model":"m","input":[{"type":"text","text":null}]}`,
 		"tool_choice null":               `{"model":"m","input":"hi","generation_config":{"tool_choice":null}}`,
 		"tool_choice number":             `{"model":"m","input":"hi","generation_config":{"tool_choice":5}}`,
 		"response_format null":           `{"model":"m","input":"hi","response_format":null}`,
@@ -119,6 +122,7 @@ func TestMalformedUsageTypesAreStructuralErrors(t *testing.T) {
 		"input tokens string": `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}`,
 		"output tokens float": `{"id":"r","model":"m","status":"completed","usage":{"total_output_tokens":1.7}}`,
 		"input tokens null":   `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":null}}`,
+		"usage null":          `{"id":"r","model":"m","status":"completed","usage":null}`,
 	}
 	for name, wire := range cases {
 		t.Run(name, func(t *testing.T) {

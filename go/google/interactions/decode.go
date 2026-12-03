@@ -335,38 +335,64 @@ func (d *decoder) contents(raw json.RawMessage, path string) ([]ir.Block, error)
 }
 
 func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, error) {
-	var head struct {
-		Type        string          `json:"type"`
-		Text        string          `json:"text"`
-		Data        string          `json:"data"`
-		Mime        string          `json:"mime_type"`
-		URI         string          `json:"uri"`
-		Annotations json.RawMessage `json:"annotations"`
-	}
-	if err := json.Unmarshal(raw, &head); err != nil || head.Type == "" {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
 	}
-	switch head.Type {
+	kind, present, err := jsonString(fields["type"])
+	if err != nil || !present || kind == "" {
+		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
+	}
+	switch kind {
 	case "text":
-		if len(bytes.TrimSpace(head.Annotations)) > 0 && !bytes.Equal(bytes.TrimSpace(head.Annotations), []byte("null")) {
+		annotations := bytes.TrimSpace(fields["annotations"])
+		if len(annotations) > 0 && !bytes.Equal(annotations, []byte("null")) {
 			d.loss(path+".annotations", "annotations", ir.LossUnmappedField, "Interactions text annotations have no IR equivalent")
 		}
-		return ir.TextBlock{Text: head.Text}, true, nil
+		text, present, err := jsonString(fields["text"])
+		if err != nil || !present {
+			return nil, false, fmt.Errorf("interactions: %s text must be a string", path)
+		}
+		return ir.TextBlock{Text: text}, true, nil
 	case "image":
-		if head.URI != "" {
+		uri, _, err := jsonString(fields["uri"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s uri must be a string", path)
+		}
+		if uri != "" {
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions image URI has no supported IR representation")
 			return nil, false, nil
 		}
-		if head.Data == "" || head.Mime == "" {
+		data, _, err := jsonString(fields["data"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s data must be a string", path)
+		}
+		mime, _, err := jsonString(fields["mime_type"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s mime_type must be a string", path)
+		}
+		if data == "" || mime == "" {
 			return nil, false, fmt.Errorf("interactions: %s image requires data and mime_type", path)
 		}
-		return ir.ImageBlock{MediaType: head.Mime, Data: head.Data}, true, nil
+		return ir.ImageBlock{MediaType: mime, Data: data}, true, nil
 	case "document":
-		if head.URI != "" || head.Mime != "application/pdf" || head.Data == "" {
+		uri, _, err := jsonString(fields["uri"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s uri must be a string", path)
+		}
+		data, _, err := jsonString(fields["data"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s data must be a string", path)
+		}
+		mime, _, err := jsonString(fields["mime_type"])
+		if err != nil {
+			return nil, false, fmt.Errorf("interactions: %s mime_type must be a string", path)
+		}
+		if uri != "" || mime != "application/pdf" || data == "" {
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
 			return nil, false, nil
 		}
-		return ir.DocumentBlock{MediaType: head.Mime, Data: head.Data}, true, nil
+		return ir.DocumentBlock{MediaType: mime, Data: data}, true, nil
 	case "audio", "video":
 		d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions media has no supported IR representation")
 		return nil, false, nil
@@ -411,17 +437,17 @@ func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block
 func (d *decoder) call(obj map[string]json.RawMessage, path string) (ir.ToolUseBlock, error) {
 	id, _, err := jsonString(obj["id"])
 	if err != nil {
-		return ir.ToolUseBlock{}, err
+		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s id must be a string", path)
 	}
 	name, _, err := jsonString(obj["name"])
 	if err != nil {
-		return ir.ToolUseBlock{}, err
+		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s name must be a string", path)
 	}
 	if id == "" || name == "" {
 		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s function_call requires id and name", path)
 	}
 	args := bytes.TrimSpace(obj["arguments"])
-	if len(args) == 0 || args[0] != '{' {
+	if len(args) == 0 || args[0] != '{' || !json.Valid(args) {
 		return ir.ToolUseBlock{}, fmt.Errorf("interactions: %s function_call arguments must be a JSON object", path)
 	}
 	token, err := json.Marshal(string(args))
@@ -433,7 +459,10 @@ func (d *decoder) call(obj map[string]json.RawMessage, path string) (ir.ToolUseB
 
 func (d *decoder) result(obj map[string]json.RawMessage, path string) (ir.ToolResultBlock, bool, error) {
 	id, _, err := jsonString(obj["call_id"])
-	if err != nil || id == "" {
+	if err != nil {
+		return ir.ToolResultBlock{}, false, fmt.Errorf("interactions: %s call_id must be a string", path)
+	}
+	if id == "" {
 		return ir.ToolResultBlock{}, false, fmt.Errorf("interactions: %s function_result requires call_id", path)
 	}
 	isError := false
@@ -461,28 +490,37 @@ func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
 	}
 	var tools []ir.Tool
 	for i, item := range items {
-		var tool struct {
-			Type        string          `json:"type"`
-			Name        string          `json:"name"`
-			Description string          `json:"description"`
-			Parameters  json.RawMessage `json:"parameters"`
-		}
-		if err := json.Unmarshal(item, &tool); err != nil {
+		if !isJSONObject(item) {
 			return nil, fmt.Errorf("interactions: tools[%d] must be an object", i)
 		}
-		if tool.Type != "function" {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(item, &fields); err != nil {
+			return nil, fmt.Errorf("interactions: tools[%d] must be an object", i)
+		}
+		kind, _, _ := jsonString(fields["type"])
+		if kind != "function" {
 			d.loss(fmt.Sprintf("tools[%d]", i), "type", ir.LossUnsupportedSemantic, "Interactions tool has no supported IR representation")
 			continue
 		}
-		if tool.Name == "" {
+		name, present, err := jsonString(fields["name"])
+		if err != nil || !present || name == "" {
 			return nil, fmt.Errorf("interactions: tools[%d] function requires a name", i)
 		}
-		params := bytes.TrimSpace(tool.Parameters)
-		if len(params) == 0 || params[0] != '{' {
+		params := bytes.TrimSpace(fields["parameters"])
+		if len(params) == 0 || params[0] != '{' || !json.Valid(params) {
 			return nil, fmt.Errorf("interactions: tools[%d] parameters must be an object", i)
 		}
-		got := ir.Tool{Name: tool.Name, Description: tool.Description, Type: ir.ToolTypeFunction}
+		got := ir.Tool{Name: name, Type: ir.ToolTypeFunction}
 		got.InputSchema = append(json.RawMessage(nil), params...)
+		if rawDescription, ok := fields["description"]; ok {
+			description, present, err := jsonString(rawDescription)
+			if err != nil {
+				return nil, fmt.Errorf("interactions: tools[%d] description must be a string", i)
+			}
+			if present {
+				got.Description = description
+			}
+		}
 		tools = append(tools, got)
 	}
 	return tools, nil
@@ -519,9 +557,20 @@ func (d *decoder) generation(raw json.RawMessage) (ir.Params, *ir.ToolChoice, er
 		params.MaxTokens = &value
 	}
 	if raw, ok := obj["stop_sequences"]; ok {
-		var values []string
-		if !isJSONArray(raw) || json.Unmarshal(raw, &values) != nil {
+		if !isJSONArray(raw) {
 			return ir.Params{}, nil, fmt.Errorf("interactions: stop_sequences must be an array of strings")
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return ir.Params{}, nil, fmt.Errorf("interactions: stop_sequences must be an array of strings")
+		}
+		values := make([]string, len(items))
+		for i, item := range items {
+			value, present, err := jsonString(item)
+			if err != nil || !present {
+				return ir.Params{}, nil, fmt.Errorf("interactions: stop_sequences must be an array of strings")
+			}
+			values[i] = value
 		}
 		params.StopSequences = values
 	}
@@ -627,7 +676,7 @@ func (d *decoder) status(status string, calls int) (ir.StopReason, error) {
 }
 
 func (d *decoder) usage(raw json.RawMessage) (ir.Usage, error) {
-	if len(bytes.TrimSpace(raw)) == 0 || isJSONNull(raw) {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return ir.Usage{}, nil
 	}
 	if !isJSONObject(raw) {

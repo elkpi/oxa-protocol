@@ -95,3 +95,120 @@ func TestStreamEncoderAcceptsWellFormedIR(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamDecoderRequiresDeltaFields(t *testing.T) {
+	created := `{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`
+	completed := `{"event_type":"interaction.completed","interaction":{"status":"completed"}}`
+	cases := map[string][]string{
+		"text without text": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"text"}}`,
+			`{"event_type":"step.stop","index":0}`, completed},
+		"text null": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":null}}`,
+			`{"event_type":"step.stop","index":0}`, completed},
+		"thought summary without content": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"thought"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary"}}`,
+			`{"event_type":"step.stop","index":0}`, completed},
+		"arguments null": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":null}}`,
+			`{"event_type":"step.stop","index":0}`,
+			`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`},
+		"signature missing": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature"}}`,
+			`{"event_type":"step.stop","index":0}`, completed},
+		"usage null": {created,
+			`{"event_type":"interaction.completed","interaction":{"status":"completed","usage":null}}`},
+	}
+	for name, events := range cases {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewStreamDecoder()
+			for _, raw := range events {
+				if _, err := decoder.FeedJSON([]byte(raw)); err != nil {
+					return
+				}
+			}
+			if _, err := decoder.Flush(); err != nil {
+				return
+			}
+			t.Fatal("expected a structural error")
+		})
+	}
+}
+
+func TestStreamDecoderStatusMatchesRetainedCalls(t *testing.T) {
+	created := `{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`
+	textSequence := []string{created,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+		`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}}`,
+		`{"event_type":"step.stop","index":0}`}
+	toolSequence := []string{created,
+		`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}}`,
+		`{"event_type":"step.stop","index":0}`}
+	rejected := map[string][]string{
+		"requires_action without a call": append(textSequence,
+			`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`),
+		"completed with a call": append(toolSequence,
+			`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`),
+	}
+	for name, events := range rejected {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewStreamDecoder()
+			for _, raw := range events {
+				if _, err := decoder.FeedJSON([]byte(raw)); err != nil {
+					return
+				}
+			}
+			t.Fatal("expected a structural error")
+		})
+	}
+	accepted := map[string][]string{
+		"completed without a call": append(textSequence,
+			`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`),
+		"requires_action with a call": append(toolSequence,
+			`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`),
+	}
+	for name, events := range accepted {
+		t.Run(name, func(t *testing.T) {
+			decoder := NewStreamDecoder()
+			for _, raw := range events {
+				if _, err := decoder.FeedJSON([]byte(raw)); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if _, err := decoder.Flush(); err != nil {
+				t.Fatalf("unexpected flush error: %v", err)
+			}
+		})
+	}
+}
+
+func TestStreamEncoderValidatesIdentityAndToolBlocks(t *testing.T) {
+	cases := map[string][]ir.Event{
+		"empty message_start id":    {ir.MessageStart{ID: "", Model: "m"}},
+		"empty message_start model": {ir.MessageStart{ID: "i", Model: ""}},
+		"empty tool id": {streamStart(),
+			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "", Name: "f", Input: []byte(`"{}"`)}}},
+		"empty tool name": {streamStart(),
+			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "c", Name: "", Input: []byte(`"{}"`)}}},
+		"tool input null": {streamStart(),
+			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "c", Name: "f", Input: []byte(`"null"`)}}},
+		"tool input invalid json": {streamStart(),
+			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "c", Name: "f", Input: []byte(`"{a:}"`)}}},
+	}
+	for name, events := range cases {
+		t.Run(name, func(t *testing.T) {
+			encoder := NewStreamEncoder()
+			for _, event := range events {
+				if _, _, err := encoder.Apply(event); err != nil {
+					return
+				}
+			}
+			t.Fatal("expected a structural error")
+		})
+	}
+}

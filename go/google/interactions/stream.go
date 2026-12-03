@@ -16,6 +16,7 @@ type StreamDecoder struct {
 	flushed            bool
 	next               int
 	nativeIndex        int
+	calls              int
 	open               string
 	toolID, toolName   string
 	args               []string
@@ -111,16 +112,16 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 	if err := json.Unmarshal(event["index"], &d.nativeIndex); err != nil || d.nativeIndex < 0 {
 		return nil, fmt.Errorf("interactions: step.start requires a non-negative index")
 	}
-	var step struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-		Name string `json:"name"`
+	var step map[string]json.RawMessage
+	if err := json.Unmarshal(event["step"], &step); err != nil {
+		return nil, fmt.Errorf("interactions: step.start requires a step object")
 	}
-	if err := json.Unmarshal(event["step"], &step); err != nil || step.Type == "" {
+	kind, present, err := jsonString(step["type"])
+	if err != nil || !present || kind == "" {
 		return nil, fmt.Errorf("interactions: step.start requires a step type")
 	}
 	index := d.next
-	switch step.Type {
+	switch kind {
 	case "model_output":
 		d.open = "text"
 		return []ir.Event{ir.ContentBlockStart{Index: index, Block: ir.TextBlock{}}}, nil
@@ -128,21 +129,29 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 		d.open = "thinking"
 		return []ir.Event{ir.ContentBlockStart{Index: index, Block: ir.ThinkingBlock{}}}, nil
 	case "function_call":
-		if step.ID == "" || step.Name == "" {
+		id, _, err := jsonString(step["id"])
+		if err != nil {
+			return nil, fmt.Errorf("interactions: function_call step requires id and name")
+		}
+		name, _, err := jsonString(step["name"])
+		if err != nil {
+			return nil, fmt.Errorf("interactions: function_call step requires id and name")
+		}
+		if id == "" || name == "" {
 			return nil, fmt.Errorf("interactions: function_call step requires id and name")
 		}
 		d.open = "tool"
-		d.toolID, d.toolName = step.ID, step.Name
+		d.toolID, d.toolName = id, name
 		d.args = nil
 		d.pending = nil
 		return nil, nil
 	default:
-		if serverStep(step.Type) {
+		if serverStep(kind) {
 			d.losses = append(d.losses, ir.Loss{Path: "step", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions server tool step has no IR equivalent"})
 			d.open = "drop"
 			return nil, nil
 		}
-		d.losses = append(d.losses, ir.Loss{Path: "step", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions stream step " + step.Type + " has no IR equivalent"})
+		d.losses = append(d.losses, ir.Loss{Path: "step", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions stream step " + kind + " has no IR equivalent"})
 		d.open = "drop"
 		return nil, nil
 	}
@@ -158,35 +167,47 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 	if d.open == "drop" {
 		return nil, nil
 	}
-	var delta struct {
-		Type      string `json:"type"`
-		Text      string `json:"text"`
-		Arguments string `json:"arguments"`
-		Signature string `json:"signature"`
-		Content   struct {
-			Text string `json:"text"`
-		} `json:"content"`
+	var delta map[string]json.RawMessage
+	if err := json.Unmarshal(event["delta"], &delta); err != nil {
+		return nil, fmt.Errorf("interactions: step.delta requires a delta object")
 	}
-	if err := json.Unmarshal(event["delta"], &delta); err != nil || delta.Type == "" {
+	kind, present, err := jsonString(delta["type"])
+	if err != nil || !present || kind == "" {
 		return nil, fmt.Errorf("interactions: step.delta requires a delta type")
 	}
 	index := d.next
-	switch delta.Type {
+	switch kind {
 	case "text":
 		if d.open != "text" {
 			return nil, fmt.Errorf("interactions: text delta outside model_output")
 		}
-		return []ir.Event{ir.ContentBlockDelta{Index: index, Delta: ir.TextDelta{Text: delta.Text}}}, nil
+		text, present, err := jsonString(delta["text"])
+		if err != nil || !present {
+			return nil, fmt.Errorf("interactions: text delta requires a text string")
+		}
+		return []ir.Event{ir.ContentBlockDelta{Index: index, Delta: ir.TextDelta{Text: text}}}, nil
 	case "thought_summary":
 		if d.open != "thinking" {
 			return nil, fmt.Errorf("interactions: thought summary outside thought")
 		}
-		return []ir.Event{ir.ContentBlockDelta{Index: index, Delta: ir.ThinkingDelta{Text: delta.Content.Text}}}, nil
+		var content map[string]json.RawMessage
+		if err := json.Unmarshal(delta["content"], &content); err != nil {
+			return nil, fmt.Errorf("interactions: thought summary requires content.text")
+		}
+		text, present, err := jsonString(content["text"])
+		if err != nil || !present {
+			return nil, fmt.Errorf("interactions: thought summary requires content.text")
+		}
+		return []ir.Event{ir.ContentBlockDelta{Index: index, Delta: ir.ThinkingDelta{Text: text}}}, nil
 	case "thought_signature":
 		if d.open != "thinking" && d.open != "text" && d.open != "tool" {
 			return nil, fmt.Errorf("interactions: signature has no open block")
 		}
-		event := ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: delta.Signature}}
+		signature, present, err := jsonString(delta["signature"])
+		if err != nil || !present {
+			return nil, fmt.Errorf("interactions: thought_signature requires a signature string")
+		}
+		event := ir.ContentBlockDelta{Index: index, Delta: ir.SignatureDelta{Signature: signature}}
 		if d.open == "tool" {
 			d.pending = append(d.pending, event)
 			return nil, nil
@@ -196,10 +217,14 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		if d.open != "tool" {
 			return nil, fmt.Errorf("interactions: arguments delta outside function_call")
 		}
-		d.args = append(d.args, delta.Arguments)
+		arguments, present, err := jsonString(delta["arguments"])
+		if err != nil || !present {
+			return nil, fmt.Errorf("interactions: arguments_delta requires an arguments string")
+		}
+		d.args = append(d.args, arguments)
 		return nil, nil
 	default:
-		d.losses = append(d.losses, ir.Loss{Path: "delta.type", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions stream delta " + delta.Type + " has no IR equivalent"})
+		d.losses = append(d.losses, ir.Loss{Path: "delta.type", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions stream delta " + kind + " has no IR equivalent"})
 		return nil, nil
 	}
 }
@@ -244,6 +269,7 @@ func (d *StreamDecoder) stop() ([]ir.Event, error) {
 		}
 		events = append(events, d.pending...)
 		d.pending = nil
+		d.calls++
 	}
 	events = append(events, ir.ContentBlockStop{Index: d.next})
 	d.next++
@@ -263,32 +289,49 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 		}
 		events = append(events, stopped...)
 	}
-	var interaction struct {
-		Status string                     `json:"status"`
-		Usage  map[string]json.RawMessage `json:"usage"`
+	var interaction map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &interaction); err != nil {
+		return nil, fmt.Errorf("interactions: interaction.completed must be an object")
 	}
-	if err := json.Unmarshal(raw, &interaction); err != nil || interaction.Status == "" {
+	status, present, err := jsonString(interaction["status"])
+	if err != nil || !present || status == "" {
 		return nil, fmt.Errorf("interactions: interaction.completed requires status")
 	}
-	usage, err := streamUsage(interaction.Usage, &d.losses)
-	if err != nil {
-		return nil, err
+	usage := ir.Usage{}
+	if rawUsage, ok := interaction["usage"]; ok {
+		usage, err = streamUsage(rawUsage, &d.losses)
+		if err != nil {
+			return nil, err
+		}
 	}
 	stop := ir.StopEndTurn
-	switch interaction.Status {
+	switch status {
 	case "completed":
+		if d.calls > 0 {
+			return nil, fmt.Errorf("interactions: completed stream contains a function call")
+		}
 	case "requires_action":
+		if d.calls == 0 {
+			return nil, fmt.Errorf("interactions: requires_action stream has no function call")
+		}
 		stop = ir.StopToolUse
 	default:
 		stop = ir.StopOther
-		d.losses = append(d.losses, ir.Loss{Path: "status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + interaction.Status})
+		d.losses = append(d.losses, ir.Loss{Path: "status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + status})
 	}
 	d.completed = true
 	events = append(events, ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{})
 	return events, nil
 }
 
-func streamUsage(fields map[string]json.RawMessage, losses *[]ir.Loss) (ir.Usage, error) {
+func streamUsage(raw json.RawMessage, losses *[]ir.Loss) (ir.Usage, error) {
+	if !isJSONObject(raw) {
+		return ir.Usage{}, fmt.Errorf("interactions: usage must be an object")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return ir.Usage{}, fmt.Errorf("interactions: usage must be an object")
+	}
 	var usage ir.Usage
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
@@ -351,6 +394,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		if e.started {
 			return nil, nil, fmt.Errorf("interactions: duplicate message_start")
 		}
+		if event.ID == "" || event.Model == "" {
+			return nil, nil, fmt.Errorf("interactions: message_start requires id and model")
+		}
 		e.started = true
 		e.id, e.model = event.ID, event.Model
 		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.created", "interaction": map[string]any{"id": e.id, "model": e.model, "status": "in_progress", "object": "interaction"}})}, nil, nil
@@ -368,9 +414,16 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		case ir.ThinkingBlock:
 			e.open, e.signature = "thought", block.Signature
 		case ir.ToolUseBlock:
+			if block.ID == "" || block.Name == "" {
+				return nil, nil, fmt.Errorf("interactions: tool block requires id and name")
+			}
 			var input string
 			if err := json.Unmarshal(block.Input, &input); err != nil {
 				return nil, nil, fmt.Errorf("interactions: invalid tool input string: %w", err)
+			}
+			trimmed := strings.TrimSpace(input)
+			if trimmed == "" || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+				return nil, nil, fmt.Errorf("interactions: tool input must be a JSON object")
 			}
 			e.toolInput, e.fragmentSeen = input, false
 			e.toolFragments.Reset()

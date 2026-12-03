@@ -299,7 +299,7 @@ func (e *encoder) tools(tools []ir.Tool) ([]any, error) {
 			item["description"] = tool.Description
 		}
 		schema := bytes.TrimSpace(tool.InputSchema)
-		if len(schema) == 0 || schema[0] != '{' {
+		if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {
 			return nil, fmt.Errorf("interactions: tools[%d] requires an object input_schema", i)
 		}
 		item["parameters"] = json.RawMessage(schema)
@@ -396,7 +396,7 @@ func objectText(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("tool arguments are not a JSON string")
 	}
 	trimmed := bytes.TrimSpace([]byte(text))
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
 		return "", fmt.Errorf("tool arguments must be a JSON object")
 	}
 	return string(trimmed), nil
