@@ -115,11 +115,18 @@ const contentKinds = new Set(["text", "image", "document", "audio", "video"]);
 // thought, and function_call; user steps are user_input and function_result.
 // A step of that side joins the currently open message instead of starting a
 // new one.
-function openSide(kind: string): "user" | "assistant" | undefined {
-  if (kind === "model_output" || kind === "thought" || kind === "function_call")
-    return "assistant";
-  if (kind === "user_input" || kind === "function_result") return "user";
-  return undefined;
+// A step project to IR content when it is one of these kinds. Dropped (unknown
+// or server) steps are transparent to the same-side run used when joining.
+const recognizedKinds = new Set([
+  "user_input",
+  "model_output",
+  "thought",
+  "function_call",
+  "function_result",
+]);
+
+function recognizedKind(kind: unknown): string {
+  return typeof kind === "string" && recognizedKinds.has(kind) ? kind : "";
 }
 
 // A step array is recognized by a non-content string `type` at its head, so an
@@ -147,6 +154,10 @@ export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
     fail("interactions: request model is required");
   if (wire.input === undefined) fail("interactions: input is required");
   const messages = decodeInput(wire.input, losses);
+  // INV-2: the projection must start with a user message. Interactions has no
+  // web-search history exception, so an assistant-first projection is invalid.
+  if (!messages.length || messages[0]!.role !== "user")
+    fail("interactions: input must begin with a user message (INV-2)");
   validate(messages);
   const generated =
     wire.generation_config === undefined
@@ -337,6 +348,28 @@ export function encodeRequest(request: Request): ConversionResult<JsonObject> {
   if (Object.keys(gen).length) out.generation_config = gen;
   if (request.params?.response_format) {
     const rf = request.params.response_format;
+    if (rf.type === "json_schema" && rf.name !== undefined && rf.name !== "")
+      losses.push(
+        loss(
+          "params.response_format.name",
+          "name",
+          "unmapped-field",
+          "Interactions response format has no name field",
+        ),
+      );
+    if (
+      rf.type === "json_schema" &&
+      rf.description !== undefined &&
+      rf.description !== ""
+    )
+      losses.push(
+        loss(
+          "params.response_format.description",
+          "description",
+          "unmapped-field",
+          "Interactions response format has no description field",
+        ),
+      );
     if (rf.type === "json_schema" && rf.strict !== undefined)
       losses.push(
         loss(
@@ -449,8 +482,8 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
           losses,
           prevKind,
         );
-        const raw = step as JsonObject;
-        prevKind = typeof raw.type === "string" ? raw.type : "";
+        const recognized = recognizedKind((step as JsonObject).type);
+        if (recognized) prevKind = recognized;
       });
       if (!messages.length)
         fail("interactions: input has no representable content");
@@ -468,6 +501,8 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
   if (stepLike(single)) {
     const messages: Message[] = [];
     requestStep(single, "input", messages, losses, "");
+    if (!messages.length)
+      fail("interactions: input has no representable content");
     return messages;
   }
   const block = contentBlock(single, "input", losses);
@@ -482,56 +517,49 @@ function requestStep(
   prevKind: string,
 ): void {
   const kind = text(step.type, `${path}.type`);
-  if (kind === "user_input" || kind === "model_output") {
+  // The message content arrays we build here are mutable even though the
+  // Message type exposes them as readonly; append in place to avoid copying the
+  // accumulated blocks on every step (quadratic for long histories).
+  const appendToOpen = (
+    role: "user" | "assistant",
+    blocks: readonly Block[],
+  ) => {
+    const last = messages.at(-1);
+    if (last?.role === role) (last.content as Block[]).push(...blocks);
+    else messages.push({ role, content: [...blocks] });
+  };
+  if (kind === "model_output") {
     const content = contentList(step.content, `${path}.content`, losses);
     if (content.length) {
       auditUnknown(step, ["type", "content"], path, losses);
-      const role = kind === "user_input" ? "user" : "assistant";
-      const last = messages.at(-1);
-      const joins = last?.role === role && openSide(prevKind) === role;
-      if (joins)
-        messages[messages.length - 1] = {
-          ...last,
-          content: [...last.content, ...content],
-        };
-      else messages.push({ role, content });
+      appendToOpen("assistant", content);
+    }
+    return;
+  }
+  if (kind === "user_input") {
+    const content = contentList(step.content, `${path}.content`, losses);
+    if (content.length) {
+      auditUnknown(step, ["type", "content"], path, losses);
+      // Join the open user message only inside a tool turn (previous step was
+      // function_result); two plain user messages stay separate.
+      if (prevKind === "function_result" && messages.at(-1)?.role === "user")
+        appendToOpen("user", content);
+      else messages.push({ role: "user", content: [...content] });
     }
     return;
   }
   if (kind === "thought") {
     const block = thought(step, path, losses);
-    if (block) {
-      const last = messages.at(-1);
-      if (last?.role === "assistant")
-        messages[messages.length - 1] = {
-          ...last,
-          content: [...last.content, block],
-        };
-      else messages.push({ role: "assistant", content: [block] });
-    }
+    if (block) appendToOpen("assistant", [block]);
     return;
   }
   if (kind === "function_call") {
-    const block = call(step, path, losses);
-    const last = messages.at(-1);
-    if (last?.role === "assistant")
-      messages[messages.length - 1] = {
-        ...last,
-        content: [...last.content, block],
-      };
-    else messages.push({ role: "assistant", content: [block] });
+    appendToOpen("assistant", [call(step, path, losses)]);
     return;
   }
   if (kind === "function_result") {
     const block = result(step, path, losses);
-    if (!block) return;
-    const last = messages.at(-1);
-    if (last?.role === "user")
-      messages[messages.length - 1] = {
-        ...last,
-        content: [...last.content, block],
-      };
-    else messages.push({ role: "user", content: [block] });
+    if (block) appendToOpen("user", [block]);
     return;
   }
   losses.push(

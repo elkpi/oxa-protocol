@@ -41,7 +41,7 @@ test("preserves raw function arguments in request and response encoding", () => 
   const call = `{"type":"function_call","id":"c1","name":"weather","arguments":${argumentsText}}`;
   const request = object(
     parseJson(
-      `{"model":"m","input":[${call},{"type":"function_result","call_id":"c1","result":"ok"}]}`,
+      `{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},${call},{"type":"function_result","call_id":"c1","result":"ok"}]}`,
     ),
     "request",
   );
@@ -61,6 +61,7 @@ test("parsed objects without source text report degraded function arguments", ()
   const request: JsonObject = {
     model: "m",
     input: [
+      { type: "user_input", content: [{ type: "text", text: "hi" }] },
       {
         type: "function_call",
         id: "c1",
@@ -71,13 +72,13 @@ test("parsed objects without source text report degraded function arguments", ()
     ],
   };
   const result = decodeRequest(request);
-  const block = result.value.messages[0]!.content[0]!;
+  const block = result.value.messages[1]!.content[0]!;
   assert.equal(block.type, "tool_use");
   if (block.type === "tool_use") assert.equal(block.input, '{"a":1}');
   assert.equal(
     result.losses.some(
       (loss) =>
-        loss.path === "input[0]" &&
+        loss.path === "input[1]" &&
         loss.field === "arguments" &&
         loss.reason === "degraded",
     ),
@@ -244,7 +245,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 40);
+  assert.equal(vectors.length, 42);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(
@@ -626,6 +627,7 @@ test("function results match exact call IDs even when IDs contain commas", () =>
   const first = {
     model: "m",
     input: [
+      { type: "user_input", content: [{ type: "text", text: "hi" }] },
       { type: "function_call", id: "a,b", name: "f", arguments: {} },
       { type: "function_call", id: "c", name: "f", arguments: {} },
       { type: "function_result", call_id: "a", result: "1" },
@@ -636,8 +638,8 @@ test("function results match exact call IDs even when IDs contain commas", () =>
     () => decodeRequest(object(parseJson(JSON.stringify(first)), "request")),
     /do not match/,
   );
-  first.input[2]!.call_id = "a,b";
-  first.input[3]!.call_id = "c";
+  first.input[3]!.call_id = "a,b";
+  first.input[4]!.call_id = "c";
   decodeRequest(object(parseJson(JSON.stringify(first)), "request"));
 });
 
@@ -873,4 +875,23 @@ test("completion empty id is rejected while null passes", () => {
       "event",
     ),
   );
+});
+
+test("dropped step is transparent to same-side joining", () => {
+  const raw =
+    '{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"future_step"},{"type":"model_output","content":[{"type":"text","text":"check"}]},{"type":"function_result","call_id":"c","result":"ok"}]}';
+  const result = decodeRequest(object(parseJson(raw), "request"));
+  assert.equal(result.value.messages.length, 3);
+  assert.equal(result.value.messages[1]!.content.length, 2);
+  assert.ok(
+    result.losses.some((loss) => loss.reason === "unsupported-semantic"),
+  );
+});
+
+test("assistant-first and dropped-only inputs are structural errors", () => {
+  for (const raw of [
+    '{"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}',
+    '{"model":"m","input":{"type":"future_step"}}',
+  ])
+    assert.throws(() => decodeRequest(object(parseJson(raw), "request")));
 });
