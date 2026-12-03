@@ -619,6 +619,20 @@ pub fn encode_response_json(
         &mut losses,
         &mut raw_arguments,
     )?;
+    let calls = steps
+        .iter()
+        .filter(|step| step.get("type").and_then(Value::as_str) == Some("function_call"))
+        .count();
+    if response.stop_reason == oxa_ir::StopReason::ToolUse && calls == 0 {
+        return Err(Error::new(
+            "interactions: tool_use response has no retained function call",
+        ));
+    }
+    if response.stop_reason == oxa_ir::StopReason::EndTurn && calls > 0 {
+        return Err(Error::new(
+            "interactions: end_turn response contains a function call",
+        ));
+    }
     let usage = value.get("usage");
     for (present, path, field, detail) in [
         (
@@ -693,15 +707,74 @@ fn request_steps(
                     steps.push(function_result(block, &path)?);
                 }
                 Some("text") if role == "user" => {
+                    if block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        losses.push(loss(
+                            &path,
+                            "signature",
+                            LossReason::UnmappedField,
+                            "Interactions text content has no signature field",
+                        ));
+                    }
                     content.push(json!({"type":"text","text":block["text"]}))
                 }
-                Some("image") if role == "user" => content.push(
-                    json!({"type":"image","mime_type":block["media_type"],"data":block["data"]}),
-                ),
-                Some("document") if role == "user" => content.push(
-                    json!({"type":"document","mime_type":block["media_type"],"data":block["data"]}),
-                ),
+                Some("image") if role == "user" => {
+                    let url = block.get("url").and_then(Value::as_str).unwrap_or("");
+                    let data = block.get("data").and_then(Value::as_str).unwrap_or("");
+                    let media = block
+                        .get("media_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !url.is_empty() || data.is_empty() || media.is_empty() {
+                        losses.push(loss(
+                            &path,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "Interactions image has no supported representation",
+                        ));
+                    } else {
+                        content.push(json!({"type":"image","mime_type":media,"data":data}));
+                    }
+                }
+                Some("document") if role == "user" => {
+                    let url = block.get("url").and_then(Value::as_str).unwrap_or("");
+                    let file_id = block.get("file_id").and_then(Value::as_str).unwrap_or("");
+                    let data = block.get("data").and_then(Value::as_str).unwrap_or("");
+                    let media = block
+                        .get("media_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !url.is_empty()
+                        || !file_id.is_empty()
+                        || media != "application/pdf"
+                        || data.is_empty()
+                    {
+                        losses.push(loss(
+                            &path,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "Interactions document has no supported representation",
+                        ));
+                    } else {
+                        content.push(json!({"type":"document","mime_type":media,"data":data}));
+                    }
+                }
                 Some("text") => {
+                    if block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        losses.push(loss(
+                            &path,
+                            "signature",
+                            LossReason::UnmappedField,
+                            "Interactions model_output steps have no signature field",
+                        ));
+                    }
                     if !content.is_empty() {
                         steps.push(json!({"type":"user_input","content":content}));
                         content = Vec::new();
@@ -716,6 +789,18 @@ fn request_steps(
                     steps.push(thought_step(block, &path)?);
                 }
                 Some("tool_use") => {
+                    if block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        losses.push(loss(
+                            &path,
+                            "signature",
+                            LossReason::UnmappedField,
+                            "Interactions function_call steps have no signature field",
+                        ));
+                    }
                     push_function_call(&mut steps, raw_arguments, block, &path)?;
                 }
                 _ => losses.push(loss(
@@ -743,7 +828,21 @@ fn response_steps(
     for (index, block) in blocks.iter().enumerate() {
         let path = format!("content[{index}]");
         match block.get("type").and_then(Value::as_str) {
-            Some("text") => content.push(json!({"type":"text","text":block["text"]})),
+            Some("text") => {
+                if block
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    losses.push(loss(
+                        &path,
+                        "signature",
+                        LossReason::UnmappedField,
+                        "Interactions model_output steps have no signature field",
+                    ));
+                }
+                content.push(json!({"type":"text","text":block["text"]}));
+            }
             Some("thinking") => {
                 if !content.is_empty() {
                     steps.push(json!({"type":"model_output","content":content}));
@@ -752,6 +851,18 @@ fn response_steps(
                 steps.push(thought_step(block, &path)?);
             }
             Some("tool_use") => {
+                if block
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    losses.push(loss(
+                        &path,
+                        "signature",
+                        LossReason::UnmappedField,
+                        "Interactions function_call steps have no signature field",
+                    ));
+                }
                 if !content.is_empty() {
                     steps.push(json!({"type":"model_output","content":content}));
                     content = Vec::new();

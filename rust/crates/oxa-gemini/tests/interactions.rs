@@ -277,7 +277,11 @@ fn stream_encoder_accepts_well_formed_ir() {
         stream_tool(1),
         stream_delta(1, input_delta()),
         stream_stop(1),
-        stream_message_delta(),
+        oxa_ir::Event::MessageDelta {
+            stop_reason: oxa_ir::StopReason::ToolUse,
+            stop_sequence: None,
+            usage: Default::default(),
+        },
         stream_done(),
     ] {
         encoder.apply(&event).unwrap();

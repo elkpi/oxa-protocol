@@ -99,6 +99,7 @@ pub struct StreamDecoder {
     args: Vec<String>,
     pending: Vec<Event>,
     calls: i64,
+    signature_seen: bool,
     losses: Vec<Loss>,
 }
 
@@ -198,6 +199,7 @@ impl StreamDecoder {
             .ok_or_else(|| Error::new("interactions: step.start requires a non-negative index"))?;
         let step = object(event.get("step").unwrap_or(&Value::Null), "step")?;
         let kind = required_str(step.get("type"), "step.type")?;
+        self.signature_seen = false;
         let block = match kind.as_str() {
             "model_output" => {
                 self.open = "text".into();
@@ -262,6 +264,9 @@ impl StreamDecoder {
                 if self.open != "text" {
                     return Err(Error::new("interactions: text delta outside model_output"));
                 }
+                if self.signature_seen {
+                    return Err(Error::new("interactions: text delta after signature"));
+                }
                 Delta::TextDelta {
                     text: delta
                         .get("text")
@@ -273,6 +278,9 @@ impl StreamDecoder {
             "thought_summary" => {
                 if self.open != "thinking" {
                     return Err(Error::new("interactions: thought summary outside thought"));
+                }
+                if self.signature_seen {
+                    return Err(Error::new("interactions: thought summary after signature"));
                 }
                 let text = delta
                     .get("content")
@@ -289,6 +297,10 @@ impl StreamDecoder {
                 if self.open != "thinking" && self.open != "text" && self.open != "tool" {
                     return Err(Error::new("interactions: signature has no open block"));
                 }
+                if self.signature_seen {
+                    return Err(Error::new("interactions: second signature on one block"));
+                }
+                self.signature_seen = true;
                 let signature = delta
                     .get("signature")
                     .and_then(Value::as_str)
@@ -309,6 +321,9 @@ impl StreamDecoder {
                     return Err(Error::new(
                         "interactions: arguments delta outside function_call",
                     ));
+                }
+                if self.signature_seen {
+                    return Err(Error::new("interactions: arguments delta after signature"));
                 }
                 self.args.push(
                     delta
@@ -387,6 +402,7 @@ impl StreamDecoder {
         events.push(Event::ContentBlockStop { index: self.next });
         self.next += 1;
         self.open.clear();
+        self.signature_seen = false;
         Ok(events)
     }
 
@@ -453,6 +469,7 @@ pub struct StreamEncoder {
     signature_pending: Option<String>,
     tool_input: String,
     fragments: Vec<String>,
+    calls: i64,
     started: bool,
     finished: bool,
     done: bool,
@@ -645,6 +662,7 @@ impl StreamEncoder {
                 }
                 let mut events = Vec::new();
                 if self.open == "function_call" {
+                    self.calls += 1;
                     if !self.fragments.is_empty() && self.fragments.concat() != self.tool_input {
                         return Err(Error::new(
                             "interactions: tool input does not match delta fragments",
@@ -676,8 +694,22 @@ impl StreamEncoder {
                     return Err(Error::new("interactions: duplicate message_delta"));
                 }
                 let status = match stop_reason {
-                    StopReason::ToolUse => "requires_action",
-                    StopReason::EndTurn => "completed",
+                    StopReason::ToolUse => {
+                        if self.calls == 0 {
+                            return Err(Error::new(
+                                "interactions: tool_use stream has no function call",
+                            ));
+                        }
+                        "requires_action"
+                    }
+                    StopReason::EndTurn => {
+                        if self.calls > 0 {
+                            return Err(Error::new(
+                                "interactions: end_turn stream contains a function call",
+                            ));
+                        }
+                        "completed"
+                    }
                     other => {
                         return Err(Error::new(format!(
                             "interactions: stop reason {other:?} cannot be encoded"
