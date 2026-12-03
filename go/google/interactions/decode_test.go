@@ -78,3 +78,119 @@ func TestMaxTokensResponseIsNotIncomplete(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestMalformedFieldTypesAreStructuralErrors(t *testing.T) {
+	cases := map[string]string{
+		"system_instruction null":        `{"model":"m","input":"hi","system_instruction":null}`,
+		"tools null":                     `{"model":"m","input":"hi","tools":null}`,
+		"tools not an array":             `{"model":"m","input":"hi","tools":{}}`,
+		"tools item not an object":       `{"model":"m","input":"hi","tools":[5]}`,
+		"generation_config null":         `{"model":"m","input":"hi","generation_config":null}`,
+		"temperature string":             `{"model":"m","input":"hi","generation_config":{"temperature":"0.5"}}`,
+		"temperature null":               `{"model":"m","input":"hi","generation_config":{"temperature":null}}`,
+		"top_p bool":                     `{"model":"m","input":"hi","generation_config":{"top_p":true}}`,
+		"max_output_tokens float":        `{"model":"m","input":"hi","generation_config":{"max_output_tokens":1.7}}`,
+		"max_output_tokens string":       `{"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}}`,
+		"max_output_tokens null":         `{"model":"m","input":"hi","generation_config":{"max_output_tokens":null}}`,
+		"stop_sequences string":          `{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}`,
+		"stop_sequences null":            `{"model":"m","input":"hi","generation_config":{"stop_sequences":null}}`,
+		"stop_sequences non-string item": `{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}`,
+		"tool_choice null":               `{"model":"m","input":"hi","generation_config":{"tool_choice":null}}`,
+		"tool_choice number":             `{"model":"m","input":"hi","generation_config":{"tool_choice":5}}`,
+		"response_format null":           `{"model":"m","input":"hi","response_format":null}`,
+		"schema null":                    `{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":null}}`,
+		"schema number":                  `{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":5}}`,
+		"thought signature number":       `{"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]}`,
+		"is_error string":                `{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]}`,
+		"is_error null":                  `{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":null}]}`,
+	}
+	for name, wire := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := DecodeRequestJSON([]byte(wire)); err == nil {
+				t.Fatalf("expected a structural error for %s", wire)
+			}
+		})
+	}
+}
+
+func TestMalformedUsageTypesAreStructuralErrors(t *testing.T) {
+	cases := map[string]string{
+		"usage not an object": `{"id":"r","model":"m","status":"completed","usage":[1,2]}`,
+		"input tokens string": `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}`,
+		"output tokens float": `{"id":"r","model":"m","status":"completed","usage":{"total_output_tokens":1.7}}`,
+		"input tokens null":   `{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":null}}`,
+	}
+	for name, wire := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := DecodeResponseJSON([]byte(wire)); err == nil {
+				t.Fatalf("expected a structural error for %s", wire)
+			}
+		})
+	}
+}
+
+func TestUnknownTopLevelKeysHaveDeterministicLossOrder(t *testing.T) {
+	raw := []byte(`{"model":"m","input":"hi","zz":1,"aa":2,"mm":3}`)
+	var first string
+	for i := 0; i < 20; i++ {
+		_, losses, err := DecodeRequestJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields []string
+		for _, loss := range losses {
+			if loss.Reason == ir.LossUnmappedField {
+				fields = append(fields, loss.Field)
+			}
+		}
+		order := strings.Join(fields, ",")
+		if i == 0 {
+			first = order
+			continue
+		}
+		if order != first {
+			t.Fatalf("loss order changed: %q vs %q", first, order)
+		}
+	}
+	if first != "aa,mm,zz" {
+		t.Fatalf("unexpected loss order: %q", first)
+	}
+}
+
+func TestEncodeValidatesToolsAndToolUse(t *testing.T) {
+	user := []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}}
+	cases := map[string]*ir.Request{
+		"tool without schema":    {Model: "m", Messages: user, Tools: []ir.Tool{{Name: "f", Type: ir.ToolTypeFunction}}},
+		"tool schema not object": {Model: "m", Messages: user, Tools: []ir.Tool{{Name: "f", Type: ir.ToolTypeFunction, InputSchema: []byte(`[]`)}}},
+		"tool name empty":        {Model: "m", Messages: user, Tools: []ir.Tool{{Type: ir.ToolTypeFunction, InputSchema: []byte(`{}`)}}},
+		"tool_use empty id":      {Model: "m", Messages: []ir.Message{{Role: ir.RoleAssistant, Content: []ir.Block{ir.ToolUseBlock{Name: "f", Input: []byte(`"{}"`)}}}}},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := EncodeRequestJSON(req); err == nil {
+				t.Fatal("expected an encode error")
+			}
+		})
+	}
+}
+
+func TestUnmappedUsageDetailsReportLossesOnEncode(t *testing.T) {
+	one := int64(1)
+	_, losses, err := EncodeResponseJSON(&ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn,
+		Usage: ir.Usage{InputTokens: 1, OutputTokens: 2, CacheReadInputTokens: &one, CacheCreationInputTokens: &one,
+			InputTokensDetails: &ir.InputTokensDetails{CachedTokens: &one}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"usage.cache_read_input_tokens": false, "usage.cache_creation_input_tokens": false, "usage.cached_tokens": false}
+	for _, loss := range losses {
+		if _, ok := want[loss.Path]; ok {
+			want[loss.Path] = true
+		}
+	}
+	for path, seen := range want {
+		if !seen {
+			t.Errorf("missing loss at %s", path)
+		}
+	}
+}

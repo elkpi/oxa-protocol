@@ -90,6 +90,15 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
 		enc.loss("usage.reasoning_tokens", "reasoning_tokens", ir.LossUnmappedField, "Interactions reasoning token detail has no confirmed wire field")
 	}
+	if resp.Usage.CacheReadInputTokens != nil {
+		enc.loss("usage.cache_read_input_tokens", "cache_read_input_tokens", ir.LossUnmappedField, "Interactions has no cache read token field")
+	}
+	if resp.Usage.CacheCreationInputTokens != nil {
+		enc.loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", ir.LossUnmappedField, "Interactions has no cache creation token field")
+	}
+	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
+		enc.loss("usage.cached_tokens", "cached_tokens", ir.LossUnmappedField, "Interactions has no cached token detail field")
+	}
 	raw, err := marshalWire(map[string]any{
 		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
 		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},
@@ -201,6 +210,9 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 				}
 				steps = append(steps, step)
 			case ir.ToolUseBlock:
+				if block.ID == "" || block.Name == "" {
+					return nil, fmt.Errorf("interactions: %s tool_use requires id and name", path)
+				}
 				args, err := objectText(block.Input)
 				if err != nil {
 					return nil, fmt.Errorf("interactions: %s: %w", path, err)
@@ -236,6 +248,9 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 			steps = append(steps, step)
 		case ir.ToolUseBlock:
 			flush()
+			if block.ID == "" || block.Name == "" {
+				return nil, fmt.Errorf("interactions: %s tool_use requires id and name", path)
+			}
 			args, err := objectText(block.Input)
 			if err != nil {
 				return nil, fmt.Errorf("interactions: %s: %w", path, err)
@@ -283,9 +298,11 @@ func (e *encoder) tools(tools []ir.Tool) ([]any, error) {
 		if tool.Description != "" {
 			item["description"] = tool.Description
 		}
-		if len(bytes.TrimSpace(tool.InputSchema)) > 0 {
-			item["parameters"] = json.RawMessage(bytes.TrimSpace(tool.InputSchema))
+		schema := bytes.TrimSpace(tool.InputSchema)
+		if len(schema) == 0 || schema[0] != '{' {
+			return nil, fmt.Errorf("interactions: tools[%d] requires an object input_schema", i)
 		}
+		item["parameters"] = json.RawMessage(schema)
 		out = append(out, item)
 	}
 	return out, nil
@@ -315,6 +332,15 @@ func (e *encoder) generation(req *ir.Request) map[string]any {
 	}
 	if req.Params.ReasoningEffort != "" {
 		e.loss("params.reasoning_effort", "reasoning_effort", ir.LossUnmappedField, "Interactions has no reasoning_effort field")
+	}
+	if req.Params.Verbosity != "" {
+		e.loss("params.verbosity", "verbosity", ir.LossUnmappedField, "Interactions has no verbosity field")
+	}
+	if req.Params.Logprobs != nil {
+		e.loss("params.logprobs", "logprobs", ir.LossUnmappedField, "Interactions has no logprobs field")
+	}
+	if req.Params.TopLogprobs != nil {
+		e.loss("params.top_logprobs", "top_logprobs", ir.LossUnmappedField, "Interactions has no top_logprobs field")
 	}
 	return gen
 }

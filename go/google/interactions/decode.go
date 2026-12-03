@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
@@ -28,8 +29,8 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 	}
 	req := &ir.Request{Model: model}
 	if rawSys, ok := obj["system_instruction"]; ok {
-		sys, _, err := jsonString(rawSys)
-		if err != nil {
+		sys, present, err := jsonString(rawSys)
+		if err != nil || !present {
 			return nil, nil, fmt.Errorf("interactions: system_instruction must be a string")
 		}
 		req.System = []ir.SystemBlock{{Text: sys}}
@@ -47,6 +48,9 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 	}
 	req.Messages = msgs
 	if rawTools, ok := obj["tools"]; ok {
+		if !isJSONArray(rawTools) {
+			return nil, nil, fmt.Errorf("interactions: tools must be an array")
+		}
 		tools, err := d.tools(rawTools)
 		if err != nil {
 			return nil, d.losses, err
@@ -94,7 +98,7 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 	if _, ok := obj["response_modalities"]; ok {
 		d.loss("response_modalities", "response_modalities", ir.LossUnmappedField, "Interactions response_modalities is deprecated and has no IR equivalent")
 	}
-	for key := range obj {
+	for _, key := range sortedKeys(obj) {
 		switch key {
 		case "model", "system_instruction", "input", "tools", "generation_config", "response_format", "previous_interaction_id", "store", "response_mime_type", "response_modalities":
 		default:
@@ -143,18 +147,25 @@ func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
 	if err != nil {
 		return nil, d.losses, err
 	}
-	for key := range obj {
+	usage, err := d.usage(obj["usage"])
+	if err != nil {
+		return nil, d.losses, err
+	}
+	for _, key := range sortedKeys(obj) {
 		switch key {
 		case "id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video":
 		default:
 			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
 		}
 	}
-	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: d.usage(obj["usage"])}, d.losses, nil
+	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: usage}, d.losses, nil
 }
 
 func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("interactions: input is required")
+	}
 	switch raw[0] {
 	case '"':
 		text, _, err := jsonString(raw)
@@ -366,8 +377,8 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 }
 
 func (d *decoder) thought(obj map[string]json.RawMessage, path string) (ir.Block, bool, error) {
-	signature, _, err := jsonString(obj["signature"])
-	if err != nil {
+	signature, signaturePresent, err := jsonString(obj["signature"])
+	if err != nil || (!signaturePresent && len(bytes.TrimSpace(obj["signature"])) > 0) {
 		return nil, false, fmt.Errorf("interactions: %s signature must be a string", path)
 	}
 	var summary []json.RawMessage
@@ -427,7 +438,7 @@ func (d *decoder) result(obj map[string]json.RawMessage, path string) (ir.ToolRe
 	}
 	isError := false
 	if raw, ok := obj["is_error"]; ok {
-		if err := json.Unmarshal(raw, &isError); err != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &isError) != nil {
 			return ir.ToolResultBlock{}, false, fmt.Errorf("interactions: %s is_error must be a boolean", path)
 		}
 	}
@@ -457,7 +468,7 @@ func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
 			Parameters  json.RawMessage `json:"parameters"`
 		}
 		if err := json.Unmarshal(item, &tool); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("interactions: tools[%d] must be an object", i)
 		}
 		if tool.Type != "function" {
 			d.loss(fmt.Sprintf("tools[%d]", i), "type", ir.LossUnsupportedSemantic, "Interactions tool has no supported IR representation")
@@ -478,6 +489,9 @@ func (d *decoder) tools(raw json.RawMessage) ([]ir.Tool, error) {
 }
 
 func (d *decoder) generation(raw json.RawMessage) (ir.Params, *ir.ToolChoice, error) {
+	if !isJSONObject(raw) {
+		return ir.Params{}, nil, fmt.Errorf("interactions: generation_config must be an object")
+	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return ir.Params{}, nil, fmt.Errorf("interactions: generation_config must be an object")
@@ -485,28 +499,28 @@ func (d *decoder) generation(raw json.RawMessage) (ir.Params, *ir.ToolChoice, er
 	var params ir.Params
 	if raw, ok := obj["temperature"]; ok {
 		var value float64
-		if err := json.Unmarshal(raw, &value); err != nil {
+		if !isJSONNumber(raw) || json.Unmarshal(raw, &value) != nil {
 			return ir.Params{}, nil, fmt.Errorf("interactions: temperature must be a number")
 		}
 		params.Temperature = &value
 	}
 	if raw, ok := obj["top_p"]; ok {
 		var value float64
-		if err := json.Unmarshal(raw, &value); err != nil {
+		if !isJSONNumber(raw) || json.Unmarshal(raw, &value) != nil {
 			return ir.Params{}, nil, fmt.Errorf("interactions: top_p must be a number")
 		}
 		params.TopP = &value
 	}
 	if raw, ok := obj["max_output_tokens"]; ok {
 		var value int64
-		if err := json.Unmarshal(raw, &value); err != nil {
+		if !isJSONNumber(raw) || json.Unmarshal(raw, &value) != nil {
 			return ir.Params{}, nil, fmt.Errorf("interactions: max_output_tokens must be an integer")
 		}
 		params.MaxTokens = &value
 	}
 	if raw, ok := obj["stop_sequences"]; ok {
 		var values []string
-		if err := json.Unmarshal(raw, &values); err != nil {
+		if !isJSONArray(raw) || json.Unmarshal(raw, &values) != nil {
 			return ir.Params{}, nil, fmt.Errorf("interactions: stop_sequences must be an array of strings")
 		}
 		params.StopSequences = values
@@ -519,7 +533,7 @@ func (d *decoder) generation(raw json.RawMessage) (ir.Params, *ir.ToolChoice, er
 		}
 		choice = got
 	}
-	for key := range obj {
+	for _, key := range sortedKeys(obj) {
 		switch key {
 		case "temperature", "top_p", "max_output_tokens", "stop_sequences", "tool_choice":
 		default:
@@ -546,6 +560,9 @@ func (d *decoder) choice(raw json.RawMessage) (*ir.ToolChoice, error) {
 			return nil, fmt.Errorf("interactions: tool_choice %q is not supported", mode)
 		}
 	}
+	if !isJSONObject(raw) {
+		return nil, fmt.Errorf("interactions: tool_choice must be a string or an object")
+	}
 	d.loss("generation_config.tool_choice", "tool_choice", ir.LossDegraded, "allowed tools degrade to auto")
 	return &ir.ToolChoice{Mode: ir.ToolChoiceAuto}, nil
 }
@@ -556,13 +573,16 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 		d.loss("response_format", "type", ir.LossUnsupportedSemantic, "Interactions response format has no supported IR representation")
 		return nil, nil
 	}
+	if !isJSONObject(raw) {
+		return nil, fmt.Errorf("interactions: response_format must be an object or an array")
+	}
 	var format struct {
 		Type   string          `json:"type"`
 		Mime   string          `json:"mime_type"`
 		Schema json.RawMessage `json:"schema"`
 	}
 	if err := json.Unmarshal(raw, &format); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("interactions: response_format must be an object or an array")
 	}
 	if format.Type != "text" {
 		d.loss("response_format", "type", ir.LossUnsupportedSemantic, "Interactions response format has no supported IR representation")
@@ -570,10 +590,14 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 	}
 	switch format.Mime {
 	case "application/json":
-		if len(bytes.TrimSpace(format.Schema)) == 0 {
+		schema := bytes.TrimSpace(format.Schema)
+		if len(schema) == 0 {
 			return &ir.ResponseFormat{Type: ir.ResponseFormatJSONObject}, nil
 		}
-		return &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Schema: append(json.RawMessage(nil), bytes.TrimSpace(format.Schema)...)}, nil
+		if !isJSONObject(schema) {
+			return nil, fmt.Errorf("interactions: response_format schema must be an object")
+		}
+		return &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Schema: append(json.RawMessage(nil), schema...)}, nil
 	case "", "text/plain":
 		return &ir.ResponseFormat{Type: ir.ResponseFormatText}, nil
 	default:
@@ -602,27 +626,29 @@ func (d *decoder) status(status string, calls int) (ir.StopReason, error) {
 	}
 }
 
-func (d *decoder) usage(raw json.RawMessage) ir.Usage {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return ir.Usage{}
+func (d *decoder) usage(raw json.RawMessage) (ir.Usage, error) {
+	if len(bytes.TrimSpace(raw)) == 0 || isJSONNull(raw) {
+		return ir.Usage{}, nil
+	}
+	if !isJSONObject(raw) {
+		return ir.Usage{}, fmt.Errorf("interactions: usage must be an object")
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		d.loss("usage", "usage", ir.LossUnmappedField, "Interactions usage has no IR equivalent")
-		return ir.Usage{}
+		return ir.Usage{}, fmt.Errorf("interactions: usage must be an object")
 	}
 	var usage ir.Usage
 	if raw, ok := obj["total_input_tokens"]; ok {
-		if err := json.Unmarshal(raw, &usage.InputTokens); err != nil {
-			d.loss("usage.total_input_tokens", "total_input_tokens", ir.LossUnmappedValue, "Interactions total_input_tokens is not an integer")
+		if !isJSONNumber(raw) || json.Unmarshal(raw, &usage.InputTokens) != nil {
+			return ir.Usage{}, fmt.Errorf("interactions: usage total_input_tokens must be an integer")
 		}
 	}
 	if raw, ok := obj["total_output_tokens"]; ok {
-		if err := json.Unmarshal(raw, &usage.OutputTokens); err != nil {
-			d.loss("usage.total_output_tokens", "total_output_tokens", ir.LossUnmappedValue, "Interactions total_output_tokens is not an integer")
+		if !isJSONNumber(raw) || json.Unmarshal(raw, &usage.OutputTokens) != nil {
+			return ir.Usage{}, fmt.Errorf("interactions: usage total_output_tokens must be an integer")
 		}
 	}
-	for key := range obj {
+	for _, key := range sortedKeys(obj) {
 		switch key {
 		case "total_input_tokens", "total_output_tokens":
 		case "total_thought_tokens":
@@ -631,7 +657,7 @@ func (d *decoder) usage(raw json.RawMessage) ir.Usage {
 			d.loss("usage."+key, key, ir.LossUnmappedField, "Interactions usage field "+key+" has no IR equivalent")
 		}
 	}
-	return usage
+	return usage, nil
 }
 
 func validatePairs(msgs []ir.Message) error {
@@ -702,7 +728,7 @@ func step(raw json.RawMessage) (string, map[string]json.RawMessage, error) {
 }
 
 func jsonString(raw json.RawMessage) (string, bool, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 || isJSONNull(raw) {
 		return "", false, nil
 	}
 	var value string
@@ -710,4 +736,40 @@ func jsonString(raw json.RawMessage) (string, bool, error) {
 		return "", true, err
 	}
 	return value, true, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '['
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '{'
+}
+
+func isJSONNumber(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return false
+	}
+	switch raw[0] {
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return true
+	default:
+		return false
+	}
+}
+
+func sortedKeys(obj map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

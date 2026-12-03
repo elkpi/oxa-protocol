@@ -300,7 +300,7 @@ func streamUsage(fields map[string]json.RawMessage, losses *[]ir.Loss) (ir.Usage
 		switch key {
 		case "total_input_tokens", "total_output_tokens":
 			var value int64
-			if err := json.Unmarshal(raw, &value); err != nil {
+			if !isJSONNumber(raw) || json.Unmarshal(raw, &value) != nil {
 				return ir.Usage{}, fmt.Errorf("interactions: usage %s must be an integer", key)
 			}
 			if key == "total_input_tokens" {
