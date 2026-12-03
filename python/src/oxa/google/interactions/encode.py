@@ -86,6 +86,8 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             item = {"type": "function", "name": tool.name}
             if tool.description:
                 item["description"] = tool.description
+            if tool.strict is not None:
+                losses.append(Loss(f"tools[{index}].strict", "strict", "unmapped-field", "Interactions has no strict field"))
             item["parameters"] = tool.input_schema
             tools.append(item)
         if tools:
@@ -101,6 +103,8 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         if req.params.stop_sequences:
             generation["stop_sequences"] = req.params.stop_sequences
         if req.params.response_format is not None:
+            if getattr(req.params.response_format, "strict", None) is not None:
+                losses.append(Loss("params.response_format.strict", "strict", "unmapped-field", "Interactions has no strict field"))
             out["response_format"] = _format(req.params.response_format)
     if req.tool_choice is not None:
         if req.tool_choice.mode in ("auto", "any", "none"):

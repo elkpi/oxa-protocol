@@ -35,6 +35,20 @@ _SERVER = {
     "retrieval_call", "retrieval_result", "processing_call", "processing_result",
 }
 _STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "function_result"}
+_CONTENT = {"text", "image", "document", "audio", "video"}
+
+
+def _step_like(value: Any) -> bool:
+    """Whether an object's ``type`` should project as a step, not content.
+
+    Known steps and any non-empty string type that is not a content kind
+    project as steps, so an unknown step reports one loss instead of making
+    the whole input look like an unknown content type.
+    """
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("type")
+    return isinstance(kind, str) and bool(kind) and (kind in _STEPS or kind not in _CONTENT)
 
 
 class InteractionsError(ValueError):
@@ -185,9 +199,9 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
     if isinstance(value, str):
         return [Message("user", [TextBlock(text=value)])]
     if isinstance(value, dict):
-        if value.get("type") in _STEPS:
+        if _step_like(value):
             messages: list[Message] = []
-            _request_step(value, "input", messages, losses, document)
+            _request_step(value, "input", messages, losses, document, "")
             return messages or (_raise("interactions: input has no representable content"))
         block = _content(value, "input", losses)
         if block is None:
@@ -195,10 +209,12 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
         return [Message("user", [block])]
     if isinstance(value, list) and value:
         first = value[0]
-        if isinstance(first, dict) and first.get("type") in _STEPS:
+        if _step_like(first):
             messages = []
+            prev_kind = ""
             for index, step in enumerate(value):
-                _request_step(step, f"input[{index}]", messages, losses, document)
+                _request_step(step, f"input[{index}]", messages, losses, document, prev_kind)
+                prev_kind = step.get("type") if isinstance(step, dict) and isinstance(step.get("type"), str) else ""
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
             return messages
@@ -215,7 +231,7 @@ def _raise(message: str) -> list[Message]:
 
 def _request_step(
     step: Any, path: str, messages: list[Message], losses: list[Loss],
-    document: RawDocument | None,
+    document: RawDocument | None, prev_kind: str,
 ) -> None:
     step = _object(step, path)
     kind = step.get("type")
@@ -225,7 +241,15 @@ def _request_step(
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
         if blocks:
             _audit_unknown(step, {"type", "content"}, path, losses)
-            messages.append(Message("user" if kind == "user_input" else "assistant", blocks))
+            role = "user" if kind == "user_input" else "assistant"
+            joins = messages and messages[-1].role == role and (
+                (kind == "model_output" and prev_kind == "function_call")
+                or (kind == "user_input" and prev_kind == "function_result")
+            )
+            if joins:
+                messages[-1].content.extend(blocks)
+            else:
+                messages.append(Message(role, blocks))
     elif kind == "thought":
         block = _thought(step, path, losses)
         if block:
@@ -389,6 +413,11 @@ def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoi
             losses.append(Loss("generation_config.tool_choice", "tool_choice", "degraded", "validated tool choice degrades to auto"))
             choice = ToolChoice(mode="auto")
         elif isinstance(raw, dict):
+            if "allowed_tools" not in raw:
+                raise InteractionsError("interactions: tool_choice object requires allowed_tools")
+            for key in raw:
+                if key != "allowed_tools":
+                    losses.append(Loss(f"generation_config.tool_choice.{key}", key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
             losses.append(Loss("generation_config.tool_choice", "tool_choice", "degraded", "allowed tools degrade to auto"))
             choice = ToolChoice(mode="auto")
         else:

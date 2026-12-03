@@ -329,13 +329,45 @@ class InteractionsVectorsTest(unittest.TestCase):
         _, losses = decode_response(json.loads(raw), raw_text=raw)
         self.assertEqual([loss.path for loss in losses], ["status", "z", "steps[0].content[0].future", "a"])
 
+    def test_stream_event_type_null_does_not_fall_back(self) -> None:
+        decoder = StreamDecoder()
+        with self.assertRaises(interactions.InteractionsStreamError):
+            decoder.feed({"event_type": None, "type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+
+    def test_empty_signature_does_not_poison_block(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+        decoder.feed({"event_type": "step.start", "index": 0, "step": {"type": "model_output"}})
+        with self.assertRaises(interactions.InteractionsStreamError):
+            decoder.feed({"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": ""}})
+        decoder.feed({"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "S"}})
+
+    def test_completion_identity_mismatch_is_rejected(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+        decoder.feed({"event_type": "step.start", "index": 0, "step": {"type": "model_output"}})
+        with self.assertRaises(interactions.InteractionsStreamError):
+            decoder.feed({"event_type": "interaction.completed", "interaction": {"id": "other", "status": "completed"}})
+        decoder.feed({"event_type": "interaction.completed", "interaction": {"id": "r", "status": "completed"}})
+
+    def test_tool_choice_object_requires_allowed_tools(self) -> None:
+        with self.assertRaises(interactions.InteractionsError):
+            decode_request({"model": "m", "input": "hi", "generation_config": {"tool_choice": {"disable": True}}})
+        _, losses = decode_request({"model": "m", "input": "hi", "generation_config": {"tool_choice": {"allowed_tools": [{"name": "f"}]}}})
+        self.assertEqual([(loss.path, loss.reason) for loss in losses], [("generation_config.tool_choice", "degraded")])
+
+    def test_input_type_non_string_is_structural_error(self) -> None:
+        for kind in (["text"], {"nested": True}, 5):
+            with self.subTest(kind=kind), self.assertRaises(interactions.InteractionsError):
+                decode_request({"model": "m", "input": {"type": kind}})
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 30)
+        self.assertEqual(len(vectors), 36)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

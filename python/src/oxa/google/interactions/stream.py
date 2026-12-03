@@ -134,20 +134,32 @@ class StreamDecoder:
             raise InteractionsStreamError(str(error)) from error
         before = len(self._losses)
         was_dropped = self._open == "drop"
+        kind = self._event_kind(event)
         try:
-            events = self._feed(event)
+            events = self._feed(event, kind)
         except InteractionsStreamError:
             del self._losses[before:]
             raise
-        self._audit_event(event, was_dropped)
+        self._audit_event(event, kind, was_dropped)
         if document is not None:
             losses = self._losses[before:]
             _order_json_losses(document, losses)
             self._losses[before:] = losses
         return events
 
-    def _audit_event(self, event: dict[str, Any], was_dropped: bool) -> None:
-        kind = event.get("event_type") or event.get("type")
+    @staticmethod
+    def _event_kind(payload: dict[str, Any]) -> str:
+        if "event_type" in payload:
+            kind = payload["event_type"]
+            if not isinstance(kind, str) or kind == "":
+                raise InteractionsStreamError("interactions: stream event event_type must be a non-empty string")
+            return kind
+        kind = payload.get("type")
+        if not isinstance(kind, str) or kind == "":
+            raise InteractionsStreamError("interactions: stream event type is required")
+        return kind
+
+    def _audit_event(self, event: dict[str, Any], kind: str, was_dropped: bool) -> None:
         envelope = {"event_type", "type"}
         if kind in ("interaction.created", "interaction.completed"):
             _audit_unknown(event, envelope | {"interaction"}, "", self._losses)
@@ -179,15 +191,12 @@ class StreamDecoder:
         elif kind == "step.stop" and not was_dropped:
             _audit_unknown(event, envelope | {"index"}, "", self._losses)
 
-    def _feed(self, event: dict[str, Any]) -> list[Event]:
+    def _feed(self, event: dict[str, Any], kind: str) -> list[Event]:
         if self._flushed:
             raise InteractionsStreamError("interactions: event after Flush")
         if self._completed:
             raise InteractionsStreamError("interactions: event after completion")
         payload = _object(event, "stream event")
-        kind = payload.get("event_type") or payload.get("type")
-        if not isinstance(kind, str) or kind == "":
-            raise InteractionsStreamError("interactions: stream event type is required")
         if kind == "interaction.created":
             return self._created(payload.get("interaction"))
         if kind == "interaction.status_update":
@@ -295,12 +304,12 @@ class StreamDecoder:
         if kind == "thought_signature":
             if self._open not in ("thinking", "text", "tool"):
                 raise InteractionsStreamError("interactions: signature has no open block")
-            if self._sig_seen:
-                raise InteractionsStreamError("interactions: second signature on one block")
-            self._sig_seen = True
             signature = delta.get("signature")
             if not isinstance(signature, str) or signature == "":
                 raise InteractionsStreamError("interactions: signature must be a non-empty string")
+            if self._sig_seen:
+                raise InteractionsStreamError("interactions: second signature on one block")
+            self._sig_seen = True
             pending = ContentBlockDelta(index=self._next, delta=SignatureDelta(signature=signature))
             if self._open == "tool":
                 self._pending.append(pending)
@@ -364,6 +373,18 @@ class StreamDecoder:
             raise InteractionsStreamError("interactions: completion before interaction.created")
         interaction = _object(raw, "interaction")
         status = _string(interaction.get("status"), "status")
+        identity = interaction.get("id")
+        if identity is not None:
+            if not isinstance(identity, str):
+                raise InteractionsStreamError("interactions: interaction.completed id must be a string")
+            if identity and self._id and identity != self._id:
+                raise InteractionsStreamError("interactions: interaction.completed id does not match the stream identity")
+        model = interaction.get("model")
+        if model is not None:
+            if not isinstance(model, str):
+                raise InteractionsStreamError("interactions: interaction.completed model must be a string")
+            if model and self._model and model != self._model:
+                raise InteractionsStreamError("interactions: interaction.completed model does not match the stream identity")
         retained_calls = self._calls + (1 if self._open == "tool" else 0)
         if status == "completed":
             if retained_calls:
@@ -488,6 +509,8 @@ class StreamEncoder:
                     raise InteractionsStreamError(f"interactions: thinking delta on {self._open} block")
                 payload = {"type": "thought_summary", "content": {"type": "text", "text": delta.text}}
             elif isinstance(delta, SignatureDelta):
+                if not delta.signature:
+                    raise InteractionsStreamError("interactions: signature delta requires a non-empty signature")
                 self._signature, self._signature_seen = "", True
                 if self._open == "function_call":
                     self._signature_pending = delta.signature
