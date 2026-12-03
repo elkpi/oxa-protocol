@@ -97,6 +97,57 @@ class RawDocument:
         return None if token is None else self.text[token[0]:token[1]]
 
 
+class RawJSONObject(dict):
+    """A parsed JSON object that remembers its source text so opaque members
+    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
+
+    def __init__(self, raw: str, label: str = "JSON object") -> None:
+        try:
+            value = json.loads(raw, parse_constant=_reject_constant)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"{label} must be a JSON object") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{label} must be a JSON object")
+        super().__init__(value)
+        self.raw = raw.strip()
+
+
+def dump_json(value: Any) -> str:
+    """Serialize JSON, emitting a RawJSONObject's source text verbatim.
+
+    The parsed value must still match its source (type-sensitively) so an IR
+    edit invalidates the retained text instead of emitting a stale value.
+    """
+    replacements: list[tuple[tuple, str]] = []
+
+    def prepare(item: Any, path: tuple) -> Any:
+        if isinstance(item, RawJSONObject):
+            from oxa._raw_schema import _same_value
+
+            if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
+                raise ValueError("raw JSON no longer matches its value")
+            replacements.append((path, item.raw))
+            return {}
+        if isinstance(item, dict):
+            return {key: prepare(child, path + (key,)) for key, child in item.items()}
+        if isinstance(item, list):
+            return [prepare(child, path + (index,)) for index, child in enumerate(item)]
+        return item
+
+    clone = prepare(value, ())
+    text = json.dumps(clone, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if not replacements:
+        return text
+    document = RawDocument(text)
+    for path, raw in sorted(replacements, key=lambda pair: document.tokens.get(pair[0], (-1, -1))[0], reverse=True):
+        token = document.tokens.get(path)
+        if token is None:
+            raise ValueError("raw JSON path not found in serialized document")
+        start, end = token
+        text = text[:start] + raw + text[end:]
+    return text
+
+
 def compact_json(raw: str) -> str:
     """Remove JSON whitespace outside strings while preserving the source tokens."""
     out: list[str] = []

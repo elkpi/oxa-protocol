@@ -21,8 +21,10 @@ def _reject_constant(_: str) -> None:
 
 
 def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], schema: dict[str, Any], raw: str | None) -> str:
+    from oxa._wire import dump_json
+
     if raw is None:
-        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return dump_json(value)
     from oxa._wire import RawDocument
 
     try:
@@ -42,7 +44,7 @@ def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], sch
     if path[-1] not in current:
         raise ValueError("response format schema not found in encoded JSON")
     current[path[-1]] = {}
-    text = json.dumps(root, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    text = dump_json(root)
     token = RawDocument(text).tokens.get(path)
     if token is None:
         raise ValueError("response format schema not found in encoded JSON")

@@ -23,23 +23,15 @@ from oxa.ir.types import (
 from oxa.modelmap import Table
 
 from oxa._raw_schema import _same_value
-from oxa._wire import _reject_constant
+from oxa._wire import _reject_constant, dump_json
 from oxa.google.interactions.decode import InteractionsError, _RawObject
 
 
 def _dump_wire(value: Any) -> str:
-    if isinstance(value, _RawObject):
-        if json.loads(value.raw) != value:
-            raise InteractionsError("interactions: raw JSON no longer matches its value")
-        return value.raw
-    if isinstance(value, dict):
-        return "{" + ",".join(
-            json.dumps(key, ensure_ascii=False) + ":" + _dump_wire(item)
-            for key, item in value.items()
-        ) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(_dump_wire(item) for item in value) + "]"
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    try:
+        return dump_json(value)
+    except ValueError as exc:
+        raise InteractionsError(str(exc)) from exc
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
@@ -131,6 +123,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         elif (
             req.tool_choice is not None
             and req.tool_choice.disable_parallel is not None
+            and annotation.source == "anthropic"
             and (annotation.kind == "disable_parallel_tool_use" or (annotation.omission is not None and annotation.omission.field == "disable_parallel_tool_use"))
         ):
             continue

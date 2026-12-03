@@ -1533,11 +1533,13 @@ def dump_request_json(req: Request) -> str:
     """编码 canonical 请求并保留响应格式 schema 的原始文本。"""
     from oxa._raw_schema import serialize_json_with_schema
 
+    from oxa._wire import dump_json
+
     wire = dump_request(req)
     fmt = req.params.response_format if req.params else None
     if isinstance(fmt, ResponseFormatJsonSchema):
         return serialize_json_with_schema(wire, ("params", "response_format", "schema"), fmt.schema, fmt.schema_raw)
-    return json.dumps(wire, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return dump_json(wire)
 
 
 def dump_response_format(rf: ResponseFormat) -> dict[str, Any]:
@@ -1625,7 +1627,14 @@ def load_system_block(data: dict[str, Any]) -> TextBlock:
 
 
 def load_request(data: dict[str, Any] | str) -> Request:
-    raw: dict[str, Any] = json.loads(data) if isinstance(data, str) else data
+    document = None
+    if isinstance(data, str):
+        from oxa._wire import RawDocument
+
+        document = RawDocument(data)
+        raw: dict[str, Any] = document.data
+    else:
+        raw = data
     version = raw.get("specVersion")
     if version not in SUPPORTED_SPEC_VERSIONS:
         raise CodecError(
@@ -1648,8 +1657,15 @@ def load_request(data: dict[str, Any] | str) -> Request:
 
     tools: list[Tool] | None = None
     if "tools" in raw:
+        from oxa._wire import RawJSONObject, compact_json
+
         tools = []
-        for t in raw["tools"]:
+        for tool_index, t in enumerate(raw["tools"]):
+            precise_schema = None
+            if document is not None and isinstance(t.get("input_schema"), dict):
+                source = document.field(("tools", tool_index, "input_schema"))
+                if source is not None:
+                    precise_schema = RawJSONObject(compact_json(source), "input_schema")
             tool_native = tuple(load_native_annotation(a) for a in t.get("native", []))
             tool_type = t.get("type", "function")
             if "strict" in t and (tool_type != "function" or not isinstance(t["strict"], bool)):
@@ -1717,7 +1733,7 @@ def load_request(data: dict[str, Any] | str) -> Request:
                 tools.append(
                     Tool(
                         name=t["name"],
-                        input_schema=t["input_schema"],
+                        input_schema=precise_schema if precise_schema is not None else t["input_schema"],
                         description=t.get("description"),
                         native=tool_native,
                         strict=t.get("strict"),

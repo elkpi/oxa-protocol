@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, _reject_constant, compact_json, parse_path
+from oxa._wire import RawDocument, RawJSONObject, compact_json, parse_path
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
@@ -51,19 +51,12 @@ def _step_like(value: Any) -> bool:
     return isinstance(kind, str) and bool(kind) and (kind in _STEPS or kind not in _CONTENT)
 
 
-class _RawObject(dict[str, Any]):
-    """A parsed JSON object that remembers its source text so opaque members
-    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
-
+class _RawObject(RawJSONObject):
     def __init__(self, raw: str, label: str = "tool arguments") -> None:
         try:
-            value = json.loads(raw, parse_constant=_reject_constant)
-        except (ValueError, TypeError) as exc:
-            raise InteractionsError(f"interactions: {label} must be a JSON object") from exc
-        if not isinstance(value, dict):
-            raise InteractionsError(f"interactions: {label} must be a JSON object")
-        super().__init__(value)
-        self.raw = raw.strip()
+            super().__init__(raw, "interactions: " + label)
+        except ValueError as exc:
+            raise InteractionsError(str(exc)) from exc
 
 
 class InteractionsError(ValueError):

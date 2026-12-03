@@ -469,7 +469,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             native=(NativeAnnotation(
                 source="anthropic",
                 kind="disable_parallel_tool_use",
-                value='"true"',
+                value='true',
                 omission=NativeOmission(field="disable_parallel_tool_use", reason="unmapped-field"),
             ),),
         )
@@ -493,7 +493,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 48)
+        self.assertEqual(len(vectors), 50)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

@@ -434,11 +434,13 @@ def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, 
     """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。"""
     from oxa._raw_schema import serialize_json_with_schema
 
+    from oxa._wire import dump_json
+
     wire, losses = encode_request(req, table)
     fmt = req.params.response_format if req.params else None
     if isinstance(fmt, ResponseFormatJsonSchema):
         return serialize_json_with_schema(wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw), losses
-    return json.dumps(wire, ensure_ascii=False, allow_nan=False, separators=(",", ":")), losses
+    return dump_json(wire), losses
 
 
 def encode_request_blocks(
