@@ -48,11 +48,11 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 40) return 7;
+    if (!report->failures.empty() || report->executed != 42) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
-    auto request_wire = oxa::json::parse(R"({"model":"m","input":[)" + call + R"(,{"type":"function_result","call_id":"c1","result":"ok"}]})");
+    auto request_wire = oxa::json::parse(R"({"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},)" + call + R"(,{"type":"function_result","call_id":"c1","result":"ok"}]})");
     auto response_wire = oxa::json::parse(R"({"id":"r","model":"m","status":"requires_action","steps":[)" + call + "]}");
     if (!request_wire.ok() || !response_wire.ok()) return 8;
     auto request_decoded = oxa::google::interactions::decode_request(*request_wire);
@@ -511,6 +511,37 @@ int main() {
         if (!decoded.ok() || decoded->value.messages.size() != 3 || decoded->value.messages[1].content.size() != 4) {
             std::cerr << "same-side step run did not merge into one message\n";
             return 407;
+        }
+    }
+    {
+        const auto raw = R"({"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{ "type" : "object", "title" : "Test" }}})";
+        auto wire = oxa::json::parse(raw);
+        if (!wire.ok()) return 408;
+        auto decoded = oxa::google::interactions::decode_request(*wire);
+        if (!decoded.ok()) return 409;
+        auto encoded = oxa::google::interactions::encode_request(decoded->value);
+        if (!encoded.ok()) return 410;
+        if (oxa::json::serialize(encoded->value).find(R"({ "type" : "object", "title" : "Test" })") == std::string::npos) {
+            std::cerr << "response_format schema source was not preserved\n";
+            return 411;
+        }
+    }
+    {
+        for (const auto* text : {R"({"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]})", R"({"model":"m","input":{"type":"future_step"}})"}) {
+            auto wire = oxa::json::parse(text);
+            if (!wire.ok() || oxa::google::interactions::decode_request(*wire).ok()) {
+                std::cerr << "assistant-first or dropped-only input was accepted\n";
+                return 412;
+            }
+        }
+    }
+    {
+        auto wire = oxa::json::parse(R"({"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"future_step"},{"type":"model_output","content":[{"type":"text","text":"check"}]},{"type":"function_result","call_id":"c","result":"ok"}]})");
+        if (!wire.ok()) return 413;
+        auto decoded = oxa::google::interactions::decode_request(*wire);
+        if (!decoded.ok() || decoded->value.messages.size() != 3 || decoded->value.messages[1].content.size() != 2) {
+            std::cerr << "dropped step broke same-side joining\n";
+            return 414;
         }
     }
     std::cout << "ok\n";

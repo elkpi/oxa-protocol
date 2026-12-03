@@ -171,12 +171,21 @@ void append_block(std::vector<ir::Message>& messages, std::string role, ir::Bloc
     messages.push_back(std::move(message));
 }
 
-// The message side a step keeps open. A step of that side joins the currently
-// open message instead of starting a new one.
-std::optional<std::string> open_side(std::string_view kind) {
-    if (kind == "model_output" || kind == "thought" || kind == "function_call") return std::string("assistant");
-    if (kind == "user_input" || kind == "function_result") return std::string("user");
-    return std::nullopt;
+// A step type projects to IR content when it is one of these kinds. Dropped
+// (unknown/server) steps are transparent to the same-side run used for joining.
+bool recognized_kind(std::string_view kind) {
+    return kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result";
+}
+
+void append_blocks(std::vector<ir::Message>& messages, const std::string& role, std::vector<ir::Block> blocks) {
+    if (!messages.empty() && messages.back().role == role) {
+        for (auto& block : blocks) messages.back().content.push_back(std::move(block));
+        return;
+    }
+    ir::Message message;
+    message.role = role;
+    message.content = std::move(blocks);
+    messages.push_back(std::move(message));
 }
 
 Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, std::string_view prev_kind = "") {
@@ -187,14 +196,15 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
         if (!blocks.ok()) return blocks.status();
         if (!blocks->empty()) {
             audit_unknown(step, {"type", "content"}, path, losses);
-            const std::string role = kind == "user_input" ? "user" : "assistant";
-            const auto open = open_side(prev_kind);
-            const bool joins = !messages.empty() && messages.back().role == role && open.has_value() && *open == role;
-            if (joins) {
-                for (auto& block : *blocks) messages.back().content.push_back(std::move(block));
+            if (kind == "model_output") {
+                append_blocks(messages, "assistant", std::move(*blocks));
+            } else if (prev_kind == "function_result" && !messages.empty() && messages.back().role == "user") {
+                // Join the open user message only inside a tool turn; two plain
+                // user messages stay separate.
+                append_blocks(messages, "user", std::move(*blocks));
             } else {
                 ir::Message message;
-                message.role = role;
+                message.role = "user";
                 message.content = std::move(*blocks);
                 messages.push_back(std::move(message));
             }
@@ -290,7 +300,9 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
             const json::Value& item = input.as_array()[i];
             if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, prev_kind); !status.ok()) return status;
             const json::Value* type = item.get("type");
-            prev_kind = type != nullptr && type->is_string() ? type->as_string() : std::string();
+            // Dropped (unknown/server) steps leave no IR message, so they must
+            // not break the same-side run used for joining.
+            if (type != nullptr && type->is_string() && recognized_kind(type->as_string())) prev_kind = type->as_string();
         }
         if (messages.empty()) return invalid("interactions: input has no representable content");
         return messages;
@@ -324,6 +336,9 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
     std::vector<ir::Loss> losses;
     auto messages = decode_input(*input, losses);
     if (!messages.ok()) return messages.status();
+    // INV-2: the projection must start with a user message. Interactions has
+    // no web-search history exception, so an assistant-first projection is invalid.
+    if (messages->empty() || (*messages)[0].role != "user") return invalid("interactions: input must begin with a user message (INV-2)");
     if (Status status = validate_pairs(*messages); !status.ok()) return status;
     ir::Request request;
     request.model = model->as_string();
@@ -624,10 +639,21 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
             if (request.params->max_tokens.has_value()) generation.set("max_output_tokens", json::Value::integer(*request.params->max_tokens));
             if (request.params->stop_sequences.has_value()) { json::Value stops = json::Value::array(); for (const std::string& stop : *request.params->stop_sequences) stops.push_back(json::Value::string(stop)); generation.set("stop_sequences", std::move(stops)); }
             if (request.params->response_format.has_value()) {
-                if (request.params->response_format->strict.has_value()) losses.push_back(make_loss("params.response_format.strict", "strict", "unmapped-field", "Interactions has no strict field"));
+                const auto& rf = *request.params->response_format;
+                if (!rf.name.empty()) losses.push_back(make_loss("params.response_format.name", "name", "unmapped-field", "Interactions response format has no name field"));
+                if (rf.description.has_value() && !rf.description->empty()) losses.push_back(make_loss("params.response_format.description", "description", "unmapped-field", "Interactions response format has no description field"));
+                if (rf.strict.has_value()) losses.push_back(make_loss("params.response_format.strict", "strict", "unmapped-field", "Interactions has no strict field"));
                 json::Value format = json::Value::object(); format.set("type", json::Value::string("text"));
-                if (request.params->response_format->type == "json_schema") { format.set("mime_type", json::Value::string("application/json")); format.set("schema", *request.params->response_format->schema); }
-                else if (request.params->response_format->type == "json_object") format.set("mime_type", json::Value::string("application/json"));
+                if (rf.type == "json_schema") {
+                    format.set("mime_type", json::Value::string("application/json"));
+                    if (!rf.schema.has_value()) return invalid("interactions: json_schema response format requires a schema");
+                    // Preserve the schema source text (spec/01 §3.7.1): the IR
+                    // value retains its source span, so emit it verbatim.
+                    auto preserved = json::preserve_source(*rf.schema);
+                    if (!preserved.ok()) return preserved.status();
+                    format.set("schema", std::move(*preserved));
+                }
+                else if (rf.type == "json_object") format.set("mime_type", json::Value::string("application/json"));
                 else format.set("mime_type", json::Value::string("text/plain"));
                 out.set("response_format", std::move(format));
             }
