@@ -121,20 +121,6 @@ const contentKinds = new Set(["text", "image", "document", "audio", "video"]);
 // thought, and function_call; user steps are user_input and function_result.
 // A step of that side joins the currently open message instead of starting a
 // new one.
-// A step project to IR content when it is one of these kinds. Dropped (unknown
-// or server) steps are transparent to the same-side run used when joining.
-const recognizedKinds = new Set([
-  "user_input",
-  "model_output",
-  "thought",
-  "function_call",
-  "function_result",
-]);
-
-function recognizedKind(kind: unknown): string {
-  return typeof kind === "string" && recognizedKinds.has(kind) ? kind : "";
-}
-
 // A step array is recognized by a non-content string `type` at its head, so an
 // unknown step reports one loss instead of rejecting the whole input as an
 // unknown content type.
@@ -1134,11 +1120,20 @@ function requestSteps(
           if (!block.content.length)
             fail("interactions: function result content must be text");
           let resultText = "";
-          for (const part of block.content) {
+          block.content.forEach((part, k) => {
             if (part.type !== "text")
               fail("interactions: function result content must be text");
+            if (part.citations?.length)
+              losses.push(
+                loss(
+                  `messages[${i}].content[${j}].content[${k}]`,
+                  "citations",
+                  "unsupported-semantic",
+                  "Interactions has no text citation representation",
+                ),
+              );
             resultText += part.text;
-          }
+          });
           stepsOut.push({
             type: "function_result",
             call_id: block.tool_use_id,
@@ -1425,6 +1420,15 @@ function encodeGeneration(request: Request, losses: Loss[]): JsonObject {
           "tool_choice",
           "unmapped-field",
           "Interactions has no equivalent tool choice",
+        ),
+      );
+    if (request.tool_choice.disable_parallel !== undefined)
+      losses.push(
+        loss(
+          "tool_choice",
+          "disable_parallel",
+          "unmapped-field",
+          "Interactions has no parallel tool control",
         ),
       );
   }

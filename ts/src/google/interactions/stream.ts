@@ -770,6 +770,7 @@ export class InteractionsStreamEncoder {
       if (this.#open === "drop") {
         if (
           this.#blockKind === "custom" &&
+          this.#fragments.length > 0 &&
           this.#fragments.join("") !== this.#customInput
         )
           fail(
