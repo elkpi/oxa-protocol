@@ -335,11 +335,64 @@ func TestStreamRetryDoesNotDuplicateUsageLoss(t *testing.T) {
 	}
 	count := 0
 	for _, loss := range d.Losses() {
-		if loss.Path == "usage.total_thought_tokens" {
+		if loss.Path == "interaction.usage.total_thought_tokens" {
 			count++
 		}
 	}
 	if count != 1 {
 		t.Fatalf("expected exactly one usage loss after retry, got %d (%+v)", count, d.Losses())
+	}
+}
+
+func TestNullNativeStepIndexesAreRejected(t *testing.T) {
+	for _, kind := range []string{"start", "delta", "stop"} {
+		t.Run(kind, func(t *testing.T) {
+			d := NewStreamDecoder()
+			if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`)); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "start" {
+				if _, err := d.FeedJSON([]byte(`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wire := `{"event_type":"step.` + kind + `","index":null,"step":{"type":"model_output"},"delta":{"type":"text","text":"hi"}}`
+			if _, err := d.FeedJSON([]byte(wire)); err == nil {
+				t.Fatal("accepted a null index")
+			}
+		})
+	}
+}
+
+func TestUsageTypeErrorDoesNotCommitLosses(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m","earlier":0}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := `{"event_type":"interaction.completed","interaction":{"status":"failed","usage":{"extra":1,"total_input_tokens":"bad"}}}`
+	if _, err := d.FeedJSON([]byte(bad)); err == nil || len(d.Losses()) != 1 {
+		t.Fatalf("malformed event committed a loss: %v, %+v", err, d.Losses())
+	}
+	good := `{"event_type":"interaction.completed","interaction":{"usage":{"extra":1,"total_input_tokens":1},"status":"failed"}}`
+	events, err := d.FeedJSON([]byte(good))
+	if err != nil || len(events) != 3 {
+		t.Fatalf("successful retry: %v, %+v", err, events)
+	}
+	if _, ok := events[0].(ir.ContentBlockStop); !ok {
+		t.Fatalf("successful retry did not close the block: %+v", events)
+	}
+	want := []string{"interaction.earlier", "interaction.usage.extra", "interaction.status"}
+	if len(d.Losses()) != len(want) {
+		t.Fatalf("unexpected losses: %+v", d.Losses())
+	}
+	for i, path := range want {
+		if d.Losses()[i].Path != path {
+			t.Fatalf("unexpected loss order: %+v", d.Losses())
+		}
 	}
 }

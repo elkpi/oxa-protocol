@@ -11,6 +11,9 @@ import (
 // OrderJSONLosses places losses at their source locations, preserving the
 // existing order when multiple losses point to the same JSON value.
 func OrderJSONLosses(raw []byte, losses []Loss) {
+	if len(losses) < 2 {
+		return
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	// A loss is keyed by both its node path and, for field losses, the member

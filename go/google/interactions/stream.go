@@ -48,6 +48,21 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			return nil, fmt.Errorf("interactions: stream event type is required")
 		}
 	}
+	before := len(d.losses)
+	wasDropped := d.open == "drop"
+	events, err := d.feedEvent(kind, event)
+	if err != nil {
+		d.losses = d.losses[:before]
+		return nil, err
+	}
+	audit := decoder{losses: d.losses}
+	auditStreamEvent(&audit, event, kind, wasDropped, d.open == "drop")
+	d.losses = audit.losses
+	ir.OrderJSONLosses(raw, d.losses[before:])
+	return events, nil
+}
+
+func (d *StreamDecoder) feedEvent(kind string, event map[string]json.RawMessage) ([]ir.Event, error) {
 	switch kind {
 	case "interaction.created":
 		return d.created(event["interaction"])
@@ -111,7 +126,8 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 	if d.open != "" {
 		return nil, fmt.Errorf("interactions: step.start before step.stop")
 	}
-	if err := json.Unmarshal(event["index"], &d.nativeIndex); err != nil || d.nativeIndex < 0 {
+	var nativeIndex int
+	if raw := event["index"]; !isJSONNumber(raw) || json.Unmarshal(raw, &nativeIndex) != nil || nativeIndex < 0 {
 		return nil, fmt.Errorf("interactions: step.start requires a non-negative index")
 	}
 	var step map[string]json.RawMessage
@@ -122,6 +138,7 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 	if err != nil || !present || kind == "" {
 		return nil, fmt.Errorf("interactions: step.start requires a step type")
 	}
+	d.nativeIndex = nativeIndex
 	d.signatureSeen = false
 	index := d.next
 	switch kind {
@@ -250,7 +267,7 @@ func (d *StreamDecoder) checkNativeIndex(event map[string]json.RawMessage) error
 		return fmt.Errorf("interactions: step event without an open step")
 	}
 	var index int
-	if err := json.Unmarshal(event["index"], &index); err != nil || index != d.nativeIndex {
+	if raw := event["index"]; !isJSONNumber(raw) || json.Unmarshal(raw, &index) != nil || index != d.nativeIndex {
 		return fmt.Errorf("interactions: step index does not match open step")
 	}
 	return nil
@@ -324,7 +341,7 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 		stop = ir.StopToolUse
 	default:
 		stop = ir.StopOther
-		d.losses = append(d.losses, ir.Loss{Path: "status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + status})
+		d.losses = append(d.losses, ir.Loss{Path: "interaction.status", Field: "status", Reason: ir.LossUnmappedValue, Detail: "unmapped interaction status " + status})
 	}
 	usage := ir.Usage{}
 	if rawUsage, ok := interaction["usage"]; ok {
@@ -374,9 +391,9 @@ func streamUsage(raw json.RawMessage, losses *[]ir.Loss) (ir.Usage, error) {
 				usage.OutputTokens = value
 			}
 		case "total_thought_tokens":
-			*losses = append(*losses, ir.Loss{Path: "usage.total_thought_tokens", Field: "total_thought_tokens", Reason: ir.LossUnmappedField, Detail: "Interactions total_thought_tokens has no confirmed IR equivalent"})
+			*losses = append(*losses, ir.Loss{Path: "interaction.usage.total_thought_tokens", Field: "total_thought_tokens", Reason: ir.LossUnmappedField, Detail: "Interactions total_thought_tokens has no confirmed IR equivalent"})
 		default:
-			*losses = append(*losses, ir.Loss{Path: "usage." + key, Field: key, Reason: ir.LossUnmappedField, Detail: "Interactions " + key + " has no IR equivalent"})
+			*losses = append(*losses, ir.Loss{Path: "interaction.usage." + key, Field: key, Reason: ir.LossUnmappedField, Detail: "Interactions " + key + " has no IR equivalent"})
 		}
 	}
 	return usage, nil
