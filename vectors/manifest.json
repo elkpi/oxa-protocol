@@ -6608,6 +6608,16 @@
       "sha256": "f39702fbd8d197b89ee79ea4db39ed8457b356acc1aef11dac944201b028a306"
     },
     {
+      "name": "interactions.stream.unknown-members-to-ir",
+      "file": "interactions/stream/unknown-members-to-ir.json",
+      "tags": [
+        "text",
+        "stream",
+        "n-ix-stream"
+      ],
+      "sha256": "d2e5fe5fa549f411de8f102384a1c35da61e8125cd6b7a2f7a1c824a2e0f22f3"
+    },
+    {
       "name": "jev.nonstream.box-answer-loss-response-to-ir",
       "file": "jev/nonstream/box-answer-loss-response-to-ir.json",
       "tags": [
