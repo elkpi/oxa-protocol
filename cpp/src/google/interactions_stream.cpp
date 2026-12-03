@@ -62,6 +62,32 @@ json::Value event_object(std::string type) {
     return event;
 }
 
+std::string stream_block_kind(const ir::Block& block) {
+    if (std::holds_alternative<ir::TextBlock>(block)) return "text";
+    if (std::holds_alternative<ir::ThinkingBlock>(block)) return "thinking";
+    if (std::holds_alternative<ir::ToolUseBlock>(block)) return "tool";
+    if (std::holds_alternative<ir::CustomToolUseBlock>(block)) return "custom";
+    if (std::holds_alternative<ir::ApplyPatchToolUseBlock>(block)) return "apply_patch";
+    if (std::holds_alternative<ir::ImageBlock>(block)) return "image";
+    if (std::holds_alternative<ir::DocumentBlock>(block)) return "document";
+    if (std::holds_alternative<ir::RedactedThinkingBlock>(block)) return "redacted";
+    return "other";
+}
+
+// Delta/block correspondence of spec/01 §5.2; any other combination is a
+// structural error even when the block is dropped.
+bool delta_fits_block(const std::string& kind, const ir::Delta& delta) {
+    if (kind == "text") return std::holds_alternative<ir::TextDelta>(delta) || std::holds_alternative<ir::CitationDelta>(delta) || std::holds_alternative<ir::SignatureDelta>(delta);
+    if (kind == "thinking") return std::holds_alternative<ir::ThinkingDelta>(delta) || std::holds_alternative<ir::SignatureDelta>(delta);
+    if (kind == "tool") return std::holds_alternative<ir::InputJsonDelta>(delta) || std::holds_alternative<ir::SignatureDelta>(delta);
+    if (kind == "custom") return std::holds_alternative<ir::CustomToolInputDelta>(delta);
+    return false;
+}
+
+ir::Loss citation_loss() {
+    return make_loss("block", "citations", "unsupported-semantic", "Interactions has no text citation representation");
+}
+
 }  // namespace
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
@@ -322,11 +348,17 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (!open_.empty()) return invalid("interactions: content block started before the previous block stopped");
         if (block_start->index != next_) return invalid("interactions: content block index " + std::to_string(block_start->index) + ", want " + std::to_string(next_));
         signature_seen_ = false;
+        block_kind_ = stream_block_kind(block_start->block);
+        citation_lossed_ = false;
         json::Value step = json::Value::object();
         std::optional<json::Value> initial_delta;
         if (const auto* text = std::get_if<ir::TextBlock>(&block_start->block)) {
             open_ = "model_output";
             signature_ = text->signature.value_or("");
+            if (text->citations.has_value() && !text->citations->empty()) {
+                losses.push_back(citation_loss());
+                citation_lossed_ = true;
+            }
             step.set("type", json::Value::string(open_));
             if (!text->text.empty()) {
                 json::Value delta = json::Value::object();
@@ -355,7 +387,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
             if (call->id.empty() || call->name.empty()) return invalid("interactions: tool block requires id and name");
-            auto parsed_input = json::parse(call->input);
+            auto parsed_input = json::parse_lossless(call->input);
             if (!parsed_input.ok() || !parsed_input->is_object()) return invalid("interactions: tool input must be a JSON object");
             tool_input_ = call->input;
             fragments_.clear();
@@ -377,6 +409,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (initial_delta.has_value()) events.push_back(std::move(*initial_delta));
     } else if (const auto* block_delta = std::get_if<ir::ContentBlockDelta>(&event)) {
         if (open_.empty() || block_delta->index != next_) return invalid("interactions: delta does not match open block");
+        if (!delta_fits_block(block_kind_, block_delta->delta)) return invalid("interactions: delta type does not match the open block");
         if (open_ == "drop") return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         if (signature_seen_) return invalid("interactions: delta after signature");
         json::Value payload = json::Value::object();
@@ -406,9 +439,13 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             fragments_.push_back(arguments->partial_json);
             payload.set("type", json::Value::string("arguments_delta"));
             payload.set("arguments", json::Value::string(arguments->partial_json));
-        } else {
-            losses.push_back(make_loss("delta", "type", "unsupported-semantic", "Interactions has no representation for this delta"));
+        } else if (std::holds_alternative<ir::CitationDelta>(block_delta->delta)) {
+            if (citation_lossed_) return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+            citation_lossed_ = true;
+            losses.push_back(citation_loss());
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        } else {
+            return invalid("interactions: unsupported delta for the open block");
         }
         json::Value raw = event_object("step.delta");
         raw.set("index", json::Value::integer(next_));
@@ -419,6 +456,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (open_ == "drop") {
             next_ += 1;
             open_.clear();
+            block_kind_.clear();
+            citation_lossed_ = false;
             signature_.clear();
             signature_seen_ = false;
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
@@ -462,6 +501,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         raw.set("index", json::Value::integer(next_));
         next_ += 1;
         open_.clear();
+        block_kind_.clear();
+        citation_lossed_ = false;
         signature_seen_ = false;
         events.push_back(std::move(raw));
     } else if (const auto* message = std::get_if<ir::MessageDelta>(&event)) {

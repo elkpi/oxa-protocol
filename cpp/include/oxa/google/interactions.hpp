@@ -61,6 +61,8 @@ private:
     std::string model_;
     std::int64_t next_ = 0;
     std::string open_;
+    std::string block_kind_;
+    bool citation_lossed_ = false;
     std::string signature_;
     std::string signature_pending_;
     std::string tool_input_;

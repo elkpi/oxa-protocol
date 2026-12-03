@@ -48,7 +48,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 42) return 7;
+    if (!report->failures.empty() || report->executed != 43) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -97,7 +97,8 @@ int main() {
         if (oxa::google::interactions::encode_request(tool_request).ok()) return 32;
         auto& result = std::get<oxa::ir::ToolResultBlock>(tool_request.messages[2].content[0]);
         result.content = {oxa::ir::BlockHolder{oxa::ir::TextBlock{"a"}}, oxa::ir::BlockHolder{oxa::ir::TextBlock{"b"}}};
-        if (oxa::google::interactions::encode_request(tool_request).ok()) return 33;
+        auto concatenated = oxa::google::interactions::encode_request(tool_request);
+        if (!concatenated.ok() || oxa::json::serialize(concatenated->value).find(R"("result":"ab")") == std::string::npos) return 33;
         result.content.clear();
         if (oxa::google::interactions::encode_request(tool_request).ok()) return 34;
     }
@@ -144,6 +145,34 @@ int main() {
         if (!rejected({start, text(0), message_delta})) return 29;
         if (!rejected({start, done})) return 30;
         if (!rejected({start, message_delta, message_delta, done})) return 31;
+        const oxa::ir::Event image_start{oxa::ir::ContentBlockStart{0, oxa::ir::Block{oxa::ir::ImageBlock{"image/png", "QQ==", std::nullopt}}}};
+        if (!rejected({start, image_start, delta(0, oxa::ir::TextDelta{"a"}), stop(0), message_delta, done})) return 45;
+    }
+
+    // A streamed tool block must preserve wide integers in its input, exactly
+    // like the non-streaming encoder (spec/22 N-IX-20, INV-1).
+    {
+        oxa::google::interactions::StreamEncoder encoder;
+        const std::string wide_arguments = R"({"n":9223372036854775808})";
+        const std::vector<oxa::ir::Event> events{
+            oxa::ir::Event{oxa::ir::MessageStart{"r", "m"}},
+            oxa::ir::Event{oxa::ir::ContentBlockStart{0, oxa::ir::Block{oxa::ir::ToolUseBlock{"c", "f", wide_arguments}}}},
+            oxa::ir::Event{oxa::ir::ContentBlockStop{0}},
+            oxa::ir::Event{oxa::ir::MessageDelta{"tool_use", std::nullopt, oxa::ir::Usage{}}},
+            oxa::ir::Event{oxa::ir::MessageDone{}}};
+        std::string serialized;
+        for (const auto& event : events) {
+            auto result = encoder.apply(event);
+            if (!result.ok()) {
+                std::cerr << "wide stream arguments rejected: " << result.status().to_string() << '\n';
+                return 46;
+            }
+            for (const auto& chunk : result->value) serialized += oxa::json::serialize(chunk);
+        }
+        if (serialized.find("9223372036854775808") == std::string::npos) {
+            std::cerr << "wide stream arguments were not preserved\n";
+            return 47;
+        }
     }
 
     oxa::ir::Response refused;
