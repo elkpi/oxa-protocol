@@ -69,8 +69,10 @@ field means no system blocks. A non-string value is a structural error;
   joins the open user message and otherwise opens one. A `user_input` step joins
   the open user message only inside a tool turn — when the immediately preceding
   step is a `function_result` — and otherwise opens a new user message, so two
-  plain user messages stay separate. A dropped (unknown or server-tool) step
-  projects nothing and is transparent to this joining history. A step array is
+  plain user messages stay separate. A step that projects no IR content — a dropped
+  unknown or server-tool step, or a recognized step whose content is entirely
+  dropped (for example a `user_input` holding only unsupported media) — is
+  transparent to this joining history. A step array is
   recognized when its first item is an object whose `type` is a string that is
   not a content type, so an unknown step type at the head reports one loss and
   is dropped without discarding the later steps. The projected messages MUST be
@@ -238,7 +240,9 @@ and base64 PDFs are mapped — so each reports one `unsupported-semantic`
 loss and is omitted. A `TextBlock` or `ToolUseBlock` carrying a
 non-empty `signature` reports one `unmapped-field` loss at the block,
 field `signature`, because Interactions `model_output` and
-`function_call` steps have no signature field. A non-function `Tool`
+`function_call` steps have no signature field. A `TextBlock` carrying
+`citations` reports one `unsupported-semantic` loss at the block, field
+`citations`, because Interactions text has no citation representation. A non-function `Tool`
 reports one `unsupported-semantic` loss and is omitted. A request whose
 steps are all dropped has no encodable `input` and is a structural
 error. An encoded request whose first step is not a `user_input` step is a
@@ -268,7 +272,9 @@ each report one `unmapped-field` loss at their own paths. Encoding also
 enforces the N-IX-13 invariant: a `tool_use` response with no retained
 function call, or an `end_turn` response with a retained function call,
 is a structural error. A `TextBlock` carrying a non-empty `signature`
-reports one `unmapped-field` loss at the block, field `signature`.
+reports one `unmapped-field` loss at the block, field `signature`, and a
+`TextBlock` carrying `citations` reports one `unsupported-semantic` loss at
+the block, field `citations`.
 
 ## 6. Streaming
 
@@ -352,7 +358,10 @@ reports exactly one `unsupported-semantic` loss at that block, field
 `citations`; later `CitationDelta`s on the same block are absorbed, because
 Interactions has no text-citation stream delta. A delta whose type does not
 match the open block — including any delta on a block that admits none, even
-when that block is dropped — is a structural error (INV-5, [01 §5.2]). Usage
+when that block is dropped — is a structural error (INV-5, [01 §5.2]). A
+dropped custom tool block still validates its invariant: its opaque-text
+fragments MUST concatenate to its input, and a mismatch is a structural error
+even though the block is dropped ([01 §5.2]). Usage
 members the completion
 envelope cannot carry (`cache_read_input_tokens`, `cache_creation_input_tokens`,
 `cached_tokens`, `reasoning_tokens`) report one `unmapped-field` loss each on
