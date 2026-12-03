@@ -371,10 +371,11 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
                     )));
                 }
                 "model_output" => {
-                    let blocks = decode_response_content_list(
+                    let blocks = decode_content_list(
                         step.get("content"),
                         &format!("{path}.content"),
                         &mut losses,
+                        true,
                     )?;
                     audit_unknown(step, &["type", "content"], &path, &mut losses);
                     content.extend(blocks);
@@ -536,6 +537,11 @@ pub fn encode_request_json(
     )?;
     if steps.is_empty() {
         return Err(Error::new("interactions: request has no encodable input"));
+    }
+    if steps[0].get("type").and_then(Value::as_str) != Some("user_input") {
+        return Err(Error::new(
+            "interactions: request must begin with a user message (INV-2)",
+        ));
     }
     out["input"] = Value::Array(steps);
     if let Some(tools) = value.get("tools").and_then(Value::as_array) {
@@ -1397,11 +1403,22 @@ fn decode_content_item(
     item: &Value,
     path: &str,
     losses: &mut Vec<Loss>,
+    response: bool,
 ) -> Result<Option<Value>, Error> {
     let kind = item
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::new(format!("interactions: {path} content type is required")))?;
+    if response && matches!(kind, "image" | "document" | "audio" | "video") {
+        // Interactions media is request-side only in this face.
+        losses.push(loss(
+            path,
+            "type",
+            LossReason::UnsupportedSemantic,
+            "Interactions media is request-side only and has no response representation",
+        ));
+        return Ok(None);
+    }
     match kind {
         "text" => {
             let text = item
@@ -1486,6 +1503,7 @@ fn decode_content_list(
     value: Option<&Value>,
     path: &str,
     losses: &mut Vec<Loss>,
+    response: bool,
 ) -> Result<Vec<Value>, Error> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -1495,40 +1513,9 @@ fn decode_content_list(
     }
     let mut blocks = Vec::new();
     for (index, item) in value.as_array().unwrap_or(&Vec::new()).iter().enumerate() {
-        if let Some(block) = decode_content_item(item, &format!("{path}[{index}]"), losses)? {
-            blocks.push(block);
-        }
-    }
-    Ok(blocks)
-}
-
-/// Response-side content: media items report one loss and are dropped, because
-/// Interactions media is request-side only in this face.
-fn decode_response_content_list(
-    value: Option<&Value>,
-    path: &str,
-    losses: &mut Vec<Loss>,
-) -> Result<Vec<Value>, Error> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if !value.is_array() {
-        return Err(Error::new(format!("interactions: {path} must be an array")));
-    }
-    let mut blocks = Vec::new();
-    for (index, item) in value.as_array().unwrap_or(&Vec::new()).iter().enumerate() {
-        let item_path = format!("{path}[{index}]");
-        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if matches!(kind, "image" | "document" | "audio" | "video") {
-            losses.push(loss(
-                &item_path,
-                "type",
-                LossReason::UnsupportedSemantic,
-                "Interactions media is request-side only and has no response representation",
-            ));
-            continue;
-        }
-        if let Some(block) = decode_content_item(item, &item_path, losses)? {
+        if let Some(block) =
+            decode_content_item(item, &format!("{path}[{index}]"), losses, response)?
+        {
             blocks.push(block);
         }
     }
@@ -1550,7 +1537,7 @@ fn decode_input(
             return decode_steps(std::slice::from_ref(input), losses, raw_arguments);
         }
         let mut blocks = Vec::new();
-        if let Some(block) = decode_content_item(input, "input", losses)? {
+        if let Some(block) = decode_content_item(input, "input", losses, false)? {
             blocks.push(block);
         }
         if blocks.is_empty() {
@@ -1571,7 +1558,7 @@ fn decode_input(
     }
     let mut blocks = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        if let Some(block) = decode_content_item(item, &format!("input[{index}]"), losses)? {
+        if let Some(block) = decode_content_item(item, &format!("input[{index}]"), losses, false)? {
             blocks.push(block);
         }
     }
@@ -1598,8 +1585,12 @@ fn decode_steps(
             .ok_or_else(|| Error::new(format!("interactions: {path} step type is required")))?;
         match kind {
             "user_input" | "model_output" => {
-                let blocks =
-                    decode_content_list(item.get("content"), &format!("{path}.content"), losses)?;
+                let blocks = decode_content_list(
+                    item.get("content"),
+                    &format!("{path}.content"),
+                    losses,
+                    false,
+                )?;
                 if !blocks.is_empty() {
                     audit_unknown(item, &["type", "content"], &path, losses);
                     if kind == "model_output" {

@@ -1031,3 +1031,29 @@ fn dropped_step_is_transparent_to_joining() {
             .any(|l| l.reason == oxa_ir::LossReason::UnsupportedSemantic)
     );
 }
+
+#[test]
+fn encoder_rejects_an_assistant_first_request() {
+    let request = oxa_ir::Request {
+        model: "m".into(),
+        system: Vec::new(),
+        messages: vec![oxa_ir::Message {
+            role: oxa_ir::Role::Assistant,
+            content: vec![oxa_ir::Block::Text {
+                text: "x".into(),
+                citations: None,
+                logprobs: None,
+                native: Vec::new(),
+                signature: None,
+            }],
+        }],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    };
+    assert!(interactions::encode_request_json(&request, &Config::default()).is_err());
+}
