@@ -98,6 +98,7 @@ pub struct StreamDecoder {
     tool_name: String,
     args: Vec<String>,
     pending: Vec<Event>,
+    calls: i64,
     losses: Vec<Loss>,
 }
 
@@ -278,7 +279,9 @@ impl StreamDecoder {
                     .and_then(Value::as_object)
                     .and_then(|content| content.get("text"))
                     .and_then(Value::as_str)
-                    .unwrap_or("")
+                    .ok_or_else(|| {
+                        Error::new("interactions: thought summary requires content.text")
+                    })?
                     .to_string();
                 Delta::ThinkingDelta { text }
             }
@@ -355,6 +358,7 @@ impl StreamDecoder {
         }
         let mut events = Vec::new();
         if self.open == "tool" {
+            self.calls += 1;
             let frags = if self.args.is_empty() {
                 vec!["{}".to_string()]
             } else {
@@ -400,8 +404,22 @@ impl StreamDecoder {
         let status = required_str(interaction.get("status"), "status")?;
         let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
         let stop_reason = match status.as_str() {
-            "completed" => StopReason::EndTurn,
-            "requires_action" => StopReason::ToolUse,
+            "completed" => {
+                if self.calls > 0 {
+                    return Err(Error::new(
+                        "interactions: completed stream contains a function call",
+                    ));
+                }
+                StopReason::EndTurn
+            }
+            "requires_action" => {
+                if self.calls == 0 {
+                    return Err(Error::new(
+                        "interactions: requires_action stream has no function call",
+                    ));
+                }
+                StopReason::ToolUse
+            }
             other => {
                 self.losses.push(loss(
                     "status",
@@ -461,6 +479,11 @@ impl StreamEncoder {
                 if self.started {
                     return Err(Error::new("interactions: duplicate message_start"));
                 }
+                if id.is_empty() || model.is_empty() {
+                    return Err(Error::new(
+                        "interactions: message_start requires id and model",
+                    ));
+                }
                 self.started = true;
                 self.id = id.clone();
                 self.model = model.clone();
@@ -500,6 +523,19 @@ impl StreamEncoder {
                         input,
                         ..
                     } => {
+                        if id.is_empty() || name.is_empty() {
+                            return Err(Error::new(
+                                "interactions: tool block requires id and name",
+                            ));
+                        }
+                        match serde_json::from_str::<Value>(input) {
+                            Ok(Value::Object(_)) => {}
+                            _ => {
+                                return Err(Error::new(
+                                    "interactions: tool input must be a JSON object",
+                                ));
+                            }
+                        }
                         self.tool_input = input.clone();
                         self.fragments.clear();
                         self.open = "function_call".into();

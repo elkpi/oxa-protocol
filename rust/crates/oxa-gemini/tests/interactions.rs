@@ -522,6 +522,8 @@ fn malformed_field_types_are_structural_errors() {
         r#"{"model":"m","input":"hi","generation_config":{"max_output_tokens":"64"}}"#,
         r#"{"model":"m","input":"hi","generation_config":{"stop_sequences":"END"}}"#,
         r#"{"model":"m","input":"hi","generation_config":{"stop_sequences":[5]}}"#,
+        r#"{"model":"m","input":"hi","generation_config":{"stop_sequences":[null]}}"#,
+        r#"{"model":"m","input":[{"type":"text","text":null}]}"#,
         r#"{"model":"m","input":"hi","generation_config":{"tool_choice":null}}"#,
         r#"{"model":"m","input":"hi","generation_config":{"tool_choice":5}}"#,
         r#"{"model":"m","input":"hi","response_format":null}"#,
@@ -544,6 +546,7 @@ fn malformed_field_types_are_structural_errors() {
         r#"{"id":"r","model":"m","status":"completed","usage":[1,2]}"#,
         r#"{"id":"r","model":"m","status":"completed","usage":{"total_input_tokens":"3"}}"#,
         r#"{"id":"r","model":"m","status":"completed","usage":{"total_output_tokens":1.7}}"#,
+        r#"{"id":"r","model":"m","status":"completed","usage":null}"#,
         r#"{"id":"r","model":"m","status":"completed","steps":[5]}"#,
     ];
     for wire in response_cases {
@@ -591,5 +594,141 @@ fn encoders_validate_tools_tool_use_and_unmapped_params() {
         "usage.cached_tokens",
     ] {
         assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
+    }
+}
+
+#[test]
+fn stream_decoder_requires_delta_fields_and_consistent_status() {
+    let created = r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}"#;
+    let completed =
+        r#"{"event_type":"interaction.completed","interaction":{"status":"completed"}}"#;
+    let start = r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#;
+    let stop = r#"{"event_type":"step.stop","index":0}"#;
+    let tool_start = r#"{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}}"#;
+    let rejected: Vec<Vec<&str>> = vec![
+        vec![
+            created,
+            start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text"}}"#,
+            stop,
+            completed,
+        ],
+        vec![
+            created,
+            start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":null}}"#,
+            stop,
+            completed,
+        ],
+        vec![
+            created,
+            r#"{"event_type":"step.start","index":0,"step":{"type":"thought"}}"#,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary"}}"#,
+            stop,
+            completed,
+        ],
+        vec![
+            created,
+            tool_start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":null}}"#,
+            stop,
+            r#"{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}"#,
+        ],
+        vec![
+            created,
+            start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature"}}"#,
+            stop,
+            completed,
+        ],
+        vec![
+            created,
+            r#"{"event_type":"interaction.completed","interaction":{"status":"completed","usage":null}}"#,
+        ],
+        vec![
+            created,
+            start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}}"#,
+            stop,
+            r#"{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}"#,
+        ],
+    ];
+    for events in rejected {
+        let mut decoder = interactions::StreamDecoder::new();
+        let mut failed = false;
+        for event in &events {
+            if decoder.feed_json(event).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        if !failed && decoder.flush().is_ok() {
+            panic!("expected a structural error for {events:?}");
+        }
+    }
+    let accepted: Vec<Vec<&str>> = vec![
+        vec![
+            created,
+            start,
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"a"}}"#,
+            stop,
+            completed,
+        ],
+        vec![
+            created,
+            tool_start,
+            stop,
+            r#"{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}"#,
+        ],
+    ];
+    for events in accepted {
+        let mut decoder = interactions::StreamDecoder::new();
+        for event in &events {
+            decoder
+                .feed_json(event)
+                .unwrap_or_else(|err| panic!("{err}: {events:?}"));
+        }
+        decoder
+            .flush()
+            .unwrap_or_else(|err| panic!("{err}: {events:?}"));
+    }
+}
+
+#[test]
+fn stream_encoder_validates_identity_and_tool_blocks() {
+    use oxa_ir::{Block, Event};
+    let message_start = |id: &str, model: &str| Event::MessageStart {
+        id: id.into(),
+        model: model.into(),
+    };
+    let tool = |id: &str, name: &str, input: &str| Event::ContentBlockStart {
+        index: 0,
+        block: Block::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: input.into(),
+            signature: None,
+            native: Vec::new(),
+        },
+    };
+    let cases: Vec<Vec<Event>> = vec![
+        vec![message_start("", "m")],
+        vec![message_start("i", "")],
+        vec![message_start("i", "m"), tool("", "f", "{}")],
+        vec![message_start("i", "m"), tool("c", "", "{}")],
+        vec![message_start("i", "m"), tool("c", "f", "null")],
+        vec![message_start("i", "m"), tool("c", "f", "[]")],
+        vec![message_start("i", "m"), tool("c", "f", "{a:}")],
+    ];
+    for events in cases {
+        let mut encoder = interactions::StreamEncoder::new();
+        let mut failed = false;
+        for event in &events {
+            if encoder.apply(event).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "expected a structural error for {events:?}");
     }
 }
