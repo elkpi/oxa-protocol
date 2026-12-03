@@ -332,12 +332,12 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 	}
 	if id, present, err := jsonString(interaction["id"]); err != nil {
 		return nil, fmt.Errorf("interactions: interaction.completed id must be a string")
-	} else if present && id != "" && d.id != "" && id != d.id {
+	} else if present && !isJSONNull(interaction["id"]) && d.id != "" && id != d.id {
 		return nil, fmt.Errorf("interactions: interaction.completed id %q does not match the stream identity %q", id, d.id)
 	}
 	if model, present, err := jsonString(interaction["model"]); err != nil {
 		return nil, fmt.Errorf("interactions: interaction.completed model must be a string")
-	} else if present && model != "" && d.model != "" && model != d.model {
+	} else if present && !isJSONNull(interaction["model"]) && d.model != "" && model != d.model {
 		return nil, fmt.Errorf("interactions: interaction.completed model %q does not match the stream identity %q", model, d.model)
 	}
 	// An open tool block would be counted as a retained call when it is stopped.

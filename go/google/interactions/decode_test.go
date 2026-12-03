@@ -84,6 +84,97 @@ func TestInterleavedResultsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestToolCallTextRunAndThoughtRoundTrip(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{
+		{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "Weather?"}}},
+		{Role: ir.RoleAssistant, Content: []ir.Block{
+			ir.ToolUseBlock{ID: "fc_1", Name: "weather", Input: []byte(`"{}"`)},
+			ir.TextBlock{Text: "Checking."},
+			ir.TextBlock{Text: "Still checking."},
+			ir.ThinkingBlock{Thinking: "Hmm"},
+		}},
+		{Role: ir.RoleUser, Content: []ir.Block{
+			ir.ToolResultBlock{ToolUseID: "fc_1", Content: []ir.Block{ir.TextBlock{Text: "18 C"}}},
+		}},
+	}}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := DecodeRequestJSON(wire)
+	if err != nil {
+		t.Fatalf("round trip decode failed: %v (wire=%s)", err, wire)
+	}
+	assistant := got.Messages[1]
+	if len(assistant.Content) != 4 {
+		t.Fatalf("assistant content = %+v", assistant.Content)
+	}
+	if _, ok := assistant.Content[0].(ir.ToolUseBlock); !ok {
+		t.Fatalf("expected tool_use first: %+v", assistant.Content)
+	}
+	for i := 1; i < 3; i++ {
+		if _, ok := assistant.Content[i].(ir.TextBlock); !ok {
+			t.Fatalf("expected text at %d: %+v", i, assistant.Content)
+		}
+	}
+	if _, ok := assistant.Content[3].(ir.ThinkingBlock); !ok {
+		t.Fatalf("expected thinking last: %+v", assistant.Content)
+	}
+}
+
+func TestResponseMediaIsDroppedWithLoss(t *testing.T) {
+	raw := []byte(`{"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"chart"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"document","mime_type":"application/pdf","data":"AA=="}]}]}`)
+	resp, losses, err := DecodeResponseJSON(raw)
+	if err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if len(resp.Content) != 1 {
+		t.Fatalf("content = %+v", resp.Content)
+	}
+	if len(losses) != 2 {
+		t.Fatalf("losses = %+v", losses)
+	}
+	if _, _, err := EncodeResponseJSON(resp); err != nil {
+		t.Fatalf("re-encode failed: %v", err)
+	}
+}
+
+func TestCompletionEmptyIDIsRejected(t *testing.T) {
+	d := NewStreamDecoder()
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"id":"","status":"completed"}}`)); err == nil {
+		t.Fatal("expected a structural error for an empty completion id")
+	}
+	if _, err := d.FeedJSON([]byte(`{"event_type":"interaction.completed","interaction":{"id":null,"status":"completed"}}`)); err != nil {
+		t.Fatalf("a null completion id should be accepted: %v", err)
+	}
+}
+
+func TestSchemaRoundTripCarriesValue(t *testing.T) {
+	raw := []byte(`{"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"type":"object","title":"Test"}}],"response_format":{"type":"text","mime_type":"application/json","schema":{"type":"object"}}}`)
+	req, _, err := DecodeRequestJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := DecodeRequestJSON(wire)
+	if err != nil {
+		t.Fatalf("schema round trip failed: %v (wire=%s)", err, wire)
+	}
+	if got.Tools[0].Name != "f" || got.Params.ResponseFormat == nil || got.Params.ResponseFormat.Type != ir.ResponseFormatJSONSchema {
+		t.Fatalf("schema round trip lost tools or format: %+v", got)
+	}
+}
+
 func TestObjectFunctionResultIsStructuralError(t *testing.T) {
 	raw := []byte(`{
 		"model":"m",

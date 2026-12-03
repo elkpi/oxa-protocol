@@ -249,13 +249,12 @@ func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Messa
 			role = ir.RoleAssistant
 		}
 		d.auditUnknown(obj, keySet("type", "content"), path)
-		// A model_output step that immediately follows a function_call step, or a
-		// user_input step that immediately follows a function_result step, joins
-		// that message so one wire turn interleaving text and tool steps maps to
-		// one IR message. Consecutive steps of the same kind stay separate.
-		if n := len(*msgs); n > 0 && role == (*msgs)[n-1].Role &&
-			((kind == "model_output" && prevKind == "function_call") ||
-				(kind == "user_input" && prevKind == "function_result")) {
+		// A step joins the message open on its side of the conversation: a
+		// model_output step joins an open assistant message (model_output,
+		// thought, or function_call step), and a user_input step joins an open
+		// user message (user_input or function_result step). One wire run of
+		// same-side steps maps to one IR message.
+		if n := len(*msgs); n > 0 && role == (*msgs)[n-1].Role && openSide(prevKind) == role {
 			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
 			return nil
 		}
@@ -264,6 +263,10 @@ func (d *decoder) requestStep(raw json.RawMessage, path string, msgs *[]ir.Messa
 		block, ok, err := d.thought(obj, path)
 		if err != nil || !ok {
 			return err
+		}
+		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
+			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, block)
+			return nil
 		}
 		*msgs = append(*msgs, ir.Message{Role: ir.RoleAssistant, Content: []ir.Block{block}})
 	case "function_call":
@@ -305,7 +308,7 @@ func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, in
 	case "user_input", "function_result":
 		return nil, 0, fmt.Errorf("interactions: %s %s is not response content", path, kind)
 	case "model_output":
-		blocks, err := d.contents(obj["content"], path+".content")
+		blocks, err := d.responseContents(obj["content"], path+".content")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -354,7 +357,36 @@ func (d *decoder) contents(raw json.RawMessage, path string) ([]ir.Block, error)
 	return blocks, nil
 }
 
+// responseContents decodes one step's content items on the response side.
+func (d *decoder) responseContents(raw json.RawMessage, path string) ([]ir.Block, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("interactions: %s must be an array", path)
+	}
+	var blocks []ir.Block
+	for i, item := range items {
+		block, ok, err := d.contentSide(item, fmt.Sprintf("%s[%d]", path, i), false)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			blocks = append(blocks, block)
+		}
+	}
+	return blocks, nil
+}
+
 func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, error) {
+	return d.contentSide(raw, path, true)
+}
+
+// contentSide decodes one content item. Request side maps base64 images and
+// PDFs into the IR; response side reports them as unsupported-semantic
+// losses, because Interactions media is request-side only in this face.
+func (d *decoder) contentSide(raw json.RawMessage, path string, request bool) (ir.Block, bool, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
@@ -362,6 +394,13 @@ func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, err
 	kind, present, err := jsonString(fields["type"])
 	if err != nil || !present || kind == "" {
 		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
+	}
+	if !request {
+		switch kind {
+		case "image", "document", "audio", "video":
+			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions media is request-side only and has no response representation")
+			return nil, false, nil
+		}
 	}
 	switch kind {
 	case "text":
@@ -803,6 +842,20 @@ func isStepKind(kind string) bool {
 		return true
 	}
 	return serverStep(kind)
+}
+
+// openSide reports the message side a step keeps open: assistant steps are
+// model_output, thought, and function_call; user steps are user_input and
+// function_result. A step of that side joins the currently open message
+// instead of starting a new one.
+func openSide(kind string) ir.Role {
+	switch kind {
+	case "model_output", "thought", "function_call":
+		return ir.RoleAssistant
+	case "user_input", "function_result":
+		return ir.RoleUser
+	}
+	return ""
 }
 
 // stepLike reports whether raw is an object whose `type` should be projected as
