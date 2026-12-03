@@ -354,12 +354,20 @@ export function encodeResponse(
     ];
   for (const [present, path, field, detail] of usageLosses)
     if (present) losses.push(loss(path, field, "unmapped-field", detail));
+  const steps = responseSteps(response.content, losses);
+  const calls = steps.filter(
+    (step) => (step as JsonObject).type === "function_call",
+  ).length;
+  if (response.stop_reason === "tool_use" && calls === 0)
+    fail("interactions: tool_use response has no retained function call");
+  if (response.stop_reason === "end_turn" && calls > 0)
+    fail("interactions: end_turn response contains a function call");
   return {
     value: {
       id: response.id,
       model: response.model,
       status: encodeStatus(response.stop_reason),
-      steps: responseSteps(response.content, losses),
+      steps,
       usage: {
         total_input_tokens: integer(response.usage.input_tokens),
         total_output_tokens: integer(response.usage.output_tokens),
@@ -919,15 +927,34 @@ function requestSteps(
       if (content.length) stepsOut.push({ type: "user_input", content });
     } else
       message.content.forEach((block) => {
-        if (block.type === "text")
+        if (block.type === "text") {
+          if (block.signature)
+            losses.push(
+              loss(
+                `messages[${i}]`,
+                "signature",
+                "unmapped-field",
+                "Interactions model_output steps have no signature field",
+              ),
+            );
           stepsOut.push({
             type: "model_output",
             content: [{ type: "text", text: block.text }],
           });
-        else if (block.type === "thinking") stepsOut.push(encodeThought(block));
+        } else if (block.type === "thinking")
+          stepsOut.push(encodeThought(block));
         else if (block.type === "tool_use") {
           if (!block.id || !block.name)
             fail("interactions: tool_use requires id and name");
+          if (block.signature)
+            losses.push(
+              loss(
+                `messages[${i}]`,
+                "signature",
+                "unmapped-field",
+                "Interactions function_call steps have no signature field",
+              ),
+            );
           stepsOut.push({
             type: "function_call",
             id: block.id,
@@ -955,14 +982,33 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
     content = [];
   };
   blocks.forEach((block, index) => {
-    if (block.type === "text") content.push({ type: "text", text: block.text });
-    else if (block.type === "thinking") {
+    if (block.type === "text") {
+      if (block.signature)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "signature",
+            "unmapped-field",
+            "Interactions model_output steps have no signature field",
+          ),
+        );
+      content.push({ type: "text", text: block.text });
+    } else if (block.type === "thinking") {
       flush();
       stepsOut.push(encodeThought(block));
     } else if (block.type === "tool_use") {
       flush();
       if (!block.id || !block.name)
         fail("interactions: tool_use requires id and name");
+      if (block.signature)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "signature",
+            "unmapped-field",
+            "Interactions function_call steps have no signature field",
+          ),
+        );
       stepsOut.push({
         type: "function_call",
         id: block.id,
@@ -987,7 +1033,18 @@ function encodeContent(
   losses: Loss[],
   path: string,
 ): JsonObject | undefined {
-  if (block.type === "text") return { type: "text", text: block.text };
+  if (block.type === "text") {
+    if (block.signature)
+      losses.push(
+        loss(
+          path,
+          "signature",
+          "unmapped-field",
+          "Interactions text content has no signature field",
+        ),
+      );
+    return { type: "text", text: block.text };
+  }
   if (block.type === "image" && block.data && block.media_type)
     return { type: "image", mime_type: block.media_type, data: block.data };
   if (

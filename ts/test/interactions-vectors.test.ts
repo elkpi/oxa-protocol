@@ -190,7 +190,11 @@ test("stream encoder rejects out-of-grammar IR", () => {
     tool(1),
     inputDelta(1),
     stop(1),
-    messageDelta,
+    {
+      type: "message_delta",
+      stop_reason: "tool_use",
+      usage: { input_tokens: 0n, output_tokens: 0n },
+    } as Event,
     done,
   ])
     encoder.Apply(event);
@@ -508,4 +512,112 @@ test("validates encoded tools, tool_use, and unmapped params", () => {
     "params.top_logprobs",
     "params.verbosity",
   ]);
+});
+
+test("encoder reports media and signature losses", () => {
+  const urlImage = encodeRequest(
+    decodeIrRequest(
+      parseJson(
+        '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image","url":"https://example.invalid/p.png"}]}]}',
+      ),
+    ),
+  );
+  assert.deepEqual(
+    urlImage.losses.map((l) => [l.path, l.field, l.reason]),
+    [["messages[0].content[1]", "type", "unsupported-semantic"]],
+  );
+  assert.deepEqual(urlImage.value.input, [
+    { type: "user_input", content: [{ type: "text", text: "hi" }] },
+  ]);
+
+  const signed = encodeResponse(
+    decodeIrResponse(
+      parseJson(
+        '{"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"hi","signature":"SIG"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}',
+      ),
+    ),
+  );
+  assert.deepEqual(
+    signed.losses.map((l) => [l.path, l.field, l.reason]),
+    [["content[0]", "signature", "unmapped-field"]],
+  );
+  assert.equal(stringifyJson(signed.value).includes("SIG"), false);
+});
+
+test("encoder rejects a status that disagrees with the calls", () => {
+  assert.throws(() =>
+    encodeResponse(
+      decodeIrResponse(
+        parseJson(
+          '{"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"custom_tool_use","id":"c","name":"f","input":"x"}],"stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}}',
+        ),
+      ),
+    ),
+  );
+  assert.throws(() =>
+    encodeResponse(
+      decodeIrResponse(
+        parseJson(
+          '{"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"tool_use","id":"c","name":"f","input":"{}"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}',
+        ),
+      ),
+    ),
+  );
+  encodeResponse(
+    decodeIrResponse(
+      parseJson(
+        '{"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"tool_use","id":"c","name":"f","input":"{}"}],"stop_reason":"tool_use","usage":{"input_tokens":0,"output_tokens":0}}',
+      ),
+    ),
+  );
+  const encoder = new InteractionsStreamEncoder();
+  for (const event of [
+    { type: "message_start", id: "r", model: "m" },
+    {
+      type: "content_block_start",
+      index: 0,
+      block: { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+    },
+    { type: "content_block_stop", index: 0 },
+  ] as Event[])
+    encoder.Apply(event);
+  assert.throws(() =>
+    encoder.Apply({
+      type: "message_delta",
+      stop_reason: "end_turn",
+      usage: { input_tokens: 0n, output_tokens: 0n },
+    }),
+  );
+});
+
+test("stream decoder rejects deltas after or a second signature", () => {
+  const created =
+    '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}';
+  const cases: readonly (readonly string[])[] = [
+    [
+      created,
+      '{"event_type":"step.start","index":0,"step":{"type":"model_output"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"late"}}',
+    ],
+    [
+      created,
+      '{"event_type":"step.start","index":0,"step":{"type":"model_output"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S1"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S2"}}',
+    ],
+    [
+      created,
+      '{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}',
+      '{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{}"}}',
+    ],
+  ];
+  for (const events of cases) {
+    const decoder = new InteractionsStreamDecoder();
+    assert.throws(() => {
+      for (const event of events)
+        decoder.Feed(object(parseJson(event), "event"));
+    });
+  }
 });

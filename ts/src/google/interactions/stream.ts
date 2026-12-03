@@ -114,6 +114,7 @@ export class InteractionsStreamDecoder {
   #args: string[] = [];
   #pending: Event[] = [];
   #calls = 0;
+  #sigSeen = false;
   readonly #losses: Loss[] = [];
 
   Losses(): readonly Loss[] {
@@ -177,6 +178,7 @@ export class InteractionsStreamDecoder {
     if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)
       fail("interactions: step.start requires a non-negative index");
     this.#nativeIndex = index;
+    this.#sigSeen = false;
     const step = object(event.step, "step");
     const kind = requiredString(step.type, "step.type");
     if (kind === "model_output") {
@@ -229,6 +231,7 @@ export class InteractionsStreamDecoder {
     if (kind === "text") {
       if (this.#open !== "text")
         fail("interactions: text delta outside model_output");
+      if (this.#sigSeen) fail("interactions: text delta after signature");
       if (typeof delta.text !== "string")
         fail("interactions: text delta must be a string");
       return [
@@ -242,6 +245,7 @@ export class InteractionsStreamDecoder {
     if (kind === "thought_summary") {
       if (this.#open !== "thinking")
         fail("interactions: thought summary outside thought");
+      if (this.#sigSeen) fail("interactions: thought summary after signature");
       const content = object(delta.content, "content");
       if (typeof content.text !== "string")
         fail("interactions: thought summary requires content.text");
@@ -262,6 +266,8 @@ export class InteractionsStreamDecoder {
       ) {
         fail("interactions: signature has no open block");
       }
+      if (this.#sigSeen) fail("interactions: second signature on one block");
+      this.#sigSeen = true;
       if (typeof delta.signature !== "string")
         fail("interactions: signature must be a string");
       const pending: Event = {
@@ -278,6 +284,7 @@ export class InteractionsStreamDecoder {
     if (kind === "arguments_delta") {
       if (this.#open !== "tool")
         fail("interactions: arguments delta outside function_call");
+      if (this.#sigSeen) fail("interactions: arguments delta after signature");
       if (typeof delta.arguments !== "string")
         fail("interactions: arguments delta must be a string");
       this.#args.push(delta.arguments);
@@ -332,6 +339,7 @@ export class InteractionsStreamDecoder {
     events.push({ type: "content_block_stop", index: this.#next });
     this.#next += 1;
     this.#open = "";
+    this.#sigSeen = false;
     return events;
   }
 
@@ -383,6 +391,7 @@ export class InteractionsStreamEncoder {
   #signaturePending = "";
   #toolInput = "";
   #fragments: string[] = [];
+  #calls = 0;
   #started = false;
   #finished = false;
   #done = false;
@@ -560,6 +569,7 @@ export class InteractionsStreamEncoder {
       }
       const events: JsonObject[] = [];
       if (this.#open === "function_call") {
+        this.#calls += 1;
         if (
           this.#fragments.length &&
           this.#fragments.join("") !== this.#toolInput
@@ -604,16 +614,20 @@ export class InteractionsStreamEncoder {
       if (this.#open !== "")
         fail("interactions: message_delta with an open block");
       if (this.#finished) fail("interactions: duplicate message_delta");
-      const status =
-        event.stop_reason === "tool_use"
-          ? "requires_action"
-          : event.stop_reason === "end_turn"
-            ? "completed"
-            : "";
-      if (status === "")
+      let status = "";
+      if (event.stop_reason === "tool_use") {
+        if (this.#calls === 0)
+          fail("interactions: tool_use stream has no function call");
+        status = "requires_action";
+      } else if (event.stop_reason === "end_turn") {
+        if (this.#calls > 0)
+          fail("interactions: end_turn stream contains a function call");
+        status = "completed";
+      } else {
         fail(
           `interactions: stop reason ${event.stop_reason} cannot be encoded`,
         );
+      }
       this.#finished = true;
       return {
         value: [
