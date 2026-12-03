@@ -1,0 +1,43 @@
+{
+  "name": "interactions.stream.usage-losses-from-ir",
+  "description": "Granular usage fields the completion envelope cannot carry report one unmapped-field loss each on the completed interaction.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {"type":"message_start","id":"int_usage","model":"gemini-3.5-flash"},
+      {"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+      {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}},
+      {"type":"content_block_stop","index":0},
+      {"type":"message_delta","stop_reason":"end_turn","usage":{
+        "input_tokens":1,
+        "output_tokens":2,
+        "cache_read_input_tokens":3,
+        "cache_creation_input_tokens":4,
+        "input_tokens_details":{"cached_tokens":5},
+        "output_tokens_details":{"reasoning_tokens":6}
+      }},
+      {"type":"message_done"}
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {"event_type":"interaction.created","interaction":{"id":"int_usage","model":"gemini-3.5-flash","status":"in_progress","object":"interaction"}},
+      {"event_type":"step.start","index":0,"step":{"type":"model_output"}},
+      {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Hi"}},
+      {"event_type":"step.stop","index":0},
+      {"event_type":"interaction.completed","interaction":{"id":"int_usage","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":2}}}
+    ]
+  },
+  "expected_losses": [
+    { "path": "usage.cache_read_input_tokens", "field": "cache_read_input_tokens", "reason": "unmapped-field" },
+    { "path": "usage.cache_creation_input_tokens", "field": "cache_creation_input_tokens", "reason": "unmapped-field" },
+    { "path": "usage.cached_tokens", "field": "cached_tokens", "reason": "unmapped-field" },
+    { "path": "usage.reasoning_tokens", "field": "reasoning_tokens", "reason": "unmapped-field" }
+  ],
+  "tags": ["stream", "loss", "n-ix-21"]
+}

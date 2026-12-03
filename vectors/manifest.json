@@ -6616,6 +6616,16 @@
       "sha256": "322f0c3fcebf8c5ccddf01aac87ae1f1e6df41010f4bd30d71e5e97c105f7ec8"
     },
     {
+      "name": "interactions.nonstream.tool-result-concatenation-from-ir",
+      "file": "interactions/nonstream/tool-result-concatenation-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-15"
+      ],
+      "sha256": "a8007dbb4cbace4f96693039565feeadb227f9b6079f05177f7c7d1baa8482d3"
+    },
+    {
       "name": "interactions.nonstream.unknown-first-step-to-ir",
       "file": "interactions/nonstream/unknown-first-step-to-ir.json",
       "tags": [
@@ -6686,6 +6696,28 @@
       "sha256": "ff9c1e0be8fa1cb392b184b9a085431b4e050bb24941b8bfa696ba1d1aa0a31b"
     },
     {
+      "name": "interactions.stream.citation-loss-from-ir",
+      "file": "interactions/stream/citation-loss-from-ir.json",
+      "tags": [
+        "text",
+        "citation",
+        "stream",
+        "n-ix-21"
+      ],
+      "sha256": "e6f92c426341081d218b098a35f6821be15266aeb7410d4c78061e8c7f604271"
+    },
+    {
+      "name": "interactions.stream.initial-content-from-ir",
+      "file": "interactions/stream/initial-content-from-ir.json",
+      "tags": [
+        "text",
+        "thought",
+        "stream",
+        "n-ix-21"
+      ],
+      "sha256": "ef07d28a6c7c0cbaf60139e60ab4fc2d56183f6cd55f8aa7470469646922944e"
+    },
+    {
       "name": "interactions.stream.text-from-ir",
       "file": "interactions/stream/text-from-ir.json",
       "tags": [
@@ -6745,6 +6777,16 @@
         "n-ix-stream"
       ],
       "sha256": "400db5906b08ad906170f433948f9af374c1baf53ebafdc9c4028852ceed2d16"
+    },
+    {
+      "name": "interactions.stream.usage-losses-from-ir",
+      "file": "interactions/stream/usage-losses-from-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "n-ix-21"
+      ],
+      "sha256": "bc954e5453b6fe9b89333ee809338357353bc5207f7d7cc74a3aee465d6ba022"
     },
     {
       "name": "jev.nonstream.box-answer-loss-response-to-ir",
