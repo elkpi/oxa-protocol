@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, parse_path
+from oxa._wire import RawDocument, _reject_constant, compact_json, parse_path
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
@@ -49,6 +49,21 @@ def _step_like(value: Any) -> bool:
         return False
     kind = value.get("type")
     return isinstance(kind, str) and bool(kind) and (kind in _STEPS or kind not in _CONTENT)
+
+
+class _RawObject(dict[str, Any]):
+    """A parsed JSON object that remembers its source text so opaque members
+    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
+
+    def __init__(self, raw: str, label: str = "tool arguments") -> None:
+        try:
+            value = json.loads(raw, parse_constant=_reject_constant)
+        except (ValueError, TypeError) as exc:
+            raise InteractionsError(f"interactions: {label} must be a JSON object") from exc
+        if not isinstance(value, dict):
+            raise InteractionsError(f"interactions: {label} must be a JSON object")
+        super().__init__(value)
+        self.raw = raw.strip()
 
 
 class InteractionsError(ValueError):
@@ -101,7 +116,7 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
     for key in wire:
         if key not in {"model", "system_instruction", "input", "tools", "generation_config", "response_format", "previous_interaction_id", "store", "response_mime_type", "response_modalities"}:
             losses.append(Loss(key, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
-    tools = _tools(wire["tools"], losses) if "tools" in wire else None
+    tools = _tools(wire["tools"], losses, document) if "tools" in wire else None
     if document is not None:
         _order_json_losses(document, losses)
     return Request(model=model, messages=messages, system=system, tools=tools, tool_choice=choice, params=params, native=tuple(native)), losses
@@ -410,7 +425,7 @@ def _result(step: dict[str, Any], path: str, losses: list[Loss]) -> ToolResultBl
     return ToolResultBlock(tool_use_id=step["call_id"], content=[TextBlock(text=step["result"])], is_error=is_error)
 
 
-def _tools(value: Any, losses: list[Loss]) -> list[Tool]:
+def _tools(value: Any, losses: list[Loss], document: RawDocument | None = None) -> list[Tool]:
     tools = []
     for index, item in enumerate(_array(value, "tools")):
         item = _object(item, f"tools[{index}]")
@@ -421,7 +436,11 @@ def _tools(value: Any, losses: list[Loss]) -> list[Tool]:
         if not isinstance(name, str) or not name or not isinstance(item.get("parameters"), dict):
             raise InteractionsError(f"interactions: tools[{index}] function requires a name and parameters")
         _audit_unknown(item, {"type", "name", "description", "parameters"}, f"tools[{index}]", losses)
-        tools.append(Tool(name=name, description=item.get("description"), input_schema=item["parameters"]))
+        parameters = item["parameters"]
+        raw_parameters = document.field(("tools", index, "parameters")) if document is not None else None
+        if raw_parameters is not None:
+            parameters = _RawObject(compact_json(raw_parameters), label="tool parameters")
+        tools.append(Tool(name=name, description=item.get("description"), input_schema=parameters))
     return tools
 
 

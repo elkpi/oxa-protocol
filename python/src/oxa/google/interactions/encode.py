@@ -24,25 +24,13 @@ from oxa.modelmap import Table
 
 from oxa._raw_schema import _same_value
 from oxa._wire import _reject_constant
-from oxa.google.interactions.decode import InteractionsError
-
-
-class _RawObject(dict[str, Any]):
-    def __init__(self, raw: str) -> None:
-        try:
-            value = json.loads(raw, parse_constant=_reject_constant)
-        except (ValueError, TypeError) as exc:
-            raise InteractionsError("interactions: tool arguments must be a JSON object") from exc
-        if not isinstance(value, dict):
-            raise InteractionsError("interactions: tool arguments must be a JSON object")
-        super().__init__(value)
-        self.raw = raw.strip()
+from oxa.google.interactions.decode import InteractionsError, _RawObject
 
 
 def _dump_wire(value: Any) -> str:
     if isinstance(value, _RawObject):
         if json.loads(value.raw) != value:
-            raise InteractionsError("interactions: raw tool arguments no longer match their value")
+            raise InteractionsError("interactions: raw JSON no longer matches its value")
         return value.raw
     if isinstance(value, dict):
         return "{" + ",".join(
@@ -140,11 +128,21 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             if not isinstance(previous, str) or not previous:
                 raise InteractionsError("interactions: previous_interaction_id annotation is invalid")
             out["previous_interaction_id"] = previous
+        elif (
+            req.tool_choice is not None
+            and req.tool_choice.disable_parallel is not None
+            and (annotation.kind == "disable_parallel_tool_use" or (annotation.omission is not None and annotation.omission.field == "disable_parallel_tool_use"))
+        ):
+            continue
         elif annotation.omission is not None:
             losses.append(Loss(f"native[{index}]", annotation.omission.field, annotation.omission.reason, annotation.omission.detail or ""))
         else:
             losses.append(Loss(f"native[{index}]", annotation.kind, "unsupported-semantic", f"Interactions has no destination for native annotation {annotation.kind}"))
     return out, losses
+
+
+def _citation_loss(path: str) -> Loss:
+    return Loss(path, "citations", "unsupported-semantic", "Interactions has no text citation representation")
 
 
 def _usage_losses(usage: Usage) -> list[Loss]:
@@ -186,7 +184,7 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
                     for k, part in enumerate(block.content):
                         if part.citations:
-                            losses.append(Loss(f"messages[{i}].content[{j}].content[{k}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
+                            losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
                     item = {"type": "function_result", "call_id": block.tool_use_id, "result": "".join(part.text for part in block.content)}
                     if block.is_error:
                         item["is_error"] = True
@@ -203,7 +201,7 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
                     if block.citations:
-                        losses.append(Loss(f"messages[{i}].content[{j}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
+                        losses.append(_citation_loss(f"messages[{i}].content[{j}]"))
                     steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
                 elif isinstance(block, ThinkingBlock):
                     steps.append(_thought(block))
@@ -231,7 +229,9 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             if block.signature:
                 losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
             if block.citations:
-                losses.append(Loss(f"content[{index}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
+                losses.append(_citation_loss(f"content[{index}]"))
+            if block.logprobs:
+                losses.append(Loss(f"content[{index}]", "logprobs", "unmapped-field", "Interactions has no logprobs field"))
             content.append({"type": "text", "text": block.text})
         elif isinstance(block, ThinkingBlock):
             flush()
@@ -254,7 +254,7 @@ def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None
         if block.signature:
             losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
         if block.citations:
-            losses.append(Loss(path, "citations", "unsupported-semantic", "Interactions has no text citation representation"))
+            losses.append(_citation_loss(path))
         return {"type": "text", "text": block.text}
     if isinstance(block, ImageBlock):
         if block.url or not block.data or not block.media_type:

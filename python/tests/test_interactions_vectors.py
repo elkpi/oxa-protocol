@@ -445,6 +445,48 @@ class InteractionsVectorsTest(unittest.TestCase):
         wire_events, _ = encoder.apply(MessageStart(id="r", model="ir"))
         self.assertIn('"out"', json.dumps(wire_events))
 
+    def test_tool_schema_preserves_number_spelling(self) -> None:
+        raw = (
+            '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+            '"parameters":{"type":"object","properties":{"x":{"type":"number",'
+            '"maximum":0.12345678901234567890123456789}}}}]}'
+        )
+        request, source_losses = decode_request(json.loads(raw), raw_text=raw)
+        wire, target_losses = encode_request_json(request)
+        self.assertIn("0.12345678901234567890123456789", wire)
+        self.assertEqual(source_losses, [])
+        self.assertEqual(target_losses, [])
+
+    def test_disable_parallel_native_omission_is_not_duplicated(self) -> None:
+        from oxa.ir import ToolChoice
+        from oxa.ir.native import NativeAnnotation, NativeOmission
+        from oxa.ir.types import Message, Request
+
+        request = Request(
+            model="m",
+            messages=[Message("user", [TextBlock(text="hi")])],
+            tool_choice=ToolChoice(mode="auto", disable_parallel=True),
+            native=(NativeAnnotation(
+                source="anthropic",
+                kind="disable_parallel_tool_use",
+                value='"true"',
+                omission=NativeOmission(field="disable_parallel_tool_use", reason="unmapped-field"),
+            ),),
+        )
+        _, losses = encode_request(request)
+        self.assertEqual([(loss.path, loss.field) for loss in losses], [("tool_choice", "disable_parallel")])
+
+    def test_response_logprobs_reports_loss(self) -> None:
+        from oxa.ir import Usage
+        from oxa.ir.types import Response
+
+        wire, losses = encode_response(Response(
+            id="r", model="m", stop_reason="end_turn", usage=Usage(),
+            content=[TextBlock(text="x", logprobs='[{"token":"x","logprob":-1}]')],
+        ))
+        self.assertEqual(wire["steps"], [{"type": "model_output", "content": [{"type": "text", "text": "x"}]}])
+        self.assertEqual([(loss.path, loss.field, loss.reason) for loss in losses], [("content[0]", "logprobs", "unmapped-field")])
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
