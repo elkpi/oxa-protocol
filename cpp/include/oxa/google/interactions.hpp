@@ -1,24 +1,31 @@
 #pragma once
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "oxa/ir.hpp"
 #include "oxa/json.hpp"
+#include "oxa/modelmap.hpp"
 #include "oxa/status.hpp"
 
 namespace oxa::google::interactions {
 
-StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire);
-StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire);
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request);
-StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response);
+// Face configuration. The only setting is the caller-supplied model table
+// (spec/03 §2), applied on both directions.
+struct Options {
+    modelmap::Table model_map;
+};
 
-// Reports IR usage details the Interactions wire envelope cannot carry. The
-// non-streaming and streaming encoders share it so both report identical losses.
-std::vector<ir::Loss> usage_losses(const ir::Usage& usage);
+StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
+StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts = {});
 
 // Streaming converters (spec/22 §6).
 class StreamDecoder {
 public:
-    StreamDecoder() = default;
+    explicit StreamDecoder(Options opts = {}) : opts_(std::move(opts)) {}
 
     StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
     StatusOr<std::vector<ir::Event>> flush();
@@ -48,11 +55,12 @@ private:
     int calls_ = 0;
     bool signature_seen_ = false;
     std::vector<ir::Loss> losses_;
+    Options opts_;
 };
 
 class StreamEncoder {
 public:
-    StreamEncoder() = default;
+    explicit StreamEncoder(Options opts = {}) : opts_(std::move(opts)) {}
 
     StatusOr<Conversion<std::vector<json::Value>>> apply(const ir::Event& event);
 
@@ -66,12 +74,14 @@ private:
     std::string signature_;
     std::string signature_pending_;
     std::string tool_input_;
+    std::string custom_input_;
     std::vector<std::string> fragments_;
     int calls_ = 0;
     bool signature_seen_ = false;
     bool started_ = false;
     bool finished_ = false;
     bool done_ = false;
+    Options opts_;
 };
 
 }  // namespace oxa::google::interactions

@@ -1,5 +1,6 @@
 #include "oxa/google/interactions.hpp"
 #include "interactions_audit.hpp"
+#include "interactions_internal.hpp"
 #include "loss_order.hpp"
 
 #include <iterator>
@@ -177,7 +178,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::created(const json::Value& raw) 
     started_ = true;
     id_ = id;
     model_ = model;
-    return std::vector<ir::Event>{ir::Event{ir::MessageStart{id_, model_}}};
+    return std::vector<ir::Event>{ir::Event{ir::MessageStart{id_, opts_.model_map.map(model_)}}};
 }
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) {
@@ -338,7 +339,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         model_ = start->model;
         json::Value interaction = json::Value::object();
         interaction.set("id", json::Value::string(id_));
-        interaction.set("model", json::Value::string(model_));
+        interaction.set("model", json::Value::string(opts_.model_map.map(model_)));
         interaction.set("status", json::Value::string("in_progress"));
         interaction.set("object", json::Value::string("interaction"));
         json::Value raw = event_object("interaction.created");
@@ -397,6 +398,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             step.set("id", json::Value::string(call->id));
             step.set("name", json::Value::string(call->name));
             step.set("arguments", json::Value::object());
+        } else if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&block_start->block)) {
+            custom_input_ = custom->input;
+            fragments_.clear();
+            open_ = "drop";
+            losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         } else {
             open_ = "drop";
             losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
@@ -410,15 +417,22 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* block_delta = std::get_if<ir::ContentBlockDelta>(&event)) {
         if (open_.empty() || block_delta->index != next_) return invalid("interactions: delta does not match open block");
         if (!delta_fits_block(block_kind_, block_delta->delta)) return invalid("interactions: delta type does not match the open block");
-        if (open_ == "drop") return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        if (open_ == "drop") {
+            if (block_kind_ == "custom") {
+                if (const auto* custom = std::get_if<ir::CustomToolInputDelta>(&block_delta->delta)) {
+                    fragments_.push_back(custom->text);
+                } else {
+                    return invalid("interactions: delta type does not match the open block");
+                }
+            }
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        }
         if (signature_seen_) return invalid("interactions: delta after signature");
         json::Value payload = json::Value::object();
         if (const auto* text = std::get_if<ir::TextDelta>(&block_delta->delta)) {
-            if (open_ != "model_output") return invalid("interactions: text delta on " + open_ + " block");
             payload.set("type", json::Value::string("text"));
             payload.set("text", json::Value::string(text->text));
         } else if (const auto* thought = std::get_if<ir::ThinkingDelta>(&block_delta->delta)) {
-            if (open_ != "thought") return invalid("interactions: thinking delta on " + open_ + " block");
             payload.set("type", json::Value::string("thought_summary"));
             json::Value content = json::Value::object();
             content.set("type", json::Value::string("text"));
@@ -435,7 +449,6 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             payload.set("type", json::Value::string("thought_signature"));
             payload.set("signature", json::Value::string(signature->signature));
         } else if (const auto* arguments = std::get_if<ir::InputJsonDelta>(&block_delta->delta)) {
-            if (open_ != "function_call") return invalid("interactions: input delta on " + open_ + " block");
             fragments_.push_back(arguments->partial_json);
             payload.set("type", json::Value::string("arguments_delta"));
             payload.set("arguments", json::Value::string(arguments->partial_json));
@@ -454,12 +467,19 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* block_stop = std::get_if<ir::ContentBlockStop>(&event)) {
         if (open_.empty() || block_stop->index != next_) return invalid("interactions: stop does not match open block");
         if (open_ == "drop") {
+            if (block_kind_ == "custom") {
+                std::string joined;
+                for (const auto& fragment : fragments_) joined += fragment;
+                if (joined != custom_input_) return invalid("interactions: custom tool input does not match delta fragments");
+            }
             next_ += 1;
             open_.clear();
             block_kind_.clear();
             citation_lossed_ = false;
             signature_.clear();
             signature_seen_ = false;
+            custom_input_.clear();
+            fragments_.clear();
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
         if (open_ == "function_call") {

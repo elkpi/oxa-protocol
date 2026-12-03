@@ -1,4 +1,5 @@
 #include "oxa/google/interactions.hpp"
+#include "oxa/modelmap.hpp"
 #include "oxa/vectest.hpp"
 
 #include <cstdio>
@@ -48,7 +49,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 43) return 7;
+    if (!report->failures.empty() || report->executed != 45) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -625,6 +626,41 @@ int main() {
             return 429;
         }
     }
+
+    // Dropped custom tool blocks still validate fragment/input equality.
+    {
+        oxa::google::interactions::StreamEncoder encoder;
+        std::vector<oxa::ir::Event> events{
+            oxa::ir::Event{oxa::ir::MessageStart{"r", "m"}},
+            oxa::ir::Event{oxa::ir::ContentBlockStart{0, oxa::ir::Block{oxa::ir::CustomToolUseBlock{"c", "f", "abc"}}}},
+            oxa::ir::Event{oxa::ir::ContentBlockDelta{0, oxa::ir::CustomToolInputDelta{"xyz"}}}};
+        for (const auto& event : events) {
+            if (!encoder.apply(event).ok()) return 48;
+        }
+        if (encoder.apply(oxa::ir::Event{oxa::ir::ContentBlockStop{0}}).ok()) {
+            std::cerr << "mismatched dropped custom tool block was accepted\n";
+            return 49;
+        }
+    }
+
+    // The model table applies on both directions and to streaming converters.
+    {
+        oxa::google::interactions::Options opts;
+        opts.model_map.insert("in", "ir");
+        auto wire = oxa::json::parse(R"({"model":"in","input":"hi"})");
+        auto decoded = oxa::google::interactions::decode_request(*wire, opts);
+        if (!decoded.ok() || decoded->value.model != "ir") return 50;
+        oxa::google::interactions::Options out_opts;
+        out_opts.model_map.insert("ir", "out");
+        auto encoded = oxa::google::interactions::encode_request(decoded->value, out_opts);
+        if (!encoded.ok() || oxa::json::serialize(encoded->value).find("\"model\":\"out\"") == std::string::npos) return 51;
+        oxa::google::interactions::StreamDecoder decoder(opts);
+        auto created = oxa::json::parse(R"({"event_type":"interaction.created","interaction":{"id":"r","model":"in"}})");
+        auto events = decoder.feed(*created);
+        if (!events.ok() || events->empty()) return 52;
+        if (!std::holds_alternative<oxa::ir::MessageStart>((*events)[0]) || std::get<oxa::ir::MessageStart>((*events)[0]).model != "ir") return 53;
+    }
+
     std::cout << "ok\n";
     return 0;
 }

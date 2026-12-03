@@ -1,6 +1,7 @@
 #include "oxa/google/interactions.hpp"
 
 #include "interactions_audit.hpp"
+#include "interactions_internal.hpp"
 #include "loss_order.hpp"
 #include <optional>
 #include <set>
@@ -165,12 +166,6 @@ void append_block(std::vector<ir::Message>& messages, std::string role, ir::Bloc
     messages.push_back(std::move(message));
 }
 
-// A step type projects to IR content when it is one of these kinds. Dropped
-// (unknown/server) steps are transparent to the same-side run used for joining.
-bool recognized_kind(std::string_view kind) {
-    return kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result";
-}
-
 void append_blocks(std::vector<ir::Message>& messages, const std::string& role, std::vector<ir::Block> blocks) {
     if (!messages.empty() && messages.back().role == role) {
         for (auto& block : blocks) messages.back().content.push_back(std::move(block));
@@ -182,13 +177,15 @@ void append_blocks(std::vector<ir::Message>& messages, const std::string& role, 
     messages.push_back(std::move(message));
 }
 
-Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, std::string_view prev_kind = "") {
+Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, bool& projected, std::string_view prev_kind = "") {
+    projected = false;
     if (!step.is_object() || step.get("type") == nullptr || !step.get("type")->is_string()) return invalid("interactions: " + path + " step type is required");
     const std::string& kind = step.get("type")->as_string();
     if (kind == "user_input" || kind == "model_output") {
         auto blocks = content_list(step.get("content"), path + ".content", losses);
         if (!blocks.ok()) return blocks.status();
         if (!blocks->empty()) {
+            projected = true;
             audit_unknown(step, {"type", "content"}, path, losses);
             if (kind == "model_output") {
                 append_blocks(messages, "assistant", std::move(*blocks));
@@ -209,12 +206,14 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
         auto block = thought_block(step, path, losses);
         if (!block.ok()) return block.status();
         append_block(messages, "assistant", std::move(*block));
+        projected = true;
         return Status();
     }
     if (kind == "function_call") {
         auto block = function_call(step, path, losses);
         if (!block.ok()) return block.status();
         append_block(messages, "assistant", std::move(*block));
+        projected = true;
         return Status();
     }
     if (kind == "function_result") {
@@ -233,6 +232,7 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
         audit_unknown(step, {"type", "call_id", "result", "is_error"}, path, losses);
         ir::ToolResultBlock tool_result{call_id->as_string(), {ir::BlockHolder{ir::TextBlock{result->as_string()}}}, is_error};
         append_block(messages, "user", std::move(tool_result));
+        projected = true;
         return Status();
     }
     losses.push_back(make_loss(path, "type", "unsupported-semantic", server_step(kind) ? "Interactions server tool step has no IR equivalent" : "Interactions step has no supported IR representation"));
@@ -274,7 +274,8 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
     if (input.is_object()) {
         if (step_like(input)) {
             std::vector<ir::Message> messages;
-            if (Status status = apply_step(input, "input", messages, losses); !status.ok()) return status;
+            bool projected = false;
+            if (Status status = apply_step(input, "input", messages, losses, projected); !status.ok()) return status;
             if (messages.empty()) return invalid("interactions: input has no representable content");
             return messages;
         }
@@ -292,11 +293,12 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
         std::string prev_kind;
         for (std::size_t i = 0; i < input.as_array().size(); ++i) {
             const json::Value& item = input.as_array()[i];
-            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, prev_kind); !status.ok()) return status;
+            bool projected = false;
+            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, projected, prev_kind); !status.ok()) return status;
             const json::Value* type = item.get("type");
-            // Dropped (unknown/server) steps leave no IR message, so they must
-            // not break the same-side run used for joining.
-            if (type != nullptr && type->is_string() && recognized_kind(type->as_string())) prev_kind = type->as_string();
+            // Only a step that projected IR content advances the joining
+            // history; dropped steps stay transparent to the same-side run.
+            if (projected && type != nullptr && type->is_string()) prev_kind = type->as_string();
         }
         if (messages.empty()) return invalid("interactions: input has no representable content");
         return messages;
@@ -321,7 +323,7 @@ json::Value text_item(const std::string& text) {
 
 }  // namespace
 
-StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
+StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts) {
     if (!wire.is_object()) return invalid("interactions: request must be an object");
     const json::Value* model = wire.get("model");
     const json::Value* input = wire.get("input");
@@ -335,7 +337,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
     if (messages->empty() || (*messages)[0].role != "user") return invalid("interactions: input must begin with a user message (INV-2)");
     if (Status status = validate_pairs(*messages); !status.ok()) return status;
     ir::Request request;
-    request.model = model->as_string();
+    request.model = opts.model_map.map(model->as_string());
     request.messages = std::move(*messages);
     if (const json::Value* system = wire.get("system_instruction")) {
         if (!system->is_string()) return invalid("interactions: system_instruction must be a string");
@@ -482,7 +484,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
     return Conversion<ir::Request>{std::move(request), std::move(losses)};
 }
 
-StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
+StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts) {
     if (!wire.is_object()) return invalid("interactions: response must be an object");
     const json::Value* id = wire.get("id");
     const json::Value* model = wire.get("model");
@@ -526,7 +528,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
     else { losses.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status)); stop = "other"; }
     ir::Response response;
     response.id = id->as_string();
-    response.model = model->as_string();
+    response.model = opts.model_map.map(model->as_string());
     response.content = std::move(content);
     response.stop_reason = std::move(stop);
     if (const json::Value* usage = wire.get("usage")) {
@@ -548,7 +550,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
@@ -575,6 +577,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                     input.push_back(std::move(step));
                 } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
                     if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions text content has no signature field"));
+                    if (text->citations.has_value() && !text->citations->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "citations", "unsupported-semantic", "Interactions has no text citation representation"));
                     content.push_back(text_item(text->text));
                 } else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
                     if (image->url.has_value() || !image->data.has_value() || !image->media_type.has_value()) {
@@ -591,6 +594,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
                 if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
+                if (text->citations.has_value() && !text->citations->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "citations", "unsupported-semantic", "Interactions has no text citation representation"));
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); json::Value parts = json::Value::array(); parts.push_back(text_item(text->text)); step.set("content", std::move(parts)); input.push_back(std::move(step));
             } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) {
                 if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty");
@@ -609,7 +613,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
         flush();
     }
     json::Value out = json::Value::object();
-    out.set("model", json::Value::string(request.model));
+    out.set("model", json::Value::string(opts.model_map.map(request.model)));
     if (!request.system.empty()) {
         std::string instruction;
         for (std::size_t i = 0; i < request.system.size(); ++i) {
@@ -697,7 +701,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
-StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) {
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts) {
     if (response.stop_reason != "end_turn" && response.stop_reason != "tool_use") return invalid("interactions: stop reason " + response.stop_reason + " cannot be encoded");
     json::Value steps = json::Value::array();
     json::Value content = json::Value::array();
@@ -707,6 +711,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
         const ir::Block& block = response.content[index];
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
             if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
+            if (text->citations.has_value() && !text->citations->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "citations", "unsupported-semantic", "Interactions has no text citation representation"));
             content.push_back(text_item(text->text));
         }
         else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) { if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty"); flush(); json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
@@ -723,7 +728,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     usage.set("total_output_tokens", json::Value::integer(response.usage.output_tokens));
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(response.id));
-    out.set("model", json::Value::string(response.model));
+    out.set("model", json::Value::string(opts.model_map.map(response.model)));
     out.set("status", json::Value::string(response.stop_reason == "tool_use" ? "requires_action" : "completed"));
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
