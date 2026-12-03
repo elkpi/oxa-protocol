@@ -6249,6 +6249,17 @@
       "sha256": "4102564feaa4aeed0e9df9f673287fb47905f5e1e2e80ca3de0757f62fef13a5"
     },
     {
+      "name": "interactions.nonstream.allow-parallel-tool-choice-from-ir",
+      "file": "interactions/nonstream/allow-parallel-tool-choice-from-ir.json",
+      "tags": [
+        "request",
+        "tool-choice",
+        "loss",
+        "n-ix-15"
+      ],
+      "sha256": "db0ef1f6e9cd9e401a9f31acb0f4ad986a6843fa88354741b6a9de6fd3666373"
+    },
+    {
       "name": "interactions.nonstream.annotations-null-request-to-ir",
       "file": "interactions/nonstream/annotations-null-request-to-ir.json",
       "tags": [
@@ -6299,6 +6310,17 @@
         "n-ix-15"
       ],
       "sha256": "e189e6a8b52f235eb0f5395b87358e6acc185688c8a1e5db2438b482a9223565"
+    },
+    {
+      "name": "interactions.nonstream.disable-parallel-tool-choice-from-ir",
+      "file": "interactions/nonstream/disable-parallel-tool-choice-from-ir.json",
+      "tags": [
+        "request",
+        "tool-choice",
+        "loss",
+        "n-ix-15"
+      ],
+      "sha256": "4cb82bf34a6c2ddb463a4249d459942d1b93cc078f0b204500e8757945b47ef6"
     },
     {
       "name": "interactions.nonstream.dropped-media-tool-turn-to-ir",
@@ -6638,6 +6660,18 @@
       "sha256": "322f0c3fcebf8c5ccddf01aac87ae1f1e6df41010f4bd30d71e5e97c105f7ec8"
     },
     {
+      "name": "interactions.nonstream.tool-result-citations-from-ir",
+      "file": "interactions/nonstream/tool-result-citations-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "citation",
+        "loss",
+        "n-ix-15"
+      ],
+      "sha256": "40d961ea1c0f55d90685f1b32f8112f6abfffc8645e571963a0189fe41368a30"
+    },
+    {
       "name": "interactions.nonstream.tool-result-concatenation-from-ir",
       "file": "interactions/nonstream/tool-result-concatenation-from-ir.json",
       "tags": [
@@ -6727,6 +6761,16 @@
         "n-ix-21"
       ],
       "sha256": "e6f92c426341081d218b098a35f6821be15266aeb7410d4c78061e8c7f604271"
+    },
+    {
+      "name": "interactions.stream.custom-shorthand-from-ir",
+      "file": "interactions/stream/custom-shorthand-from-ir.json",
+      "tags": [
+        "custom-tool",
+        "stream",
+        "n-ix-21"
+      ],
+      "sha256": "6519bfe45bebdd8c12fb5da315bde685e14613c68aed15dcae4454da4d737729"
     },
     {
       "name": "interactions.stream.initial-content-from-ir",
