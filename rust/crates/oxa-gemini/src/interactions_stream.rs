@@ -873,7 +873,10 @@ impl StreamEncoder {
                     return Err(Error::new("interactions: stop does not match open block"));
                 }
                 if self.open == "drop" {
-                    if self.block_kind == "custom" && self.fragments.concat() != self.custom_input {
+                    if self.block_kind == "custom"
+                        && !self.fragments.is_empty()
+                        && self.fragments.concat() != self.custom_input
+                    {
                         return Err(Error::new(
                             "interactions: custom tool input does not match delta fragments",
                         ));

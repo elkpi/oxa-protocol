@@ -506,7 +506,7 @@ fn shared_stream_vectors_match_the_public_converter() {
     };
     match oxa_vectest::run_stream_in(Path::new(env!("CARGO_MANIFEST_DIR")), &mut conv) {
         Ok(oxa_vectest::Outcome::Ran(report)) => {
-            assert_eq!(report.executed, 9, "{:#?}", report.failures);
+            assert_eq!(report.executed, 10, "{:#?}", report.failures);
             assert!(report.failures.is_empty(), "{:#?}", report.failures);
         }
         other => panic!("stream vector run failed: {other:?}"),

@@ -644,6 +644,18 @@ pub fn encode_request_json(
             ));
         }
     }
+    if value
+        .get("tool_choice")
+        .and_then(|choice| choice.get("disable_parallel"))
+        .is_some()
+    {
+        losses.push(loss(
+            "tool_choice",
+            "disable_parallel",
+            LossReason::UnmappedField,
+            "Interactions has no parallel tool control",
+        ));
+    }
     if !generation.is_empty() {
         out["generation_config"] = Value::Object(generation);
     }
@@ -834,7 +846,7 @@ fn request_steps(
                         steps.push(json!({"type":"user_input","content":content}));
                         content = Vec::new();
                     }
-                    steps.push(function_result(block, &path)?);
+                    steps.push(function_result(block, &path, losses)?);
                 }
                 Some("text") if role == "user" => {
                     if block
@@ -1111,7 +1123,7 @@ fn function_call(block: &Value, path: &str) -> Result<Value, Error> {
     Ok(json!({"type":"function_call","id":id,"name":name,"arguments":arguments}))
 }
 
-fn function_result(block: &Value, path: &str) -> Result<Value, Error> {
+fn function_result(block: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Value, Error> {
     let content = block
         .get("content")
         .and_then(Value::as_array)
@@ -1126,7 +1138,7 @@ fn function_result(block: &Value, path: &str) -> Result<Value, Error> {
         )));
     }
     let mut result_text = String::new();
-    for part in content {
+    for (index, part) in content.iter().enumerate() {
         let text = part
             .get("text")
             .and_then(Value::as_str)
@@ -1136,6 +1148,18 @@ fn function_result(block: &Value, path: &str) -> Result<Value, Error> {
                     "interactions: {path}: function result content must be text"
                 ))
             })?;
+        if part
+            .get("citations")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+        {
+            losses.push(loss(
+                &format!("{path}.content[{index}]"),
+                "citations",
+                LossReason::UnsupportedSemantic,
+                "Interactions has no text citation representation",
+            ));
+        }
         result_text.push_str(text);
     }
     let mut step =
