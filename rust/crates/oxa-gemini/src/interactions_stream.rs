@@ -3,7 +3,7 @@
 use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 use serde_json::{Map, Value, json};
 
-use super::audit_unknown;
+use super::{audit_unknown, usage_losses};
 use crate::Error;
 
 const SERVERS: &[&str] = &[
@@ -849,39 +849,7 @@ impl StreamEncoder {
                     }
                 };
                 self.finished = true;
-                let mut losses = Vec::new();
-                if usage.output_tokens_details.is_some() {
-                    losses.push(loss(
-                        "usage.reasoning_tokens",
-                        "reasoning_tokens",
-                        LossReason::UnmappedField,
-                        "Interactions reasoning token detail has no confirmed wire field",
-                    ));
-                }
-                if usage.cache_read_input_tokens.is_some() {
-                    losses.push(loss(
-                        "usage.cache_read_input_tokens",
-                        "cache_read_input_tokens",
-                        LossReason::UnmappedField,
-                        "Interactions has no cache read token field",
-                    ));
-                }
-                if usage.cache_creation_input_tokens.is_some() {
-                    losses.push(loss(
-                        "usage.cache_creation_input_tokens",
-                        "cache_creation_input_tokens",
-                        LossReason::UnmappedField,
-                        "Interactions has no cache creation token field",
-                    ));
-                }
-                if usage.input_tokens_details.is_some() {
-                    losses.push(loss(
-                        "usage.cached_tokens",
-                        "cached_tokens",
-                        LossReason::UnmappedField,
-                        "Interactions has no cached token detail field",
-                    ));
-                }
+                let losses = usage_losses(usage);
                 Ok((
                     vec![
                         json!({"event_type":"interaction.completed","interaction":{"id":self.id,"status":status,"usage":{"total_input_tokens":usage.input_tokens,"total_output_tokens":usage.output_tokens}}}),

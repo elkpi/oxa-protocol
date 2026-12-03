@@ -5,7 +5,7 @@ mod stream_impl;
 pub use stream_impl::{StreamDecoder, StreamEncoder};
 
 use crate::{Config, Error};
-use oxa_ir::{Loss, LossReason, Request, Response, ResponseFormat};
+use oxa_ir::{Loss, LossReason, Request, Response, ResponseFormat, Usage};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -764,52 +764,51 @@ pub fn encode_response_json(
             "interactions: end_turn response contains a function call",
         ));
     }
-    let usage = value.get("usage");
-    for (present, path, field, detail) in [
-        (
-            usage
-                .and_then(|u| u.get("output_tokens_details"))
-                .and_then(|d| d.get("reasoning_tokens"))
-                .is_some(),
-            "usage.reasoning_tokens",
-            "reasoning_tokens",
-            "Interactions reasoning token detail has no confirmed wire field",
-        ),
-        (
-            usage
-                .and_then(|u| u.get("cache_read_input_tokens"))
-                .is_some(),
-            "usage.cache_read_input_tokens",
-            "cache_read_input_tokens",
-            "Interactions has no cache read token field",
-        ),
-        (
-            usage
-                .and_then(|u| u.get("cache_creation_input_tokens"))
-                .is_some(),
-            "usage.cache_creation_input_tokens",
-            "cache_creation_input_tokens",
-            "Interactions has no cache creation token field",
-        ),
-        (
-            usage
-                .and_then(|u| u.get("input_tokens_details"))
-                .and_then(|d| d.get("cached_tokens"))
-                .is_some(),
-            "usage.cached_tokens",
-            "cached_tokens",
-            "Interactions has no cached token detail field",
-        ),
-    ] {
-        if present {
-            losses.push(loss(path, field, LossReason::UnmappedField, detail));
-        }
-    }
+    losses.extend(usage_losses(&response.usage));
     let out = json!({"id":value["id"],"model": config.map_model(response.model.as_str()),"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
     Ok((
         serialize_steps_with_raw_arguments(out, "steps", &raw_arguments)?,
         losses,
     ))
+}
+
+/// Usage details the Interactions wire envelope cannot carry, shared by the
+/// non-streaming response encoder and the streaming encoder.
+pub(crate) fn usage_losses(usage: &Usage) -> Vec<Loss> {
+    let mut losses = Vec::new();
+    if usage.output_tokens_details.is_some() {
+        losses.push(loss(
+            "usage.reasoning_tokens",
+            "reasoning_tokens",
+            LossReason::UnmappedField,
+            "Interactions reasoning token detail has no confirmed wire field",
+        ));
+    }
+    if usage.cache_read_input_tokens.is_some() {
+        losses.push(loss(
+            "usage.cache_read_input_tokens",
+            "cache_read_input_tokens",
+            LossReason::UnmappedField,
+            "Interactions has no cache read token field",
+        ));
+    }
+    if usage.cache_creation_input_tokens.is_some() {
+        losses.push(loss(
+            "usage.cache_creation_input_tokens",
+            "cache_creation_input_tokens",
+            LossReason::UnmappedField,
+            "Interactions has no cache creation token field",
+        ));
+    }
+    if usage.input_tokens_details.is_some() {
+        losses.push(loss(
+            "usage.cached_tokens",
+            "cached_tokens",
+            LossReason::UnmappedField,
+            "Interactions has no cached token detail field",
+        ));
+    }
+    losses
 }
 
 fn request_steps(
