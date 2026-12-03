@@ -124,7 +124,7 @@ func (d *StreamDecoder) created(raw json.RawMessage) ([]ir.Event, error) {
 	}
 	d.started = true
 	d.id, d.model = interaction.ID, interaction.Model
-	return []ir.Event{ir.MessageStart{ID: d.id, Model: d.o.models.Map(d.model)}}, nil
+	return []ir.Event{ir.MessageStart{ID: d.id, Model: d.o.mapModel(d.model)}}, nil
 }
 
 func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, error) {
@@ -515,7 +515,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		e.started = true
 		e.id, e.model = event.ID, event.Model
-		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.created", "interaction": map[string]any{"id": e.id, "model": e.o.models.Map(e.model), "status": "in_progress", "object": "interaction"}})}, nil, nil
+		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.created", "interaction": map[string]any{"id": e.id, "model": e.o.mapModel(e.model), "status": "in_progress", "object": "interaction"}})}, nil, nil
 	case ir.ContentBlockStart:
 		if e.open != "" {
 			return nil, nil, fmt.Errorf("interactions: content block started before the previous block stopped")
@@ -561,9 +561,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
 			return []json.RawMessage{raw}, nil, nil
 		case ir.CustomToolUseBlock:
-			var input string
-			if err := json.Unmarshal(block.Input, &input); err != nil {
-				return nil, nil, fmt.Errorf("interactions: invalid custom tool input: %w", err)
+			input, present, err := jsonString(block.Input)
+			if err != nil || !present {
+				return nil, nil, fmt.Errorf("interactions: custom tool input must be a string")
 			}
 			e.customInput, e.fragmentSeen = input, false
 			e.toolFragments.Reset()
@@ -591,9 +591,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				if !ok {
 					return nil, nil, fmt.Errorf("interactions: delta type does not match the open block")
 				}
-				var text string
-				if err := json.Unmarshal(fragment.Text, &text); err != nil {
-					return nil, nil, fmt.Errorf("interactions: invalid custom tool input fragment")
+				text, present, err := jsonString(fragment.Text)
+				if err != nil || !present {
+					return nil, nil, fmt.Errorf("interactions: custom tool input fragment must be a string")
 				}
 				e.fragmentSeen = true
 				e.toolFragments.WriteString(text)
@@ -641,7 +641,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: stop does not match open block")
 		}
 		if e.open == "drop" {
-			if e.blockKind == "custom" && e.toolFragments.String() != e.customInput {
+			if e.blockKind == "custom" && e.fragmentSeen && e.toolFragments.String() != e.customInput {
 				return nil, nil, fmt.Errorf("interactions: custom tool input does not match delta fragments")
 			}
 			e.next++

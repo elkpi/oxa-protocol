@@ -218,7 +218,7 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 						steps = append(steps, map[string]any{"type": "user_input", "content": content})
 						content = nil
 					}
-					step, err := functionResult(result)
+					step, err := functionResult(result, path, e)
 					if err != nil {
 						return nil, fmt.Errorf("interactions: %s: %w", path, err)
 					}
@@ -398,6 +398,9 @@ func (e *encoder) generation(req *ir.Request) map[string]any {
 		default:
 			e.loss("tool_choice", "tool_choice", ir.LossUnmappedField, "Interactions has no equivalent tool choice")
 		}
+		if req.ToolChoice.DisableParallel != nil {
+			e.loss("tool_choice", "disable_parallel", ir.LossUnmappedField, "Interactions has no parallel tool control")
+		}
 	}
 	for _, l := range []struct {
 		present             bool
@@ -432,15 +435,18 @@ func responseFormat(format *ir.ResponseFormat) (map[string]any, error) {
 	}
 }
 
-func functionResult(result ir.ToolResultBlock) (map[string]any, error) {
+func functionResult(result ir.ToolResultBlock, path string, e *encoder) (map[string]any, error) {
 	if result.ToolUseID == "" || len(result.Content) == 0 {
 		return nil, fmt.Errorf("function result requires one content block")
 	}
 	var text strings.Builder
-	for _, block := range result.Content {
+	for index, block := range result.Content {
 		textBlock, ok := block.(ir.TextBlock)
 		if !ok {
 			return nil, fmt.Errorf("function result content must be text")
+		}
+		if len(textBlock.Citations) > 0 {
+			e.loss(fmt.Sprintf("%s.content[%d]", path, index), "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
 		}
 		text.WriteString(textBlock.Text)
 	}

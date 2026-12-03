@@ -554,3 +554,45 @@ func TestStreamEncoderRejectsCustomFragmentMismatch(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroValueStreamConvertersAreUsable(t *testing.T) {
+	var encoder StreamEncoder
+	if _, _, err := encoder.Apply(streamStart()); err != nil {
+		t.Fatalf("zero-value encoder must apply message_start: %v", err)
+	}
+	var decoder StreamDecoder
+	events, err := decoder.FeedJSON([]byte(`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`))
+	if err != nil {
+		t.Fatalf("zero-value decoder must decode interaction.created: %v", err)
+	}
+	if start, ok := events[0].(ir.MessageStart); !ok || start.Model != "m" {
+		t.Fatalf("zero-value decoder events = %+v", events)
+	}
+}
+
+func TestStreamEncoderAllowsCustomShorthandButRejectsNullFragment(t *testing.T) {
+	startEvents := func() []ir.Event {
+		return []ir.Event{
+			streamStart(),
+			ir.ContentBlockStart{Index: 0, Block: ir.CustomToolUseBlock{ID: "c", Name: "f", Input: []byte(`"abc"`)}},
+		}
+	}
+	enc := NewStreamEncoder()
+	for _, event := range startEvents() {
+		if _, _, err := enc.Apply(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := enc.Apply(streamStop(0)); err != nil {
+		t.Fatalf("custom shorthand without fragments must close cleanly: %v", err)
+	}
+	enc = NewStreamEncoder()
+	for _, event := range startEvents() {
+		if _, _, err := enc.Apply(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := enc.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.CustomToolInputDelta{Text: []byte(`null`)}}); err == nil {
+		t.Fatal("expected a structural error for a null custom fragment")
+	}
+}

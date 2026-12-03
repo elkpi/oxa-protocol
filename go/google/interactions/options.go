@@ -16,6 +16,15 @@ func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) { o.models = t }
 }
 
+// mapModel applies the configured table, tolerating a nil receiver so a
+// zero-value StreamDecoder or StreamEncoder behaves like an unconfigured one.
+func (o *options) mapModel(model string) string {
+	if o == nil {
+		return model
+	}
+	return o.models.Map(model)
+}
+
 func newOptions(opts ...Option) *options {
 	o := &options{}
 	for _, opt := range opts {
