@@ -797,11 +797,6 @@ func validatePairs(msgs []ir.Message) error {
 	}
 	return nil
 }
-func isStep(raw json.RawMessage) bool {
-	kind, _, err := step(raw)
-	return err == nil && isStepKind(kind)
-}
-
 func isStepKind(kind string) bool {
 	switch kind {
 	case "user_input", "model_output", "thought", "function_call", "function_result":
