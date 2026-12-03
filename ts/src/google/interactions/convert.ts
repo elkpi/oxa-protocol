@@ -21,6 +21,11 @@ import {
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
+import { mapModel, type ModelMapper } from "../../modelmap.js";
+
+export interface InteractionsOptions {
+  readonly modelMapper?: ModelMapper;
+}
 
 const servers = new Set([
   "google_search_call",
@@ -149,7 +154,10 @@ function stepLike(value: JsonValue): boolean {
   );
 }
 
-export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
+export function decodeRequest(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResult<Request> {
   const losses: Loss[] = [];
   if (typeof wire.model !== "string" || !wire.model)
     fail("interactions: request model is required");
@@ -239,7 +247,7 @@ export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
   }
   return {
     value: {
-      model: wire.model,
+      model: mapModel(options.modelMapper, wire.model),
       ...(wire.system_instruction === undefined
         ? {}
         : {
@@ -260,7 +268,10 @@ export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
   };
 }
 
-export function decodeResponse(wire: JsonObject): ConversionResult<Response> {
+export function decodeResponse(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResult<Response> {
   const losses: Loss[] = [];
   if (
     typeof wire.id !== "string" ||
@@ -312,7 +323,7 @@ export function decodeResponse(wire: JsonObject): ConversionResult<Response> {
   return {
     value: {
       id: wire.id,
-      model: wire.model,
+      model: mapModel(options.modelMapper, wire.model),
       content,
       stop_reason: statusOf(wire.status, calls, losses),
       usage: usageOf(wire.usage, losses),
@@ -321,9 +332,14 @@ export function decodeResponse(wire: JsonObject): ConversionResult<Response> {
   };
 }
 
-export function encodeRequest(request: Request): ConversionResult<JsonObject> {
+export function encodeRequest(
+  request: Request,
+  options: InteractionsOptions = {},
+): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
-  const out: Record<string, JsonValue> = { model: request.model };
+  const out: Record<string, JsonValue> = {
+    model: mapModel(options.modelMapper, request.model),
+  };
   if (request.system?.length)
     out.system_instruction = request.system
       .map((block, index) => {
@@ -460,6 +476,7 @@ export function usageLosses(usage: Usage): Loss[] {
 
 export function encodeResponse(
   response: Response,
+  options: InteractionsOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
   losses.push(...usageLosses(response.usage));
@@ -474,7 +491,7 @@ export function encodeResponse(
   return {
     value: {
       id: response.id,
-      model: response.model,
+      model: mapModel(options.modelMapper, response.model),
       status: encodeStatus(response.stop_reason),
       steps,
       usage: {
@@ -495,15 +512,15 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
       const messages: Message[] = [];
       let prevKind = "";
       value.forEach((step, index) => {
-        requestStep(
+        const projected = requestStep(
           obj(step, `input[${index}]`),
           `input[${index}]`,
           messages,
           losses,
           prevKind,
         );
-        const recognized = recognizedKind((step as JsonObject).type);
-        if (recognized) prevKind = recognized;
+        // Only a step that projected IR content advances the joining history.
+        if (projected) prevKind = (step as JsonObject).type as string;
       });
       if (!messages.length)
         fail("interactions: input has no representable content");
@@ -535,7 +552,7 @@ function requestStep(
   messages: Message[],
   losses: Loss[],
   prevKind: string,
-): void {
+): boolean {
   const kind = text(step.type, `${path}.type`);
   // The message content arrays we build here are mutable even though the
   // Message type exposes them as readonly; append in place to avoid copying the
@@ -558,8 +575,9 @@ function requestStep(
     if (content.length) {
       auditUnknown(step, ["type", "content"], path, losses);
       appendToOpen("assistant", content);
+      return true;
     }
-    return;
+    return false;
   }
   if (kind === "user_input") {
     const content = contentList(step.content, `${path}.content`, losses);
@@ -570,22 +588,23 @@ function requestStep(
       if (prevKind === "function_result" && messages.at(-1)?.role === "user")
         appendToOpen("user", content);
       else messages.push({ role: "user", content: [...content] });
+      return true;
     }
-    return;
+    return false;
   }
   if (kind === "thought") {
     const block = thought(step, path, losses);
     if (block) appendToOpen("assistant", [block]);
-    return;
+    return block !== undefined;
   }
   if (kind === "function_call") {
     appendToOpen("assistant", [call(step, path, losses)]);
-    return;
+    return true;
   }
   if (kind === "function_result") {
     const block = result(step, path, losses);
     if (block) appendToOpen("user", [block]);
-    return;
+    return block !== undefined;
   }
   losses.push(
     loss(
@@ -597,6 +616,7 @@ function requestStep(
         : "Interactions step has no supported IR representation",
     ),
   );
+  return false;
 }
 function responseStep(
   step: JsonObject,
@@ -1147,6 +1167,15 @@ function requestSteps(
                 "Interactions model_output steps have no signature field",
               ),
             );
+          if (block.citations?.length)
+            losses.push(
+              loss(
+                `messages[${i}].content[${j}]`,
+                "citations",
+                "unsupported-semantic",
+                "Interactions has no text citation representation",
+              ),
+            );
           stepsOut.push({
             type: "model_output",
             content: [{ type: "text", text: block.text }],
@@ -1202,6 +1231,15 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
             "Interactions model_output steps have no signature field",
           ),
         );
+      if (block.citations?.length)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "citations",
+            "unsupported-semantic",
+            "Interactions has no text citation representation",
+          ),
+        );
       content.push({ type: "text", text: block.text });
     } else if (block.type === "thinking") {
       flush();
@@ -1251,6 +1289,15 @@ function encodeContent(
           "signature",
           "unmapped-field",
           "Interactions text content has no signature field",
+        ),
+      );
+    if (block.citations?.length)
+      losses.push(
+        loss(
+          path,
+          "citations",
+          "unsupported-semantic",
+          "Interactions has no text citation representation",
         ),
       );
     return { type: "text", text: block.text };

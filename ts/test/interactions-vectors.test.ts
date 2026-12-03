@@ -257,7 +257,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 43);
+  assert.equal(vectors.length, 45);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(
@@ -943,4 +943,41 @@ test("a huge response content run decodes without a call-stack error", () => {
     object(parseJson(JSON.stringify(response)), "response"),
   );
   assert.equal(result.value.content.length, 130000);
+});
+
+test("rejects a dropped custom tool fragment mismatch and maps models", () => {
+  const encoder = new InteractionsStreamEncoder();
+  encoder.Apply({ type: "message_start", id: "r", model: "m" } as Event);
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "custom_tool_use", id: "c", name: "f", input: "abc" },
+  } as Event);
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "custom_tool_input_delta", text: "xyz" },
+  } as Event);
+  assert.throws(() =>
+    encoder.Apply({ type: "content_block_stop", index: 0 } as Event),
+  );
+
+  const decoder = new InteractionsStreamDecoder({
+    modelMapper: (model) => (model === "in" ? "ir" : undefined),
+  });
+  const started = decoder.Feed({
+    event_type: "interaction.created",
+    interaction: { id: "r", model: "in" },
+  });
+  assert.equal((started[0] as { model: string }).model, "ir");
+
+  const mapped = new InteractionsStreamEncoder({
+    modelMapper: (model) => (model === "ir" ? "out" : undefined),
+  });
+  const created = mapped.Apply({
+    type: "message_start",
+    id: "r",
+    model: "ir",
+  } as Event);
+  assert.match(JSON.stringify(created.value), /"out"/);
 });

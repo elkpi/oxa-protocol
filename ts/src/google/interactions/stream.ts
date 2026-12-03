@@ -11,7 +11,12 @@ import {
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
-import { auditUnknown, usageLosses } from "./convert.js";
+import {
+  auditUnknown,
+  usageLosses,
+  type InteractionsOptions,
+} from "./convert.js";
+import { mapModel, type ModelMapper } from "../../modelmap.js";
 
 const servers = new Set([
   "google_search_call",
@@ -160,6 +165,7 @@ function citationLoss(): Loss {
 }
 
 export class InteractionsStreamDecoder {
+  #modelMapper: ModelMapper | undefined;
   #id = "";
   #model = "";
   #started = false;
@@ -175,6 +181,10 @@ export class InteractionsStreamDecoder {
   #calls = 0;
   #sigSeen = false;
   readonly #losses: Loss[] = [];
+
+  constructor(options: InteractionsOptions = {}) {
+    this.#modelMapper = options.modelMapper;
+  }
 
   Losses(): readonly Loss[] {
     return this.#losses;
@@ -301,7 +311,9 @@ export class InteractionsStreamDecoder {
     this.#started = true;
     this.#id = id;
     this.#model = model;
-    return [{ type: "message_start", id, model }];
+    return [
+      { type: "message_start", id, model: mapModel(this.#modelMapper, model) },
+    ];
   }
 
   #start(event: JsonObject): Event[] {
@@ -536,6 +548,8 @@ export class InteractionsStreamDecoder {
 
 /** Renders IR events as parsed Interactions SSE payloads. */
 export class InteractionsStreamEncoder {
+  #modelMapper: ModelMapper | undefined;
+  #customInput = "";
   #id = "";
   #model = "";
   #next = 0;
@@ -551,6 +565,10 @@ export class InteractionsStreamEncoder {
   #started = false;
   #finished = false;
   #done = false;
+
+  constructor(options: InteractionsOptions = {}) {
+    this.#modelMapper = options.modelMapper;
+  }
 
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
     if (this.#done || (this.#finished && event.type !== "message_done"))
@@ -570,7 +588,7 @@ export class InteractionsStreamEncoder {
             event_type: "interaction.created",
             interaction: {
               id: this.#id,
-              model: this.#model,
+              model: mapModel(this.#modelMapper, this.#model),
               status: "in_progress",
               object: "interaction",
             },
@@ -640,6 +658,21 @@ export class InteractionsStreamEncoder {
           ],
           losses: [],
         };
+      } else if (block.type === "custom_tool_use") {
+        this.#customInput = block.input;
+        this.#fragments = [];
+        this.#open = "drop";
+        return {
+          value: [],
+          losses: [
+            {
+              path: "block",
+              field: "type",
+              reason: "unsupported-semantic",
+              detail: "Interactions has no representation for this block",
+            },
+          ],
+        };
       } else {
         this.#open = "drop";
         return {
@@ -683,17 +716,21 @@ export class InteractionsStreamEncoder {
         fail("interactions: delta does not match open block");
       if (!deltaFitsBlock(this.#blockKind, event.delta))
         fail("interactions: delta type does not match the open block");
-      if (this.#open === "drop") return { value: [], losses: [] };
+      if (this.#open === "drop") {
+        if (this.#blockKind === "custom") {
+          const delta = event.delta;
+          if (delta.type !== "custom_tool_input_delta")
+            fail("interactions: delta type does not match the open block");
+          this.#fragments.push(delta.text);
+        }
+        return { value: [], losses: [] };
+      }
       if (this.#signatureSeen) fail("interactions: delta after signature");
       const delta = event.delta;
       let payload: JsonObject;
       if (delta.type === "text_delta") {
-        if (this.#open !== "model_output")
-          fail(`interactions: text delta on ${this.#open} block`);
         payload = { type: "text", text: delta.text };
       } else if (delta.type === "thinking_delta") {
-        if (this.#open !== "thought")
-          fail(`interactions: thinking delta on ${this.#open} block`);
         payload = {
           type: "thought_summary",
           content: { type: "text", text: delta.text },
@@ -709,8 +746,6 @@ export class InteractionsStreamEncoder {
         }
         payload = { type: "thought_signature", signature: delta.signature };
       } else if (delta.type === "input_json_delta") {
-        if (this.#open !== "function_call")
-          fail(`interactions: input delta on ${this.#open} block`);
         this.#fragments.push(delta.partial_json);
         payload = { type: "arguments_delta", arguments: delta.partial_json };
       } else if (delta.type === "citation_delta") {
@@ -733,6 +768,13 @@ export class InteractionsStreamEncoder {
       if (this.#open === "" || event.index !== this.#next)
         fail("interactions: stop does not match open block");
       if (this.#open === "drop") {
+        if (
+          this.#blockKind === "custom" &&
+          this.#fragments.join("") !== this.#customInput
+        )
+          fail(
+            "interactions: custom tool input does not match delta fragments",
+          );
         this.#next += 1;
         this.#open = "";
         this.#blockKind = "";
@@ -740,6 +782,8 @@ export class InteractionsStreamEncoder {
         this.#signatureSeen = false;
         this.#signaturePending = "";
         this.#citationLossed = false;
+        this.#customInput = "";
+        this.#fragments = [];
         return { value: [], losses: [] };
       }
       const events: JsonObject[] = [];
