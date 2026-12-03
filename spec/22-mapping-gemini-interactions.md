@@ -264,7 +264,9 @@ tool control.
 annotation. Encoding it to any other face reports one
 `unsupported-semantic` loss and omits it. Encoding any other native
 annotation follows that annotation's owning face; this face does not
-invent a destination for it.
+invent a destination for it. When the generic `ToolChoice.disable_parallel`
+is present, the matching `disable_parallel_tool_use` native annotation
+omission is not reported a second time.
 
 **N-IX-17.** Response encoding writes one Interaction with the IR id,
 model, steps, and status `completed` (for `end_turn`) or
@@ -279,7 +281,9 @@ function call, or an `end_turn` response with a retained function call,
 is a structural error. A `TextBlock` carrying a non-empty `signature`
 reports one `unmapped-field` loss at the block, field `signature`, and a
 `TextBlock` carrying `citations` reports one `unsupported-semantic` loss at
-the block, field `citations`.
+the block, field `citations`, and a `TextBlock` carrying a non-empty
+`logprobs` reports one `unmapped-field` loss at the block, field `logprobs`,
+because Interactions text has no token log-probability field.
 
 ## 6. Streaming
 
