@@ -67,24 +67,31 @@ json::Value event_object(std::string type) {
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
     const bool was_dropped = open_ == "drop";
-    auto result = feed_event(event);
+    if (!event.is_object()) return invalid("interactions: stream event must be an object");
+    std::string kind;
+    if (const json::Value* event_type = field(event, "event_type")) {
+        if (!event_type->is_string() || event_type->as_string().empty()) return invalid("interactions: stream event event_type must be a non-empty string");
+        kind = event_type->as_string();
+    } else {
+        const json::Value* type = field(event, "type");
+        if (type == nullptr || !type->is_string() || type->as_string().empty()) return invalid("interactions: stream event type is required");
+        kind = type->as_string();
+    }
+    auto result = feed_event(event, kind);
     if (!result.ok()) {
         losses_.resize(before);
         return result;
     }
     std::vector<ir::Loss> current(losses_.begin() + before, losses_.end());
     losses_.resize(before);
-    audit_event(event, was_dropped, current);
+    audit_event(event, kind, was_dropped, current);
     oxa::google::detail::order_losses_by_source(event, current);
     losses_.insert(losses_.end(), std::make_move_iterator(current.begin()), std::make_move_iterator(current.end()));
     return result;
 }
 
-void StreamDecoder::audit_event(const json::Value& event, bool was_dropped, std::vector<ir::Loss>& losses) const {
+void StreamDecoder::audit_event(const json::Value& event, const std::string& kind, bool was_dropped, std::vector<ir::Loss>& losses) const {
     using detail::audit_unknown;
-    const auto* discriminator = field(event, "event_type");
-    if (discriminator == nullptr) discriminator = field(event, "type");
-    const auto& kind = discriminator->as_string();
     if (kind == "interaction.created" || kind == "interaction.completed") {
         audit_unknown(event, {"event_type", "type", "interaction"}, "", losses);
         audit_unknown(*field(event, "interaction"), {"id", "model", "status", "object", "usage"}, "interaction", losses);
@@ -110,16 +117,10 @@ void StreamDecoder::audit_event(const json::Value& event, bool was_dropped, std:
     }
 }
 
-StatusOr<std::vector<ir::Event>> StreamDecoder::feed_event(const json::Value& event) {
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed_event(const json::Value& event, const std::string& kind) {
     if (flushed_) return invalid("interactions: event after Flush");
     if (completed_) return invalid("interactions: event after completion");
     if (!event.is_object()) return invalid("interactions: stream event must be an object");
-    const json::Value* kind_value = field(event, "event_type");
-    if (kind_value == nullptr) kind_value = field(event, "type");
-    if (kind_value == nullptr || !kind_value->is_string() || kind_value->as_string().empty()) {
-        return invalid("interactions: stream event type is required");
-    }
-    const std::string& kind = kind_value->as_string();
     if (kind == "interaction.created") return created(field(event, "interaction") == nullptr ? json::Value::null() : *field(event, "interaction"));
     if (kind == "interaction.status_update") return std::vector<ir::Event>{};
     if (kind == "step.start") return start(event);
@@ -211,10 +212,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
         body = ir::ThinkingDelta{summary->as_string()};
     } else if (kind == "thought_signature") {
         if (open_ != "thinking" && open_ != "text" && open_ != "tool") return invalid("interactions: signature has no open block");
-        if (signature_seen_) return invalid("interactions: second signature on one block");
-        signature_seen_ = true;
         const json::Value* signature = field(*delta, "signature");
         if (signature == nullptr || !signature->is_string() || signature->as_string().empty()) return invalid("interactions: signature must be a non-empty string");
+        if (signature_seen_) return invalid("interactions: second signature on one block");
+        signature_seen_ = true;
         ir::Event pending{ir::ContentBlockDelta{next_, ir::Delta{ir::SignatureDelta{signature->as_string()}}}};
         if (open_ == "tool") {
             pending_.push_back(std::move(pending));
@@ -265,6 +266,14 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
     if (!started_) return invalid("interactions: completion before interaction.created");
     if (!raw.is_object()) return invalid("interactions: interaction must be an object");
     OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
+    if (const json::Value* id = field(raw, "id"); id != nullptr && !id->is_null()) {
+        if (!id->is_string()) return invalid("interactions: interaction.completed id must be a string");
+        if (!id->as_string().empty() && !id_.empty() && id->as_string() != id_) return invalid("interactions: interaction.completed id does not match the stream identity");
+    }
+    if (const json::Value* model = field(raw, "model"); model != nullptr && !model->is_null()) {
+        if (!model->is_string()) return invalid("interactions: interaction.completed model must be a string");
+        if (!model->as_string().empty() && !model_.empty() && model->as_string() != model_) return invalid("interactions: interaction.completed model does not match the stream identity");
+    }
     const int retained_calls = calls_ + (open_ == "tool" ? 1 : 0);
     std::string stop_reason = std::string(ir::STOP_END_TURN);
     if (status == "completed") {
@@ -360,6 +369,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             content.set("text", json::Value::string(thought->text));
             payload.set("content", std::move(content));
         } else if (const auto* signature = std::get_if<ir::SignatureDelta>(&block_delta->delta)) {
+            if (signature->signature.empty()) return invalid("interactions: signature delta requires a non-empty signature");
             signature_.clear();
             signature_seen_ = true;
             if (open_ == "function_call") {

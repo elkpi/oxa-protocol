@@ -48,7 +48,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 30) return 7;
+    if (!report->failures.empty() || report->executed != 36) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -432,6 +432,54 @@ int main() {
             losses[1].path != "interaction.status") {
             std::cerr << "retried completion lost source order or duplicated a loss\n";
             return 72;
+        }
+    }
+    {
+        auto bad = oxa::json::parse(R"({"model":"m","input":"hi","generation_config":{"tool_choice":{"disable":true}}})");
+        if (!bad.ok() || oxa::google::interactions::decode_request(*bad).ok()) {
+            std::cerr << "tool_choice without allowed_tools accepted\n";
+            return 73;
+        }
+        auto good = oxa::json::parse(R"({"model":"m","input":"hi","generation_config":{"tool_choice":{"allowed_tools":[{"name":"f"}]}}})");
+        auto decoded = oxa::google::interactions::decode_request(*good);
+        if (!decoded.ok() || !decoded->value.tool_choice.has_value() || decoded->value.tool_choice->mode != "auto" || decoded->losses.size() != 1) {
+            std::cerr << "tool_choice allowed_tools did not degrade to auto\n";
+            return 74;
+        }
+    }
+    {
+        oxa::google::interactions::StreamDecoder decoder;
+        if (decoder.feed(*oxa::json::parse(R"({"event_type":null,"type":"interaction.created","interaction":{"id":"r","model":"m"}})")).ok()) {
+            std::cerr << "null event_type fell back to type\n";
+            return 75;
+        }
+    }
+    {
+        oxa::google::interactions::StreamDecoder decoder;
+        const auto feed = [&](std::string_view raw) { return decoder.feed(*oxa::json::parse(raw)); };
+        if (!feed(R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})").ok() ||
+            !feed(R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})").ok()) return 76;
+        if (feed(R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""}})").ok()) {
+            std::cerr << "empty signature accepted\n";
+            return 77;
+        }
+        if (!feed(R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}})").ok()) {
+            std::cerr << "empty signature poisoned the block\n";
+            return 78;
+        }
+    }
+    {
+        oxa::google::interactions::StreamDecoder decoder;
+        const auto feed = [&](std::string_view raw) { return decoder.feed(*oxa::json::parse(raw)); };
+        if (!feed(R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})").ok() ||
+            !feed(R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})").ok()) return 79;
+        if (feed(R"({"event_type":"interaction.completed","interaction":{"id":"other","status":"completed"}})").ok()) {
+            std::cerr << "foreign completion id accepted\n";
+            return 80;
+        }
+        if (!feed(R"({"event_type":"interaction.completed","interaction":{"id":"r","status":"completed"}})").ok()) {
+            std::cerr << "matching completion id rejected\n";
+            return 81;
         }
     }
     std::cout << "ok\n";
