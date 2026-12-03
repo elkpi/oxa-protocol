@@ -287,8 +287,8 @@ class InteractionsVectorsTest(unittest.TestCase):
         self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("messages[0].content[1]", "type", "unsupported-semantic")])
         _, losses = encode_req([Message("user", [TextBlock(text="hi"), DocumentBlock(file_id="files/abc")])])
         self.assertEqual([(x.path, x.reason) for x in losses], [("messages[0].content[1]", "unsupported-semantic")])
-        _, losses = encode_req([Message("assistant", [TextBlock(text="x", signature="SIG")])])
-        self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("messages[0].content[0]", "signature", "unmapped-field")])
+        _, losses = encode_req([Message("user", [TextBlock(text="hi")]), Message("assistant", [TextBlock(text="x", signature="SIG")])])
+        self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("messages[1].content[0]", "signature", "unmapped-field")])
         wire, losses = encode_response(Response(id="r", model="m", stop_reason="end_turn", content=[TextBlock(text="hi", signature="SIG")], usage=Usage()))
         self.assertNotIn("SIG", str(wire))
         self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("content[0]", "signature", "unmapped-field")])
@@ -459,6 +459,21 @@ class InteractionsVectorsTest(unittest.TestCase):
         raw = '{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{"const":true}}}'
         request, _ = decode_request(json.loads(raw), raw_text=raw)
         request.params.response_format.schema["const"] = 1
+        with self.assertRaises(ValueError):
+            encode_request_json(request)
+
+    def test_encoder_rejects_assistant_first_request(self) -> None:
+        from oxa.ir import Message, Request
+        with self.assertRaises(interactions.InteractionsError):
+            encode_request(Request(model="m", messages=[Message("assistant", [TextBlock(text="x")])]))
+
+    def test_infinite_schema_source_is_rejected(self) -> None:
+        from oxa.ir import Message, Params, Request, ResponseFormatJsonSchema
+        request = Request(
+            model="m",
+            messages=[Message("user", [TextBlock(text="hi")])],
+            params=Params(response_format=ResponseFormatJsonSchema(schema={"maximum": float("inf")}, schema_raw='{"maximum":Infinity}')),
+        )
         with self.assertRaises(ValueError):
             encode_request_json(request)
 

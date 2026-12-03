@@ -22,6 +22,7 @@ from oxa.ir.types import (
 from oxa.modelmap import Table
 
 from oxa._raw_schema import _same_value
+from oxa._wire import _reject_constant
 from oxa.google.interactions.decode import InteractionsError
 
 
@@ -75,6 +76,8 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
     steps = _request_steps(req.messages, losses)
     if not steps:
         raise InteractionsError("interactions: request has no encodable input")
+    if steps[0]["type"] != "user_input":
+        raise InteractionsError("interactions: request must begin with a user message (INV-2)")
     out["input"] = steps
     if req.tools:
         tools = []
@@ -265,9 +268,13 @@ def _format(fmt: Any) -> dict[str, Any]:
     if isinstance(fmt, ResponseFormatJsonSchema):
         raw = fmt.schema_raw
         if raw is not None:
-            # Type-sensitive compare: a mutable value like True vs 1 must not be
-            # treated as equal to the source text (spec/01 §3.7.1, INV-7).
-            if not _same_value(json.loads(raw), fmt.schema):
+            # The source must be strict JSON (reject NaN/Infinity) and match the
+            # schema value with type-sensitive equality (spec/01 §3.7.1, INV-7).
+            try:
+                parsed = json.loads(raw, parse_constant=_reject_constant)
+            except (ValueError, TypeError) as exc:
+                raise InteractionsError("interactions: response format schema source is not valid JSON") from exc
+            if not _same_value(parsed, fmt.schema):
                 raise InteractionsError("interactions: response format schema source no longer matches its value")
             return {"type": "text", "mime_type": "application/json", "schema": _RawObject(raw)}
         return {"type": "text", "mime_type": "application/json", "schema": fmt.schema}

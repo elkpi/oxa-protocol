@@ -308,7 +308,7 @@ def _response_step(
     if kind in ("user_input", "function_result"):
         raise InteractionsError(f"interactions: {path} {kind} is not response content")
     if kind == "model_output":
-        blocks = _response_content_list(step.get("content"), f"{path}.content", losses)
+        blocks = _content_list(step.get("content"), f"{path}.content", losses, response=True)
         _audit_unknown(step, {"type", "content"}, path, losses)
         return blocks, 0
     if kind == "thought":
@@ -320,38 +320,22 @@ def _response_step(
     return [], 0
 
 
-def _content_list(value: Any, path: str, losses: list[Loss]) -> list[Any]:
+def _content_list(value: Any, path: str, losses: list[Loss], response: bool = False) -> list[Any]:
     if value is None:
         return []
     if not isinstance(value, list):
         raise InteractionsError(f"interactions: {path} must be an array")
-    return [block for index, item in enumerate(value) if (block := _content(item, f"{path}[{index}]", losses)) is not None]
+    return [block for index, item in enumerate(value) if (block := _content(item, f"{path}[{index}]", losses, response)) is not None]
 
 
-def _response_content_list(value: Any, path: str, losses: list[Loss]) -> list[Any]:
-    """Response-side content: media items report one loss and are dropped,
-    because Interactions media is request-side only in this face."""
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise InteractionsError(f"interactions: {path} must be an array")
-    blocks: list[Any] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-            raise InteractionsError(f"interactions: {path}[{index}] content type is required")
-        if item["type"] in ("image", "document", "audio", "video"):
-            losses.append(Loss(f"{path}[{index}]", "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"))
-            continue
-        block = _content(item, f"{path}[{index}]", losses)
-        if block is not None:
-            blocks.append(block)
-    return blocks
-
-
-def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
+def _content(value: Any, path: str, losses: list[Loss], response: bool = False) -> Any | None:
     if not isinstance(value, dict) or not isinstance(value.get("type"), str):
         raise InteractionsError(f"interactions: {path} content type is required")
     kind = value["type"]
+    if response and kind in ("image", "document", "audio", "video"):
+        # Interactions media is request-side only in this face.
+        losses.append(Loss(path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"))
+        return None
     if kind == "text":
         if "annotations" in value:
             losses.append(Loss(f"{path}.annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"))
