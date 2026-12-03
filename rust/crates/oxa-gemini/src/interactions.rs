@@ -161,6 +161,12 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
                 })?;
                 item["description"] = json!(description);
             }
+            audit_unknown(
+                &Value::Object(tool.clone()),
+                &["type", "name", "description", "parameters"],
+                &format!("tools[{index}]"),
+                &mut losses,
+            );
             decoded.push(item);
         }
         result["tools"] = Value::Array(decoded);
@@ -257,6 +263,26 @@ fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
         field: field.into(),
         reason,
         detail: detail.into(),
+    }
+}
+
+fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &mut Vec<Loss>) {
+    if let Some(map) = value.as_object() {
+        for key in map.keys() {
+            if !known.contains(&key.as_str()) {
+                let target = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                losses.push(loss(
+                    &target,
+                    key,
+                    LossReason::UnmappedField,
+                    &format!("Interactions {key} has no IR equivalent"),
+                ));
+            }
+        }
     }
 }
 
@@ -1087,27 +1113,31 @@ fn append_tool_block(messages: &mut Vec<Value>, role: &str, block: Value) {
 }
 
 fn validate_function_pairs(messages: &[Value]) -> Result<(), Error> {
-    let mut answered = std::collections::HashSet::new();
-    for (index, message) in messages.iter().enumerate() {
-        let blocks = message
+    let mut i = 0usize;
+    while i < messages.len() {
+        let blocks = messages[i]
             .get("content")
             .and_then(Value::as_array)
             .ok_or_else(|| Error::new("interactions: invalid message content"))?;
-        let calls: Vec<_> = blocks
+        let calls: Vec<&str> = blocks
             .iter()
             .filter(|block| block["type"] == "tool_use")
             .map(|block| block["id"].as_str().unwrap_or(""))
             .collect();
         if calls.is_empty() {
+            if blocks.iter().any(|block| block["type"] == "tool_result") {
+                return Err(Error::new(
+                    "interactions: tool result does not answer the immediately preceding assistant message",
+                ));
+            }
+            i += 1;
             continue;
         }
         let next = messages
-            .get(index + 1)
+            .get(i + 1)
+            .filter(|next| next["role"] == "user")
             .ok_or_else(|| Error::new("interactions: function call has no result"))?;
-        if next["role"] != "user" {
-            return Err(Error::new("interactions: function call has no result"));
-        }
-        let results: Vec<_> = next["content"]
+        let results: Vec<&str> = next["content"]
             .as_array()
             .ok_or_else(|| Error::new("interactions: invalid result content"))?
             .iter()
@@ -1119,26 +1149,10 @@ fn validate_function_pairs(messages: &[Value]) -> Result<(), Error> {
                 "interactions: function results do not match the preceding calls",
             ));
         }
-        for call in calls {
-            answered.insert(call.to_string());
-        }
-    }
-    for message in messages {
-        if let Some(blocks) = message.get("content").and_then(Value::as_array) {
-            for block in blocks {
-                if block["type"] == "tool_result"
-                    && !answered.contains(block["tool_use_id"].as_str().unwrap_or(""))
-                {
-                    return Err(Error::new(
-                        "interactions: tool result does not answer the preceding assistant message",
-                    ));
-                }
-            }
-        }
+        i += 2;
     }
     Ok(())
 }
-
 fn raw_step_arguments(raw: &str, field: &str) -> Result<Vec<Option<String>>, Error> {
     let Some(items) =
         oxa_ir::raw_json_at(raw, &[field]).map_err(|err| Error::new(err.to_string()))?
@@ -1180,6 +1194,12 @@ fn decode_thought(step: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Va
                 ));
                 continue;
             }
+            audit_unknown(
+                item,
+                &["type", "text"],
+                &format!("{path}.summary[{index}]"),
+                losses,
+            );
             text.push_str(item.get("text").and_then(Value::as_str).ok_or_else(|| {
                 Error::new(format!("interactions: {path} thought text is required"))
             })?);
@@ -1203,6 +1223,7 @@ fn decode_thought(step: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Va
     if !signature.is_empty() {
         block["signature"] = json!(signature);
     }
+    audit_unknown(step, &["type", "summary", "signature"], path, losses);
     Ok(block)
 }
 
@@ -1262,6 +1283,7 @@ fn decode_content_item(
                     "Interactions text annotations have no IR equivalent",
                 ));
             }
+            audit_unknown(item, &["type", "text", "annotations"], path, losses);
             Ok(Some(json!({"type":"text","text":text})))
         }
         "image" => {
@@ -1283,6 +1305,7 @@ fn decode_content_item(
             let data = item.get("data").and_then(Value::as_str).ok_or_else(|| {
                 Error::new(format!("interactions: {path} image data is required"))
             })?;
+            audit_unknown(item, &["type", "data", "mime_type", "uri"], path, losses);
             Ok(Some(
                 json!({"type":"image","media_type":media_type,"data":data}),
             ))
@@ -1300,6 +1323,7 @@ fn decode_content_item(
                 ));
                 return Ok(None);
             }
+            audit_unknown(item, &["type", "data", "mime_type", "uri"], path, losses);
             Ok(Some(
                 json!({"type":"document","media_type":"application/pdf","data":item["data"]}),
             ))
@@ -1419,6 +1443,7 @@ fn decode_steps(
                 let blocks =
                     decode_content_list(item.get("content"), &format!("{path}.content"), losses)?;
                 if !blocks.is_empty() {
+                    audit_unknown(item, &["type", "content"], &path, losses);
                     messages.push(json!({
                         "role": if kind == "user_input" { "user" } else { "assistant" },
                         "content": blocks,
@@ -1459,6 +1484,7 @@ fn decode_steps(
                             "interactions: {path} function_call requires id and name"
                         ))
                     })?;
+                audit_unknown(item, &["type", "id", "name", "arguments"], &path, losses);
                 append_tool_block(
                     &mut messages,
                     "assistant",
@@ -1486,6 +1512,12 @@ fn decode_steps(
                         )));
                     }
                 }
+                audit_unknown(
+                    item,
+                    &["type", "call_id", "result", "is_error"],
+                    &path,
+                    losses,
+                );
                 append_tool_block(&mut messages, "user", result);
             }
             other => losses.push(loss(

@@ -304,7 +304,10 @@ impl StreamDecoder {
                 let signature = delta
                     .get("signature")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| Error::new("interactions: signature must be a string"))?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        Error::new("interactions: signature must be a non-empty string")
+                    })?
                     .to_string();
                 let event = Event::ContentBlockDelta {
                     index: self.next,
@@ -412,16 +415,13 @@ impl StreamDecoder {
                 "interactions: completion before interaction.created",
             ));
         }
-        let mut events = Vec::new();
-        if !self.open.is_empty() {
-            events.extend(self.stop()?);
-        }
         let interaction = object(raw, "interaction")?;
         let status = required_str(interaction.get("status"), "status")?;
         let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
+        let retained_calls = self.calls + if self.open == "tool" { 1 } else { 0 };
         let stop_reason = match status.as_str() {
             "completed" => {
-                if self.calls > 0 {
+                if retained_calls > 0 {
                     return Err(Error::new(
                         "interactions: completed stream contains a function call",
                     ));
@@ -429,7 +429,7 @@ impl StreamDecoder {
                 StopReason::EndTurn
             }
             "requires_action" => {
-                if self.calls == 0 {
+                if retained_calls == 0 {
                     return Err(Error::new(
                         "interactions: requires_action stream has no function call",
                     ));
@@ -446,6 +446,10 @@ impl StreamDecoder {
                 StopReason::Other
             }
         };
+        let mut events = Vec::new();
+        if !self.open.is_empty() {
+            events.extend(self.stop()?);
+        }
         self.completed = true;
         events.push(Event::MessageDelta {
             stop_reason,
