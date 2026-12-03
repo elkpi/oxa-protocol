@@ -38,14 +38,13 @@ _STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "f
 _CONTENT = {"text", "image", "document", "audio", "video"}
 
 
-def _open_side(kind: str) -> str:
-    """The message side a step keeps open. A step joins the currently open
-    message on its side instead of starting a new one."""
-    if kind in ("model_output", "thought", "function_call"):
-        return "assistant"
-    if kind in ("user_input", "function_result"):
-        return "user"
-    return ""
+_RECOGNIZED = {"user_input", "model_output", "thought", "function_call", "function_result"}
+
+
+def _recognized_kind(kind: Any) -> str:
+    """Return kind when it projects to IR content, else empty. Dropped (unknown
+    or server) steps are transparent to the same-side run used for joining."""
+    return kind if isinstance(kind, str) and kind in _RECOGNIZED else ""
 
 
 def _step_like(value: Any) -> bool:
@@ -81,6 +80,10 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
     if "input" not in wire:
         raise InteractionsError("interactions: input is required")
     messages = _input(wire["input"], losses, document)
+    # INV-2: the projection must start with a user message. Interactions has no
+    # web-search history exception, so an assistant-first projection is invalid.
+    if not messages or messages[0].role != "user":
+        raise InteractionsError("interactions: input must begin with a user message (INV-2)")
     _pairs(messages)
     if "generation_config" in wire:
         params, choice = _generation(wire["generation_config"], losses)
@@ -224,7 +227,11 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
             prev_kind = ""
             for index, step in enumerate(value):
                 _request_step(step, f"input[{index}]", messages, losses, document, prev_kind)
-                prev_kind = step.get("type") if isinstance(step, dict) and isinstance(step.get("type"), str) else ""
+                # Dropped (unknown/server) steps leave no IR message, so they
+                # must not break the same-side run used for joining.
+                recognized = _recognized_kind(step.get("type")) if isinstance(step, dict) else ""
+                if recognized:
+                    prev_kind = recognized
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
             return messages
@@ -247,16 +254,25 @@ def _request_step(
     kind = step.get("type")
     if not isinstance(kind, str) or not kind:
         raise InteractionsError(f"interactions: {path} step type is required")
-    if kind in ("user_input", "model_output"):
+    if kind == "model_output":
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
         if blocks:
             _audit_unknown(step, {"type", "content"}, path, losses)
-            role = "user" if kind == "user_input" else "assistant"
-            joins = messages and messages[-1].role == role and _open_side(prev_kind) == role
-            if joins:
+            if messages and messages[-1].role == "assistant":
                 messages[-1].content.extend(blocks)
             else:
-                messages.append(Message(role, blocks))
+                messages.append(Message("assistant", blocks))
+    elif kind == "user_input":
+        blocks = _content_list(step.get("content"), f"{path}.content", losses)
+        if blocks:
+            _audit_unknown(step, {"type", "content"}, path, losses)
+            # A user_input step joins the open user message only inside a tool
+            # turn (previous step was function_result); two plain user messages
+            # stay separate so the message boundary survives.
+            if prev_kind == "function_result" and messages and messages[-1].role == "user":
+                messages[-1].content.extend(blocks)
+            else:
+                messages.append(Message("user", blocks))
     elif kind == "thought":
         block = _thought(step, path, losses)
         if block:

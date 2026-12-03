@@ -21,6 +21,7 @@ from oxa.ir.types import (
 )
 from oxa.modelmap import Table
 
+from oxa._raw_schema import _same_value
 from oxa.google.interactions.decode import InteractionsError
 
 
@@ -103,9 +104,14 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         if req.params.stop_sequences:
             generation["stop_sequences"] = req.params.stop_sequences
         if req.params.response_format is not None:
-            if getattr(req.params.response_format, "strict", None) is not None:
+            fmt = req.params.response_format
+            if getattr(fmt, "name", ""):
+                losses.append(Loss("params.response_format.name", "name", "unmapped-field", "Interactions response format has no name field"))
+            if getattr(fmt, "description", None):
+                losses.append(Loss("params.response_format.description", "description", "unmapped-field", "Interactions response format has no description field"))
+            if getattr(fmt, "strict", None) is not None:
                 losses.append(Loss("params.response_format.strict", "strict", "unmapped-field", "Interactions has no strict field"))
-            out["response_format"] = _format(req.params.response_format)
+            out["response_format"] = _format(fmt)
     if req.tool_choice is not None:
         if req.tool_choice.mode in ("auto", "any", "none"):
             generation["tool_choice"] = req.tool_choice.mode
@@ -259,7 +265,9 @@ def _format(fmt: Any) -> dict[str, Any]:
     if isinstance(fmt, ResponseFormatJsonSchema):
         raw = fmt.schema_raw
         if raw is not None:
-            if json.loads(raw) != fmt.schema:
+            # Type-sensitive compare: a mutable value like True vs 1 must not be
+            # treated as equal to the source text (spec/01 §3.7.1, INV-7).
+            if not _same_value(json.loads(raw), fmt.schema):
                 raise InteractionsError("interactions: response format schema source no longer matches its value")
             return {"type": "text", "mime_type": "application/json", "schema": _RawObject(raw)}
         return {"type": "text", "mime_type": "application/json", "schema": fmt.schema}

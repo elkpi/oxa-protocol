@@ -38,7 +38,7 @@ class InteractionsVectorsTest(unittest.TestCase):
         arguments = '{ "city": "P\\u0061ris", "n": 1e+01 }'
         call = '{"type":"function_call","id":"c1","name":"weather","arguments":' + arguments + '}'
         request_raw = (
-            '{"model":"m","input":[' + call
+            '{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},' + call
             + ',{"type":"function_result","call_id":"c1","result":"ok"}]}'
         )
         response_raw = (
@@ -46,14 +46,14 @@ class InteractionsVectorsTest(unittest.TestCase):
         )
         request, request_losses = decode_request(json.loads(request_raw), request_raw)
         response, response_losses = decode_response(json.loads(response_raw), response_raw)
-        self.assertEqual(request.messages[0].content[0].input, arguments)
+        self.assertEqual(request.messages[1].content[0].input, arguments)
         self.assertEqual(response.content[0].input, arguments)
         self.assertEqual(request_losses + response_losses, [])
 
     def test_json_encoders_preserve_function_argument_bytes(self) -> None:
         arguments = '{ "city": "P\\u0061ris", "n": 1e+01 }'
         call = '{"type":"function_call","id":"c1","name":"weather","arguments":' + arguments + '}'
-        request_raw = '{"model":"m","input":[' + call + ',{"type":"function_result","call_id":"c1","result":"ok"}]}'
+        request_raw = '{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},' + call + ',{"type":"function_result","call_id":"c1","result":"ok"}]}'
         response_raw = '{"id":"r","model":"m","status":"requires_action","steps":[' + call + ']}'
         request, _ = decode_request(json.loads(request_raw), request_raw)
         response, _ = decode_response(json.loads(response_raw), response_raw)
@@ -77,13 +77,14 @@ class InteractionsVectorsTest(unittest.TestCase):
             {
                 "model": "m",
                 "input": [
+                    {"type": "user_input", "content": [{"type": "text", "text": "hi"}]},
                     {"type": "function_call", "id": "c1", "name": "f", "arguments": {"a": 1}},
                     {"type": "function_result", "call_id": "c1", "result": "ok"},
                 ],
             }
         )
-        self.assertEqual(request.messages[0].content[0].input, '{"a":1}')
-        self.assertIn(("input[0]", "arguments", "degraded"), [(loss.path, loss.field, loss.reason) for loss in losses])
+        self.assertEqual(request.messages[1].content[0].input, '{"a":1}')
+        self.assertIn(("input[1]", "arguments", "degraded"), [(loss.path, loss.field, loss.reason) for loss in losses])
 
     def test_named_tool_choice_reports_a_loss_and_empty_thought_is_an_error(self) -> None:
         from oxa.ir import Message, Request, ToolChoice
@@ -417,7 +418,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 40)
+        self.assertEqual(len(vectors), 42)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(
@@ -428,6 +429,38 @@ class InteractionsVectorsTest(unittest.TestCase):
                     encode_response=encode_response,
                 )
 
+
+
+    def test_dropped_step_is_transparent_to_joining(self) -> None:
+        wire = {
+            "model": "m",
+            "input": [
+                {"type": "user_input", "content": [{"type": "text", "text": "q"}]},
+                {"type": "function_call", "id": "c", "name": "f", "arguments": {}},
+                {"type": "future_step"},
+                {"type": "model_output", "content": [{"type": "text", "text": "check"}]},
+                {"type": "function_result", "call_id": "c", "result": "ok"},
+            ],
+        }
+        request, losses = decode_request(wire)
+        self.assertEqual(len(request.messages), 3)
+        self.assertEqual(len(request.messages[1].content), 2)
+        self.assertIn("unsupported-semantic", [loss.reason for loss in losses])
+
+    def test_assistant_first_input_is_structural_error(self) -> None:
+        for wire in (
+            {"model": "m", "input": [{"type": "model_output", "content": [{"type": "text", "text": "hi"}]}]},
+            {"model": "m", "input": {"type": "future_step"}},
+        ):
+            with self.subTest(wire=wire), self.assertRaises(interactions.InteractionsError):
+                decode_request(wire)
+
+    def test_mutated_schema_source_is_rejected(self) -> None:
+        raw = '{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{"const":true}}}'
+        request, _ = decode_request(json.loads(raw), raw_text=raw)
+        request.params.response_format.schema["const"] = 1
+        with self.assertRaises(ValueError):
+            encode_request_json(request)
 
 if __name__ == "__main__":
     unittest.main()
