@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument
+from oxa._wire import RawDocument, parse_path
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
@@ -84,6 +84,8 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
         if key not in {"model", "system_instruction", "input", "tools", "generation_config", "response_format", "previous_interaction_id", "store", "response_mime_type", "response_modalities"}:
             losses.append(Loss(key, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
     tools = _tools(wire["tools"], losses) if "tools" in wire else None
+    if document is not None:
+        _order_json_losses(document, losses)
     return Request(model=model, messages=messages, system=system, tools=tools, tool_choice=choice, params=params, native=tuple(native)), losses
 
 
@@ -111,6 +113,8 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
         if key not in {"id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video"}:
             losses.append(Loss(key, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
     usage = _usage(wire["usage"], losses) if "usage" in wire else Usage()
+    if document is not None:
+        _order_json_losses(document, losses)
     return Response(id=response_id, model=model, content=content, stop_reason=_status(status, calls, losses), usage=usage), losses
 
 
@@ -121,6 +125,29 @@ def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:
     if document.data != wire:
         raise InteractionsError("interactions: raw text does not match the input object")
     return document
+
+
+def _audit_unknown(obj: dict[str, Any], known: set[str], path: str, losses: list[Loss]) -> None:
+    for key in obj:
+        if key not in known:
+            target = f"{path}.{key}" if path else key
+            losses.append(Loss(target, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
+
+
+def _order_json_losses(document: RawDocument, losses: list[Loss]) -> None:
+    def position(loss: Loss) -> int:
+        if loss.path == loss.field:
+            literal = (loss.path,)
+            return document.key_positions.get(literal, document.tokens.get(literal, (len(document.text),))[0])
+        path = parse_path(loss.path)
+        if loss.reason != "unsupported-semantic" and loss.field:
+            suffix = "." + loss.field
+            parent = parse_path(loss.path[: -len(suffix)]) if loss.path.endswith(suffix) else path
+            field_path = parent + (loss.field,)
+            if field_path in document.key_positions:
+                return document.key_positions[field_path]
+        return document.key_positions.get(path, document.tokens.get(path, (len(document.text),))[0])
+    losses.sort(key=position)
 
 
 def _object(value: Any, path: str) -> dict[str, Any]:
@@ -196,6 +223,7 @@ def _request_step(
     if kind in ("user_input", "model_output"):
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
         if blocks:
+            _audit_unknown(step, {"type", "content"}, path, losses)
             messages.append(Message("user" if kind == "user_input" else "assistant", blocks))
     elif kind == "thought":
         block = _thought(step, path, losses)
@@ -254,7 +282,9 @@ def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
     if kind == "text":
         if value.get("annotations") is not None:
             losses.append(Loss(f"{path}.annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"))
-        return TextBlock(text=_string(value.get("text"), f"{path}.text"))
+        text_block = TextBlock(text=_string(value.get("text"), f"{path}.text"))
+        _audit_unknown(value, {"type", "text", "annotations"}, path, losses)
+        return text_block
     if kind == "image":
         if value.get("uri"):
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image URI has no supported IR representation"))
@@ -263,12 +293,14 @@ def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
         data = _string(value.get("data"), f"{path}.data")
         if not mime or not data:
             raise InteractionsError(f"interactions: {path} image requires data and mime_type")
+        _audit_unknown(value, {"type", "data", "mime_type", "uri"}, path, losses)
         return ImageBlock(media_type=mime, data=data)
     if kind == "document":
         mime, data = value.get("mime_type"), value.get("data")
         if value.get("uri") or mime != "application/pdf" or not isinstance(data, str) or not data:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported IR representation"))
             return None
+        _audit_unknown(value, {"type", "data", "mime_type", "uri"}, path, losses)
         return DocumentBlock(media_type="application/pdf", data=data)
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions media has no supported IR representation" if kind in ("audio", "video") else "Interactions content has no supported IR representation"))
     return None
@@ -280,6 +312,7 @@ def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlo
     text = ""
     for index, item in enumerate(summary):
         entry = _object(item, f"{path}.summary[{index}]")
+        _audit_unknown(entry, {"type", "text"}, f"{path}.summary[{index}]", losses)
         if entry.get("type") != "text":
             losses.append(Loss(f"{path}.summary[{index}]", "type", "unsupported-semantic", "Interactions thought summary has no supported IR representation"))
             continue
@@ -289,6 +322,7 @@ def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlo
         raise InteractionsError(f"interactions: {path} signature must be a string")
     if not text and not signature:
         raise InteractionsError(f"interactions: {path} thought requires summary text or a signature")
+    _audit_unknown(step, {"type", "summary", "signature"}, path, losses)
     return ThinkingBlock(thinking=text, signature=signature or None)
 
 
@@ -301,6 +335,7 @@ def _call(
     if arguments is None:
         arguments = json.dumps(step["arguments"], separators=(",", ":"), ensure_ascii=False)
         losses.append(Loss(path, "arguments", "degraded", "Interactions function_call arguments have no source JSON text"))
+    _audit_unknown(step, {"type", "id", "name", "arguments"}, path, losses)
     return ToolUseBlock(id=step["id"], name=step["name"], input=arguments)
 
 
@@ -313,6 +348,7 @@ def _result(step: dict[str, Any], path: str, losses: list[Loss]) -> ToolResultBl
     if not isinstance(step.get("result"), str):
         losses.append(Loss(f"{path}.result", "result", "unsupported-semantic", "Interactions function result value has no supported IR representation"))
         return None
+    _audit_unknown(step, {"type", "call_id", "result", "is_error"}, path, losses)
     return ToolResultBlock(tool_use_id=step["call_id"], content=[TextBlock(text=step["result"])], is_error=is_error)
 
 
@@ -326,6 +362,7 @@ def _tools(value: Any, losses: list[Loss]) -> list[Tool]:
         name = item.get("name")
         if not isinstance(name, str) or not name or not isinstance(item.get("parameters"), dict):
             raise InteractionsError(f"interactions: tools[{index}] function requires a name and parameters")
+        _audit_unknown(item, {"type", "name", "description", "parameters"}, f"tools[{index}]", losses)
         tools.append(Tool(name=name, description=item.get("description"), input_schema=item["parameters"]))
     return tools
 
@@ -407,17 +444,17 @@ def _usage(value: Any, losses: list[Loss]) -> Usage:
 
 
 def _pairs(messages: list[Message]) -> None:
-    answered: set[str] = set()
-    for index, message in enumerate(messages):
+    index = 0
+    while index < len(messages):
+        message = messages[index]
         calls = [block.id for block in message.content if isinstance(block, ToolUseBlock)]
         if not calls:
+            if any(isinstance(block, ToolResultBlock) for block in message.content):
+                raise InteractionsError("interactions: tool result does not answer the immediately preceding assistant message")
+            index += 1
             continue
         nxt = messages[index + 1] if index + 1 < len(messages) else None
         results = [block.tool_use_id for block in nxt.content if isinstance(block, ToolResultBlock)] if nxt and nxt.role == "user" else None
         if results != calls:
             raise InteractionsError("interactions: function results do not match the preceding calls")
-        answered.update(calls)
-    for message in messages:
-        for block in message.content:
-            if isinstance(block, ToolResultBlock) and block.tool_use_id not in answered:
-                raise InteractionsError("interactions: tool result does not answer the preceding assistant message")
+        index += 2

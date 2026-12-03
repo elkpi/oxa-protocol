@@ -71,7 +71,10 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
                 losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
             parts.append(block.text)
         out["system_instruction"] = "\n\n".join(parts)
-    out["input"] = _request_steps(req.messages, losses)
+    steps = _request_steps(req.messages, losses)
+    if not steps:
+        raise InteractionsError("interactions: request has no encodable input")
+    out["input"] = steps
     if req.tools:
         tools = []
         for index, tool in enumerate(req.tools):

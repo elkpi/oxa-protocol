@@ -247,8 +247,8 @@ class StreamDecoder:
                 raise InteractionsStreamError("interactions: second signature on one block")
             self._sig_seen = True
             signature = delta.get("signature")
-            if not isinstance(signature, str):
-                raise InteractionsStreamError("interactions: signature must be a string")
+            if not isinstance(signature, str) or signature == "":
+                raise InteractionsStreamError("interactions: signature must be a non-empty string")
             pending = ContentBlockDelta(index=self._next, delta=SignatureDelta(signature=signature))
             if self._open == "tool":
                 self._pending.append(pending)
@@ -310,21 +310,19 @@ class StreamDecoder:
     def _complete(self, raw: Any) -> list[Event]:
         if not self._started:
             raise InteractionsStreamError("interactions: completion before interaction.created")
-        events: list[Event] = []
-        if self._open:
-            events.extend(self._stop())
         interaction = _object(raw, "interaction")
         status = _string(interaction.get("status"), "status")
         usage = Usage()
         if "usage" in interaction:
             usage, losses = _usage(interaction["usage"])
             self._losses.extend(losses)
+        retained_calls = self._calls + (1 if self._open == "tool" else 0)
         if status == "completed":
-            if self._calls:
+            if retained_calls:
                 raise InteractionsStreamError("interactions: completed stream contains a function call")
             stop = STOP_END_TURN
         elif status == "requires_action":
-            if not self._calls:
+            if not retained_calls:
                 raise InteractionsStreamError("interactions: requires_action stream has no function call")
             stop = STOP_TOOL_USE
         else:
@@ -332,6 +330,9 @@ class StreamDecoder:
             self._losses.append(
                 Loss("status", "status", LOSS_UNMAPPED_VALUE, f"unmapped interaction status {status}")
             )
+        events: list[Event] = []
+        if self._open:
+            events.extend(self._stop())
         self._completed = True
         events.append(MessageDelta(stop_reason=stop, usage=usage))
         events.append(MessageDone())

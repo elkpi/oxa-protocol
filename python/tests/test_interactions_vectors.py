@@ -87,7 +87,7 @@ class InteractionsVectorsTest(unittest.TestCase):
         request, losses = encode_request(
             Request(
                 model="m",
-                messages=[],
+                messages=[Message("user", [TextBlock(text="hi")])],
                 tool_choice=ToolChoice(mode="tool", name="f", tool_type="function"),
             )
         )
