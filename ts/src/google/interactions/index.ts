@@ -3,6 +3,7 @@ export {
   decodeResponse,
   encodeRequest,
   encodeResponse,
+  type InteractionsOptions,
 } from "./convert.js";
 export {
   InteractionsStreamDecoder,
