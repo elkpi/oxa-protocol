@@ -216,7 +216,6 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
     if (!started_) return invalid("interactions: completion before interaction.created");
     if (!raw.is_object()) return invalid("interactions: interaction must be an object");
     OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
-    OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
     const int retained_calls = calls_ + (open_ == "tool" ? 1 : 0);
     std::string stop_reason = std::string(ir::STOP_END_TURN);
     if (status == "completed") {
@@ -228,6 +227,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
         stop_reason = std::string(ir::STOP_OTHER);
         losses_.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status));
     }
+    OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
     std::vector<ir::Event> events;
     if (!open_.empty()) {
         OXA_ASSIGN_OR_RETURN(auto stopped, stop());

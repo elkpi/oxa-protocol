@@ -198,6 +198,10 @@ Status validate_pairs(const std::vector<ir::Message>& messages) {
             ++i;
             continue;
         }
+        {
+            std::set<std::string> seen;
+            for (const auto& id : calls) if (id.empty() || !seen.insert(id).second) return invalid("interactions: duplicate or empty function call id");
+        }
         std::vector<std::string> results;
         if (i + 1 < messages.size() && messages[i + 1].role == "user") {
             for (const ir::Block& block : messages[i + 1].content) if (const auto* result = std::get_if<ir::ToolResultBlock>(&block)) results.push_back(result->tool_use_id);
@@ -358,6 +362,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
         } else if (format->get("type") == nullptr || !format->get("type")->is_string() || format->get("type")->as_string() != "text") {
             losses.push_back(make_loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"));
         } else if (format->get("mime_type") != nullptr && format->get("mime_type")->is_string() && format->get("mime_type")->as_string() == "application/json") {
+            audit_unknown(*format, {"type", "mime_type", "schema"}, "response_format", losses);
             ir::ResponseFormat response_format;
             if (const json::Value* schema = format->get("schema")) {
                 if (!schema->is_object()) return invalid("interactions: response_format schema must be an object");
@@ -367,6 +372,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
             params.response_format = std::move(response_format);
             has_params = true;
         } else if (format->get("mime_type") == nullptr || (format->get("mime_type")->is_string() && format->get("mime_type")->as_string() == "text/plain")) {
+            audit_unknown(*format, {"type", "mime_type", "schema"}, "response_format", losses);
             ir::ResponseFormat text_format;
             text_format.type = "text";
             params.response_format = std::move(text_format);
@@ -417,6 +423,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
             if (kind == "model_output") {
                 auto blocks = content_list(step.get("content"), path + ".content", losses);
                 if (!blocks.ok()) return blocks.status();
+                audit_unknown(step, {"type", "content"}, path, losses);
                 content.insert(content.end(), std::make_move_iterator(blocks->begin()), std::make_move_iterator(blocks->end()));
             } else if (kind == "thought") {
                 auto block = thought_block(step, path, losses);
@@ -544,7 +551,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
             item.set("parameters", tool.input_schema);
             tools.push_back(std::move(item));
         }
-        out.set("tools", std::move(tools));
+        if (!tools.as_array().empty()) out.set("tools", std::move(tools));
     }
     if (request.params.has_value() || request.tool_choice.has_value()) {
         json::Value generation = json::Value::object();
