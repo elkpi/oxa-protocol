@@ -15,6 +15,7 @@ type StreamDecoder struct {
 	started, completed bool
 	flushed            bool
 	next               int
+	nativeIndex        int
 	open               string
 	toolID, toolName   string
 	args               []string
@@ -54,6 +55,9 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	case "step.delta":
 		return d.delta(event)
 	case "step.stop":
+		if err := d.checkNativeIndex(event); err != nil {
+			return nil, err
+		}
 		return d.stop()
 	case "interaction.completed":
 		return d.complete(event["interaction"])
@@ -104,6 +108,9 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 	if d.open != "" {
 		return nil, fmt.Errorf("interactions: step.start before step.stop")
 	}
+	if err := json.Unmarshal(event["index"], &d.nativeIndex); err != nil || d.nativeIndex < 0 {
+		return nil, fmt.Errorf("interactions: step.start requires a non-negative index")
+	}
 	var step struct {
 		Type string `json:"type"`
 		ID   string `json:"id"`
@@ -144,6 +151,9 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, error) {
 	if d.open == "" {
 		return nil, fmt.Errorf("interactions: step.delta without an open step")
+	}
+	if err := d.checkNativeIndex(event); err != nil {
+		return nil, err
 	}
 	if d.open == "drop" {
 		return nil, nil
@@ -192,6 +202,17 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		d.losses = append(d.losses, ir.Loss{Path: "delta.type", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions stream delta " + delta.Type + " has no IR equivalent"})
 		return nil, nil
 	}
+}
+
+func (d *StreamDecoder) checkNativeIndex(event map[string]json.RawMessage) error {
+	if d.open == "" {
+		return fmt.Errorf("interactions: step event without an open step")
+	}
+	var index int
+	if err := json.Unmarshal(event["index"], &index); err != nil || index != d.nativeIndex {
+		return fmt.Errorf("interactions: step index does not match open step")
+	}
+	return nil
 }
 
 func (d *StreamDecoder) stop() ([]ir.Event, error) {
@@ -298,14 +319,18 @@ func streamUsage(fields map[string]json.RawMessage, losses *[]ir.Loss) (ir.Usage
 
 // StreamEncoder converts IR events into Interactions SSE payloads.
 type StreamEncoder struct {
-	id, model    string
-	next         int
-	open         string
-	signature    string
-	signatureSet bool
-	started      bool
-	finished     bool
-	done         bool
+	id, model        string
+	next             int
+	open             string
+	signature        string
+	signatureSet     bool
+	signaturePending string
+	toolInput        string
+	toolFragments    strings.Builder
+	fragmentSeen     bool
+	started          bool
+	finished         bool
+	done             bool
 }
 
 // NewStreamEncoder returns an encoder for one IR event stream.
@@ -343,6 +368,12 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		case ir.ThinkingBlock:
 			e.open, e.signature = "thought", block.Signature
 		case ir.ToolUseBlock:
+			var input string
+			if err := json.Unmarshal(block.Input, &input); err != nil {
+				return nil, nil, fmt.Errorf("interactions: invalid tool input string: %w", err)
+			}
+			e.toolInput, e.fragmentSeen = input, false
+			e.toolFragments.Reset()
 			e.open, e.signature = "function_call", block.Signature
 			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
 			return []json.RawMessage{raw}, nil, nil
@@ -374,11 +405,21 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
 		case ir.SignatureDelta:
 			e.signature, e.signatureSet = "", true
+			if e.open == "function_call" {
+				e.signaturePending = delta.Signature
+				return nil, nil, nil
+			}
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": delta.Signature}})}, nil, nil
 		case ir.InputJSONDelta:
 			if e.open != "function_call" {
 				return nil, nil, fmt.Errorf("interactions: input delta on %s block", e.open)
 			}
+			var fragment string
+			if err := json.Unmarshal(delta.PartialJSON, &fragment); err != nil {
+				return nil, nil, fmt.Errorf("interactions: input delta must be a JSON string: %w", err)
+			}
+			e.fragmentSeen = true
+			e.toolFragments.WriteString(fragment)
 			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
 		default:
 			return nil, []ir.Loss{{Path: "delta", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this delta"}}, nil
@@ -393,12 +434,23 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, nil
 		}
 		var events []json.RawMessage
+		if e.open == "function_call" {
+			if e.fragmentSeen && e.toolFragments.String() != e.toolInput {
+				return nil, nil, fmt.Errorf("interactions: tool input does not match delta fragments")
+			}
+			if !e.fragmentSeen {
+				events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": e.toolInput}}))
+			}
+		}
 		if e.signature != "" {
 			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signature}}))
 		}
+		if e.signaturePending != "" {
+			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signaturePending}}))
+		}
 		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.next}))
 		e.next++
-		e.open, e.signature, e.signatureSet = "", "", false
+		e.open, e.signature, e.signatureSet, e.signaturePending = "", "", false, ""
 		return events, nil, nil
 	case ir.MessageDelta:
 		if e.open != "" {

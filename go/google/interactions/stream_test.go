@@ -47,6 +47,36 @@ func TestStreamEncoderRejectsOutOfGrammarIR(t *testing.T) {
 	}
 }
 
+func TestStreamEncoderRejectsMismatchedAndMalformedArguments(t *testing.T) {
+	for _, fragment := range []string{`"{\"other\":1}"`, `[`} {
+		t.Run(fragment, func(t *testing.T) {
+			encoder := NewStreamEncoder()
+			for _, event := range []ir.Event{streamStart(), streamTool(0), streamDelta(0, ir.InputJSONDelta{PartialJSON: []byte(fragment)}), streamStop(0)} {
+				if _, _, err := encoder.Apply(event); err != nil {
+					return
+				}
+			}
+			t.Fatal("expected invalid argument fragments to be rejected")
+		})
+	}
+}
+
+func TestStreamDecoderRejectsMismatchedNativeIndex(t *testing.T) {
+	for _, kind := range []string{"model_output", "google_search_call"} {
+		for _, event := range []string{`{"event_type":"step.delta","index":8,"delta":{"type":"text","text":"wrong"}}`, `{"event_type":"step.stop","index":8}`} {
+			d := NewStreamDecoder()
+			for _, raw := range []string{`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`, `{"event_type":"step.start","index":0,"step":{"type":"` + kind + `"}}`} {
+				if _, err := d.FeedJSON([]byte(raw)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := d.FeedJSON([]byte(event)); err == nil {
+				t.Fatalf("%s: accepted %s", kind, event)
+			}
+		}
+	}
+}
+
 func TestStreamEncoderAcceptsWellFormedIR(t *testing.T) {
 	encoder := NewStreamEncoder()
 	for _, event := range []ir.Event{
