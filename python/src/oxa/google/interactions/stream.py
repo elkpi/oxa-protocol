@@ -312,10 +312,6 @@ class StreamDecoder:
             raise InteractionsStreamError("interactions: completion before interaction.created")
         interaction = _object(raw, "interaction")
         status = _string(interaction.get("status"), "status")
-        usage = Usage()
-        if "usage" in interaction:
-            usage, losses = _usage(interaction["usage"])
-            self._losses.extend(losses)
         retained_calls = self._calls + (1 if self._open == "tool" else 0)
         if status == "completed":
             if retained_calls:
@@ -330,6 +326,10 @@ class StreamDecoder:
             self._losses.append(
                 Loss("status", "status", LOSS_UNMAPPED_VALUE, f"unmapped interaction status {status}")
             )
+        usage = Usage()
+        if "usage" in interaction:
+            usage, losses = _usage(interaction["usage"])
+            self._losses.extend(losses)
         events: list[Event] = []
         if self._open:
             events.extend(self._stop())

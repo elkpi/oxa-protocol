@@ -257,7 +257,9 @@ def _response_step(
     if kind in ("user_input", "function_result"):
         raise InteractionsError(f"interactions: {path} {kind} is not response content")
     if kind == "model_output":
-        return _content_list(step.get("content"), f"{path}.content", losses), 0
+        blocks = _content_list(step.get("content"), f"{path}.content", losses)
+        _audit_unknown(step, {"type", "content"}, path, losses)
+        return blocks, 0
     if kind == "thought":
         block = _thought(step, path, losses)
         return ([] if block is None else [block]), 0
@@ -280,7 +282,7 @@ def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
         raise InteractionsError(f"interactions: {path} content type is required")
     kind = value["type"]
     if kind == "text":
-        if value.get("annotations") is not None:
+        if "annotations" in value:
             losses.append(Loss(f"{path}.annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"))
         text_block = TextBlock(text=_string(value.get("text"), f"{path}.text"))
         _audit_unknown(value, {"type", "text", "annotations"}, path, losses)
@@ -312,10 +314,10 @@ def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlo
     text = ""
     for index, item in enumerate(summary):
         entry = _object(item, f"{path}.summary[{index}]")
-        _audit_unknown(entry, {"type", "text"}, f"{path}.summary[{index}]", losses)
         if entry.get("type") != "text":
             losses.append(Loss(f"{path}.summary[{index}]", "type", "unsupported-semantic", "Interactions thought summary has no supported IR representation"))
             continue
+        _audit_unknown(entry, {"type", "text"}, f"{path}.summary[{index}]", losses)
         text += _string(entry.get("text"), f"{path}.summary[{index}].text")
     signature = step.get("signature")
     if signature is not None and not isinstance(signature, str):
@@ -406,10 +408,12 @@ def _format(value: Any, losses: list[Loss]) -> Any | None:
         losses.append(Loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"))
         return None
     if value.get("mime_type") == "application/json":
+        _audit_unknown(value, {"type", "mime_type", "schema"}, "response_format", losses)
         if "schema" not in value:
             return ResponseFormatJsonObject()
         return ResponseFormatJsonSchema(schema=_object(value["schema"], "response_format.schema"))
     if value.get("mime_type") in (None, "text/plain"):
+        _audit_unknown(value, {"type", "mime_type", "schema"}, "response_format", losses)
         return ResponseFormatText()
     losses.append(Loss("response_format.mime_type", "mime_type", "unmapped-value", "Interactions response MIME type has no IR equivalent"))
     return None
@@ -453,6 +457,8 @@ def _pairs(messages: list[Message]) -> None:
                 raise InteractionsError("interactions: tool result does not answer the immediately preceding assistant message")
             index += 1
             continue
+        if len(set(calls)) != len(calls) or any(call == "" for call in calls):
+            raise InteractionsError("interactions: duplicate or empty function call id")
         nxt = messages[index + 1] if index + 1 < len(messages) else None
         results = [block.tool_use_id for block in nxt.content if isinstance(block, ToolResultBlock)] if nxt and nxt.role == "user" else None
         if results != calls:
