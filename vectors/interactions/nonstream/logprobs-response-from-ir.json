@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.logprobs-response-from-ir",
+  "description": "A response text block carrying token logprobs keeps its text and reports one unmapped-field loss, because Interactions text has no logprobs field.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [
+      {"type":"text","text":"x","logprobs":"[{\"token\":\"x\",\"logprob\":-1}]"}
+    ],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 2}
+  },
+  "expected_output": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      { "type": "model_output", "content": [{ "type": "text", "text": "x" }] }
+    ],
+    "usage": { "total_input_tokens": 1, "total_output_tokens": 2 }
+  },
+  "expected_losses": [
+    { "path": "content[0]", "field": "logprobs", "reason": "unmapped-field" }
+  ],
+  "tags": ["response", "logprobs", "loss", "n-ix-17"]
+}

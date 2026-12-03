@@ -6365,6 +6365,17 @@
       "sha256": "4b108e19ccfa07b2699cc4f1f304d0868911402021ce1cb7599e035bb1275197"
     },
     {
+      "name": "interactions.nonstream.logprobs-response-from-ir",
+      "file": "interactions/nonstream/logprobs-response-from-ir.json",
+      "tags": [
+        "response",
+        "logprobs",
+        "loss",
+        "n-ix-17"
+      ],
+      "sha256": "208a6cc969298f665140bc5cdf530dda1dab53366aed24f1bfd4e679c4d755b5"
+    },
+    {
       "name": "interactions.nonstream.named-tool-choice-from-ir",
       "file": "interactions/nonstream/named-tool-choice-from-ir.json",
       "tags": [
@@ -6373,6 +6384,18 @@
         "n-ix-15"
       ],
       "sha256": "2c8c77a7cb2a6199ce299369615ac5893b0af69bbb52c77894676ced5b0e443c"
+    },
+    {
+      "name": "interactions.nonstream.native-disable-parallel-dedup-from-ir",
+      "file": "interactions/nonstream/native-disable-parallel-dedup-from-ir.json",
+      "tags": [
+        "request",
+        "tool-choice",
+        "native",
+        "loss",
+        "n-ix-16"
+      ],
+      "sha256": "4b06589f135e4b25b03460fd10f1edb5e7d7e8d4fd14e4f061454ffc11123b36"
     },
     {
       "name": "interactions.nonstream.nested-unknown-to-ir",
