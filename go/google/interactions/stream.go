@@ -531,16 +531,17 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: duplicate message_delta")
 		}
 		status := "completed"
-		if event.StopReason == ir.StopToolUse {
+		switch event.StopReason {
+		case ir.StopToolUse:
 			if e.calls == 0 {
 				return nil, nil, fmt.Errorf("interactions: tool_use stream has no function call")
 			}
 			status = "requires_action"
-		} else if event.StopReason == ir.StopEndTurn {
+		case ir.StopEndTurn:
 			if e.calls > 0 {
 				return nil, nil, fmt.Errorf("interactions: end_turn stream contains a function call")
 			}
-		} else {
+		default:
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
 		}
 		e.finished = true
