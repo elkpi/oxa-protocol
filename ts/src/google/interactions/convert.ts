@@ -5,6 +5,7 @@ import type {
   Request,
   Response,
   Tool,
+  Usage,
 } from "../../ir/types.js";
 import {
   canonicalJson,
@@ -414,39 +415,54 @@ export function encodeRequest(request: Request): ConversionResult<JsonObject> {
   return { value: out as JsonObject, losses };
 }
 
+// Usage details the Interactions wire envelope cannot carry, shared by the
+// non-streaming response encoder and the streaming encoder.
+export function usageLosses(usage: Usage): Loss[] {
+  const losses: Loss[] = [];
+  if (usage.output_tokens_details?.reasoning_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.reasoning_tokens",
+        "reasoning_tokens",
+        "unmapped-field",
+        "Interactions reasoning token detail has no confirmed wire field",
+      ),
+    );
+  if (usage.cache_read_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_read_input_tokens",
+        "cache_read_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache read token field",
+      ),
+    );
+  if (usage.cache_creation_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_creation_input_tokens",
+        "cache_creation_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache creation token field",
+      ),
+    );
+  if (usage.input_tokens_details?.cached_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cached_tokens",
+        "cached_tokens",
+        "unmapped-field",
+        "Interactions has no cached token detail field",
+      ),
+    );
+  return losses;
+}
+
 export function encodeResponse(
   response: Response,
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
-  const usageLosses: ReadonlyArray<readonly [boolean, string, string, string]> =
-    [
-      [
-        response.usage.output_tokens_details !== undefined,
-        "usage.reasoning_tokens",
-        "reasoning_tokens",
-        "Interactions reasoning token detail has no confirmed wire field",
-      ],
-      [
-        response.usage.cache_read_input_tokens !== undefined,
-        "usage.cache_read_input_tokens",
-        "cache_read_input_tokens",
-        "Interactions has no cache read token field",
-      ],
-      [
-        response.usage.cache_creation_input_tokens !== undefined,
-        "usage.cache_creation_input_tokens",
-        "cache_creation_input_tokens",
-        "Interactions has no cache creation token field",
-      ],
-      [
-        response.usage.input_tokens_details?.cached_tokens !== undefined,
-        "usage.cached_tokens",
-        "cached_tokens",
-        "Interactions has no cached token detail field",
-      ],
-    ];
-  for (const [present, path, field, detail] of usageLosses)
-    if (present) losses.push(loss(path, field, "unmapped-field", detail));
+  losses.push(...usageLosses(response.usage));
   const steps = responseSteps(response.content, losses);
   const calls = steps.filter(
     (step) => (step as JsonObject).type === "function_call",
