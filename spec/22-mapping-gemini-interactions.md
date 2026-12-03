@@ -339,7 +339,13 @@ block input or encoding fails structurally. Native step indexes identify
 the current native step and MUST match on its deltas and stop, including
 for dropped steps. A block-level `signature` carried on `content_block_start`
 is written as one `thought_signature` delta immediately before
-`step.stop`, because `step.start` has no signature field. An encoder
+`step.stop`, because `step.start` has no signature field. A block's initial
+`text` or thinking content carried on `content_block_start` is written as the
+first `text` or `thought_summary` delta after `step.start`, so a stream whose
+block opens with content does not lose it. Usage members the completion
+envelope cannot carry (`cache_read_input_tokens`, `cache_creation_input_tokens`,
+`cached_tokens`, `reasoning_tokens`) report one `unmapped-field` loss each on
+the completion event, as in N-IX-17. An encoder
 rejects a `signature` delta whose value is empty. An encoder
 requires a non-empty `message_start` id and model and a tool block with
 a non-empty id and name and an object-valued input; a violation is a
