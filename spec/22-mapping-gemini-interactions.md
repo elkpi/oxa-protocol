@@ -55,7 +55,8 @@ and is dropped. It is not silently preserved.
 model is a structural error.
 
 **N-IX-2.** `system_instruction` maps to one system `TextBlock`. An absent
-field means no system blocks. A non-string value is a structural error.
+field means no system blocks. A non-string value is a structural error;
+`null` is not an absent field.
 
 **N-IX-3.** `input` maps as follows:
 
@@ -64,7 +65,8 @@ field means no system blocks. A non-string value is a structural error.
 - a step array maps each step in order and does not merge adjacent steps
   of the same role.
 
-An absent `input` is a structural error. A content item uses N-IX-4.
+An absent or `null` `input` is a structural error. A content item uses
+N-IX-4.
 
 **N-IX-4.** Content items:
 
@@ -86,8 +88,9 @@ and is dropped. An unknown step type does the same.
 **N-IX-6.** A `thought` step becomes one `ThinkingBlock`. Text entries in
 `summary` concatenate in order into `Thinking`. A non-text summary entry
 reports one `unsupported-semantic` loss and is dropped. `signature` maps
-to `ThinkingBlock.signature` verbatim. A thought step with neither text
-nor a signature is a structural error.
+to `ThinkingBlock.signature` verbatim; a non-string signature is a
+structural error. A thought step with neither text nor a signature is a
+structural error.
 
 **N-IX-7.** A `function_call` step becomes `ToolUseBlock`. `name` and
 `id` are required and non-empty. `arguments` MUST be a JSON object and
@@ -96,34 +99,43 @@ JSON bytes of `arguments`, it preserves them. When it has only a parsed
 object, it emits canonical compact JSON and reports one `degraded` loss
 at that step. A `function_result` pairs by `call_id` to the immediately
 preceding assistant message under INV-3 and INV-4. A string `result`
-becomes one text block. `is_error: true` sets `IsError`. A result that is
+becomes one text block. `is_error: true` sets `IsError`; a non-boolean
+`is_error` is a structural error. A result that is
 neither a string nor absent reports one `unsupported-semantic` loss
 and the step is dropped. If that was the only result of a call, the
 request no longer satisfies INV-3 and the conversion is a structural
 error. An unmatched `function_result` is a structural error.
 
-**N-IX-8.** A function tool (`type: "function"`) becomes a function
-`Tool`. `name` is required and non-empty. `description` is optional.
-`parameters` is required and MUST be a JSON object; it is stored
-verbatim as `input_schema`. A tool with no `name` or no object
+**N-IX-8.** `tools`, when present, MUST be an array; `null` or any other
+type is a structural error. A function tool (`type: "function"`) becomes
+a function `Tool`. `name` is required and non-empty. `description` is
+optional. `parameters` is required and MUST be a JSON object; it is
+stored verbatim as `input_schema`. A tool with no `name` or no object
 `parameters` is a structural error, because the IR requires
 `input_schema` on function tools. Every non-function tool reports one
 `unsupported-semantic` loss and is dropped.
 
 **N-IX-9.** `generation_config` maps `temperature`, `top_p`,
 `max_output_tokens`, and `stop_sequences` to the same-named IR params
-(`max_output_tokens` → `MaxTokens`). Any other generation field reports
-one `unmapped-field` loss at its own path. `tool_choice` values `auto`,
-`any`, and `none` map to those IR modes. `validated`, and a choice that carries `allowed_tools`, each report
-one `degraded` loss and the choice becomes `auto`.
+(`max_output_tokens` → `MaxTokens`). A present field of the wrong JSON
+type — including `null` — is a structural error: `temperature` and
+`top_p` MUST be numbers, `max_output_tokens` MUST be an integer, and
+`stop_sequences` MUST be an array of strings. Any other generation field
+reports one `unmapped-field` loss at its own path. `tool_choice` values
+`auto`, `any`, and `none` map to those IR modes. `validated`, and a
+choice that carries `allowed_tools`, each report
+one `degraded` loss and the choice becomes `auto`. Any other
+`tool_choice` value is a structural error.
 
-**N-IX-10.** `response_format` of `{type: "text", mime_type:
-"application/json"}` with `schema` maps to `Params.ResponseFormat`
-`json_schema`, schema text verbatim. The same object without `schema`
-maps to `json_object`. `{type: "text", mime_type: "text/plain"}` maps to
-`text`. An array, or any image, audio, or video format, reports one
-`unsupported-semantic` loss and is dropped. Deprecated
-`response_mime_type` and `response_modalities` report one
+**N-IX-10.** `response_format`, when present, MUST be an object or an
+array; `null` or any other type is a structural error. `{type: "text",
+mime_type: "application/json"}` with `schema` maps to
+`Params.ResponseFormat` `json_schema`, schema text verbatim; a `schema`
+that is present but not an object is a structural error. The same
+object without `schema` maps to `json_object`. `{type: "text",
+mime_type: "text/plain"}` maps to `text`. An array, or any image, audio,
+or video format, reports one `unsupported-semantic` loss and is dropped.
+Deprecated `response_mime_type` and `response_modalities` report one
 `unmapped-field` loss each.
 
 **N-IX-11.** `previous_interaction_id`, when non-empty, is stored as one
@@ -156,8 +168,9 @@ A `requires_action` response with no retained function call, or a
 structural error.
 
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
-`total_output_tokens` to `OutputTokens`. `total_thought_tokens` reports
-one `unmapped-field` loss and is not added to either total. Absent usage
+`total_output_tokens` to `OutputTokens`; either field of a non-integer
+type is a structural error. `total_thought_tokens` reports one
+`unmapped-field` loss and is not added to either total. Absent usage
 uses the zero envelope and reports no loss. Every other usage field
 reports one `unmapped-field` loss.
 
@@ -170,9 +183,13 @@ as a step array: user text, images, and PDFs become `user_input`;
 assistant text becomes `model_output`; thinking becomes `thought`; tool
 use and result become `function_call` and `function_result`. A
 `ThinkingBlock` with neither text nor a signature is a structural error
-on encode. `tool_choice` modes `auto`, `any`, and `none` are written to
-`generation_config.tool_choice`; any other mode reports one
-`unmapped-field` loss and is omitted.
+on encode. A `ToolUseBlock` requires a non-empty id and name and an
+object-valued `input`, and a function `Tool` requires a non-empty name
+and an object `input_schema`; a violation is a structural error. The
+unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs` each
+report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
+`none` are written to `generation_config.tool_choice`; any other mode
+reports one `unmapped-field` loss and is omitted.
 
 **N-IX-16.** `previous_interaction_id` is written only from its native
 annotation. Encoding it to any other face reports one
@@ -184,7 +201,10 @@ invent a destination for it.
 model, steps, and status `completed` (for `end_turn`) or
 `requires_action` (for `tool_use`). `StopReason` `other` or `max_tokens`
 is a structural error on encode. `max_tokens` MUST NOT be emitted as
-`incomplete`.
+`incomplete`. The Interactions usage envelope carries only the two
+totals; `CacheReadInputTokens`, `CacheCreationInputTokens`,
+`InputTokensDetails.CachedTokens`, and `OutputTokensDetails.ReasoningTokens`
+each report one `unmapped-field` loss at their own paths.
 
 ## 6. Streaming
 
@@ -200,8 +220,11 @@ requires `interaction.id` and `interaction.model` and emits
 different identity is a structural error. `interaction.status_update`
 emits nothing and records no loss.
 
-**N-IX-19.** `step.start` opens one block, and indexes are contiguous
-from zero. `model_output` opens an empty text block, `thought` opens an
+**N-IX-19.** `step.start` opens one block; emitted IR block indexes are
+contiguous from zero. Native step indexes MAY skip values, including
+when no step is dropped; a delta or stop whose native index does not
+match the open step is a structural error. `model_output` opens an
+empty text block, `thought` opens an
 empty thinking block, and `function_call` is buffered until `step.stop`. Its `tool_use` input is
 the exact concatenation of `arguments_delta` fragments, and a call with
 no fragments uses `{}` as that input and as its single fragment. A
