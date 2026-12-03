@@ -1111,13 +1111,18 @@ function requestSteps(
         if (block.type === "tool_result") {
           if (content.length) stepsOut.push({ type: "user_input", content });
           content = [];
-          const first = block.content[0];
-          if (block.content.length !== 1 || first?.type !== "text")
-            fail("interactions: function result requires one text block");
+          if (!block.content.length)
+            fail("interactions: function result content must be text");
+          let resultText = "";
+          for (const part of block.content) {
+            if (part.type !== "text")
+              fail("interactions: function result content must be text");
+            resultText += part.text;
+          }
           stepsOut.push({
             type: "function_result",
             call_id: block.tool_use_id,
-            result: first.text,
+            result: resultText,
             ...(block.is_error ? { is_error: true } : {}),
           });
         } else {

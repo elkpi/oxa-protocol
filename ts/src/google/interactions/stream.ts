@@ -1,5 +1,5 @@
 import { OxaError } from "../../error.js";
-import type { Block, Event, Usage } from "../../ir/index.js";
+import type { Block, Delta, Event, Usage } from "../../ir/index.js";
 import {
   integer,
   isJsonArray,
@@ -11,7 +11,7 @@ import {
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
-import { auditUnknown } from "./convert.js";
+import { auditUnknown, usageLosses } from "./convert.js";
 
 const servers = new Set([
   "google_search_call",
@@ -34,41 +34,6 @@ const servers = new Set([
 
 function fail(message: string): never {
   throw new OxaError("stream-lifecycle", message);
-}
-
-// Usage details the Interactions wire envelope cannot carry, mirroring the
-// non-streaming response encoder.
-function usageLosses(usage: Usage): Loss[] {
-  const losses: Loss[] = [];
-  if (usage.output_tokens_details?.reasoning_tokens !== undefined)
-    losses.push({
-      path: "usage.reasoning_tokens",
-      field: "reasoning_tokens",
-      reason: "unmapped-field",
-      detail: "Interactions reasoning token detail has no confirmed wire field",
-    });
-  if (usage.cache_read_input_tokens !== undefined)
-    losses.push({
-      path: "usage.cache_read_input_tokens",
-      field: "cache_read_input_tokens",
-      reason: "unmapped-field",
-      detail: "Interactions has no cache read token field",
-    });
-  if (usage.cache_creation_input_tokens !== undefined)
-    losses.push({
-      path: "usage.cache_creation_input_tokens",
-      field: "cache_creation_input_tokens",
-      reason: "unmapped-field",
-      detail: "Interactions has no cache creation token field",
-    });
-  if (usage.input_tokens_details?.cached_tokens !== undefined)
-    losses.push({
-      path: "usage.cached_tokens",
-      field: "cached_tokens",
-      reason: "unmapped-field",
-      detail: "Interactions has no cached token detail field",
-    });
-  return losses;
 }
 
 function object(value: JsonValue | undefined, path: string): JsonObject {
@@ -137,6 +102,63 @@ function usageOf(value: JsonValue | undefined): {
 }
 
 /** Incrementally converts parsed Interactions events into IR events. */
+function streamBlockKind(block: Block): string {
+  switch (block.type) {
+    case "text":
+      return "text";
+    case "thinking":
+      return "thinking";
+    case "tool_use":
+      return "tool";
+    case "custom_tool_use":
+      return "custom";
+    case "apply_patch_tool_use":
+      return "apply_patch";
+    case "image":
+      return "image";
+    case "document":
+      return "document";
+    case "redacted_thinking":
+      return "redacted";
+    default:
+      return "other";
+  }
+}
+
+// Delta/block correspondence of spec/01 §5.2; any other combination is a
+// structural error even when the block is dropped.
+function deltaFitsBlock(kind: string, delta: Delta): boolean {
+  switch (kind) {
+    case "text":
+      return (
+        delta.type === "text_delta" ||
+        delta.type === "citation_delta" ||
+        delta.type === "signature_delta"
+      );
+    case "thinking":
+      return (
+        delta.type === "thinking_delta" || delta.type === "signature_delta"
+      );
+    case "tool":
+      return (
+        delta.type === "input_json_delta" || delta.type === "signature_delta"
+      );
+    case "custom":
+      return delta.type === "custom_tool_input_delta";
+    default:
+      return false;
+  }
+}
+
+function citationLoss(): Loss {
+  return {
+    path: "block",
+    field: "citations",
+    reason: "unsupported-semantic",
+    detail: "Interactions has no text citation representation",
+  };
+}
+
 export class InteractionsStreamDecoder {
   #id = "";
   #model = "";
@@ -518,6 +540,8 @@ export class InteractionsStreamEncoder {
   #model = "";
   #next = 0;
   #open = "";
+  #blockKind = "";
+  #citationLossed = false;
   #signature = "";
   #signatureSeen = false;
   #signaturePending = "";
@@ -566,6 +590,13 @@ export class InteractionsStreamEncoder {
         );
       this.#signatureSeen = false;
       const block = event.block as Block;
+      this.#blockKind = streamBlockKind(block);
+      this.#citationLossed = false;
+      const startLosses: Loss[] = [];
+      if (block.type === "text" && block.citations?.length) {
+        startLosses.push(citationLoss());
+        this.#citationLossed = true;
+      }
       if (
         block.type === "text" ||
         block.type === "thinking" ||
@@ -645,11 +676,13 @@ export class InteractionsStreamEncoder {
             content: { type: "text", text: block.thinking },
           },
         });
-      return { value, losses: [] };
+      return { value, losses: startLosses };
     }
     if (event.type === "content_block_delta") {
       if (this.#open === "" || event.index !== this.#next)
         fail("interactions: delta does not match open block");
+      if (!deltaFitsBlock(this.#blockKind, event.delta))
+        fail("interactions: delta type does not match the open block");
       if (this.#open === "drop") return { value: [], losses: [] };
       if (this.#signatureSeen) fail("interactions: delta after signature");
       const delta = event.delta;
@@ -680,18 +713,11 @@ export class InteractionsStreamEncoder {
           fail(`interactions: input delta on ${this.#open} block`);
         this.#fragments.push(delta.partial_json);
         payload = { type: "arguments_delta", arguments: delta.partial_json };
-      } else
-        return {
-          value: [],
-          losses: [
-            {
-              path: "delta",
-              field: "type",
-              reason: "unsupported-semantic",
-              detail: "Interactions has no representation for this delta",
-            },
-          ],
-        };
+      } else if (delta.type === "citation_delta") {
+        if (this.#citationLossed) return { value: [], losses: [] };
+        this.#citationLossed = true;
+        return { value: [], losses: [citationLoss()] };
+      } else fail("interactions: unsupported delta for the open block");
       return {
         value: [
           {
@@ -709,9 +735,11 @@ export class InteractionsStreamEncoder {
       if (this.#open === "drop") {
         this.#next += 1;
         this.#open = "";
+        this.#blockKind = "";
         this.#signature = "";
         this.#signatureSeen = false;
         this.#signaturePending = "";
+        this.#citationLossed = false;
         return { value: [], losses: [] };
       }
       const events: JsonObject[] = [];
@@ -752,9 +780,11 @@ export class InteractionsStreamEncoder {
       });
       this.#next += 1;
       this.#open = "";
+      this.#blockKind = "";
       this.#signature = "";
       this.#signatureSeen = false;
       this.#signaturePending = "";
+      this.#citationLossed = false;
       return { value: events, losses: [] };
     }
     if (event.type === "message_delta") {

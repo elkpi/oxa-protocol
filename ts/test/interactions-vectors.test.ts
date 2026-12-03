@@ -170,6 +170,18 @@ test("stream encoder rejects out-of-grammar IR", () => {
     [start, textDelta(0), messageDelta, done],
     [start, text(0), inputDelta(0), stop(0), messageDelta, done],
     [start, tool(0), textDelta(0), stop(0), messageDelta, done],
+    [
+      start,
+      {
+        type: "content_block_start",
+        index: 0,
+        block: { type: "image", media_type: "image/png", data: "QQ==" },
+      },
+      textDelta(0),
+      stop(0),
+      messageDelta,
+      done,
+    ],
     [start, text(0), textDelta(1), stop(0), messageDelta, done],
     [start, text(0), stop(1), messageDelta, done],
     [start, text(0), messageDelta],
@@ -245,7 +257,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 42);
+  assert.equal(vectors.length, 43);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(
