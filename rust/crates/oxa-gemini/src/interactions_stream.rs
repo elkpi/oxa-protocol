@@ -92,6 +92,7 @@ pub struct StreamDecoder {
     completed: bool,
     flushed: bool,
     next: i64,
+    native_index: i64,
     open: String,
     tool_id: String,
     tool_name: String,
@@ -134,7 +135,10 @@ impl StreamDecoder {
             "interaction.status_update" => Ok(Vec::new()),
             "step.start" => self.start(payload),
             "step.delta" => self.delta(payload),
-            "step.stop" => self.stop(),
+            "step.stop" => {
+                self.check_index(payload)?;
+                self.stop()
+            }
             "interaction.completed" => {
                 self.complete(payload.get("interaction").unwrap_or(&Value::Null))
             }
@@ -186,6 +190,11 @@ impl StreamDecoder {
         if !self.open.is_empty() {
             return Err(Error::new("interactions: step.start before step.stop"));
         }
+        self.native_index = event
+            .get("index")
+            .and_then(Value::as_i64)
+            .filter(|i| *i >= 0)
+            .ok_or_else(|| Error::new("interactions: step.start requires a non-negative index"))?;
         let step = object(event.get("step").unwrap_or(&Value::Null), "step")?;
         let kind = required_str(step.get("type"), "step.type")?;
         let block = match kind.as_str() {
@@ -241,6 +250,7 @@ impl StreamDecoder {
         if self.open.is_empty() {
             return Err(Error::new("interactions: step.delta without an open step"));
         }
+        self.check_index(event)?;
         if self.open == "drop" {
             return Ok(Vec::new());
         }
@@ -322,6 +332,17 @@ impl StreamDecoder {
             index: self.next,
             delta: body,
         }])
+    }
+
+    fn check_index(&self, event: &Map<String, Value>) -> Result<(), Error> {
+        if self.open.is_empty()
+            || event.get("index").and_then(Value::as_i64) != Some(self.native_index)
+        {
+            return Err(Error::new(
+                "interactions: step index does not match open step",
+            ));
+        }
+        Ok(())
     }
 
     fn stop(&mut self) -> Result<Vec<Event>, Error> {
@@ -411,6 +432,9 @@ pub struct StreamEncoder {
     open: String,
     signature: Option<String>,
     signature_seen: bool,
+    signature_pending: Option<String>,
+    tool_input: String,
+    fragments: Vec<String>,
     started: bool,
     finished: bool,
     done: bool,
@@ -473,8 +497,11 @@ impl StreamEncoder {
                         id,
                         name,
                         signature,
+                        input,
                         ..
                     } => {
+                        self.tool_input = input.clone();
+                        self.fragments.clear();
                         self.open = "function_call".into();
                         self.signature = signature.clone();
                         return Ok((
@@ -536,6 +563,10 @@ impl StreamEncoder {
                     Delta::SignatureDelta { signature } => {
                         self.signature = None;
                         self.signature_seen = true;
+                        if self.open == "function_call" {
+                            self.signature_pending = Some(signature.clone());
+                            return Ok((Vec::new(), Vec::new()));
+                        }
                         json!({"type":"thought_signature","signature":signature})
                     }
                     Delta::InputJsonDelta { partial_json } => {
@@ -545,6 +576,7 @@ impl StreamEncoder {
                                 self.open
                             )));
                         }
+                        self.fragments.push(partial_json.clone());
                         json!({"type":"arguments_delta","arguments":partial_json})
                     }
                     _ => {
@@ -576,7 +608,20 @@ impl StreamEncoder {
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let mut events = Vec::new();
+                if self.open == "function_call" {
+                    if !self.fragments.is_empty() && self.fragments.concat() != self.tool_input {
+                        return Err(Error::new(
+                            "interactions: tool input does not match delta fragments",
+                        ));
+                    }
+                    if self.fragments.is_empty() {
+                        events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"arguments_delta","arguments":self.tool_input}}));
+                    }
+                }
                 if let Some(signature) = self.signature.take().filter(|s| !s.is_empty()) {
+                    events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_signature","signature":signature}}));
+                }
+                if let Some(signature) = self.signature_pending.take().filter(|s| !s.is_empty()) {
                     events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_signature","signature":signature}}));
                 }
                 events.push(json!({"event_type":"step.stop","index":self.next}));

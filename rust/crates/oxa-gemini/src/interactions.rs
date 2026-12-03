@@ -261,6 +261,17 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
                 }
                 "thought" => content.push(decode_thought(step, &path, &mut losses)?),
                 "function_call" => {
+                    for field in ["id", "name"] {
+                        if !step
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                        {
+                            return Err(Error::new(format!(
+                                "interactions: {path} function_call requires non-empty {field}"
+                            )));
+                        }
+                    }
                     calls += 1;
                     let arguments = raw_arguments
                         .get(index)
@@ -517,9 +528,10 @@ pub fn encode_response_json(
     response: &Response,
     _config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
-    if response.stop_reason == oxa_ir::StopReason::MaxTokens
-        || response.stop_reason == oxa_ir::StopReason::Other
-    {
+    if !matches!(
+        response.stop_reason,
+        oxa_ir::StopReason::EndTurn | oxa_ir::StopReason::ToolUse
+    ) {
         return Err(Error::new(format!(
             "interactions: stop reason {} cannot be encoded",
             serde_json::to_value(response.stop_reason)?

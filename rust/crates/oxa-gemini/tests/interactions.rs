@@ -285,6 +285,26 @@ fn stream_encoder_accepts_well_formed_ir() {
 }
 
 #[test]
+fn response_rejects_unmapped_stop_reasons_and_empty_call_identifiers() {
+    for stop in ["refusal", "stop_sequence", "other", "max_tokens"] {
+        let raw = format!(
+            r#"{{"specVersion":"0.3.0","id":"r","model":"m","content":[],"stop_reason":"{stop}","usage":{{"input_tokens":0,"output_tokens":0}}}}"#
+        );
+        let response: oxa_ir::Response = serde_json::from_str(&raw).unwrap();
+        assert!(
+            interactions::encode_response_json(&response, &Config::default()).is_err(),
+            "{stop}"
+        );
+    }
+    for (id, name) in [("", "f"), ("c", "")] {
+        let raw = format!(
+            r#"{{"id":"r","model":"m","status":"requires_action","steps":[{{"type":"function_call","id":"{id}","name":"{name}","arguments":{{}}}}]}}"#
+        );
+        assert!(interactions::decode_response_json(&raw, &Config::default()).is_err());
+    }
+}
+
+#[test]
 fn response_missing_id_is_a_structural_error_not_a_panic() {
     let wire = r#"{"status":"completed","steps":[]}"#;
     let result =
@@ -466,7 +486,7 @@ fn shared_stream_vectors_match_the_public_converter() {
     };
     match oxa_vectest::run_stream_in(Path::new(env!("CARGO_MANIFEST_DIR")), &mut conv) {
         Ok(oxa_vectest::Outcome::Ran(report)) => {
-            assert_eq!(report.executed, 3, "{:#?}", report.failures);
+            assert_eq!(report.executed, 5, "{:#?}", report.failures);
             assert!(report.failures.is_empty(), "{:#?}", report.failures);
         }
         other => panic!("stream vector run failed: {other:?}"),
