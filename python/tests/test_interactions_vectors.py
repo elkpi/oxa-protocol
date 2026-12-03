@@ -104,6 +104,61 @@ class InteractionsVectorsTest(unittest.TestCase):
                 )
             )
 
+    def test_malformed_field_types_are_structural_errors(self) -> None:
+        wire_cases = [
+            {"model": "m", "input": "hi", "system_instruction": None},
+            {"model": "m", "input": "hi", "tools": None},
+            {"model": "m", "input": "hi", "tools": {}},
+            {"model": "m", "input": "hi", "tools": [5]},
+            {"model": "m", "input": "hi", "generation_config": None},
+            {"model": "m", "input": "hi", "generation_config": {"temperature": "0.5"}},
+            {"model": "m", "input": "hi", "generation_config": {"temperature": None}},
+            {"model": "m", "input": "hi", "generation_config": {"top_p": True}},
+            {"model": "m", "input": "hi", "generation_config": {"max_output_tokens": 1.7}},
+            {"model": "m", "input": "hi", "generation_config": {"max_output_tokens": "64"}},
+            {"model": "m", "input": "hi", "generation_config": {"stop_sequences": "END"}},
+            {"model": "m", "input": "hi", "generation_config": {"stop_sequences": [5]}},
+            {"model": "m", "input": "hi", "generation_config": {"tool_choice": None}},
+            {"model": "m", "input": "hi", "response_format": None},
+            {"model": "m", "input": "hi", "response_format": {"type": "text", "mime_type": "application/json", "schema": None}},
+            {"model": "m", "input": [{"type": "text"}]},
+            {"model": "m", "input": [5]},
+            {"model": "m", "input": [{"type": "thought", "summary": [5]}]},
+            {"model": "m", "input": [{"type": "thought", "summary": [{"type": "text"}], "signature": 5}]},
+            {"model": "m", "input": [{"type": "function_call", "id": "c", "name": "f", "arguments": {}}, {"type": "function_result", "call_id": "c", "result": "ok", "is_error": "false"}]},
+            {"model": "m", "input": [{"type": "function_call", "id": "c", "name": "f", "arguments": {}}, {"type": "function_result", "call_id": "c", "result": "ok", "is_error": None}]},
+            {"model": "m", "input": [{"type": "image", "mime_type": "image/png"}]},
+        ]
+        for wire in wire_cases:
+            with self.subTest(wire=wire):
+                with self.assertRaises(interactions.InteractionsError):
+                    decode_request(wire)
+        response_cases = [
+            {"id": "r", "model": "m", "status": "completed", "usage": [1, 2]},
+            {"id": "r", "model": "m", "status": "completed", "usage": {"total_input_tokens": "3"}},
+            {"id": "r", "model": "m", "status": "completed", "usage": {"total_output_tokens": 1.7}},
+            {"id": "r", "model": "m", "status": "completed", "steps": [5]},
+        ]
+        for wire in response_cases:
+            with self.subTest(wire=wire):
+                with self.assertRaises(interactions.InteractionsError):
+                    decode_response(wire)
+
+    def test_encoder_validates_tools_tool_use_and_media(self) -> None:
+        from oxa.ir import ImageBlock, Message, Request, Tool
+
+        user = [Message("user", [TextBlock(text="hi")])]
+        for request in (
+            Request(model="m", messages=user, tools=[Tool(name="f")]),
+            Request(model="m", messages=user, tools=[Tool(name="f", input_schema=[])]),
+            Request(model="m", messages=user, tools=[Tool(name="", input_schema={})]),
+            Request(model="m", messages=[Message("assistant", [ToolUseBlock(id="", name="", input="{}")])]),
+            Request(model="m", messages=[Message("user", [ImageBlock(media_type="image/png", data="")])]),
+        ):
+            with self.subTest(request=request):
+                with self.assertRaises(interactions.InteractionsError):
+                    encode_request(request)
+
     def test_stream_rejects_wrong_native_index_and_argument_mismatch(self) -> None:
         for kind in ("model_output", "google_search_call"):
             for event in ({"event_type": "step.stop", "index": 8}, {"event_type": "step.delta", "index": 8, "delta": {"type": "text", "text": "x"}}):

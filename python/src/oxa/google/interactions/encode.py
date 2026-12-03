@@ -78,11 +78,12 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             if tool.type not in ("", "function"):
                 losses.append(Loss(f"tools[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this tool"))
                 continue
+            if not tool.name or not isinstance(tool.input_schema, dict):
+                raise InteractionsError(f"interactions: tools[{index}] requires a name and an object input_schema")
             item = {"type": "function", "name": tool.name}
             if tool.description:
                 item["description"] = tool.description
-            if tool.input_schema is not None:
-                item["parameters"] = tool.input_schema
+            item["parameters"] = tool.input_schema
             tools.append(item)
         if tools:
             out["tools"] = tools
@@ -103,6 +104,15 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             generation["tool_choice"] = req.tool_choice.mode
         else:
             losses.append(Loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"))
+    if req.params is not None:
+        if req.params.reasoning_effort:
+            losses.append(Loss("params.reasoning_effort", "reasoning_effort", "unmapped-field", "Interactions has no reasoning_effort field"))
+        if req.params.verbosity:
+            losses.append(Loss("params.verbosity", "verbosity", "unmapped-field", "Interactions has no verbosity field"))
+        if req.params.logprobs is not None:
+            losses.append(Loss("params.logprobs", "logprobs", "unmapped-field", "Interactions has no logprobs field"))
+        if req.params.top_logprobs is not None:
+            losses.append(Loss("params.top_logprobs", "top_logprobs", "unmapped-field", "Interactions has no top_logprobs field"))
     if generation:
         out["generation_config"] = generation
     for index, annotation in enumerate(req.native):
@@ -120,8 +130,14 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
 
 def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
     losses: list[Loss] = []
-    if resp.usage.output_tokens_details is not None:
+    if resp.usage.output_tokens_details is not None and resp.usage.output_tokens_details.reasoning_tokens is not None:
         losses.append(Loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"))
+    if resp.usage.cache_read_input_tokens is not None:
+        losses.append(Loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"))
+    if resp.usage.cache_creation_input_tokens is not None:
+        losses.append(Loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"))
+    if resp.usage.input_tokens_details is not None and resp.usage.input_tokens_details.cached_tokens is not None:
+        losses.append(Loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"))
     return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": _response_steps(resp.content, losses), "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
 
 
@@ -135,9 +151,9 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                     if content:
                         steps.append({"type": "user_input", "content": content})
                         content = []
-                    first = block.content[0]
-                    if len(block.content) != 1 or not isinstance(first, TextBlock):
+                    if len(block.content) != 1 or not isinstance(block.content[0], TextBlock):
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result requires one text block")
+                    first = block.content[0]
                     item = {"type": "function_result", "call_id": block.tool_use_id, "result": first.text}
                     if block.is_error:
                         item["is_error"] = True
@@ -155,6 +171,8 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                 elif isinstance(block, ThinkingBlock):
                     steps.append(_thought(block))
                 elif isinstance(block, ToolUseBlock):
+                    if not block.id or not block.name:
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] tool_use requires id and name")
                     steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
@@ -177,6 +195,8 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             steps.append(_thought(block))
         elif isinstance(block, ToolUseBlock):
             flush()
+            if not block.id or not block.name:
+                raise InteractionsError(f"interactions: content[{index}] tool_use requires id and name")
             steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
         else:
             losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
@@ -188,8 +208,12 @@ def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None
     if isinstance(block, TextBlock):
         return {"type": "text", "text": block.text}
     if isinstance(block, ImageBlock):
+        if not block.media_type or not block.data:
+            raise InteractionsError(f"interactions: {path} image requires data and media_type")
         return {"type": "image", "mime_type": block.media_type, "data": block.data}
     if isinstance(block, DocumentBlock):
+        if block.media_type != "application/pdf" or not block.data:
+            raise InteractionsError(f"interactions: {path} document requires PDF data")
         return {"type": "document", "mime_type": block.media_type, "data": block.data}
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return None

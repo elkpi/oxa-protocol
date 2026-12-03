@@ -58,7 +58,10 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
         raise InteractionsError("interactions: input is required")
     messages = _input(wire["input"], losses, document)
     _pairs(messages)
-    params, choice = _generation(wire.get("generation_config"), losses)
+    if "generation_config" in wire:
+        params, choice = _generation(wire["generation_config"], losses)
+    else:
+        params, choice = None, None
     if "response_format" in wire:
         fmt = _format(wire["response_format"], losses)
         if fmt is not None:
@@ -98,7 +101,9 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
         model = table.map(model)
     content: list[Any] = []
     calls = 0
-    for index, step in enumerate(wire.get("steps", [])):
+    steps_value = wire.get("steps")
+    steps = [] if steps_value is None else _array(steps_value, "steps")
+    for index, step in enumerate(steps):
         blocks, count = _response_step(step, f"steps[{index}]", losses, document)
         content.extend(blocks)
         calls += count
@@ -117,6 +122,36 @@ def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:
     return document
 
 
+def _object(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise InteractionsError(f"interactions: {path} must be an object")
+    return value
+
+
+def _array(value: Any, path: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise InteractionsError(f"interactions: {path} must be an array")
+    return value
+
+
+def _string(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise InteractionsError(f"interactions: {path} must be a string")
+    return value
+
+
+def _number(value: Any, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InteractionsError(f"interactions: {path} must be a number")
+    return float(value)
+
+
+def _integer(value: Any, path: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InteractionsError(f"interactions: {path} must be an integer")
+    return value
+
+
 def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list[Message]:
     if isinstance(value, str):
         return [Message("user", [TextBlock(text=value)])]
@@ -130,7 +165,8 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
             raise InteractionsError("interactions: input has no representable content")
         return [Message("user", [block])]
     if isinstance(value, list) and value:
-        if value[0].get("type") in _STEPS:
+        first = value[0]
+        if isinstance(first, dict) and first.get("type") in _STEPS:
             messages = []
             for index, step in enumerate(value):
                 _request_step(step, f"input[{index}]", messages, losses, document)
@@ -149,10 +185,13 @@ def _raise(message: str) -> list[Message]:
 
 
 def _request_step(
-    step: dict[str, Any], path: str, messages: list[Message], losses: list[Loss],
+    step: Any, path: str, messages: list[Message], losses: list[Loss],
     document: RawDocument | None,
 ) -> None:
+    step = _object(step, path)
     kind = step.get("type")
+    if not isinstance(kind, str) or not kind:
+        raise InteractionsError(f"interactions: {path} step type is required")
     if kind in ("user_input", "model_output"):
         blocks = _content_list(step.get("content"), f"{path}.content", losses)
         if blocks:
@@ -180,9 +219,12 @@ def _request_step(
 
 
 def _response_step(
-    step: dict[str, Any], path: str, losses: list[Loss], document: RawDocument | None,
+    step: Any, path: str, losses: list[Loss], document: RawDocument | None,
 ) -> tuple[list[Any], int]:
+    step = _object(step, path)
     kind = step.get("type")
+    if not isinstance(kind, str) or not kind:
+        raise InteractionsError(f"interactions: {path} step type is required")
     if kind in ("user_input", "function_result"):
         raise InteractionsError(f"interactions: {path} {kind} is not response content")
     if kind == "model_output":
@@ -211,29 +253,39 @@ def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
     if kind == "text":
         if value.get("annotations") is not None:
             losses.append(Loss(f"{path}.annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"))
-        return TextBlock(text=value["text"])
+        return TextBlock(text=_string(value.get("text"), f"{path}.text"))
     if kind == "image":
         if value.get("uri"):
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image URI has no supported IR representation"))
             return None
-        return ImageBlock(media_type=value["mime_type"], data=value["data"])
+        mime = _string(value.get("mime_type"), f"{path}.mime_type")
+        data = _string(value.get("data"), f"{path}.data")
+        if not mime or not data:
+            raise InteractionsError(f"interactions: {path} image requires data and mime_type")
+        return ImageBlock(media_type=mime, data=data)
     if kind == "document":
-        if value.get("uri") or value.get("mime_type") != "application/pdf" or not isinstance(value.get("data"), str):
+        mime, data = value.get("mime_type"), value.get("data")
+        if value.get("uri") or mime != "application/pdf" or not isinstance(data, str) or not data:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported IR representation"))
             return None
-        return DocumentBlock(media_type="application/pdf", data=value["data"])
+        return DocumentBlock(media_type="application/pdf", data=data)
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions media has no supported IR representation" if kind in ("audio", "video") else "Interactions content has no supported IR representation"))
     return None
 
 
 def _thought(step: dict[str, Any], path: str, losses: list[Loss]) -> ThinkingBlock | None:
+    summary_value = step.get("summary")
+    summary = [] if summary_value is None else _array(summary_value, f"{path}.summary")
     text = ""
-    for index, item in enumerate(step.get("summary", [])):
-        if item.get("type") != "text":
+    for index, item in enumerate(summary):
+        entry = _object(item, f"{path}.summary[{index}]")
+        if entry.get("type") != "text":
             losses.append(Loss(f"{path}.summary[{index}]", "type", "unsupported-semantic", "Interactions thought summary has no supported IR representation"))
             continue
-        text += item["text"]
+        text += _string(entry.get("text"), f"{path}.summary[{index}].text")
     signature = step.get("signature")
+    if signature is not None and not isinstance(signature, str):
+        raise InteractionsError(f"interactions: {path} signature must be a string")
     if not text and not signature:
         raise InteractionsError(f"interactions: {path} thought requires summary text or a signature")
     return ThinkingBlock(thinking=text, signature=signature or None)
@@ -254,37 +306,43 @@ def _call(
 def _result(step: dict[str, Any], path: str, losses: list[Loss]) -> ToolResultBlock | None:
     if not isinstance(step.get("call_id"), str) or not step["call_id"]:
         raise InteractionsError(f"interactions: {path} function_result requires call_id")
+    is_error = step.get("is_error", False)
+    if not isinstance(is_error, bool):
+        raise InteractionsError(f"interactions: {path} is_error must be a boolean")
     if not isinstance(step.get("result"), str):
         losses.append(Loss(f"{path}.result", "result", "unsupported-semantic", "Interactions function result value has no supported IR representation"))
         return None
-    return ToolResultBlock(tool_use_id=step["call_id"], content=[TextBlock(text=step["result"])], is_error=bool(step.get("is_error", False)))
+    return ToolResultBlock(tool_use_id=step["call_id"], content=[TextBlock(text=step["result"])], is_error=is_error)
 
 
 def _tools(value: Any, losses: list[Loss]) -> list[Tool]:
     tools = []
-    for index, item in enumerate(value):
+    for index, item in enumerate(_array(value, "tools")):
+        item = _object(item, f"tools[{index}]")
         if item.get("type") != "function":
             losses.append(Loss(f"tools[{index}]", "type", "unsupported-semantic", "Interactions tool has no supported IR representation"))
             continue
-        if not item.get("name") or not isinstance(item.get("parameters"), dict):
+        name = item.get("name")
+        if not isinstance(name, str) or not name or not isinstance(item.get("parameters"), dict):
             raise InteractionsError(f"interactions: tools[{index}] function requires a name and parameters")
-        tools.append(Tool(name=item["name"], description=item.get("description"), input_schema=item["parameters"]))
+        tools.append(Tool(name=name, description=item.get("description"), input_schema=item["parameters"]))
     return tools
 
 
 def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoice | None]:
-    if value is None:
-        return None, None
-    if not isinstance(value, dict):
-        raise InteractionsError("interactions: generation_config must be an object")
-    temperature = float(value["temperature"]) if "temperature" in value else None
-    top_p = float(value["top_p"]) if "top_p" in value else None
-    max_tokens = int(value["max_output_tokens"]) if "max_output_tokens" in value else None
-    stops = value.get("stop_sequences")
+    value = _object(value, "generation_config")
+    temperature = _number(value["temperature"], "temperature") if "temperature" in value else None
+    top_p = _number(value["top_p"], "top_p") if "top_p" in value else None
+    max_tokens = _integer(value["max_output_tokens"], "max_output_tokens") if "max_output_tokens" in value else None
+    stops = None
+    if "stop_sequences" in value:
+        stops = _array(value["stop_sequences"], "stop_sequences")
+        if not all(isinstance(stop, str) for stop in stops):
+            raise InteractionsError("interactions: stop_sequences must be an array of strings")
     choice = None
     if "tool_choice" in value:
         raw = value["tool_choice"]
-        if raw in ("auto", "any", "none"):
+        if isinstance(raw, str) and raw in ("auto", "any", "none"):
             choice = ToolChoice(mode=raw)
         elif raw == "validated":
             losses.append(Loss("generation_config.tool_choice", "tool_choice", "degraded", "validated tool choice degrades to auto"))
@@ -293,7 +351,7 @@ def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoi
             losses.append(Loss("generation_config.tool_choice", "tool_choice", "degraded", "allowed tools degrade to auto"))
             choice = ToolChoice(mode="auto")
         else:
-            raise InteractionsError(f"interactions: tool_choice {raw!r} is not supported")
+            raise InteractionsError("interactions: tool_choice must be a string or an object")
     for key in value:
         if key not in {"temperature", "top_p", "max_output_tokens", "stop_sequences", "tool_choice"}:
             losses.append(Loss(f"generation_config.{key}", key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
@@ -302,11 +360,17 @@ def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoi
 
 
 def _format(value: Any, losses: list[Loss]) -> Any | None:
-    if isinstance(value, list) or not isinstance(value, dict) or value.get("type") != "text":
+    if isinstance(value, list):
+        losses.append(Loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"))
+        return None
+    value = _object(value, "response_format")
+    if value.get("type") != "text":
         losses.append(Loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"))
         return None
     if value.get("mime_type") == "application/json":
-        return ResponseFormatJsonObject() if "schema" not in value else ResponseFormatJsonSchema(schema=value["schema"])
+        if "schema" not in value:
+            return ResponseFormatJsonObject()
+        return ResponseFormatJsonSchema(schema=_object(value["schema"], "response_format.schema"))
     if value.get("mime_type") in (None, "text/plain"):
         return ResponseFormatText()
     losses.append(Loss("response_format.mime_type", "mime_type", "unmapped-value", "Interactions response MIME type has no IR equivalent"))
@@ -333,12 +397,14 @@ def _usage(value: Any, losses: list[Loss]) -> Usage:
         return Usage()
     if not isinstance(value, dict):
         raise InteractionsError("interactions: usage must be an object")
-    for key in value:
+    input_tokens = _integer(value["total_input_tokens"], "usage.total_input_tokens") if "total_input_tokens" in value else 0
+    output_tokens = _integer(value["total_output_tokens"], "usage.total_output_tokens") if "total_output_tokens" in value else 0
+    for key in sorted(value):
         if key == "total_thought_tokens":
             losses.append(Loss("usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"))
         elif key not in ("total_input_tokens", "total_output_tokens"):
             losses.append(Loss(f"usage.{key}", key, "unmapped-field", f"Interactions usage field {key} has no IR equivalent"))
-    return Usage(input_tokens=int(value.get("total_input_tokens", 0)), output_tokens=int(value.get("total_output_tokens", 0)))
+    return Usage(input_tokens=input_tokens, output_tokens=output_tokens)
 
 
 def _pairs(messages: list[Message]) -> None:
