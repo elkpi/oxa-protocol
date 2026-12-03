@@ -257,6 +257,11 @@ def _thought(block: ThinkingBlock) -> dict[str, Any]:
 
 def _format(fmt: Any) -> dict[str, Any]:
     if isinstance(fmt, ResponseFormatJsonSchema):
+        raw = fmt.schema_raw
+        if raw is not None:
+            if json.loads(raw) != fmt.schema:
+                raise InteractionsError("interactions: response format schema source no longer matches its value")
+            return {"type": "text", "mime_type": "application/json", "schema": _RawObject(raw)}
         return {"type": "text", "mime_type": "application/json", "schema": fmt.schema}
     if isinstance(fmt, ResponseFormatJsonObject):
         return {"type": "text", "mime_type": "application/json"}

@@ -10,6 +10,7 @@ from oxa.google.interactions import (
     decode_request,
     decode_response,
     encode_request,
+    encode_request_json,
     encode_response,
 )
 from oxa.ir import (
@@ -17,12 +18,15 @@ from oxa.ir import (
     ContentBlockStart,
     ContentBlockStop,
     InputJsonDelta,
+    Message,
     MessageDelta,
     MessageDone,
     MessageStart,
+    Request,
     TextBlock,
     TextDelta,
     ThinkingBlock,
+    ToolResultBlock,
     ToolUseBlock,
     Usage,
 )
@@ -361,13 +365,59 @@ class InteractionsVectorsTest(unittest.TestCase):
             with self.subTest(kind=kind), self.assertRaises(interactions.InteractionsError):
                 decode_request({"model": "m", "input": {"type": kind}})
 
+    def test_tool_call_text_run_and_thought_round_trip(self) -> None:
+        request = Request(
+            model="m",
+            messages=[
+                Message("user", [TextBlock(text="Weather?")]),
+                Message("assistant", [
+                    ToolUseBlock(id="fc_1", name="weather", input="{}"),
+                    TextBlock(text="Checking."),
+                    TextBlock(text="Still checking."),
+                    ThinkingBlock(thinking="Hmm"),
+                ]),
+                Message("user", [ToolResultBlock(tool_use_id="fc_1", content=[TextBlock(text="18 C")])]),
+            ],
+        )
+        wire, _ = encode_request_json(request)
+        got, _ = decode_request(json.loads(wire), raw_text=wire)
+        self.assertEqual([(m.role, len(m.content)) for m in got.messages], [("user", 1), ("assistant", 4), ("user", 1)])
+
+    def test_response_media_is_dropped_with_loss(self) -> None:
+        raw = '{"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"chart"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"document","mime_type":"application/pdf","data":"AA=="}]}]}'
+        result, losses = decode_response(json.loads(raw), raw_text=raw)
+        self.assertEqual([type(block).__name__ for block in result.content], ["TextBlock"])
+        self.assertEqual([(loss.path, loss.reason) for loss in losses], [
+            ("steps[0].content[1]", "unsupported-semantic"),
+            ("steps[0].content[2]", "unsupported-semantic"),
+        ])
+
+    def test_completion_empty_id_is_rejected(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+        with self.assertRaises(interactions.InteractionsStreamError):
+            decoder.feed({"event_type": "interaction.completed", "interaction": {"id": "", "status": "completed"}})
+        decoder.feed({"event_type": "interaction.completed", "interaction": {"id": None, "status": "completed"}})
+
+    def test_stream_feed_requires_an_object(self) -> None:
+        for bad in (None, [], "str", 1):
+            with self.subTest(bad=bad), self.assertRaises(interactions.InteractionsStreamError):
+                StreamDecoder().feed(bad)
+
+    def test_response_format_schema_raw_round_trip(self) -> None:
+        raw = '{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{ "type" : "object" , "title" : "Test" }}}'
+        request, _ = decode_request(json.loads(raw), raw_text=raw)
+        self.assertEqual(request.params.response_format.schema_raw, '{ "type" : "object" , "title" : "Test" }')
+        wire, _ = encode_request_json(request)
+        self.assertIn('{ "type" : "object" , "title" : "Test" }', wire)
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 36)
+        self.assertEqual(len(vectors), 40)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

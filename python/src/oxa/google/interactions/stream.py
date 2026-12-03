@@ -132,6 +132,8 @@ class StreamDecoder:
             document = _source_document(event, raw_text)
         except ValueError as error:
             raise InteractionsStreamError(str(error)) from error
+        if not isinstance(event, dict):
+            raise InteractionsStreamError("interactions: stream event must be an object")
         before = len(self._losses)
         was_dropped = self._open == "drop"
         kind = self._event_kind(event)
@@ -158,7 +160,6 @@ class StreamDecoder:
         if not isinstance(kind, str) or kind == "":
             raise InteractionsStreamError("interactions: stream event type is required")
         return kind
-
     def _audit_event(self, event: dict[str, Any], kind: str, was_dropped: bool) -> None:
         envelope = {"event_type", "type"}
         if kind in ("interaction.created", "interaction.completed"):
@@ -377,13 +378,13 @@ class StreamDecoder:
         if identity is not None:
             if not isinstance(identity, str):
                 raise InteractionsStreamError("interactions: interaction.completed id must be a string")
-            if identity and self._id and identity != self._id:
+            if self._id and identity != self._id:
                 raise InteractionsStreamError("interactions: interaction.completed id does not match the stream identity")
         model = interaction.get("model")
         if model is not None:
             if not isinstance(model, str):
                 raise InteractionsStreamError("interactions: interaction.completed model must be a string")
-            if model and self._model and model != self._model:
+            if self._model and model != self._model:
                 raise InteractionsStreamError("interactions: interaction.completed model does not match the stream identity")
         retained_calls = self._calls + (1 if self._open == "tool" else 0)
         if status == "completed":

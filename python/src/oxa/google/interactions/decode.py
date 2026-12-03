@@ -38,6 +38,16 @@ _STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "f
 _CONTENT = {"text", "image", "document", "audio", "video"}
 
 
+def _open_side(kind: str) -> str:
+    """The message side a step keeps open. A step joins the currently open
+    message on its side instead of starting a new one."""
+    if kind in ("model_output", "thought", "function_call"):
+        return "assistant"
+    if kind in ("user_input", "function_result"):
+        return "user"
+    return ""
+
+
 def _step_like(value: Any) -> bool:
     """Whether an object's ``type`` should project as a step, not content.
 
@@ -77,7 +87,7 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
     else:
         params, choice = None, None
     if "response_format" in wire:
-        fmt = _format(wire["response_format"], losses)
+        fmt = _format(wire["response_format"], losses, document)
         if fmt is not None:
             base = params or Params()
             params = Params(temperature=base.temperature, top_p=base.top_p, max_tokens=base.max_tokens, stop_sequences=base.stop_sequences, response_format=fmt)
@@ -242,10 +252,7 @@ def _request_step(
         if blocks:
             _audit_unknown(step, {"type", "content"}, path, losses)
             role = "user" if kind == "user_input" else "assistant"
-            joins = messages and messages[-1].role == role and (
-                (kind == "model_output" and prev_kind == "function_call")
-                or (kind == "user_input" and prev_kind == "function_result")
-            )
+            joins = messages and messages[-1].role == role and _open_side(prev_kind) == role
             if joins:
                 messages[-1].content.extend(blocks)
             else:
@@ -253,7 +260,10 @@ def _request_step(
     elif kind == "thought":
         block = _thought(step, path, losses)
         if block:
-            messages.append(Message("assistant", [block]))
+            if messages and messages[-1].role == "assistant":
+                messages[-1].content.append(block)
+            else:
+                messages.append(Message("assistant", [block]))
     elif kind == "function_call":
         block = _call(step, path, document, losses)
         if messages and messages[-1].role == "assistant":
@@ -282,7 +292,7 @@ def _response_step(
     if kind in ("user_input", "function_result"):
         raise InteractionsError(f"interactions: {path} {kind} is not response content")
     if kind == "model_output":
-        blocks = _content_list(step.get("content"), f"{path}.content", losses)
+        blocks = _response_content_list(step.get("content"), f"{path}.content", losses)
         _audit_unknown(step, {"type", "content"}, path, losses)
         return blocks, 0
     if kind == "thought":
@@ -300,6 +310,26 @@ def _content_list(value: Any, path: str, losses: list[Loss]) -> list[Any]:
     if not isinstance(value, list):
         raise InteractionsError(f"interactions: {path} must be an array")
     return [block for index, item in enumerate(value) if (block := _content(item, f"{path}[{index}]", losses)) is not None]
+
+
+def _response_content_list(value: Any, path: str, losses: list[Loss]) -> list[Any]:
+    """Response-side content: media items report one loss and are dropped,
+    because Interactions media is request-side only in this face."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise InteractionsError(f"interactions: {path} must be an array")
+    blocks: list[Any] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            raise InteractionsError(f"interactions: {path}[{index}] content type is required")
+        if item["type"] in ("image", "document", "audio", "video"):
+            losses.append(Loss(f"{path}[{index}]", "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"))
+            continue
+        block = _content(item, f"{path}[{index}]", losses)
+        if block is not None:
+            blocks.append(block)
+    return blocks
 
 
 def _content(value: Any, path: str, losses: list[Loss]) -> Any | None:
@@ -429,7 +459,7 @@ def _generation(value: Any, losses: list[Loss]) -> tuple[Params | None, ToolChoi
     return params, choice
 
 
-def _format(value: Any, losses: list[Loss]) -> Any | None:
+def _format(value: Any, losses: list[Loss], document: RawDocument | None) -> Any | None:
     if isinstance(value, list):
         losses.append(Loss("response_format", "type", "unsupported-semantic", "Interactions response format has no supported IR representation"))
         return None
@@ -441,7 +471,10 @@ def _format(value: Any, losses: list[Loss]) -> Any | None:
         _audit_unknown(value, {"type", "mime_type", "schema"}, "response_format", losses)
         if "schema" not in value:
             return ResponseFormatJsonObject()
-        return ResponseFormatJsonSchema(schema=_object(value["schema"], "response_format.schema"))
+        return ResponseFormatJsonSchema(
+            schema=_object(value["schema"], "response_format.schema"),
+            schema_raw=document.field("response_format.schema") if document is not None else None,
+        )
     if value.get("mime_type") in (None, "text/plain"):
         _audit_unknown(value, {"type", "mime_type", "schema"}, "response_format", losses)
         return ResponseFormatText()
