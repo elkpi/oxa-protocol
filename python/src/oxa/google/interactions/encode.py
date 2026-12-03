@@ -105,14 +105,14 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         else:
             losses.append(Loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"))
     if req.params is not None:
-        if req.params.reasoning_effort:
-            losses.append(Loss("params.reasoning_effort", "reasoning_effort", "unmapped-field", "Interactions has no reasoning_effort field"))
-        if req.params.verbosity:
-            losses.append(Loss("params.verbosity", "verbosity", "unmapped-field", "Interactions has no verbosity field"))
-        if req.params.logprobs is not None:
-            losses.append(Loss("params.logprobs", "logprobs", "unmapped-field", "Interactions has no logprobs field"))
-        if req.params.top_logprobs is not None:
-            losses.append(Loss("params.top_logprobs", "top_logprobs", "unmapped-field", "Interactions has no top_logprobs field"))
+        for present, path, field, detail in (
+            (bool(req.params.reasoning_effort), "params.reasoning_effort", "reasoning_effort", "Interactions has no reasoning_effort field"),
+            (bool(req.params.verbosity), "params.verbosity", "verbosity", "Interactions has no verbosity field"),
+            (req.params.logprobs is not None, "params.logprobs", "logprobs", "Interactions has no logprobs field"),
+            (req.params.top_logprobs is not None, "params.top_logprobs", "top_logprobs", "Interactions has no top_logprobs field"),
+        ):
+            if present:
+                losses.append(Loss(path, field, "unmapped-field", detail))
     if generation:
         out["generation_config"] = generation
     for index, annotation in enumerate(req.native):
@@ -130,14 +130,14 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
 
 def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
     losses: list[Loss] = []
-    if resp.usage.output_tokens_details is not None and resp.usage.output_tokens_details.reasoning_tokens is not None:
-        losses.append(Loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"))
-    if resp.usage.cache_read_input_tokens is not None:
-        losses.append(Loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"))
-    if resp.usage.cache_creation_input_tokens is not None:
-        losses.append(Loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"))
-    if resp.usage.input_tokens_details is not None and resp.usage.input_tokens_details.cached_tokens is not None:
-        losses.append(Loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"))
+    for present, path, field, detail in (
+        (resp.usage.output_tokens_details is not None and resp.usage.output_tokens_details.reasoning_tokens is not None, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"),
+        (resp.usage.cache_read_input_tokens is not None, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"),
+        (resp.usage.cache_creation_input_tokens is not None, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"),
+        (resp.usage.input_tokens_details is not None and resp.usage.input_tokens_details.cached_tokens is not None, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"),
+    ):
+        if present:
+            losses.append(Loss(path, field, "unmapped-field", detail))
     return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": _response_steps(resp.content, losses), "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
 
 
