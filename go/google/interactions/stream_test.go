@@ -87,7 +87,7 @@ func TestStreamEncoderAcceptsWellFormedIR(t *testing.T) {
 		streamTool(1),
 		streamDelta(1, ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}),
 		streamStop(1),
-		streamMessageDelta(),
+		ir.MessageDelta{StopReason: ir.StopToolUse},
 		streamDone(),
 	} {
 		if _, _, err := encoder.Apply(event); err != nil {
@@ -210,5 +210,66 @@ func TestStreamEncoderValidatesIdentityAndToolBlocks(t *testing.T) {
 			}
 			t.Fatal("expected a structural error")
 		})
+	}
+}
+
+func TestStreamDecoderRejectsSignatureOrdering(t *testing.T) {
+	created := `{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`
+	completed := `{"event_type":"interaction.completed","interaction":{"status":"completed"}}`
+	cases := map[string][]string{
+		"text after signature": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"late"}}`},
+		"second signature": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S1"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S2"}}`},
+		"arguments after signature": {created,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"f"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{}"}}`},
+	}
+	for name, events := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := NewStreamDecoder()
+			for _, raw := range events {
+				if _, err := d.FeedJSON([]byte(raw)); err != nil {
+					return
+				}
+			}
+			t.Fatal("expected a structural error")
+		})
+	}
+	_ = completed
+}
+
+func TestStreamEncoderStatusMatchesCalls(t *testing.T) {
+	rejected := map[string][]ir.Event{
+		"tool block then end_turn": {streamStart(), streamTool(0), streamDelta(0, ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}), streamStop(0), streamMessageDelta(), streamDone()},
+		"tool_use without block":   {streamStart(), ir.MessageDelta{StopReason: ir.StopToolUse}, streamDone()},
+	}
+	for name, events := range rejected {
+		t.Run(name, func(t *testing.T) {
+			enc := NewStreamEncoder()
+			for _, event := range events {
+				if _, _, err := enc.Apply(event); err != nil {
+					return
+				}
+			}
+			t.Fatal("expected a structural error")
+		})
+	}
+	accepted := [][]ir.Event{
+		{streamStart(), streamMessageDelta(), streamDone()},
+		{streamStart(), streamTool(0), ir.ContentBlockStop{Index: 0}, ir.MessageDelta{StopReason: ir.StopToolUse}, streamDone()},
+	}
+	for i, events := range accepted {
+		enc := NewStreamEncoder()
+		for _, event := range events {
+			if _, _, err := enc.Apply(event); err != nil {
+				t.Fatalf("case %d unexpected error: %v", i, err)
+			}
+		}
 	}
 }

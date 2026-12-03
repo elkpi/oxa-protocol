@@ -198,3 +198,72 @@ func TestUnmappedUsageDetailsReportLossesOnEncode(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeMediaReferencesAreLosses(t *testing.T) {
+	user := func(blocks ...ir.Block) []ir.Message {
+		return []ir.Message{{Role: ir.RoleUser, Content: blocks}}
+	}
+	cases := map[string][]ir.Message{
+		"url image":        user(ir.TextBlock{Text: "hi"}, ir.ImageBlock{URL: "https://example.invalid/p.png"}),
+		"url document":     user(ir.TextBlock{Text: "hi"}, ir.DocumentBlock{URL: "https://example.invalid/d.pdf"}),
+		"file_id document": user(ir.TextBlock{Text: "hi"}, ir.DocumentBlock{FileID: "files/abc"}),
+	}
+	for name, messages := range cases {
+		t.Run(name, func(t *testing.T) {
+			raw, losses, err := EncodeRequestJSON(&ir.Request{Model: "m", Messages: messages})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(losses) != 1 || losses[0].Reason != ir.LossUnsupportedSemantic || losses[0].Path != "messages[0].content[1]" {
+				t.Fatalf("losses = %+v", losses)
+			}
+			if !strings.Contains(string(raw), `"text":"hi"`) || strings.Contains(string(raw), "image") || strings.Contains(string(raw), "document") {
+				t.Fatalf("unexpected wire: %s", raw)
+			}
+		})
+	}
+}
+
+func TestEncodeDropsBlockSignatureWithLoss(t *testing.T) {
+	req := &ir.Request{Model: "m", Messages: []ir.Message{{Role: ir.RoleAssistant, Content: []ir.Block{ir.TextBlock{Text: "x", Signature: "SIG"}}}}}
+	raw, losses, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Reason != ir.LossUnmappedField || losses[0].Path != "messages[0].content[0]" {
+		t.Fatalf("request losses = %+v", losses)
+	}
+	if strings.Contains(string(raw), "SIG") {
+		t.Fatalf("signature leaked: %s", raw)
+	}
+	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn, Content: []ir.Block{ir.TextBlock{Text: "x", Signature: "SIG"}}}
+	raw, losses, err = EncodeResponseJSON(resp)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Path != "content[0]" {
+		t.Fatalf("response losses = %+v", losses)
+	}
+	if strings.Contains(string(raw), "SIG") {
+		t.Fatalf("signature leaked: %s", raw)
+	}
+}
+
+func TestEncodeResponseStatusMatchesRetainedCalls(t *testing.T) {
+	tool := ir.ToolUseBlock{ID: "c", Name: "f", Input: []byte(`"{}"`)}
+	custom := ir.CustomToolUseBlock{ID: "c", Name: "f", Input: []byte(`"x"`)}
+	cases := map[string]*ir.Response{
+		"tool_use without call": {ID: "r", Model: "m", StopReason: ir.StopToolUse, Content: []ir.Block{custom}},
+		"end_turn with call":    {ID: "r", Model: "m", StopReason: ir.StopEndTurn, Content: []ir.Block{tool}},
+	}
+	for name, resp := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := EncodeResponseJSON(resp); err == nil {
+				t.Fatal("expected a structural error")
+			}
+		})
+	}
+	if _, _, err := EncodeResponseJSON(&ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse, Content: []ir.Block{tool}}); err != nil {
+		t.Fatalf("valid tool_use response rejected: %v", err)
+	}
+}

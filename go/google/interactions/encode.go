@@ -87,6 +87,22 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	if err != nil {
 		return nil, enc.losses, err
 	}
+	calls := 0
+	for _, step := range steps {
+		if m, ok := step.(map[string]any); ok && m["type"] == "function_call" {
+			calls++
+		}
+	}
+	switch resp.StopReason {
+	case ir.StopToolUse:
+		if calls == 0 {
+			return nil, enc.losses, fmt.Errorf("interactions: tool_use response has no retained function call")
+		}
+	case ir.StopEndTurn:
+		if calls > 0 {
+			return nil, enc.losses, fmt.Errorf("interactions: end_turn response contains a function call")
+		}
+	}
 	for _, l := range []struct {
 		present             bool
 		path, field, detail string
@@ -203,6 +219,9 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 			path := fmt.Sprintf("messages[%d].content[%d]", i, j)
 			switch block := block.(type) {
 			case ir.TextBlock:
+				if block.Signature != "" {
+					e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
+				}
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
 				step, err := thoughtStep(block, path)
@@ -217,6 +236,9 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 				args, err := objectText(block.Input)
 				if err != nil {
 					return nil, fmt.Errorf("interactions: %s: %w", path, err)
+				}
+				if block.Signature != "" {
+					e.loss(path, "signature", ir.LossUnmappedField, "Interactions function_call steps have no signature field")
 				}
 				steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
 			default:
@@ -239,6 +261,9 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 		path := fmt.Sprintf("content[%d]", i)
 		switch block := block.(type) {
 		case ir.TextBlock:
+			if block.Signature != "" {
+				e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
+			}
 			content = append(content, map[string]any{"type": "text", "text": block.Text})
 		case ir.ThinkingBlock:
 			flush()
@@ -256,6 +281,9 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 			if err != nil {
 				return nil, fmt.Errorf("interactions: %s: %w", path, err)
 			}
+			if block.Signature != "" {
+				e.loss(path, "signature", ir.LossUnmappedField, "Interactions function_call steps have no signature field")
+			}
 			steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
 		default:
 			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
@@ -268,15 +296,20 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 	switch block := block.(type) {
 	case ir.TextBlock:
+		if block.Signature != "" {
+			e.loss(path, "signature", ir.LossUnmappedField, "Interactions text content has no signature field")
+		}
 		return map[string]any{"type": "text", "text": block.Text}, true, nil
 	case ir.ImageBlock:
-		if block.Data == "" || block.MediaType == "" {
-			return nil, false, fmt.Errorf("interactions: %s image requires data and media_type", path)
+		if block.URL != "" || block.Data == "" || block.MediaType == "" {
+			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions image has no supported representation")
+			return nil, false, nil
 		}
 		return map[string]any{"type": "image", "mime_type": block.MediaType, "data": block.Data}, true, nil
 	case ir.DocumentBlock:
-		if block.MediaType != "application/pdf" || block.Data == "" {
-			return nil, false, fmt.Errorf("interactions: %s document requires PDF data", path)
+		if block.URL != "" || block.FileID != "" || block.MediaType != "application/pdf" || block.Data == "" {
+			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported representation")
+			return nil, false, nil
 		}
 		return map[string]any{"type": "document", "mime_type": block.MediaType, "data": block.Data}, true, nil
 	default:

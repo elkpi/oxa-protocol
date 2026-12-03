@@ -21,6 +21,7 @@ type StreamDecoder struct {
 	toolID, toolName   string
 	args               []string
 	pending            []ir.Event
+	signatureSeen      bool
 	losses             []ir.Loss
 }
 
@@ -120,6 +121,7 @@ func (d *StreamDecoder) start(event map[string]json.RawMessage) ([]ir.Event, err
 	if err != nil || !present || kind == "" {
 		return nil, fmt.Errorf("interactions: step.start requires a step type")
 	}
+	d.signatureSeen = false
 	index := d.next
 	switch kind {
 	case "model_output":
@@ -181,6 +183,9 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		if d.open != "text" {
 			return nil, fmt.Errorf("interactions: text delta outside model_output")
 		}
+		if d.signatureSeen {
+			return nil, fmt.Errorf("interactions: text delta after signature")
+		}
 		text, present, err := jsonString(delta["text"])
 		if err != nil || !present {
 			return nil, fmt.Errorf("interactions: text delta requires a text string")
@@ -189,6 +194,9 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 	case "thought_summary":
 		if d.open != "thinking" {
 			return nil, fmt.Errorf("interactions: thought summary outside thought")
+		}
+		if d.signatureSeen {
+			return nil, fmt.Errorf("interactions: thought summary after signature")
 		}
 		var content map[string]json.RawMessage
 		if err := json.Unmarshal(delta["content"], &content); err != nil {
@@ -203,6 +211,10 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 		if d.open != "thinking" && d.open != "text" && d.open != "tool" {
 			return nil, fmt.Errorf("interactions: signature has no open block")
 		}
+		if d.signatureSeen {
+			return nil, fmt.Errorf("interactions: second signature on one block")
+		}
+		d.signatureSeen = true
 		signature, present, err := jsonString(delta["signature"])
 		if err != nil || !present {
 			return nil, fmt.Errorf("interactions: thought_signature requires a signature string")
@@ -216,6 +228,9 @@ func (d *StreamDecoder) delta(event map[string]json.RawMessage) ([]ir.Event, err
 	case "arguments_delta":
 		if d.open != "tool" {
 			return nil, fmt.Errorf("interactions: arguments delta outside function_call")
+		}
+		if d.signatureSeen {
+			return nil, fmt.Errorf("interactions: arguments delta after signature")
 		}
 		arguments, present, err := jsonString(delta["arguments"])
 		if err != nil || !present {
@@ -274,6 +289,7 @@ func (d *StreamDecoder) stop() ([]ir.Event, error) {
 	events = append(events, ir.ContentBlockStop{Index: d.next})
 	d.next++
 	d.open = ""
+	d.signatureSeen = false
 	return events, nil
 }
 
@@ -371,6 +387,7 @@ type StreamEncoder struct {
 	toolInput        string
 	toolFragments    strings.Builder
 	fragmentSeen     bool
+	calls            int
 	started          bool
 	finished         bool
 	done             bool
@@ -488,6 +505,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		var events []json.RawMessage
 		if e.open == "function_call" {
+			e.calls++
 			if e.fragmentSeen && e.toolFragments.String() != e.toolInput {
 				return nil, nil, fmt.Errorf("interactions: tool input does not match delta fragments")
 			}
@@ -514,8 +532,15 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		status := "completed"
 		if event.StopReason == ir.StopToolUse {
+			if e.calls == 0 {
+				return nil, nil, fmt.Errorf("interactions: tool_use stream has no function call")
+			}
 			status = "requires_action"
-		} else if event.StopReason != ir.StopEndTurn {
+		} else if event.StopReason == ir.StopEndTurn {
+			if e.calls > 0 {
+				return nil, nil, fmt.Errorf("interactions: end_turn stream contains a function call")
+			}
+		} else {
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
 		}
 		e.finished = true
