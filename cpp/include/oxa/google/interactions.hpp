@@ -33,6 +33,7 @@ private:
     bool completed_ = false;
     bool flushed_ = false;
     std::int64_t next_ = 0;
+    std::int64_t native_index_ = 0;
     std::string open_;
     std::string tool_id_;
     std::string tool_name_;
@@ -53,6 +54,9 @@ private:
     std::int64_t next_ = 0;
     std::string open_;
     std::string signature_;
+    std::string signature_pending_;
+    std::string tool_input_;
+    std::vector<std::string> fragments_;
     bool signature_seen_ = false;
     bool started_ = false;
     bool finished_ = false;

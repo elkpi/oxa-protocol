@@ -420,7 +420,10 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                     json::Value step = json::Value::object();
                     step.set("type", json::Value::string("function_result"));
                     step.set("call_id", json::Value::string(result->tool_use_id));
-                    step.set("result", json::Value::string(std::get<ir::TextBlock>(result->content[0].block).text));
+                    if (result->content.size() != 1) return invalid("interactions: function result requires one text block");
+                    const auto* text_result = std::get_if<ir::TextBlock>(&result->content[0].block);
+                    if (text_result == nullptr) return invalid("interactions: function result content must be text");
+                    step.set("result", json::Value::string(text_result->text));
                     if (result->is_error) step.set("is_error", json::Value::boolean(true));
                     input.push_back(std::move(step));
                 } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) content.push_back(text_item(text->text));

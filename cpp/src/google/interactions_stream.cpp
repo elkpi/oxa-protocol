@@ -75,7 +75,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     if (kind == "interaction.status_update") return std::vector<ir::Event>{};
     if (kind == "step.start") return start(event);
     if (kind == "step.delta") return delta(event);
-    if (kind == "step.stop") return stop();
+    if (kind == "step.stop") {
+        const auto* index = field(event, "index");
+        if (open_.empty() || index == nullptr || !index->is_int() || index->as_int() != native_index_) return invalid("interactions: step index does not match open step");
+        return stop();
+    }
     if (kind == "interaction.completed") return complete(field(event, "interaction") == nullptr ? json::Value::null() : *field(event, "interaction"));
     losses_.push_back(make_loss("event_type", "event_type", "unsupported-semantic", "Interactions stream event " + kind + " has no IR equivalent"));
     return std::vector<ir::Event>{};
@@ -103,6 +107,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::created(const json::Value& raw) 
 StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) {
     if (!started_) return invalid("interactions: step before interaction.created");
     if (!open_.empty()) return invalid("interactions: step.start before step.stop");
+    const json::Value* index = field(event, "index");
+    if (index == nullptr || !index->is_int() || index->as_int() < 0) return invalid("interactions: step.start requires a non-negative index");
+    native_index_ = index->as_int();
     const json::Value* step = field(event, "step");
     if (step == nullptr || !step->is_object()) return invalid("interactions: step must be an object");
     OXA_ASSIGN_OR_RETURN(std::string kind, required_string(field(*step, "type"), "step.type"));
@@ -131,6 +138,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) 
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) {
     if (open_.empty()) return invalid("interactions: step.delta without an open step");
+    const auto* index = field(event, "index");
+    if (index == nullptr || !index->is_int() || index->as_int() != native_index_) return invalid("interactions: step index does not match open step");
     if (open_ == "drop") return std::vector<ir::Event>{};
     const json::Value* delta = field(event, "delta");
     if (delta == nullptr || !delta->is_object()) return invalid("interactions: delta must be an object");
@@ -255,6 +264,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             signature_ = thought->signature.value_or("");
             step.set("type", json::Value::string(open_));
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block_start->block)) {
+            tool_input_ = call->input;
+            fragments_.clear();
             open_ = "function_call";
             signature_ = call->signature.value_or("");
             step.set("type", json::Value::string("function_call"));
@@ -289,10 +300,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         } else if (const auto* signature = std::get_if<ir::SignatureDelta>(&block_delta->delta)) {
             signature_.clear();
             signature_seen_ = true;
+            if (open_ == "function_call") {
+                signature_pending_ = signature->signature;
+                return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+            }
             payload.set("type", json::Value::string("thought_signature"));
             payload.set("signature", json::Value::string(signature->signature));
         } else if (const auto* arguments = std::get_if<ir::InputJsonDelta>(&block_delta->delta)) {
             if (open_ != "function_call") return invalid("interactions: input delta on " + open_ + " block");
+            fragments_.push_back(arguments->partial_json);
             payload.set("type", json::Value::string("arguments_delta"));
             payload.set("arguments", json::Value::string(arguments->partial_json));
         } else {
@@ -312,6 +328,20 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             signature_seen_ = false;
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
+        if (open_ == "function_call") {
+            std::string joined;
+            for (const auto& fragment : fragments_) joined += fragment;
+            if (!fragments_.empty() && joined != tool_input_) return invalid("interactions: tool input does not match delta fragments");
+            if (fragments_.empty()) {
+                json::Value delta = json::Value::object();
+                delta.set("type", json::Value::string("arguments_delta"));
+                delta.set("arguments", json::Value::string(tool_input_));
+                json::Value fragment_event = event_object("step.delta");
+                fragment_event.set("index", json::Value::integer(next_));
+                fragment_event.set("delta", std::move(delta));
+                events.push_back(std::move(fragment_event));
+            }
+        }
         if (!signature_.empty()) {
             json::Value delta = json::Value::object();
             delta.set("type", json::Value::string("thought_signature"));
@@ -321,6 +351,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             signed_event.set("delta", std::move(delta));
             events.push_back(std::move(signed_event));
             signature_.clear();
+        }
+        if (!signature_pending_.empty()) {
+            json::Value delta = json::Value::object();
+            delta.set("type", json::Value::string("thought_signature"));
+            delta.set("signature", json::Value::string(signature_pending_));
+            json::Value signed_event = event_object("step.delta");
+            signed_event.set("index", json::Value::integer(next_));
+            signed_event.set("delta", std::move(delta));
+            events.push_back(std::move(signed_event));
+            signature_pending_.clear();
         }
         json::Value raw = event_object("step.stop");
         raw.set("index", json::Value::integer(next_));

@@ -45,7 +45,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 21) return 7;
+    if (!report->failures.empty() || report->executed != 22) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -84,6 +84,20 @@ int main() {
         R"({"id":"r","model":"m","status":"completed","steps":[{"content":"x"}]})");
     if (!thought_without_text.ok() || oxa::google::interactions::decode_request(*thought_without_text).ok()) return 18;
     if (!response_step_without_type.ok() || oxa::google::interactions::decode_response(*response_step_without_type).ok()) return 19;
+
+    {
+        oxa::ir::Request tool_request;
+        tool_request.model = "m";
+        tool_request.messages = {{"user", {oxa::ir::TextBlock{"hi"}}},
+                                 {"assistant", {oxa::ir::ToolUseBlock{"c", "f", "{}"}}},
+                                 {"user", {oxa::ir::ToolResultBlock{"c", {oxa::ir::BlockHolder{oxa::ir::ImageBlock{"image/png", "QQ==", std::nullopt}}}, false}}}};
+        if (oxa::google::interactions::encode_request(tool_request).ok()) return 32;
+        auto& result = std::get<oxa::ir::ToolResultBlock>(tool_request.messages[2].content[0]);
+        result.content = {oxa::ir::BlockHolder{oxa::ir::TextBlock{"a"}}, oxa::ir::BlockHolder{oxa::ir::TextBlock{"b"}}};
+        if (oxa::google::interactions::encode_request(tool_request).ok()) return 33;
+        result.content.clear();
+        if (oxa::google::interactions::encode_request(tool_request).ok()) return 34;
+    }
 
     {
         oxa::ir::Request named = request;
