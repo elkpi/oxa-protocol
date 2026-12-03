@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa.google.interactions.decode import _audit_unknown, _order_json_losses, _source_document
 from oxa.ir import (
     LOSS_UNMAPPED_FIELD,
     LOSS_UNMAPPED_VALUE,
@@ -84,7 +85,7 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
         elif key == "total_thought_tokens":
             losses.append(
                 Loss(
-                    "usage.total_thought_tokens",
+                    "interaction.usage.total_thought_tokens",
                     "total_thought_tokens",
                     LOSS_UNMAPPED_FIELD,
                     "Interactions total_thought_tokens has no confirmed IR equivalent",
@@ -93,7 +94,7 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
         else:
             losses.append(
                 Loss(
-                    f"usage.{key}",
+                    f"interaction.usage.{key}",
                     key,
                     LOSS_UNMAPPED_FIELD,
                     f"Interactions {key} has no IR equivalent",
@@ -127,7 +128,58 @@ class StreamDecoder:
         return list(self._losses)
 
     def feed(self, event: dict[str, Any], raw_text: str = "") -> list[Event]:
-        del raw_text
+        try:
+            document = _source_document(event, raw_text)
+        except ValueError as error:
+            raise InteractionsStreamError(str(error)) from error
+        before = len(self._losses)
+        was_dropped = self._open == "drop"
+        try:
+            events = self._feed(event)
+        except InteractionsStreamError:
+            del self._losses[before:]
+            raise
+        self._audit_event(event, was_dropped)
+        if document is not None:
+            losses = self._losses[before:]
+            _order_json_losses(document, losses)
+            self._losses[before:] = losses
+        return events
+
+    def _audit_event(self, event: dict[str, Any], was_dropped: bool) -> None:
+        kind = event.get("event_type") or event.get("type")
+        envelope = {"event_type", "type"}
+        if kind in ("interaction.created", "interaction.completed"):
+            _audit_unknown(event, envelope | {"interaction"}, "", self._losses)
+            _audit_unknown(event["interaction"], {"id", "model", "status", "object", "usage"}, "interaction", self._losses)
+        elif kind == "step.start":
+            _audit_unknown(event, envelope | {"index", "step"}, "", self._losses)
+            if self._open == "drop":
+                return
+            step = event["step"]
+            fields = {
+                "function_call": {"type", "id", "name", "arguments"},
+                "model_output": {"type", "content"},
+                "thought": {"type", "summary", "signature"},
+            }
+            _audit_unknown(step, fields[step["type"]], "step", self._losses)
+        elif kind == "step.delta" and not was_dropped:
+            _audit_unknown(event, envelope | {"index", "delta"}, "", self._losses)
+            delta = event["delta"]
+            fields = {
+                "text": {"type", "text"},
+                "thought_summary": {"type", "content"},
+                "thought_signature": {"type", "signature"},
+                "arguments_delta": {"type", "arguments"},
+            }.get(delta["type"])
+            if fields is not None:
+                _audit_unknown(delta, fields, "delta", self._losses)
+            if delta["type"] == "thought_summary":
+                _audit_unknown(delta["content"], {"type", "text"}, "delta.content", self._losses)
+        elif kind == "step.stop" and not was_dropped:
+            _audit_unknown(event, envelope | {"index"}, "", self._losses)
+
+    def _feed(self, event: dict[str, Any]) -> list[Event]:
         if self._flushed:
             raise InteractionsStreamError("interactions: event after Flush")
         if self._completed:
@@ -324,7 +376,7 @@ class StreamDecoder:
         else:
             stop = STOP_OTHER
             self._losses.append(
-                Loss("status", "status", LOSS_UNMAPPED_VALUE, f"unmapped interaction status {status}")
+                Loss("interaction.status", "status", LOSS_UNMAPPED_VALUE, f"unmapped interaction status {status}")
             )
         usage = Usage()
         if "usage" in interaction:

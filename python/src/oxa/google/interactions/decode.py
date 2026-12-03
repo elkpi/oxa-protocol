@@ -113,9 +113,10 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
         if key not in {"id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video"}:
             losses.append(Loss(key, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
     usage = _usage(wire["usage"], losses) if "usage" in wire else Usage()
+    stop_reason = _status(status, calls, losses)
     if document is not None:
         _order_json_losses(document, losses)
-    return Response(id=response_id, model=model, content=content, stop_reason=_status(status, calls, losses), usage=usage), losses
+    return Response(id=response_id, model=model, content=content, stop_reason=stop_reason, usage=usage), losses
 
 
 def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:

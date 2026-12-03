@@ -324,6 +324,11 @@ class InteractionsVectorsTest(unittest.TestCase):
                     for event in events:
                         decoder.feed(event)
 
+    def test_response_loss_order_includes_native_status(self) -> None:
+        raw = '{"status":"failed","id":"r","model":"m","z":1,"steps":[{"type":"model_output","content":[{"type":"text","text":"hi","future":null}]}],"a":3}'
+        _, losses = decode_response(json.loads(raw), raw_text=raw)
+        self.assertEqual([loss.path for loss in losses], ["status", "z", "steps[0].content[0].future", "a"])
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
