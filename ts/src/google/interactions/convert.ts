@@ -502,11 +502,11 @@ function responseStep(
   const kind = text(step.type, `${path}.type`);
   if (kind === "user_input" || kind === "function_result")
     fail(`interactions: ${path} ${kind} is not response content`);
-  if (kind === "model_output")
-    return {
-      blocks: contentList(step.content, `${path}.content`, losses),
-      calls: 0,
-    };
+  if (kind === "model_output") {
+    const blocks = contentList(step.content, `${path}.content`, losses);
+    auditUnknown(step, ["type", "content"], path, losses);
+    return { blocks, calls: 0 };
+  }
   if (kind === "thought") {
     const block = thought(step, path, losses);
     return { blocks: block ? [block] : [], calls: 0 };
@@ -622,7 +622,6 @@ function thought(
     step.summary === undefined ? [] : list(step.summary, `${path}.summary`);
   summary.forEach((item, index) => {
     const entry = obj(item, `${path}.summary[${index}]`);
-    auditUnknown(entry, ["type", "text"], `${path}.summary[${index}]`, losses);
     if (entry.type !== "text")
       losses.push(
         loss(
@@ -632,7 +631,15 @@ function thought(
           "Interactions thought summary has no supported IR representation",
         ),
       );
-    else thinking += text(entry.text, `${path}.summary[${index}].text`);
+    else {
+      auditUnknown(
+        entry,
+        ["type", "text"],
+        `${path}.summary[${index}]`,
+        losses,
+      );
+      thinking += text(entry.text, `${path}.summary[${index}].text`);
+    }
   });
   const signature =
     step.signature === undefined
@@ -827,15 +834,29 @@ function responseFormat(value: JsonValue, losses: Loss[]) {
     );
     return undefined;
   }
-  if (format.mime_type === "application/json")
+  if (format.mime_type === "application/json") {
+    auditUnknown(
+      format,
+      ["type", "mime_type", "schema"],
+      "response_format",
+      losses,
+    );
     return format.schema === undefined
       ? { type: "json_object" as const }
       : {
           type: "json_schema" as const,
           schema: obj(format.schema, "response_format.schema"),
         };
-  if (format.mime_type === undefined || format.mime_type === "text/plain")
+  }
+  if (format.mime_type === undefined || format.mime_type === "text/plain") {
+    auditUnknown(
+      format,
+      ["type", "mime_type", "schema"],
+      "response_format",
+      losses,
+    );
     return { type: "text" as const };
+  }
   losses.push(
     loss(
       "response_format.mime_type",
@@ -925,6 +946,8 @@ function validate(messages: readonly Message[]): void {
       index += 1;
       continue;
     }
+    if (new Set(calls).size !== calls.length || calls.some((id) => id === ""))
+      fail("interactions: duplicate or empty function call id");
     const next = messages[index + 1];
     const results =
       next?.role === "user"

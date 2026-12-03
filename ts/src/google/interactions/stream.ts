@@ -348,8 +348,6 @@ export class InteractionsStreamDecoder {
       fail("interactions: completion before interaction.created");
     const interaction = object(raw, "interaction");
     const status = requiredString(interaction.status, "status");
-    const parsed = usageOf(interaction.usage);
-    this.#losses.push(...parsed.losses);
     const retainedCalls = this.#calls + (this.#open === "tool" ? 1 : 0);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
     if (status === "completed") {
@@ -368,6 +366,8 @@ export class InteractionsStreamDecoder {
         detail: `unmapped interaction status ${status}`,
       });
     }
+    const parsed = usageOf(interaction.usage);
+    this.#losses.push(...parsed.losses);
     const events: Event[] = [];
     if (this.#open !== "") events.push(...this.#stop());
     this.#completed = true;
