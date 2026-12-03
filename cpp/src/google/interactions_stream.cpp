@@ -113,6 +113,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) 
     const json::Value* step = field(event, "step");
     if (step == nullptr || !step->is_object()) return invalid("interactions: step must be an object");
     OXA_ASSIGN_OR_RETURN(std::string kind, required_string(field(*step, "type"), "step.type"));
+    signature_seen_ = false;
     ir::Block block;
     if (kind == "model_output") {
         open_ = "text";
@@ -147,11 +148,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
     ir::Delta body = ir::TextDelta{};
     if (kind == "text") {
         if (open_ != "text") return invalid("interactions: text delta outside model_output");
+        if (signature_seen_) return invalid("interactions: text delta after signature");
         const json::Value* text = field(*delta, "text");
         if (text == nullptr || !text->is_string()) return invalid("interactions: text delta must be a string");
         body = ir::TextDelta{text->as_string()};
     } else if (kind == "thought_summary") {
         if (open_ != "thinking") return invalid("interactions: thought summary outside thought");
+        if (signature_seen_) return invalid("interactions: thought summary after signature");
         const json::Value* content = field(*delta, "content");
         if (content == nullptr || !content->is_object()) return invalid("interactions: thought summary requires content.text");
         const json::Value* summary = field(*content, "text");
@@ -159,6 +162,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
         body = ir::ThinkingDelta{summary->as_string()};
     } else if (kind == "thought_signature") {
         if (open_ != "thinking" && open_ != "text" && open_ != "tool") return invalid("interactions: signature has no open block");
+        if (signature_seen_) return invalid("interactions: second signature on one block");
+        signature_seen_ = true;
         const json::Value* signature = field(*delta, "signature");
         if (signature == nullptr || !signature->is_string()) return invalid("interactions: signature must be a string");
         ir::Event pending{ir::ContentBlockDelta{next_, ir::Delta{ir::SignatureDelta{signature->as_string()}}}};
@@ -169,6 +174,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::delta(const json::Value& event) 
         return std::vector<ir::Event>{std::move(pending)};
     } else if (kind == "arguments_delta") {
         if (open_ != "tool") return invalid("interactions: arguments delta outside function_call");
+        if (signature_seen_) return invalid("interactions: arguments delta after signature");
         const json::Value* arguments = field(*delta, "arguments");
         if (arguments == nullptr || !arguments->is_string()) return invalid("interactions: arguments delta must be a string");
         args_.push_back(arguments->as_string());
@@ -202,6 +208,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::stop() {
     events.push_back(ir::Event{ir::ContentBlockStop{next_}});
     next_ += 1;
     open_.clear();
+    signature_seen_ = false;
     return events;
 }
 
@@ -334,6 +341,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
         if (open_ == "function_call") {
+            ++calls_;
             std::string joined;
             for (const auto& fragment : fragments_) joined += fragment;
             if (!fragments_.empty() && joined != tool_input_) return invalid("interactions: tool input does not match delta fragments");
@@ -377,9 +385,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (!open_.empty()) return invalid("interactions: message_delta with an open block");
         if (finished_) return invalid("interactions: duplicate message_delta");
         std::string status;
-        if (message->stop_reason == ir::STOP_TOOL_USE) status = "requires_action";
-        else if (message->stop_reason == ir::STOP_END_TURN) status = "completed";
-        else return invalid("interactions: stop reason " + message->stop_reason + " cannot be encoded");
+        if (message->stop_reason == ir::STOP_TOOL_USE) {
+            if (calls_ == 0) return invalid("interactions: tool_use stream has no function call");
+            status = "requires_action";
+        } else if (message->stop_reason == ir::STOP_END_TURN) {
+            if (calls_ > 0) return invalid("interactions: end_turn stream contains a function call");
+            status = "completed";
+        } else {
+            return invalid("interactions: stop reason " + message->stop_reason + " cannot be encoded");
+        }
         json::Value usage = json::Value::object();
         usage.set("total_input_tokens", json::Value::integer(message->usage.input_tokens));
         usage.set("total_output_tokens", json::Value::integer(message->usage.output_tokens));

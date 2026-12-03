@@ -40,6 +40,7 @@ private:
     std::vector<std::string> args_;
     std::vector<ir::Event> pending_;
     int calls_ = 0;
+    bool signature_seen_ = false;
     std::vector<ir::Loss> losses_;
 };
 
@@ -58,6 +59,7 @@ private:
     std::string signature_pending_;
     std::string tool_input_;
     std::vector<std::string> fragments_;
+    int calls_ = 0;
     bool signature_seen_ = false;
     bool started_ = false;
     bool finished_ = false;

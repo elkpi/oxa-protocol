@@ -464,13 +464,24 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                     step.set("result", json::Value::string(text_result->text));
                     if (result->is_error) step.set("is_error", json::Value::boolean(true));
                     input.push_back(std::move(step));
-                } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) content.push_back(text_item(text->text));
-                else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
-                    json::Value item = json::Value::object(); item.set("type", json::Value::string("image")); item.set("mime_type", json::Value::string(*image->media_type)); item.set("data", json::Value::string(*image->data)); content.push_back(std::move(item));
+                } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
+                    if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions text content has no signature field"));
+                    content.push_back(text_item(text->text));
+                } else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
+                    if (image->url.has_value() || !image->data.has_value() || !image->media_type.has_value()) {
+                        losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions image has no supported representation"));
+                    } else {
+                        json::Value item = json::Value::object(); item.set("type", json::Value::string("image")); item.set("mime_type", json::Value::string(*image->media_type)); item.set("data", json::Value::string(*image->data)); content.push_back(std::move(item));
+                    }
                 } else if (const auto* document = std::get_if<ir::DocumentBlock>(&block)) {
-                    json::Value item = json::Value::object(); item.set("type", json::Value::string("document")); item.set("mime_type", json::Value::string(*document->media_type)); item.set("data", json::Value::string(*document->data)); content.push_back(std::move(item));
+                    if (document->url.has_value() || document->file_id.has_value() || !document->media_type.has_value() || *document->media_type != "application/pdf" || !document->data.has_value()) {
+                        losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions document has no supported representation"));
+                    } else {
+                        json::Value item = json::Value::object(); item.set("type", json::Value::string("document")); item.set("mime_type", json::Value::string(*document->media_type)); item.set("data", json::Value::string(*document->data)); content.push_back(std::move(item));
+                    }
                 } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
+                if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); json::Value parts = json::Value::array(); parts.push_back(text_item(text->text)); step.set("content", std::move(parts)); input.push_back(std::move(step));
             } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) {
                 if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty");
@@ -480,6 +491,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 input.push_back(std::move(step));
             } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
                 if (call->id.empty() || call->name.empty()) return invalid("interactions: messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "] tool_use requires id and name");
+                if (call->signature.has_value() && !call->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"));
                 auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status();
                 if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object");
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); input.push_back(std::move(step));
@@ -557,12 +569,19 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     auto flush = [&]() { if (!content.as_array().empty()) { json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); step.set("content", content); steps.push_back(std::move(step)); content = json::Value::array(); } };
     for (std::size_t index = 0; index < response.content.size(); ++index) {
         const ir::Block& block = response.content[index];
-        if (const auto* text = std::get_if<ir::TextBlock>(&block)) content.push_back(text_item(text->text));
+        if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
+            if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
+            content.push_back(text_item(text->text));
+        }
         else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) { if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty"); flush(); json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
-        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); if (call->id.empty() || call->name.empty()) return invalid("interactions: content[" + std::to_string(index) + "] tool_use requires id and name"); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
+        else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); if (call->id.empty() || call->name.empty()) return invalid("interactions: content[" + std::to_string(index) + "] tool_use requires id and name"); if (call->signature.has_value() && !call->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions function_call steps have no signature field")); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
         else losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
     }
     flush();
+    int calls = 0;
+    for (const auto& step : steps.as_array()) if (step.get("type") != nullptr && step.get("type")->is_string() && step.get("type")->as_string() == "function_call") ++calls;
+    if (response.stop_reason == "tool_use" && calls == 0) return invalid("interactions: tool_use response has no retained function call");
+    if (response.stop_reason == "end_turn" && calls > 0) return invalid("interactions: end_turn response contains a function call");
     json::Value usage = json::Value::object();
     usage.set("total_input_tokens", json::Value::integer(response.usage.input_tokens));
     usage.set("total_output_tokens", json::Value::integer(response.usage.output_tokens));

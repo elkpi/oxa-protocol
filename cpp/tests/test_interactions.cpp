@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -350,6 +351,54 @@ int main() {
                 return 55;
             }
         }
+    }
+    {
+        oxa::ir::Message msg;
+        msg.role = "user";
+        msg.content.push_back(oxa::ir::TextBlock{"hi"});
+        msg.content.push_back(oxa::ir::ImageBlock{std::nullopt, std::nullopt, std::string("https://example.invalid/p.png")});
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back(msg);
+        auto encoded = oxa::google::interactions::encode_request(req);
+        if (!encoded.ok()) { std::cerr << "url image rejected: " << std::string(encoded.status().message()) << '\n'; return 56; }
+        if (encoded->losses.size() != 1 || encoded->losses[0].path != "messages[0].content[1]" || encoded->losses[0].reason != "unsupported-semantic") { std::cerr << "url image loss wrong\n"; return 57; }
+    }
+    {
+        oxa::ir::TextBlock tb; tb.text = "hi"; tb.signature = std::string("SIG");
+        oxa::ir::Response resp; resp.id = "r"; resp.model = "m"; resp.stop_reason = "end_turn"; resp.content.push_back(tb);
+        auto encoded = oxa::google::interactions::encode_response(resp);
+        if (!encoded.ok()) { std::cerr << "signed text rejected\n"; return 58; }
+        if (encoded->losses.size() != 1 || encoded->losses[0].field != "signature" || encoded->losses[0].path != "content[0]") { std::cerr << "signature loss wrong\n"; return 59; }
+    }
+    {
+        oxa::ir::Response resp; resp.id = "r"; resp.model = "m"; resp.stop_reason = "tool_use"; resp.content.push_back(oxa::ir::RefusalBlock{"x"});
+        if (oxa::google::interactions::encode_response(resp).ok()) { std::cerr << "tool_use without call accepted\n"; return 60; }
+        oxa::ir::Response resp2; resp2.id = "r"; resp2.model = "m"; resp2.stop_reason = "end_turn"; resp2.content.push_back(oxa::ir::ToolUseBlock{"c", "f", "{}"});
+        if (oxa::google::interactions::encode_response(resp2).ok()) { std::cerr << "end_turn with call accepted\n"; return 61; }
+    }
+    {
+        auto feed_all = [](const std::vector<std::string>& events) {
+            oxa::google::interactions::StreamDecoder d;
+            for (const auto& e : events) {
+                auto parsed = oxa::json::parse(e);
+                if (!parsed.ok()) return false;
+                if (!d.feed(*parsed).ok()) return false;
+            }
+            return true;
+        };
+        const std::vector<std::vector<std::string>> cases = {
+            {R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})", R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})", R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}})", R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"late"}})"},
+            {R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})", R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})", R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S1"}})", R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S2"}})"},
+        };
+        for (const auto& events : cases) if (feed_all(events)) { std::cerr << "signature order accepted\n"; return 62; }
+    }
+    {
+        oxa::google::interactions::StreamEncoder enc;
+        if (!enc.apply(oxa::ir::Event{oxa::ir::MessageStart{"r", "m"}}).ok()) return 63;
+        if (!enc.apply(oxa::ir::Event{oxa::ir::ContentBlockStart{0, oxa::ir::Block{oxa::ir::ToolUseBlock{"c", "f", "{}"}}}}).ok()) return 64;
+        if (!enc.apply(oxa::ir::Event{oxa::ir::ContentBlockStop{0}}).ok()) return 65;
+        if (enc.apply(oxa::ir::Event{oxa::ir::MessageDelta{"end_turn", std::nullopt, oxa::ir::Usage{}}}).ok()) { std::cerr << "end_turn with tool accepted\n"; return 66; }
     }
     std::cout << "ok\n";
     return 0;
