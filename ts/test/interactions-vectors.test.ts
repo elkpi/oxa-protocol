@@ -895,3 +895,24 @@ test("assistant-first and dropped-only inputs are structural errors", () => {
   ])
     assert.throws(() => decodeRequest(object(parseJson(raw), "request")));
 });
+
+test("encoder rejects an assistant-first request", () => {
+  assert.throws(() =>
+    encodeRequest({
+      model: "m",
+      messages: [{ role: "assistant", content: [{ type: "text", text: "x" }] }],
+    } as never),
+  );
+});
+
+test("a huge single content run decodes without a call-stack error", () => {
+  const item = { type: "text", text: "x" };
+  const steps = [
+    { type: "user_input", content: [item] },
+    { type: "model_output", content: Array(130000).fill(item) },
+  ];
+  const result = decodeRequest(
+    object(parseJson(JSON.stringify({ model: "m", input: steps })), "request"),
+  );
+  assert.equal(result.value.messages[1]!.content.length, 130000);
+});

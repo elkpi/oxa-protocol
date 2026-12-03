@@ -339,6 +339,8 @@ export function encodeRequest(request: Request): ConversionResult<JsonObject> {
   const requestStepValues = requestSteps(request.messages, losses);
   if (!requestStepValues.length)
     fail("interactions: request has no encodable input");
+  if ((requestStepValues[0] as JsonObject).type !== "user_input")
+    fail("interactions: request must begin with a user message (INV-2)");
   out.input = requestStepValues;
   if (request.tools?.length) {
     const encoded = encodeTools(request.tools, losses);
@@ -525,8 +527,13 @@ function requestStep(
     blocks: readonly Block[],
   ) => {
     const last = messages.at(-1);
-    if (last?.role === role) (last.content as Block[]).push(...blocks);
-    else messages.push({ role, content: [...blocks] });
+    if (last?.role === role) {
+      // Push one at a time: a spread call has a maximum-argument limit that a
+      // single huge content array can exceed (RangeError); both forms stay
+      // linear.
+      const target = last.content as Block[];
+      for (const block of blocks) target.push(block);
+    } else messages.push({ role, content: [...blocks] });
   };
   if (kind === "model_output") {
     const content = contentList(step.content, `${path}.content`, losses);
@@ -582,7 +589,7 @@ function responseStep(
   if (kind === "user_input" || kind === "function_result")
     fail(`interactions: ${path} ${kind} is not response content`);
   if (kind === "model_output") {
-    const blocks = responseContentList(step.content, `${path}.content`, losses);
+    const blocks = contentList(step.content, `${path}.content`, losses, true);
     auditUnknown(step, ["type", "content"], path, losses);
     return { blocks, calls: 0 };
   }
@@ -608,53 +615,41 @@ function contentList(
   value: JsonValue | undefined,
   path: string,
   losses: Loss[],
+  response = false,
 ): Block[] {
   return value === undefined
     ? []
     : list(value, path).flatMap((item, index) => {
-        const block = contentBlock(item, `${path}[${index}]`, losses);
+        const block = contentBlock(item, `${path}[${index}]`, losses, response);
         return block ? [block] : [];
       });
-}
-// Response-side content: media items report one loss and are dropped, because
-// Interactions media is request-side only in this face.
-function responseContentList(
-  value: JsonValue | undefined,
-  path: string,
-  losses: Loss[],
-): Block[] {
-  if (value === undefined) return [];
-  return list(value, path).flatMap((item, index) => {
-    const mediaPath = `${path}[${index}]`;
-    const mediaItem = obj(item, mediaPath);
-    const mediaKind = text(mediaItem.type, `${mediaPath}.type`);
-    if (
-      mediaKind === "image" ||
-      mediaKind === "document" ||
-      mediaKind === "audio" ||
-      mediaKind === "video"
-    ) {
-      losses.push(
-        loss(
-          mediaPath,
-          "type",
-          "unsupported-semantic",
-          "Interactions media is request-side only and has no response representation",
-        ),
-      );
-      return [];
-    }
-    const block = contentBlock(item, mediaPath, losses);
-    return block ? [block] : [];
-  });
 }
 function contentBlock(
   value: JsonValue,
   path: string,
   losses: Loss[],
+  response = false,
 ): Block | undefined {
   const item = obj(value, path);
   const kind = text(item.type, `${path}.type`);
+  if (
+    response &&
+    (kind === "image" ||
+      kind === "document" ||
+      kind === "audio" ||
+      kind === "video")
+  ) {
+    // Interactions media is request-side only in this face.
+    losses.push(
+      loss(
+        path,
+        "type",
+        "unsupported-semantic",
+        "Interactions media is request-side only and has no response representation",
+      ),
+    );
+    return undefined;
+  }
   if (kind === "text") {
     if (item.annotations !== undefined)
       losses.push(
