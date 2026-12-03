@@ -167,7 +167,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 22)
+        self.assertEqual(len(vectors), 24)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

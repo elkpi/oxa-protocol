@@ -1,0 +1,35 @@
+{
+  "name": "interactions.nonstream.unmapped-params-from-ir",
+  "description": "IR params with no Interactions field are omitted with one unmapped-field loss each.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "hi" }] }
+    ],
+    "params": {
+      "temperature": 0.5,
+      "verbosity": "low",
+      "logprobs": true,
+      "top_logprobs": 3
+    }
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      { "type": "user_input", "content": [{ "type": "text", "text": "hi" }] }
+    ],
+    "generation_config": { "temperature": 0.5 }
+  },
+  "expected_losses": [
+    { "path": "params.verbosity", "field": "verbosity", "reason": "unmapped-field" },
+    { "path": "params.logprobs", "field": "logprobs", "reason": "unmapped-field" },
+    { "path": "params.top_logprobs", "field": "top_logprobs", "reason": "unmapped-field" }
+  ],
+  "tags": ["request", "loss", "n-ix-15"]
+}

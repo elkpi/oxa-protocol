@@ -6445,6 +6445,16 @@
       "sha256": "322f0c3fcebf8c5ccddf01aac87ae1f1e6df41010f4bd30d71e5e97c105f7ec8"
     },
     {
+      "name": "interactions.nonstream.unmapped-params-from-ir",
+      "file": "interactions/nonstream/unmapped-params-from-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "n-ix-15"
+      ],
+      "sha256": "f71e027c8e6d774727192524a5b904b99c04c15c0426237141b78ecc0b6ddfee"
+    },
+    {
       "name": "interactions.nonstream.unsupported-response-from-ir",
       "file": "interactions/nonstream/unsupported-response-from-ir.json",
       "tags": [
@@ -6463,6 +6473,16 @@
         "n-ix-4"
       ],
       "sha256": "a722f6b0f2508f045f0a0be9d7aedd62c332922dc6d3cd81d28480137eef688d"
+    },
+    {
+      "name": "interactions.nonstream.usage-details-from-ir",
+      "file": "interactions/nonstream/usage-details-from-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "n-ix-17"
+      ],
+      "sha256": "6ed3419feff463a2b900fe39977335840a93b16879f2e9e75e31912ddd818ee4"
     },
     {
       "name": "interactions.nonstream.validated-choice-request-to-ir",
