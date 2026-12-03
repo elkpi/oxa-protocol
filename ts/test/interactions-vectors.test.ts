@@ -30,7 +30,10 @@ import {
   encodeRequest,
   encodeResponse,
 } from "../src/google/interactions/convert.js";
-import { InteractionsStreamEncoder } from "../src/google/interactions/stream.js";
+import {
+  InteractionsStreamDecoder,
+  InteractionsStreamEncoder,
+} from "../src/google/interactions/stream.js";
 import type { Event } from "../src/ir/index.js";
 
 test("preserves raw function arguments in request and response encoding", () => {
@@ -68,7 +71,9 @@ test("parsed objects without source text report degraded function arguments", ()
     ],
   };
   const result = decodeRequest(request);
-  assert.equal(result.value.messages[0]!.content[0]!.type, "tool_use");
+  const block = result.value.messages[0]!.content[0]!;
+  assert.equal(block.type, "tool_use");
+  if (block.type === "tool_use") assert.equal(block.input, '{"a":1}');
   assert.equal(
     result.losses.some(
       (loss) =>
@@ -191,13 +196,51 @@ test("stream encoder rejects out-of-grammar IR", () => {
     encoder.Apply(event);
 });
 
+test("rejects mismatched native step indexes and tool fragments", () => {
+  for (const kind of ["model_output", "google_search_call"]) {
+    const decoder = new InteractionsStreamDecoder();
+    decoder.Feed({
+      event_type: "interaction.created",
+      interaction: { id: "r", model: "m" },
+    });
+    decoder.Feed({
+      event_type: "step.start",
+      index: integer(0n),
+      step: { type: kind },
+    });
+    assert.throws(() =>
+      decoder.Feed({
+        event_type: "step.delta",
+        index: integer(8n),
+        delta: { type: "text", text: "x" },
+      }),
+    );
+    assert.throws(() =>
+      decoder.Feed({ event_type: "step.stop", index: integer(8n) }),
+    );
+  }
+  const encoder = new InteractionsStreamEncoder();
+  encoder.Apply({ type: "message_start", id: "r", model: "m" });
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "tool_use", id: "c", name: "f", input: jsonText('{"n":7}') },
+  });
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  assert.throws(() => encoder.Apply({ type: "content_block_stop", index: 0 }));
+});
+
 test("runs all nonstream Interactions vectors", () => {
   const root = findRepoRoot(process.cwd());
   assert.ok(root);
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 21);
+  assert.equal(vectors.length, 22);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(

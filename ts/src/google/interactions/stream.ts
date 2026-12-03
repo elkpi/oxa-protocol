@@ -106,6 +106,7 @@ export class InteractionsStreamDecoder {
   #completed = false;
   #flushed = false;
   #next = 0;
+  #nativeIndex = -1;
   #open = "";
   #toolId = "";
   #toolName = "";
@@ -127,7 +128,10 @@ export class InteractionsStreamDecoder {
     if (kind === "interaction.status_update") return [];
     if (kind === "step.start") return this.#start(event);
     if (kind === "step.delta") return this.#delta(event);
-    if (kind === "step.stop") return this.#stop();
+    if (kind === "step.stop") {
+      this.#checkIndex(event);
+      return this.#stop();
+    }
     if (kind === "interaction.completed")
       return this.#complete(event.interaction);
     this.#losses.push({
@@ -163,6 +167,14 @@ export class InteractionsStreamDecoder {
   #start(event: JsonObject): Event[] {
     if (!this.#started) fail("interactions: step before interaction.created");
     if (this.#open !== "") fail("interactions: step.start before step.stop");
+    const rawIndex: unknown = event.index;
+    const index =
+      isJsonNumber(rawIndex) && rawIndex.isInteger
+        ? Number(rawIndex.token)
+        : rawIndex;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)
+      fail("interactions: step.start requires a non-negative index");
+    this.#nativeIndex = index;
     const step = object(event.step, "step");
     const kind = requiredString(step.type, "step.type");
     if (kind === "model_output") {
@@ -208,6 +220,7 @@ export class InteractionsStreamDecoder {
   #delta(event: JsonObject): Event[] {
     if (this.#open === "")
       fail("interactions: step.delta without an open step");
+    this.#checkIndex(event);
     if (this.#open === "drop") return [];
     const delta = object(event.delta, "delta");
     const kind = requiredString(delta.type, "delta.type");
@@ -276,6 +289,13 @@ export class InteractionsStreamDecoder {
       detail: `Interactions stream delta ${kind} has no IR equivalent`,
     });
     return [];
+  }
+
+  #checkIndex(event: JsonObject): void {
+    const raw: unknown = event.index;
+    const index = isJsonNumber(raw) && raw.isInteger ? Number(raw.token) : raw;
+    if (this.#open === "" || index !== this.#nativeIndex)
+      fail("interactions: step index does not match open step");
   }
 
   #stop(): Event[] {
@@ -352,6 +372,9 @@ export class InteractionsStreamEncoder {
   #open = "";
   #signature = "";
   #signatureSeen = false;
+  #signaturePending = "";
+  #toolInput = "";
+  #fragments: string[] = [];
   #started = false;
   #finished = false;
   #done = false;
@@ -402,6 +425,8 @@ export class InteractionsStreamEncoder {
       if (block.type === "text") this.#open = "model_output";
       else if (block.type === "thinking") this.#open = "thought";
       else if (block.type === "tool_use") {
+        this.#toolInput = block.input;
+        this.#fragments = [];
         this.#open = "function_call";
         return {
           value: [
@@ -464,10 +489,15 @@ export class InteractionsStreamEncoder {
       } else if (delta.type === "signature_delta") {
         this.#signature = "";
         this.#signatureSeen = true;
+        if (this.#open === "function_call") {
+          this.#signaturePending = delta.signature;
+          return { value: [], losses: [] };
+        }
         payload = { type: "thought_signature", signature: delta.signature };
       } else if (delta.type === "input_json_delta") {
         if (this.#open !== "function_call")
           fail(`interactions: input delta on ${this.#open} block`);
+        this.#fragments.push(delta.partial_json);
         payload = { type: "arguments_delta", arguments: delta.partial_json };
       } else
         return {
@@ -500,14 +530,38 @@ export class InteractionsStreamEncoder {
         this.#open = "";
         this.#signature = "";
         this.#signatureSeen = false;
+        this.#signaturePending = "";
         return { value: [], losses: [] };
       }
       const events: JsonObject[] = [];
+      if (this.#open === "function_call") {
+        if (
+          this.#fragments.length &&
+          this.#fragments.join("") !== this.#toolInput
+        )
+          fail("interactions: tool input does not match delta fragments");
+        if (this.#fragments.length === 0)
+          events.push({
+            event_type: "step.delta",
+            index: integer(BigInt(this.#next)),
+            delta: { type: "arguments_delta", arguments: this.#toolInput },
+          });
+      }
       if (this.#signature !== "") {
         events.push({
           event_type: "step.delta",
           index: integer(BigInt(this.#next)),
           delta: { type: "thought_signature", signature: this.#signature },
+        });
+      }
+      if (this.#signaturePending !== "") {
+        events.push({
+          event_type: "step.delta",
+          index: integer(BigInt(this.#next)),
+          delta: {
+            type: "thought_signature",
+            signature: this.#signaturePending,
+          },
         });
       }
       events.push({
@@ -518,6 +572,7 @@ export class InteractionsStreamEncoder {
       this.#open = "";
       this.#signature = "";
       this.#signatureSeen = false;
+      this.#signaturePending = "";
       return { value: events, losses: [] };
     }
     if (event.type === "message_delta") {

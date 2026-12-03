@@ -7,6 +7,7 @@ import type {
   Tool,
 } from "../../ir/types.js";
 import {
+  canonicalJson,
   fromValue,
   integer,
   isJsonArray,
@@ -597,7 +598,7 @@ function call(step: JsonObject, path: string, losses: Loss[]): Block {
     type: "tool_use",
     id,
     name,
-    input: source ?? jsonText(JSON.stringify(args)),
+    input: source ?? jsonText(canonicalJson(args)),
   };
 }
 function result(
