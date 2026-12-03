@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from oxa.ir import (
@@ -67,8 +68,6 @@ def _string(value: Any, path: str) -> str:
 
 
 def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
-    if fields is None:
-        return Usage(), []
     usage_obj = _object(fields, "usage")
     losses: list[Loss] = []
     input_tokens = 0
@@ -120,6 +119,7 @@ class StreamDecoder:
         self._tool_name = ""
         self._args: list[str] = []
         self._pending: list[Event] = []
+        self._calls = 0
         self._losses: list[Loss] = []
 
     def losses(self) -> list[Loss]:
@@ -222,22 +222,22 @@ class StreamDecoder:
         if kind == "text":
             if self._open != "text":
                 raise InteractionsStreamError("interactions: text delta outside model_output")
-            text = delta.get("text", "")
+            text = delta.get("text")
             if not isinstance(text, str):
                 raise InteractionsStreamError("interactions: text delta must be a string")
             return [ContentBlockDelta(index=self._next, delta=TextDelta(text=text))]
         if kind == "thought_summary":
             if self._open != "thinking":
                 raise InteractionsStreamError("interactions: thought summary outside thought")
-            content = delta.get("content") or {}
-            summary = content.get("text", "") if isinstance(content, dict) else ""
-            if not isinstance(summary, str):
-                raise InteractionsStreamError("interactions: thought summary must be a string")
+            content = delta.get("content")
+            if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+                raise InteractionsStreamError("interactions: thought summary requires content.text")
+            summary = content["text"]
             return [ContentBlockDelta(index=self._next, delta=ThinkingDelta(text=summary))]
         if kind == "thought_signature":
             if self._open not in ("thinking", "text", "tool"):
                 raise InteractionsStreamError("interactions: signature has no open block")
-            signature = delta.get("signature", "")
+            signature = delta.get("signature")
             if not isinstance(signature, str):
                 raise InteractionsStreamError("interactions: signature must be a string")
             pending = ContentBlockDelta(index=self._next, delta=SignatureDelta(signature=signature))
@@ -248,7 +248,7 @@ class StreamDecoder:
         if kind == "arguments_delta":
             if self._open != "tool":
                 raise InteractionsStreamError("interactions: arguments delta outside function_call")
-            arguments = delta.get("arguments", "")
+            arguments = delta.get("arguments")
             if not isinstance(arguments, str):
                 raise InteractionsStreamError("interactions: arguments delta must be a string")
             self._args.append(arguments)
@@ -289,6 +289,7 @@ class StreamDecoder:
             )
             events.extend(self._pending)
             self._pending = []
+            self._calls += 1
         events.append(ContentBlockStop(index=self._next))
         self._next += 1
         self._open = ""
@@ -302,11 +303,17 @@ class StreamDecoder:
             events.extend(self._stop())
         interaction = _object(raw, "interaction")
         status = _string(interaction.get("status"), "status")
-        usage, losses = _usage(interaction.get("usage"))
-        self._losses.extend(losses)
+        usage = Usage()
+        if "usage" in interaction:
+            usage, losses = _usage(interaction["usage"])
+            self._losses.extend(losses)
         if status == "completed":
+            if self._calls:
+                raise InteractionsStreamError("interactions: completed stream contains a function call")
             stop = STOP_END_TURN
         elif status == "requires_action":
+            if not self._calls:
+                raise InteractionsStreamError("interactions: requires_action stream has no function call")
             stop = STOP_TOOL_USE
         else:
             stop = STOP_OTHER
@@ -345,6 +352,8 @@ class StreamEncoder:
         if isinstance(event, MessageStart):
             if self._started:
                 raise InteractionsStreamError("interactions: duplicate message_start")
+            if not event.id or not event.model:
+                raise InteractionsStreamError("interactions: message_start requires id and model")
             self._started = True
             self._id, self._model = event.id, event.model
             return [
@@ -374,6 +383,14 @@ class StreamEncoder:
             elif isinstance(block, ThinkingBlock):
                 self._open = "thought"
             elif isinstance(block, ToolUseBlock):
+                if not block.id or not block.name:
+                    raise InteractionsStreamError("interactions: tool block requires id and name")
+                try:
+                    parsed_input = json.loads(block.input)
+                except (TypeError, ValueError) as exc:
+                    raise InteractionsStreamError("interactions: tool input must be a JSON object") from exc
+                if not isinstance(parsed_input, dict):
+                    raise InteractionsStreamError("interactions: tool input must be a JSON object")
                 self._tool_input = block.input
                 self._fragments = []
                 self._open = "function_call"

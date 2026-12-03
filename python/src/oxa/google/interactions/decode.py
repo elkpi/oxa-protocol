@@ -110,7 +110,8 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
     for key in wire:
         if key not in {"id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video"}:
             losses.append(Loss(key, key, "unmapped-field", f"Interactions {key} has no IR equivalent"))
-    return Response(id=response_id, model=model, content=content, stop_reason=_status(status, calls, losses), usage=_usage(wire.get("usage"), losses)), losses
+    usage = _usage(wire["usage"], losses) if "usage" in wire else Usage()
+    return Response(id=response_id, model=model, content=content, stop_reason=_status(status, calls, losses), usage=usage), losses
 
 
 def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:
@@ -393,8 +394,6 @@ def _status(status: str, calls: int, losses: list[Loss]) -> str:
 
 
 def _usage(value: Any, losses: list[Loss]) -> Usage:
-    if value is None:
-        return Usage()
     if not isinstance(value, dict):
         raise InteractionsError("interactions: usage must be an object")
     input_tokens = _integer(value["total_input_tokens"], "usage.total_input_tokens") if "total_input_tokens" in value else 0

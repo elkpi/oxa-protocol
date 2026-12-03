@@ -118,6 +118,8 @@ class InteractionsVectorsTest(unittest.TestCase):
             {"model": "m", "input": "hi", "generation_config": {"max_output_tokens": "64"}},
             {"model": "m", "input": "hi", "generation_config": {"stop_sequences": "END"}},
             {"model": "m", "input": "hi", "generation_config": {"stop_sequences": [5]}},
+            {"model": "m", "input": "hi", "generation_config": {"stop_sequences": [None]}},
+            {"model": "m", "input": [{"type": "text", "text": None}]},
             {"model": "m", "input": "hi", "generation_config": {"tool_choice": None}},
             {"model": "m", "input": "hi", "response_format": None},
             {"model": "m", "input": "hi", "response_format": {"type": "text", "mime_type": "application/json", "schema": None}},
@@ -137,6 +139,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             {"id": "r", "model": "m", "status": "completed", "usage": [1, 2]},
             {"id": "r", "model": "m", "status": "completed", "usage": {"total_input_tokens": "3"}},
             {"id": "r", "model": "m", "status": "completed", "usage": {"total_output_tokens": 1.7}},
+            {"id": "r", "model": "m", "status": "completed", "usage": None},
             {"id": "r", "model": "m", "status": "completed", "steps": [5]},
         ]
         for wire in response_cases:
@@ -158,6 +161,59 @@ class InteractionsVectorsTest(unittest.TestCase):
             with self.subTest(request=request):
                 with self.assertRaises(interactions.InteractionsError):
                     encode_request(request)
+
+    def test_stream_decoder_requires_delta_fields_and_consistent_status(self) -> None:
+        created = {"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}}
+        completed = {"event_type": "interaction.completed", "interaction": {"status": "completed"}}
+        stop = {"event_type": "step.stop", "index": 0}
+
+        def start(kind: str, **extra: object) -> dict:
+            return {"event_type": "step.start", "index": 0, "step": {"type": kind, **extra}}
+
+        rejected = [
+            [created, start("model_output"), {"event_type": "step.delta", "index": 0, "delta": {"type": "text"}}, stop, completed],
+            [created, start("model_output"), {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": None}}, stop, completed],
+            [created, start("thought"), {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_summary"}}, stop, completed],
+            [created, start("function_call", id="c", name="f"), {"event_type": "step.delta", "index": 0, "delta": {"type": "arguments_delta", "arguments": None}}, stop, {"event_type": "interaction.completed", "interaction": {"status": "requires_action"}}],
+            [created, start("model_output"), {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature"}}, stop, completed],
+            [created, {"event_type": "interaction.completed", "interaction": {"status": "completed", "usage": None}}],
+            [created, start("model_output"), {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "a"}}, stop, {"event_type": "interaction.completed", "interaction": {"status": "requires_action"}}],
+        ]
+        for events in rejected:
+            with self.subTest(events=events):
+                decoder = StreamDecoder()
+                with self.assertRaises(interactions.InteractionsStreamError):
+                    for event in events:
+                        decoder.feed(event)
+                    decoder.flush()
+
+        accepted = [
+            [created, start("model_output"), {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "a"}}, stop, completed],
+            [created, start("function_call", id="c", name="f"), stop, {"event_type": "interaction.completed", "interaction": {"status": "requires_action"}}],
+        ]
+        for events in accepted:
+            with self.subTest(events=events):
+                decoder = StreamDecoder()
+                for event in events:
+                    decoder.feed(event)
+                decoder.flush()
+
+    def test_stream_encoder_validates_identity_and_tool_blocks(self) -> None:
+        start = MessageStart(id="i", model="m")
+        cases = [
+            [MessageStart(id="", model="m")],
+            [MessageStart(id="i", model="")],
+            [start, ContentBlockStart(index=0, block=ToolUseBlock(id="", name="f", input="{}"))],
+            [start, ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="", input="{}"))],
+            [start, ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="null"))],
+            [start, ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="{a:}"))],
+        ]
+        for events in cases:
+            with self.subTest(events=events):
+                encoder = StreamEncoder()
+                with self.assertRaises(interactions.InteractionsStreamError):
+                    for event in events:
+                        encoder.apply(event)
 
     def test_stream_rejects_wrong_native_index_and_argument_mismatch(self) -> None:
         for kind in ("model_output", "google_search_call"):
