@@ -70,7 +70,8 @@ N-IX-4.
 
 **N-IX-4.** Content items:
 
-- `text` becomes `TextBlock`. `annotations` report one `unmapped-field`
+- `text` becomes `TextBlock`. `annotations`, whenever the member is
+  present (including an explicit `null`), report one `unmapped-field`
   loss per item and do not enter the IR.
 - `image` with base64 `data` and `mime_type` becomes `ImageBlock`. An
   image with `uri` reports one `unsupported-semantic` loss and is dropped.
@@ -104,7 +105,12 @@ becomes one text block. `is_error: true` sets `IsError`; a non-boolean
 neither a string nor absent reports one `unsupported-semantic` loss
 and the step is dropped. If that was the only result of a call, the
 request no longer satisfies INV-3 and the conversion is a structural
-error. An unmatched `function_result` is a structural error.
+error. An unmatched `function_result` is a structural error. Call ids
+MUST be unique within one assistant message; a duplicate or empty id is
+a structural error. A `function_result` MUST sit in the user message
+immediately following the assistant message whose call it answers; a
+result that appears after an intervening message is unmatched and is a
+structural error.
 
 **N-IX-8.** `tools`, when present, MUST be an array; `null` or any other
 type is a structural error. A function tool (`type: "function"`) becomes
@@ -153,7 +159,13 @@ payload. An empty value is a structural error. `store` reports one
 **N-IX-12.** `id` maps to `Response.ID` and `model` to `Response.Model`.
 Either missing or empty is a structural error. `steps` map by N-IX-5
 through N-IX-7, producing the response content in encounter order. A
-`user_input` step in a response is a structural error.
+`user_input` step in a response is a structural error. Unknown members of
+every recognized object — content items, steps, thought summaries,
+function calls and results, tool declarations, `generation_config`,
+`response_format`, and `usage` — report one `unmapped-field` loss at
+their exact path ([02](02-loss-policy.md) §4); for raw JSON these losses
+follow source encounter order, and an object already dropped as one
+`unsupported-semantic` unit does not also report its own members.
 
 **N-IX-13.** Status maps:
 
@@ -196,9 +208,11 @@ and base64 PDFs are mapped — so each reports one `unsupported-semantic`
 loss and is omitted. A `TextBlock` or `ToolUseBlock` carrying a
 non-empty `signature` reports one `unmapped-field` loss at the block,
 field `signature`, because Interactions `model_output` and
-`function_call` steps have no signature field. The
-unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs` each
-report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
+`function_call` steps have no signature field. A non-function `Tool`
+reports one `unsupported-semantic` loss and is omitted. A request whose
+steps are all dropped has no encodable `input` and is a structural
+error. The unmapped IR params `Verbosity`, `Logprobs`, and `TopLogprobs`
+each report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
 `none` are written to `generation_config.tool_choice`; any other mode
 reports one `unmapped-field` loss and is omitted.
 
@@ -258,8 +272,9 @@ tool block; on a buffered tool block it is held until the block opens
 and is emitted after the argument fragments. `arguments_delta.arguments`
 is opaque JSON text and becomes `input_json_delta.partial_json` without
 parsing; it is legal only in `function_call`. A `text`, `arguments`, or
-`signature` member that is missing or not a string is a structural
-error, and `thought_summary` requires a `content.text` string. Any other
+`signature` member that is missing, empty, or not a string is a
+structural error, and `thought_summary` requires a `content.text`
+string. Any other
 delta type records one `unsupported-semantic` loss. A
 `thought_signature` closes its block: any later `text`, `thought_summary`,
 or `arguments_delta` on that block, or a second `thought_signature`, is a
@@ -271,7 +286,10 @@ structural error.
 with no retained function call, or a `completed` completion with a
 retained function call, is a structural error, mirroring N-IX-13. An
 open step is stopped before
-the message delta. Usage on this event follows N-IX-14. Encoding is the
+the message delta, but a completion that fails its status validation is
+a structural error that leaves the open step unclosed and records no
+usage losses, so a corrected retry still closes the step and reports the
+usage losses exactly once. Usage on this event follows N-IX-14. Encoding is the
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
