@@ -76,7 +76,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 			out["previous_interaction_id"] = previous
 			continue
 		}
-		if req.ToolChoice != nil && req.ToolChoice.DisableParallel != nil &&
+		if req.ToolChoice != nil && req.ToolChoice.DisableParallel != nil && ann.Source == "anthropic" &&
 			(ann.Kind == "disable_parallel_tool_use" || (ann.Omission != nil && ann.Omission.Field == "disable_parallel_tool_use")) {
 			continue
 		}
