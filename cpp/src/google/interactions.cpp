@@ -525,10 +525,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 else format.set("mime_type", json::Value::string("text/plain"));
                 out.set("response_format", std::move(format));
             }
-            if (request.params->reasoning_effort.has_value()) losses.push_back(make_loss("params.reasoning_effort", "reasoning_effort", "unmapped-field", "Interactions has no reasoning_effort field"));
-            if (request.params->verbosity.has_value()) losses.push_back(make_loss("params.verbosity", "verbosity", "unmapped-field", "Interactions has no verbosity field"));
-            if (request.params->logprobs.has_value()) losses.push_back(make_loss("params.logprobs", "logprobs", "unmapped-field", "Interactions has no logprobs field"));
-            if (request.params->top_logprobs.has_value()) losses.push_back(make_loss("params.top_logprobs", "top_logprobs", "unmapped-field", "Interactions has no top_logprobs field"));
+            auto add_param_loss = [&](bool present, const char* path, const char* field, const char* detail) {
+                if (present) losses.push_back(make_loss(path, field, "unmapped-field", detail));
+            };
+            add_param_loss(request.params->reasoning_effort.has_value(), "params.reasoning_effort", "reasoning_effort", "Interactions has no reasoning_effort field");
+            add_param_loss(request.params->verbosity.has_value(), "params.verbosity", "verbosity", "Interactions has no verbosity field");
+            add_param_loss(request.params->logprobs.has_value(), "params.logprobs", "logprobs", "Interactions has no logprobs field");
+            add_param_loss(request.params->top_logprobs.has_value(), "params.top_logprobs", "top_logprobs", "Interactions has no top_logprobs field");
         }
         if (request.tool_choice.has_value()) {
             if (request.tool_choice->mode == "auto" || request.tool_choice->mode == "any" || request.tool_choice->mode == "none") generation.set("tool_choice", json::Value::string(request.tool_choice->mode));
@@ -569,10 +572,13 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     out.set("status", json::Value::string(response.stop_reason == "tool_use" ? "requires_action" : "completed"));
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
-    if (response.usage.output_tokens_details.has_value()) losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
-    if (response.usage.cache_read_input_tokens.has_value()) losses.push_back(make_loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"));
-    if (response.usage.cache_creation_input_tokens.has_value()) losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
-    if (response.usage.input_tokens_details.has_value()) losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
+    auto add_usage_loss = [&](bool present, const char* path, const char* field, const char* detail) {
+        if (present) losses.push_back(make_loss(path, field, "unmapped-field", detail));
+    };
+    add_usage_loss(response.usage.output_tokens_details.has_value(), "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field");
+    add_usage_loss(response.usage.cache_read_input_tokens.has_value(), "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field");
+    add_usage_loss(response.usage.cache_creation_input_tokens.has_value(), "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field");
+    add_usage_loss(response.usage.input_tokens_details.has_value(), "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field");
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
