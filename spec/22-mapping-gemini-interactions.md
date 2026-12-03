@@ -62,8 +62,14 @@ field means no system blocks. A non-string value is a structural error;
 
 - a string becomes one user message with one `TextBlock`;
 - one content item or a content array becomes one user message, in order;
-- a step array maps each step in order and does not merge adjacent steps
-  of the same role.
+- a step array maps each step in order. Steps of the same kind stay as
+  separate messages; a `model_output` step that immediately follows a
+  `function_call` step joins that assistant message, and a `user_input`
+  step that immediately follows a `function_result` step joins that user
+  message. A step array is recognized when its first item is an object
+  whose `type` is a string that is not a content type, so an unknown step
+  type at the head reports one loss and is dropped without discarding the
+  later steps.
 
 An absent or `null` `input` is a structural error. A content item uses
 N-IX-4.
@@ -129,10 +135,12 @@ type — including `null` — is a structural error: `temperature` and
 `top_p` MUST be numbers, `max_output_tokens` MUST be an integer, and
 `stop_sequences` MUST be an array of strings. Any other generation field
 reports one `unmapped-field` loss at its own path. `tool_choice` values
-`auto`, `any`, and `none` map to those IR modes. `validated`, and a
-choice that carries `allowed_tools`, each report
-one `degraded` loss and the choice becomes `auto`. Any other
-`tool_choice` value is a structural error. Numeric bounds (for example a
+`auto`, `any`, and `none` map to those IR modes. The string `validated`
+reports one `degraded` loss and becomes `auto`. A `tool_choice` object is
+accepted only when it carries `allowed_tools`: it reports one `degraded`
+loss and becomes `auto`, and every other object member reports one
+`unmapped-field` loss. Any other object, string, or JSON type is a
+structural error. Numeric bounds (for example a
 negative `temperature` or `max_output_tokens`) are not validated here;
 values pass through as written.
 
@@ -201,7 +209,11 @@ use and result become `function_call` and `function_result`. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
-and an object `input_schema`; a violation is a structural error. An
+and an object `input_schema`; a violation is a structural error. A
+function `Tool` carrying `strict` reports one `unmapped-field` loss at
+field `strict`, and a `Params.ResponseFormat` carrying `strict` reports
+one `unmapped-field` loss at `params.response_format`, field `strict`,
+because Interactions has no strict field. An
 `ImageBlock` carrying only a URL, and a `DocumentBlock` carrying a URL
 or `file_id`, have no supported Interactions form — only base64 images
 and base64 PDFs are mapped — so each reports one `unsupported-semantic`
@@ -243,7 +255,10 @@ The stream profile follows the official Interactions streaming guide.
 completion or after flush ([20](20-streaming-semantics.md) §2.2).
 
 **N-IX-18.** Each event is one parsed JSON object. `event_type` names it;
-`type` is accepted only when `event_type` is absent. `interaction.created`
+`type` is accepted only when the `event_type` key is absent. A present
+`event_type` that is `null` or not a string is a structural error, and
+`type` is likewise a structural error when it is `null` or not a string;
+an event with neither key is a structural error. `interaction.created`
 requires `interaction.id` and `interaction.model` and emits
 `message_start`. A repeat with the same identity emits nothing. A
 different identity is a structural error. `interaction.status_update`
@@ -271,10 +286,12 @@ no open step, or a stop with no open step is a structural error.
 tool block; on a buffered tool block it is held until the block opens
 and is emitted after the argument fragments. `arguments_delta.arguments`
 is opaque JSON text and becomes `input_json_delta.partial_json` without
-parsing; it is legal only in `function_call`. A `text`, `arguments`, or
-`signature` member that is missing, empty, or not a string is a
-structural error, and `thought_summary` requires a `content.text`
-string. Any other
+parsing; it is legal only in `function_call`. A `signature` member that is
+missing, empty, or not a string is a structural error. A `text` or
+`arguments` member that is missing or not a string is a structural error,
+but an empty string is preserved — an empty `text` or an empty argument
+fragment is legal, consistent with N-S-10. `thought_summary` requires a
+`content.text` string. Any other
 delta type records one `unsupported-semantic` loss. A
 `thought_signature` closes its block: any later `text`, `thought_summary`,
 or `arguments_delta` on that block, or a second `thought_signature`, is a
@@ -282,7 +299,10 @@ structural error.
 
 **N-IX-21.** `interaction.completed` requires `status`. `completed` is
 `end_turn` and `requires_action` is `tool_use`. Any other status is
-`other` plus one `unmapped-value` loss. A `requires_action` completion
+`other` plus one `unmapped-value` loss. A completion that carries an
+`interaction.id` or `interaction.model` that differs from the identity
+established by `interaction.created` is a structural error. A
+`requires_action` completion
 with no retained function call, or a `completed` completion with a
 retained function call, is a structural error, mirroring N-IX-13. An
 open step is stopped before
@@ -300,6 +320,7 @@ the current native step and MUST match on its deltas and stop, including
 for dropped steps. A block-level `signature` carried on `content_block_start`
 is written as one `thought_signature` delta immediately before
 `step.stop`, because `step.start` has no signature field. An encoder
+rejects a `signature` delta whose value is empty. An encoder
 requires a non-empty `message_start` id and model and a tool block with
 a non-empty id and name and an object-valued input; a violation is a
 structural error. An encoder rejects a `tool_use` completion with no

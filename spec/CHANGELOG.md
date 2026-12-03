@@ -7,6 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+- Interactions fidelity pass (spec/22): `input` step arrays now join a `model_output` step onto a preceding `function_call` message and a `user_input` step onto a preceding `function_result` message, and recognize a step array by a non-content string `type` at its head so an unknown first step is dropped without discarding later steps (N-IX-3). A `tool_choice` object is accepted only when it carries `allowed_tools`; other objects are structural errors (N-IX-9). Encoders report `unmapped-field` losses for a tool `strict` and `params.response_format.strict` (N-IX-15). Stream event `event_type` must be non-empty when the key is present and falls back to `type` only when the key is absent (N-IX-18). A `signature` member must be non-empty while empty `text` and `arguments` are preserved (N-IX-20). Stream decoders reject a completion whose `interaction.id`/`model` disagrees with the stream identity, and encoders reject an empty `signature` delta (N-IX-21).
+
 - Interactions stream decoders audit unknown members on recognized events and payloads, reject null step indexes, and commit completion losses only after status and usage validate. Tool result IDs are compared individually in call order, and raw-input losses follow JSON encounter order.
 
 - Gemini Interactions non-streaming face (spec/22 §1–§5, N-IX-1 through N-IX-17): an independent face maps the Interactions `steps` schema to IR and back. Text, request-side images and PDFs, function tools and results, thought summaries and signatures, usage, generation settings, structured output, and explicit losses for excluded constructs are covered by golden vectors in all five implementations.
