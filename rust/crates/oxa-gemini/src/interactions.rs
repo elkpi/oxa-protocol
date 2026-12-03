@@ -479,37 +479,35 @@ pub fn encode_request_json(
                 generation.insert(target.into(), item.clone());
             }
         }
-        if params.get("reasoning_effort").is_some() {
-            losses.push(loss(
+        for (present, path, field, detail) in [
+            (
+                params.get("reasoning_effort").is_some(),
                 "params.reasoning_effort",
                 "reasoning_effort",
-                LossReason::UnmappedField,
                 "Interactions has no reasoning_effort field",
-            ));
-        }
-        if params.get("verbosity").is_some() {
-            losses.push(loss(
+            ),
+            (
+                params.get("verbosity").is_some(),
                 "params.verbosity",
                 "verbosity",
-                LossReason::UnmappedField,
                 "Interactions has no verbosity field",
-            ));
-        }
-        if params.get("logprobs").is_some() {
-            losses.push(loss(
+            ),
+            (
+                params.get("logprobs").is_some(),
                 "params.logprobs",
                 "logprobs",
-                LossReason::UnmappedField,
                 "Interactions has no logprobs field",
-            ));
-        }
-        if params.get("top_logprobs").is_some() {
-            losses.push(loss(
+            ),
+            (
+                params.get("top_logprobs").is_some(),
                 "params.top_logprobs",
                 "top_logprobs",
-                LossReason::UnmappedField,
                 "Interactions has no top_logprobs field",
-            ));
+            ),
+        ] {
+            if present {
+                losses.push(loss(path, field, LossReason::UnmappedField, detail));
+            }
         }
         if let Some(format) = params.get("response_format") {
             out["response_format"] = encode_response_format(format)?;
@@ -621,51 +619,46 @@ pub fn encode_response_json(
         &mut losses,
         &mut raw_arguments,
     )?;
-    if value
-        .get("usage")
-        .and_then(|usage| usage.get("output_tokens_details"))
-        .and_then(|details| details.get("reasoning_tokens"))
-        .is_some()
-    {
-        losses.push(loss(
+    let usage = value.get("usage");
+    for (present, path, field, detail) in [
+        (
+            usage
+                .and_then(|u| u.get("output_tokens_details"))
+                .and_then(|d| d.get("reasoning_tokens"))
+                .is_some(),
             "usage.reasoning_tokens",
             "reasoning_tokens",
-            LossReason::UnmappedField,
             "Interactions reasoning token detail has no confirmed wire field",
-        ));
-    }
-    for (path, key, detail) in [
+        ),
         (
+            usage
+                .and_then(|u| u.get("cache_read_input_tokens"))
+                .is_some(),
             "usage.cache_read_input_tokens",
             "cache_read_input_tokens",
             "Interactions has no cache read token field",
         ),
         (
+            usage
+                .and_then(|u| u.get("cache_creation_input_tokens"))
+                .is_some(),
             "usage.cache_creation_input_tokens",
             "cache_creation_input_tokens",
             "Interactions has no cache creation token field",
         ),
-    ] {
-        if value
-            .get("usage")
-            .and_then(|usage| usage.get(key))
-            .is_some()
-        {
-            losses.push(loss(path, key, LossReason::UnmappedField, detail));
-        }
-    }
-    if value
-        .get("usage")
-        .and_then(|usage| usage.get("input_tokens_details"))
-        .and_then(|details| details.get("cached_tokens"))
-        .is_some()
-    {
-        losses.push(loss(
+        (
+            usage
+                .and_then(|u| u.get("input_tokens_details"))
+                .and_then(|d| d.get("cached_tokens"))
+                .is_some(),
             "usage.cached_tokens",
             "cached_tokens",
-            LossReason::UnmappedField,
             "Interactions has no cached token detail field",
-        ));
+        ),
+    ] {
+        if present {
+            losses.push(loss(path, field, LossReason::UnmappedField, detail));
+        }
     }
     let out = json!({"id":value["id"],"model":value["model"],"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
     Ok((
