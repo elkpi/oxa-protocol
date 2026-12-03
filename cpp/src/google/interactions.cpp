@@ -706,6 +706,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
             if (!previous.ok() || !previous->is_string()) return invalid("interactions: previous_interaction_id annotation is invalid");
             out.set("previous_interaction_id", json::Value::string(previous->as_string()));
         } else if (request.tool_choice.has_value() && request.tool_choice->disable_parallel.has_value() &&
+                   annotation.source == "anthropic" &&
                    (annotation.kind == "disable_parallel_tool_use" ||
                     (annotation.omission.has_value() && annotation.omission->field == "disable_parallel_tool_use"))) {
             continue;
