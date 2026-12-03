@@ -661,6 +661,29 @@ int main() {
         if (!std::holds_alternative<oxa::ir::MessageStart>((*events)[0]) || std::get<oxa::ir::MessageStart>((*events)[0]).model != "ir") return 53;
     }
 
+
+    // Response text logprobs have no Interactions representation.
+    {
+        oxa::ir::Response response;
+        response.id = "r";
+        response.model = "m";
+        response.stop_reason = "end_turn";
+        oxa::ir::TextBlock text_block;
+        text_block.text = "x";
+        text_block.logprobs = std::string("[{\"token\":\"x\",\"logprob\":-1}]");
+        response.content.push_back(std::move(text_block));
+        auto encoded = oxa::google::interactions::encode_response(response);
+        if (!encoded.ok()) return 54;
+        bool found = false;
+        for (const auto& loss : encoded->losses) {
+            if (loss.path == "content[0]" && loss.field == "logprobs") found = true;
+        }
+        if (!found) {
+            std::cerr << "missing logprobs loss\n";
+            return 55;
+        }
+    }
+
     std::cout << "ok\n";
     return 0;
 }
