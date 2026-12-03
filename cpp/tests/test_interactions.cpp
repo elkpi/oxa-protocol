@@ -400,6 +400,40 @@ int main() {
         if (!enc.apply(oxa::ir::Event{oxa::ir::ContentBlockStop{0}}).ok()) return 65;
         if (enc.apply(oxa::ir::Event{oxa::ir::MessageDelta{"end_turn", std::nullopt, oxa::ir::Usage{}}}).ok()) { std::cerr << "end_turn with tool accepted\n"; return 66; }
     }
+    {
+        auto wire = oxa::json::parse(R"({"z":1,"model":"m","input":[{"type":"text","text":"hi","future":null}],"a":3})");
+        if (!wire.ok()) return 67;
+        auto result = oxa::google::interactions::decode_request(*wire);
+        const std::vector<std::string> expected{"z", "input[0].future", "a"};
+        std::vector<std::string> paths;
+        if (result.ok()) {
+            for (const auto& loss : result->losses) paths.push_back(loss.path);
+        }
+        if (paths != expected) {
+            std::cerr << "request losses did not follow raw member order\n";
+            return 68;
+        }
+    }
+    {
+        oxa::google::interactions::StreamDecoder decoder;
+        const auto feed = [&](std::string_view raw) { return decoder.feed(oxa::json::parse(raw).value()); };
+        if (!feed(R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})").ok() ||
+            !feed(R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})").ok()) return 69;
+        if (feed(R"({"event_type":"interaction.completed","interaction":{"status":"failed","usage":{"extra":1,"total_input_tokens":"bad"}}})").ok() ||
+            !decoder.losses().empty()) {
+            std::cerr << "failed completion committed losses\n";
+            return 70;
+        }
+        auto events = feed(R"({"event_type":"interaction.completed","interaction":{"usage":{"extra":1,"total_input_tokens":1},"status":"failed"}})");
+        if (!events.ok() || events->empty() ||
+            !std::holds_alternative<oxa::ir::ContentBlockStop>(events->front())) return 71;
+        const auto& losses = decoder.losses();
+        if (losses.size() != 2 || losses[0].path != "interaction.usage.extra" ||
+            losses[1].path != "interaction.status") {
+            std::cerr << "retried completion lost source order or duplicated a loss\n";
+            return 72;
+        }
+    }
     std::cout << "ok\n";
     return 0;
 }

@@ -1,5 +1,8 @@
 #include "oxa/google/interactions.hpp"
+#include "interactions_audit.hpp"
+#include "loss_order.hpp"
 
+#include <iterator>
 #include <set>
 #include <string>
 #include <utility>
@@ -45,9 +48,9 @@ StatusOr<ir::Usage> usage_of(const json::Value* value, std::vector<ir::Loss>& lo
             if (key == "total_input_tokens") usage.input_tokens = raw.as_int();
             else usage.output_tokens = raw.as_int();
         } else if (key == "total_thought_tokens") {
-            losses.push_back(make_loss("usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"));
+            losses.push_back(make_loss("interaction.usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"));
         } else {
-            losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
+            losses.push_back(make_loss("interaction.usage." + key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
         }
     }
     return usage;
@@ -62,6 +65,52 @@ json::Value event_object(std::string type) {
 }  // namespace
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
+    const auto before = losses_.size();
+    const bool was_dropped = open_ == "drop";
+    auto result = feed_event(event);
+    if (!result.ok()) {
+        losses_.resize(before);
+        return result;
+    }
+    std::vector<ir::Loss> current(losses_.begin() + before, losses_.end());
+    losses_.resize(before);
+    audit_event(event, was_dropped, current);
+    oxa::google::detail::order_losses_by_source(event, current);
+    losses_.insert(losses_.end(), std::make_move_iterator(current.begin()), std::make_move_iterator(current.end()));
+    return result;
+}
+
+void StreamDecoder::audit_event(const json::Value& event, bool was_dropped, std::vector<ir::Loss>& losses) const {
+    using detail::audit_unknown;
+    const auto* discriminator = field(event, "event_type");
+    if (discriminator == nullptr) discriminator = field(event, "type");
+    const auto& kind = discriminator->as_string();
+    if (kind == "interaction.created" || kind == "interaction.completed") {
+        audit_unknown(event, {"event_type", "type", "interaction"}, "", losses);
+        audit_unknown(*field(event, "interaction"), {"id", "model", "status", "object", "usage"}, "interaction", losses);
+    } else if (kind == "step.start") {
+        audit_unknown(event, {"event_type", "type", "index", "step"}, "", losses);
+        if (open_ == "drop") return;
+        const auto& step = *field(event, "step");
+        if (open_ == "tool") audit_unknown(step, {"type", "id", "name", "arguments"}, "step", losses);
+        else if (open_ == "thinking") audit_unknown(step, {"type", "summary", "signature"}, "step", losses);
+        else audit_unknown(step, {"type", "content"}, "step", losses);
+    } else if (kind == "step.delta" && !was_dropped) {
+        audit_unknown(event, {"event_type", "type", "index", "delta"}, "", losses);
+        const auto& delta = *field(event, "delta");
+        const auto& type = field(delta, "type")->as_string();
+        if (type == "text") audit_unknown(delta, {"type", "text"}, "delta", losses);
+        else if (type == "thought_summary") {
+            audit_unknown(delta, {"type", "content"}, "delta", losses);
+            audit_unknown(*field(delta, "content"), {"type", "text"}, "delta.content", losses);
+        } else if (type == "thought_signature") audit_unknown(delta, {"type", "signature"}, "delta", losses);
+        else if (type == "arguments_delta") audit_unknown(delta, {"type", "arguments"}, "delta", losses);
+    } else if (kind == "step.stop" && !was_dropped) {
+        audit_unknown(event, {"event_type", "type", "index"}, "", losses);
+    }
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed_event(const json::Value& event) {
     if (flushed_) return invalid("interactions: event after Flush");
     if (completed_) return invalid("interactions: event after completion");
     if (!event.is_object()) return invalid("interactions: stream event must be an object");
@@ -225,7 +274,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
         stop_reason = std::string(ir::STOP_TOOL_USE);
     } else {
         stop_reason = std::string(ir::STOP_OTHER);
-        losses_.push_back(make_loss("status", "status", "unmapped-value", "unmapped interaction status " + status));
+        losses_.push_back(make_loss("interaction.status", "status", "unmapped-value", "unmapped interaction status " + status));
     }
     OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
     std::vector<ir::Event> events;

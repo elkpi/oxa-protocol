@@ -1,6 +1,7 @@
 #include "oxa/google/interactions.hpp"
 
-#include <initializer_list>
+#include "interactions_audit.hpp"
+#include "loss_order.hpp"
 #include <optional>
 #include <set>
 #include <string>
@@ -16,13 +17,7 @@ ir::Loss make_loss(std::string path, std::string field, std::string reason, std:
     return ir::Loss{std::move(path), std::move(field), std::move(reason), std::move(detail)};
 }
 
-void audit_unknown(const json::Value& obj, std::initializer_list<const char*> known, const std::string& path, std::vector<ir::Loss>& losses) {
-    for (const auto& [key, _] : obj.as_object()) {
-        bool allowed = false;
-        for (const char* candidate : known) if (key == candidate) { allowed = true; break; }
-        if (!allowed) losses.push_back(make_loss(path.empty() ? key : path + "." + key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
-    }
-}
+using detail::audit_unknown;
 
 bool server_step(std::string_view kind) {
     static const std::set<std::string_view> kinds{
@@ -398,6 +393,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
             losses.push_back(make_loss(key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
         }
     }
+    oxa::google::detail::order_losses_by_source(wire, losses);
     return Conversion<ir::Request>{std::move(request), std::move(losses)};
 }
 
@@ -463,6 +459,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
             else if (key != "total_input_tokens" && key != "total_output_tokens") losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions usage field " + key + " has no IR equivalent"));
         }
     }
+    oxa::google::detail::order_losses_by_source(wire, losses);
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 

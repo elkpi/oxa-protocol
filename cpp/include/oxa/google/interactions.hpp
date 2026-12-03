@@ -21,6 +21,8 @@ public:
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
 
 private:
+    StatusOr<std::vector<ir::Event>> feed_event(const json::Value& event);
+    void audit_event(const json::Value& event, bool was_dropped, std::vector<ir::Loss>& losses) const;
     StatusOr<std::vector<ir::Event>> created(const json::Value& raw);
     StatusOr<std::vector<ir::Event>> start(const json::Value& event);
     StatusOr<std::vector<ir::Event>> delta(const json::Value& event);
