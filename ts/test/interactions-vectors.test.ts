@@ -244,7 +244,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 36);
+  assert.equal(vectors.length, 40);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const isResponse = strings(vector.document.tags, vector.name).includes(
@@ -780,5 +780,97 @@ test("empty signature delta is rejected by the encoder", () => {
       index: 0,
       delta: { type: "signature_delta", signature: "" },
     } as never),
+  );
+});
+
+test("tool call with a text run and thought round-trips", () => {
+  const initial = { role: "user", content: [{ type: "text", text: "hi" }] };
+  const answer = {
+    role: "user",
+    content: [
+      {
+        type: "tool_result",
+        tool_use_id: "c",
+        content: [{ type: "text", text: "ok" }],
+      },
+    ],
+  };
+  const request = {
+    model: "m",
+    messages: [
+      initial,
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+          { type: "text", text: "one" },
+          { type: "text", text: "two" },
+          { type: "thinking", thinking: "Hmm" },
+        ],
+      },
+      answer,
+    ],
+  };
+  const encoded = encodeRequest(request as never);
+  const decoded = decodeRequest(
+    object(parseJson(stringifyJson(encoded.value)), "wire"),
+  );
+  assert.deepEqual(
+    decoded.value.messages.map((message) => [
+      message.role,
+      message.content.length,
+    ]),
+    [
+      ["user", 1],
+      ["assistant", 4],
+      ["user", 1],
+    ],
+  );
+});
+
+test("response media is dropped with one loss each", () => {
+  const raw =
+    '{"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"chart"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"document","mime_type":"application/pdf","data":"AA=="}]}]}';
+  const result = decodeResponse(object(parseJson(raw), "response"));
+  assert.deepEqual(
+    result.value.content.map((block) => block.type),
+    ["text"],
+  );
+  assert.deepEqual(
+    result.losses.map((loss) => [loss.path, loss.reason]),
+    [
+      ["steps[0].content[1]", "unsupported-semantic"],
+      ["steps[0].content[2]", "unsupported-semantic"],
+    ],
+  );
+});
+
+test("completion empty id is rejected while null passes", () => {
+  const decoder = new InteractionsStreamDecoder();
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+      ),
+      "event",
+    ),
+  );
+  assert.throws(() =>
+    decoder.Feed(
+      object(
+        parseJson(
+          '{"event_type":"interaction.completed","interaction":{"id":"","status":"completed"}}',
+        ),
+        "event",
+      ),
+    ),
+  );
+  decoder.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.completed","interaction":{"id":null,"status":"completed"}}',
+      ),
+      "event",
+    ),
   );
 });

@@ -431,7 +431,7 @@ export class InteractionsStreamDecoder {
     if (interaction.id !== undefined && interaction.id !== null) {
       if (typeof interaction.id !== "string")
         fail("interactions: interaction.completed id must be a string");
-      if (interaction.id && this.#id && interaction.id !== this.#id)
+      if (this.#id && interaction.id !== this.#id)
         fail(
           "interactions: interaction.completed id does not match the stream identity",
         );
@@ -439,7 +439,7 @@ export class InteractionsStreamDecoder {
     if (interaction.model !== undefined && interaction.model !== null) {
       if (typeof interaction.model !== "string")
         fail("interactions: interaction.completed model must be a string");
-      if (interaction.model && this.#model && interaction.model !== this.#model)
+      if (this.#model && interaction.model !== this.#model)
         fail(
           "interactions: interaction.completed model does not match the stream identity",
         );

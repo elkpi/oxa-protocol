@@ -109,18 +109,18 @@ function int(value: JsonValue, path: string): bigint {
     fail(`interactions: ${path} must be an integer`);
   return BigInt(value.token);
 }
-function isStep(value: JsonValue): boolean {
-  return (
-    value != null &&
-    typeof value === "object" &&
-    !isJsonArray(value) &&
-    !isJsonNumber(value) &&
-    typeof value.type === "string" &&
-    steps.has(value.type)
-  );
-}
-
 const contentKinds = new Set(["text", "image", "document", "audio", "video"]);
+
+// The message side a step keeps open: assistant steps are model_output,
+// thought, and function_call; user steps are user_input and function_result.
+// A step of that side joins the currently open message instead of starting a
+// new one.
+function openSide(kind: string): "user" | "assistant" | undefined {
+  if (kind === "model_output" || kind === "thought" || kind === "function_call")
+    return "assistant";
+  if (kind === "user_input" || kind === "function_result") return "user";
+  return undefined;
+}
 
 // A step array is recognized by a non-content string `type` at its head, so an
 // unknown step reports one loss instead of rejecting the whole input as an
@@ -488,10 +488,7 @@ function requestStep(
       auditUnknown(step, ["type", "content"], path, losses);
       const role = kind === "user_input" ? "user" : "assistant";
       const last = messages.at(-1);
-      const joins =
-        last?.role === role &&
-        ((kind === "model_output" && prevKind === "function_call") ||
-          (kind === "user_input" && prevKind === "function_result"));
+      const joins = last?.role === role && openSide(prevKind) === role;
       if (joins)
         messages[messages.length - 1] = {
           ...last,
@@ -503,7 +500,15 @@ function requestStep(
   }
   if (kind === "thought") {
     const block = thought(step, path, losses);
-    if (block) messages.push({ role: "assistant", content: [block] });
+    if (block) {
+      const last = messages.at(-1);
+      if (last?.role === "assistant")
+        messages[messages.length - 1] = {
+          ...last,
+          content: [...last.content, block],
+        };
+      else messages.push({ role: "assistant", content: [block] });
+    }
     return;
   }
   if (kind === "function_call") {
@@ -549,7 +554,7 @@ function responseStep(
   if (kind === "user_input" || kind === "function_result")
     fail(`interactions: ${path} ${kind} is not response content`);
   if (kind === "model_output") {
-    const blocks = contentList(step.content, `${path}.content`, losses);
+    const blocks = responseContentList(step.content, `${path}.content`, losses);
     auditUnknown(step, ["type", "content"], path, losses);
     return { blocks, calls: 0 };
   }
@@ -582,6 +587,38 @@ function contentList(
         const block = contentBlock(item, `${path}[${index}]`, losses);
         return block ? [block] : [];
       });
+}
+// Response-side content: media items report one loss and are dropped, because
+// Interactions media is request-side only in this face.
+function responseContentList(
+  value: JsonValue | undefined,
+  path: string,
+  losses: Loss[],
+): Block[] {
+  if (value === undefined) return [];
+  return list(value, path).flatMap((item, index) => {
+    const mediaPath = `${path}[${index}]`;
+    const mediaItem = obj(item, mediaPath);
+    const mediaKind = text(mediaItem.type, `${mediaPath}.type`);
+    if (
+      mediaKind === "image" ||
+      mediaKind === "document" ||
+      mediaKind === "audio" ||
+      mediaKind === "video"
+    ) {
+      losses.push(
+        loss(
+          mediaPath,
+          "type",
+          "unsupported-semantic",
+          "Interactions media is request-side only and has no response representation",
+        ),
+      );
+      return [];
+    }
+    const block = contentBlock(item, mediaPath, losses);
+    return block ? [block] : [];
+  });
 }
 function contentBlock(
   value: JsonValue,
