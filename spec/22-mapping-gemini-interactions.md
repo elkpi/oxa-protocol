@@ -227,7 +227,12 @@ the message delta. Usage on this event follows N-IX-14. Encoding is the
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
-`incomplete`. A block-level `signature` carried on `content_block_start`
+`incomplete`. For a tool block, an encoder MUST synthesize one full
+`arguments_delta` from the block input when no fragments were supplied;
+when fragments are supplied, their exact concatenation MUST equal the
+block input or encoding fails structurally. Native step indexes identify
+the current native step and MUST match on its deltas and stop, including
+for dropped steps. A block-level `signature` carried on `content_block_start`
 is written as one `thought_signature` delta immediately before
 `step.stop`, because `step.start` has no signature field. An encoder
 MUST validate INV-5 and INV-6 itself before writing native events: it
