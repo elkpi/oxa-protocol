@@ -6310,6 +6310,17 @@
       "sha256": "2c8c77a7cb2a6199ce299369615ac5893b0af69bbb52c77894676ced5b0e443c"
     },
     {
+      "name": "interactions.nonstream.non-function-tool-to-ir",
+      "file": "interactions/nonstream/non-function-tool-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "loss",
+        "n-ix-8"
+      ],
+      "sha256": "262d3751d798403cd212b2f6c229cfe08780949d943d2665a65a369ad8c1d34e"
+    },
+    {
       "name": "interactions.nonstream.previous-id-request-to-ir",
       "file": "interactions/nonstream/previous-id-request-to-ir.json",
       "tags": [

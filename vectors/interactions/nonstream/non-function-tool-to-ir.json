@@ -1,0 +1,30 @@
+{
+  "name": "interactions.nonstream.non-function-tool-to-ir",
+  "description": "A tool object whose type is null reports one unsupported-semantic loss and is dropped while the function tool survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": "hi",
+    "tools": [
+      {"type": null},
+      {"type": "function", "name": "f", "parameters": {"type": "object"}}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+    ],
+    "tools": [
+      {"name": "f", "input_schema": {"type": "object"}}
+    ]
+  },
+  "expected_losses": [
+    {"path": "tools[0]", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["request", "tools", "loss", "n-ix-8"]
+}
