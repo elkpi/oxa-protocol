@@ -770,3 +770,74 @@ fn invalid_completion_usage_preserves_block_and_discards_partial_losses() {
         .collect();
     assert_eq!(paths, ["interaction.usage.extra", "interaction.status"]);
 }
+
+#[test]
+fn tool_choice_object_requires_allowed_tools() {
+    let error = interactions::decode_request_json(
+        r#"{"model":"m","input":"hi","generation_config":{"tool_choice":{"disable":true}}}"#,
+        &Config::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("allowed_tools"), "{error}");
+    let (request, losses) = interactions::decode_request_json(
+        r#"{"model":"m","input":"hi","generation_config":{"tool_choice":{"allowed_tools":[{"name":"f"}]}}}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    let actual = serde_json::to_value(&request).unwrap();
+    assert_eq!(actual["tool_choice"]["mode"], "auto");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].reason, oxa_ir::LossReason::Degraded);
+}
+
+#[test]
+fn stream_event_type_null_does_not_fall_back() {
+    let mut decoder = interactions::StreamDecoder::new();
+    assert!(decoder
+        .feed_json(
+            r#"{"event_type":null,"type":"interaction.created","interaction":{"id":"r","model":"m"}}"#,
+        )
+        .is_err());
+}
+
+#[test]
+fn empty_signature_does_not_poison_block() {
+    let mut decoder = interactions::StreamDecoder::new();
+    decoder
+        .feed_json(r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}"#)
+        .unwrap();
+    decoder
+        .feed_json(r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#)
+        .unwrap();
+    assert!(decoder
+        .feed_json(
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""}}"#,
+        )
+        .is_err());
+    decoder
+        .feed_json(
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"S"}}"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn completion_identity_mismatch_is_rejected() {
+    let mut decoder = interactions::StreamDecoder::new();
+    decoder
+        .feed_json(r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}"#)
+        .unwrap();
+    decoder
+        .feed_json(r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#)
+        .unwrap();
+    assert!(decoder
+        .feed_json(
+            r#"{"event_type":"interaction.completed","interaction":{"id":"other","status":"completed"}}"#,
+        )
+        .is_err());
+    decoder
+        .feed_json(
+            r#"{"event_type":"interaction.completed","interaction":{"id":"r","status":"completed"}}"#,
+        )
+        .unwrap();
+}

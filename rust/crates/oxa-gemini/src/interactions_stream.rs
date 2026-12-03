@@ -47,6 +47,27 @@ fn required_str(value: Option<&Value>, path: &str) -> Result<String, Error> {
     }
 }
 
+/// The event kind. `type` is only a fallback when the `event_type` key is
+/// absent; a present `event_type` that is null or not a string is an error.
+fn stream_event_kind(event: &Value) -> Result<&str, Error> {
+    let object = event
+        .as_object()
+        .ok_or_else(|| Error::new("interactions: stream event must be an object"))?;
+    if let Some(value) = object.get("event_type") {
+        return value
+            .as_str()
+            .filter(|kind| !kind.is_empty())
+            .ok_or_else(|| {
+                Error::new("interactions: stream event event_type must be a non-empty string")
+            });
+    }
+    object
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .ok_or_else(|| Error::new("interactions: stream event type is required"))
+}
+
 fn usage_of(value: Option<&Value>, losses: &mut Vec<Loss>) -> Result<Usage, Error> {
     let Some(value) = value else {
         return Ok(Usage::default());
@@ -123,9 +144,10 @@ impl StreamDecoder {
     pub fn feed(&mut self, event: &Value) -> Result<Vec<Event>, Error> {
         let before = self.losses.len();
         let was_dropped = self.open == "drop";
-        match self.feed_event(event) {
+        let kind = stream_event_kind(event)?.to_string();
+        match self.feed_event(event, &kind) {
             Ok(events) => {
-                self.audit_event(event, was_dropped);
+                self.audit_event(event, &kind, was_dropped);
                 Ok(events)
             }
             Err(error) => {
@@ -135,14 +157,10 @@ impl StreamDecoder {
         }
     }
 
-    fn audit_event(&mut self, event: &Value, was_dropped: bool) {
-        let kind = event
-            .get("event_type")
-            .or_else(|| event.get("type"))
-            .and_then(Value::as_str);
+    fn audit_event(&mut self, event: &Value, kind: &str, was_dropped: bool) {
         let losses = &mut self.losses;
         match kind {
-            Some("interaction.created" | "interaction.completed") => {
+            "interaction.created" | "interaction.completed" => {
                 audit_unknown(event, &["event_type", "type", "interaction"], "", losses);
                 audit_unknown(
                     &event["interaction"],
@@ -151,7 +169,7 @@ impl StreamDecoder {
                     losses,
                 );
             }
-            Some("step.start") => {
+            "step.start" => {
                 audit_unknown(event, &["event_type", "type", "index", "step"], "", losses);
                 let step = &event["step"];
                 let fields: &[&str] = match step["type"].as_str() {
@@ -162,7 +180,7 @@ impl StreamDecoder {
                 };
                 audit_unknown(step, fields, "step", losses);
             }
-            Some("step.delta") if !was_dropped => {
+            "step.delta" if !was_dropped => {
                 audit_unknown(event, &["event_type", "type", "index", "delta"], "", losses);
                 let delta = &event["delta"];
                 let fields: &[&str] = match delta["type"].as_str() {
@@ -182,14 +200,14 @@ impl StreamDecoder {
                 };
                 audit_unknown(delta, fields, "delta", losses);
             }
-            Some("step.stop") if !was_dropped => {
+            "step.stop" if !was_dropped => {
                 audit_unknown(event, &["event_type", "type", "index"], "", losses);
             }
             _ => {}
         }
     }
 
-    fn feed_event(&mut self, event: &Value) -> Result<Vec<Event>, Error> {
+    fn feed_event(&mut self, event: &Value, kind: &str) -> Result<Vec<Event>, Error> {
         if self.flushed {
             return Err(Error::new("interactions: event after Flush"));
         }
@@ -197,12 +215,6 @@ impl StreamDecoder {
             return Err(Error::new("interactions: event after completion"));
         }
         let payload = object(event, "stream event")?;
-        let kind = payload
-            .get("event_type")
-            .or_else(|| payload.get("type"))
-            .and_then(Value::as_str)
-            .filter(|kind| !kind.is_empty())
-            .ok_or_else(|| Error::new("interactions: stream event type is required"))?;
         match kind {
             "interaction.created" => {
                 self.created(payload.get("interaction").unwrap_or(&Value::Null))
@@ -370,10 +382,6 @@ impl StreamDecoder {
                 if self.open != "thinking" && self.open != "text" && self.open != "tool" {
                     return Err(Error::new("interactions: signature has no open block"));
                 }
-                if self.signature_seen {
-                    return Err(Error::new("interactions: second signature on one block"));
-                }
-                self.signature_seen = true;
                 let signature = delta
                     .get("signature")
                     .and_then(Value::as_str)
@@ -382,6 +390,10 @@ impl StreamDecoder {
                         Error::new("interactions: signature must be a non-empty string")
                     })?
                     .to_string();
+                if self.signature_seen {
+                    return Err(Error::new("interactions: second signature on one block"));
+                }
+                self.signature_seen = true;
                 let event = Event::ContentBlockDelta {
                     index: self.next,
                     delta: Delta::SignatureDelta { signature },
@@ -490,6 +502,26 @@ impl StreamDecoder {
         }
         let interaction = object(raw, "interaction")?;
         let status = required_str(interaction.get("status"), "status")?;
+        if let Some(value) = interaction.get("id").filter(|value| !value.is_null()) {
+            let id = value.as_str().ok_or_else(|| {
+                Error::new("interactions: interaction.completed id must be a string")
+            })?;
+            if !id.is_empty() && !self.id.is_empty() && id != self.id {
+                return Err(Error::new(
+                    "interactions: interaction.completed id does not match the stream identity",
+                ));
+            }
+        }
+        if let Some(value) = interaction.get("model").filter(|value| !value.is_null()) {
+            let model = value.as_str().ok_or_else(|| {
+                Error::new("interactions: interaction.completed model must be a string")
+            })?;
+            if !model.is_empty() && !self.model.is_empty() && model != self.model {
+                return Err(Error::new(
+                    "interactions: interaction.completed model does not match the stream identity",
+                ));
+            }
+        }
         let retained_calls = self.calls + if self.open == "tool" { 1 } else { 0 };
         let stop_reason = match status.as_str() {
             "completed" => {
@@ -691,6 +723,11 @@ impl StreamEncoder {
                         json!({"type":"thought_summary","content":{"type":"text","text":text}})
                     }
                     Delta::SignatureDelta { signature } => {
+                        if signature.is_empty() {
+                            return Err(Error::new(
+                                "interactions: signature delta requires a non-empty signature",
+                            ));
+                        }
                         self.signature = None;
                         self.signature_seen = true;
                         if self.open == "function_call" {

@@ -69,22 +69,39 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         }
         if let Some(choice) = generation.get("tool_choice") {
             if let Some(mode) = choice.as_str() {
-                if matches!(mode, "auto" | "any" | "none") {
-                    result["tool_choice"] = json!({"mode": mode});
-                } else {
-                    losses.push(loss(
-                        "generation_config.tool_choice",
-                        "tool_choice",
-                        LossReason::Degraded,
-                        if mode == "validated" {
-                            "validated tool choice degrades to auto"
-                        } else {
-                            "allowed tools degrade to auto"
-                        },
-                    ));
-                    result["tool_choice"] = json!({"mode":"auto"});
+                match mode {
+                    "auto" | "any" | "none" => result["tool_choice"] = json!({"mode": mode}),
+                    "validated" => {
+                        losses.push(loss(
+                            "generation_config.tool_choice",
+                            "tool_choice",
+                            LossReason::Degraded,
+                            "validated tool choice degrades to auto",
+                        ));
+                        result["tool_choice"] = json!({"mode":"auto"});
+                    }
+                    other => {
+                        return Err(Error::new(format!(
+                            "interactions: tool_choice {other} is not supported"
+                        )));
+                    }
                 }
-            } else if choice.is_object() {
+            } else if let Some(object) = choice.as_object() {
+                if !object.contains_key("allowed_tools") {
+                    return Err(Error::new(
+                        "interactions: tool_choice object requires allowed_tools",
+                    ));
+                }
+                for key in object.keys() {
+                    if key != "allowed_tools" {
+                        losses.push(loss(
+                            &format!("generation_config.tool_choice.{key}"),
+                            key,
+                            LossReason::UnmappedField,
+                            &format!("Interactions {key} has no IR equivalent"),
+                        ));
+                    }
+                }
                 losses.push(loss(
                     "generation_config.tool_choice",
                     "tool_choice",
@@ -551,6 +568,14 @@ pub fn encode_request_json(
             }
         }
         if let Some(format) = params.get("response_format") {
+            if format.get("strict").is_some_and(|value| !value.is_null()) {
+                losses.push(loss(
+                    "params.response_format.strict",
+                    "strict",
+                    LossReason::UnmappedField,
+                    "Interactions has no strict field",
+                ));
+            }
             out["response_format"] = encode_response_format(format)?;
         }
     }
@@ -1095,6 +1120,14 @@ fn encode_tools(tools: &[Value], losses: &mut Vec<Loss>) -> Result<Vec<Value>, E
                 "interactions: tools[{index}] requires an object input_schema"
             )));
         }
+        if tool.get("strict").is_some_and(|value| !value.is_null()) {
+            losses.push(loss(
+                &format!("tools[{index}].strict"),
+                "strict",
+                LossReason::UnmappedField,
+                "Interactions has no strict field",
+            ));
+        }
         out.push(item);
     }
     Ok(out)
@@ -1282,6 +1315,21 @@ fn is_step_kind(kind: &str) -> bool {
         )
 }
 
+fn is_content_kind(kind: &str) -> bool {
+    matches!(kind, "text" | "image" | "document" | "audio" | "video")
+}
+
+/// Whether an object should project as a step rather than content. Known steps
+/// and any non-empty string type that is not a content kind project as steps,
+/// so an unknown step reports one loss instead of rejecting the whole input as
+/// an unknown content type.
+fn step_like(value: &Value) -> bool {
+    let Some(kind) = value.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    !kind.is_empty() && (is_step_kind(kind) || !is_content_kind(kind))
+}
+
 fn decode_content_item(
     item: &Value,
     path: &str,
@@ -1401,12 +1449,8 @@ fn decode_input(
             json!({"role":"user","content":[{"type":"text","text":text}]}),
         ]);
     }
-    if let Some(object) = input.as_object() {
-        if object
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(is_step_kind)
-        {
+    if let Some(_object) = input.as_object() {
+        if step_like(input) {
             return decode_steps(std::slice::from_ref(input), losses, raw_arguments);
         }
         let mut blocks = Vec::new();
@@ -1426,12 +1470,7 @@ fn decode_input(
     if items.is_empty() {
         return Err(Error::new("interactions: input is empty"));
     }
-    if items
-        .first()
-        .and_then(|item| item.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(is_step_kind)
-    {
+    if items.first().is_some_and(step_like) {
         return decode_steps(items, losses, raw_arguments);
     }
     let mut blocks = Vec::new();
@@ -1453,7 +1492,8 @@ fn decode_steps(
     losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
 ) -> Result<Vec<Value>, Error> {
-    let mut messages = Vec::new();
+    let mut messages: Vec<Value> = Vec::new();
+    let mut prev_kind = "";
     for (index, item) in items.iter().enumerate() {
         let path = format!("input[{index}]");
         let kind = item
@@ -1466,10 +1506,29 @@ fn decode_steps(
                     decode_content_list(item.get("content"), &format!("{path}.content"), losses)?;
                 if !blocks.is_empty() {
                     audit_unknown(item, &["type", "content"], &path, losses);
-                    messages.push(json!({
-                        "role": if kind == "user_input" { "user" } else { "assistant" },
-                        "content": blocks,
-                    }));
+                    let role = if kind == "user_input" {
+                        "user"
+                    } else {
+                        "assistant"
+                    };
+                    let joins = messages
+                        .last()
+                        .is_some_and(|m| m["role"].as_str() == Some(role))
+                        && ((kind == "model_output" && prev_kind == "function_call")
+                            || (kind == "user_input" && prev_kind == "function_result"));
+                    if joins {
+                        if let Some(arr) = messages
+                            .last_mut()
+                            .and_then(|m| m["content"].as_array_mut())
+                        {
+                            arr.extend(blocks);
+                        }
+                    } else {
+                        messages.push(json!({
+                            "role": role,
+                            "content": blocks,
+                        }));
+                    }
                 }
             }
             "thought" => {
@@ -1553,6 +1612,7 @@ fn decode_steps(
                 },
             )),
         }
+        prev_kind = kind;
     }
     Ok(messages)
 }
