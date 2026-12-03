@@ -103,6 +103,19 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
     return Usage(input_tokens=input_tokens, output_tokens=output_tokens), losses
 
 
+def _usage_losses(usage: Usage) -> list[Loss]:
+    losses: list[Loss] = []
+    if usage.output_tokens_details is not None and usage.output_tokens_details.reasoning_tokens is not None:
+        losses.append(Loss("usage.reasoning_tokens", "reasoning_tokens", LOSS_UNMAPPED_FIELD, "Interactions reasoning token detail has no confirmed wire field"))
+    if usage.cache_read_input_tokens is not None:
+        losses.append(Loss("usage.cache_read_input_tokens", "cache_read_input_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cache read token field"))
+    if usage.cache_creation_input_tokens is not None:
+        losses.append(Loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cache creation token field"))
+    if usage.input_tokens_details is not None and usage.input_tokens_details.cached_tokens is not None:
+        losses.append(Loss("usage.cached_tokens", "cached_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cached token detail field"))
+    return losses
+
+
 class StreamDecoder:
     """Incrementally converts parsed Interactions events into IR events."""
 
@@ -239,7 +252,8 @@ class StreamDecoder:
             return []
         self._started = True
         self._id, self._model = identity, model
-        return [MessageStart(id=self._id, model=self._model)]
+        mapped = self._table.map(self._model) if self._table is not None else self._model
+        return [MessageStart(id=self._id, model=mapped)]
 
     def _start(self, event: dict[str, Any]) -> list[Event]:
         if not self._started:
@@ -444,12 +458,13 @@ class StreamEncoder:
                 raise InteractionsStreamError("interactions: message_start requires id and model")
             self._started = True
             self._id, self._model = event.id, event.model
+            mapped = self._table.map(self._model) if self._table is not None else self._model
             return [
                 {
                     "event_type": "interaction.created",
                     "interaction": {
                         "id": self._id,
-                        "model": self._model,
+                        "model": mapped,
                         "status": "in_progress",
                         "object": "interaction",
                     },
@@ -492,7 +507,12 @@ class StreamEncoder:
             else:
                 self._open = "drop"
                 return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
-            return [{"event_type": "step.start", "index": self._next, "step": {"type": self._open}}], []
+            start = {"event_type": "step.start", "index": self._next, "step": {"type": self._open}}
+            if isinstance(block, TextBlock) and block.text:
+                return [start, {"event_type": "step.delta", "index": self._next, "delta": {"type": "text", "text": block.text}}], []
+            if isinstance(block, ThinkingBlock) and block.thinking:
+                return [start, {"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_summary", "content": {"type": "text", "text": block.thinking}}}], []
+            return [start], []
         if isinstance(event, ContentBlockDelta):
             if not self._open or event.index != self._next:
                 raise InteractionsStreamError("interactions: delta does not match open block")
@@ -563,6 +583,7 @@ class StreamEncoder:
             else:
                 raise InteractionsStreamError(f"interactions: stop reason {event.stop_reason} cannot be encoded")
             self._finished = True
+            losses = _usage_losses(event.usage)
             return [
                 {
                     "event_type": "interaction.completed",
@@ -575,7 +596,7 @@ class StreamEncoder:
                         },
                     },
                 }
-            ], []
+            ], losses
         if isinstance(event, MessageDone):
             if not self._finished:
                 raise InteractionsStreamError("interactions: message_done before message_delta")

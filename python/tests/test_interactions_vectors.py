@@ -477,5 +477,34 @@ class InteractionsVectorsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_request_json(request)
 
+    def test_stream_encoder_emits_initial_block_content(self) -> None:
+        encoder = StreamEncoder()
+        decoder = StreamDecoder()
+        text = ""
+        for event in [
+            MessageStart(id="r", model="m"),
+            ContentBlockStart(index=0, block=TextBlock(text="opening")),
+            ContentBlockStop(index=0),
+            MessageDelta(stop_reason="end_turn", usage=Usage()),
+            MessageDone(),
+        ]:
+            wires, _ = encoder.apply(event)
+            for wire in wires:
+                for emitted in decoder.feed(wire):
+                    delta = getattr(emitted, "delta", None)
+                    if delta is not None and delta.__class__.__name__ == "TextDelta":
+                        text += delta.text
+        self.assertEqual(text, "opening")
+
+    def test_stream_model_mapping(self) -> None:
+        from oxa.ir import MessageStart
+        from oxa.modelmap import Table
+
+        table = Table({"wire-model": "caller-model"})
+        created = {"event_type": "interaction.created", "interaction": {"id": "r", "model": "wire-model"}}
+        self.assertEqual(StreamDecoder(table=table).feed(created)[0].model, "caller-model")
+        out = StreamEncoder(table=table).apply(MessageStart(id="r", model="wire-model"))[0][0]
+        self.assertEqual(out["interaction"]["model"], "caller-model")
+
 if __name__ == "__main__":
     unittest.main()
