@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
@@ -106,7 +105,7 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
 		}
 	}
-	orderJSONLosses(raw, d.losses)
+	ir.OrderJSONLosses(raw, d.losses)
 	return req, d.losses, nil
 }
 
@@ -160,7 +159,7 @@ func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
 			d.loss(key, key, ir.LossUnmappedField, "Interactions "+key+" has no IR equivalent")
 		}
 	}
-	orderJSONLosses(raw, d.losses)
+	ir.OrderJSONLosses(raw, d.losses)
 	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: usage}, d.losses, nil
 }
 
@@ -848,93 +847,6 @@ func sortedKeys(obj map[string]json.RawMessage) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// orderJSONLosses reorders losses to follow the source document order, keyed by
-// each loss's source location. It mirrors the Gemini face's ordering pass so a
-// raw JSON input reports losses in encounter order (spec/02 §4).
-func orderJSONLosses(raw []byte, losses []ir.Loss) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	type sourceKey struct{ path, field string }
-	positions := map[sourceKey]int{}
-	record := func(path, field string, offset int) {
-		positions[sourceKey{path, field}] = offset
-		node := sourceKey{path, ""}
-		if _, seen := positions[node]; !seen {
-			positions[node] = offset
-		}
-	}
-	var walk func(string) error
-	walk = func(path string) error {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			for decoder.More() {
-				keyToken, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := keyToken.(string)
-				if !ok {
-					return fmt.Errorf("invalid object key")
-				}
-				child := name
-				if path != "" {
-					child = path + "." + name
-				}
-				record(child, name, int(decoder.InputOffset()))
-				if err := walk(child); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for i := 0; decoder.More(); i++ {
-				child := fmt.Sprintf("%s[%d]", path, i)
-				record(child, "", int(decoder.InputOffset()))
-				if err := walk(child); err != nil {
-					return err
-				}
-			}
-		default:
-			return fmt.Errorf("invalid delimiter")
-		}
-		_, err = decoder.Token()
-		return err
-	}
-	if walk("") != nil {
-		return
-	}
-	offset := func(loss ir.Loss) int {
-		if loss.Reason != ir.LossUnsupportedSemantic {
-			if value, ok := positions[sourceKey{loss.Path, loss.Field}]; ok {
-				return value
-			}
-		}
-		path := loss.Path
-		for {
-			if value, ok := positions[sourceKey{path, ""}]; ok {
-				return value
-			}
-			if path == "" {
-				break
-			}
-			i := strings.LastIndexAny(path, ".[")
-			if i < 0 {
-				break
-			}
-			path = path[:i]
-		}
-		return len(raw) + 1
-	}
-	sort.SliceStable(losses, func(i, j int) bool { return offset(losses[i]) < offset(losses[j]) })
 }
 
 // auditUnknown reports one unmapped-field loss for each member of fields that is
