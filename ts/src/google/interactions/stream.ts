@@ -268,8 +268,8 @@ export class InteractionsStreamDecoder {
       }
       if (this.#sigSeen) fail("interactions: second signature on one block");
       this.#sigSeen = true;
-      if (typeof delta.signature !== "string")
-        fail("interactions: signature must be a string");
+      if (typeof delta.signature !== "string" || delta.signature === "")
+        fail("interactions: signature must be a non-empty string");
       const pending: Event = {
         type: "content_block_delta",
         index: this.#next,
@@ -346,18 +346,17 @@ export class InteractionsStreamDecoder {
   #complete(raw: JsonValue | undefined): Event[] {
     if (!this.#started)
       fail("interactions: completion before interaction.created");
-    const events: Event[] = [];
-    if (this.#open !== "") events.push(...this.#stop());
     const interaction = object(raw, "interaction");
     const status = requiredString(interaction.status, "status");
     const parsed = usageOf(interaction.usage);
     this.#losses.push(...parsed.losses);
+    const retainedCalls = this.#calls + (this.#open === "tool" ? 1 : 0);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
     if (status === "completed") {
-      if (this.#calls > 0)
+      if (retainedCalls > 0)
         fail("interactions: completed stream contains a function call");
     } else if (status === "requires_action") {
-      if (this.#calls === 0)
+      if (retainedCalls === 0)
         fail("interactions: requires_action stream has no function call");
       stop = "tool_use";
     } else {
@@ -369,6 +368,8 @@ export class InteractionsStreamDecoder {
         detail: `unmapped interaction status ${status}`,
       });
     }
+    const events: Event[] = [];
+    if (this.#open !== "") events.push(...this.#stop());
     this.#completed = true;
     events.push({
       type: "message_delta",

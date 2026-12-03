@@ -79,6 +79,26 @@ function loss(
 ): Loss {
   return { path, field, reason, detail };
 }
+
+function auditUnknown(
+  obj: JsonObject,
+  known: readonly string[],
+  path: string,
+  losses: Loss[],
+): void {
+  for (const key of Object.keys(obj)) {
+    if (known.includes(key)) continue;
+    const target = path === "" ? key : `${path}.${key}`;
+    losses.push(
+      loss(
+        target,
+        key,
+        "unmapped-field",
+        `Interactions ${key} has no IR equivalent`,
+      ),
+    );
+  }
+}
 function num(value: JsonValue, path: string): number {
   if (!isJsonNumber(value)) fail(`interactions: ${path} must be a number`);
   return Number(value.token);
@@ -283,7 +303,10 @@ export function encodeRequest(request: Request): ConversionResult<JsonObject> {
         return block.text;
       })
       .join("\n\n");
-  out.input = requestSteps(request.messages, losses);
+  const requestStepValues = requestSteps(request.messages, losses);
+  if (!requestStepValues.length)
+    fail("interactions: request has no encodable input");
+  out.input = requestStepValues;
   if (request.tools?.length) {
     const encoded = encodeTools(request.tools, losses);
     if (encoded.length) out.tools = encoded;
@@ -423,11 +446,13 @@ function requestStep(
   const kind = text(step.type, `${path}.type`);
   if (kind === "user_input" || kind === "model_output") {
     const content = contentList(step.content, `${path}.content`, losses);
-    if (content.length)
+    if (content.length) {
+      auditUnknown(step, ["type", "content"], path, losses);
       messages.push({
         role: kind === "user_input" ? "user" : "assistant",
         content,
       });
+    }
     return;
   }
   if (kind === "thought") {
@@ -529,7 +554,12 @@ function contentBlock(
           "Interactions text annotations have no IR equivalent",
         ),
       );
-    return { type: "text", text: text(item.text, `${path}.text`) };
+    const textBlock = {
+      type: "text" as const,
+      text: text(item.text, `${path}.text`),
+    };
+    auditUnknown(item, ["type", "text", "annotations"], path, losses);
+    return textBlock;
   }
   if (kind === "image") {
     if (item.uri !== undefined) {
@@ -543,11 +573,13 @@ function contentBlock(
       );
       return undefined;
     }
-    return {
-      type: "image",
+    const image = {
+      type: "image" as const,
       media_type: text(item.mime_type, `${path}.mime_type`),
       data: text(item.data, `${path}.data`),
     };
+    auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
+    return image;
   }
   if (kind === "document") {
     if (
@@ -565,6 +597,7 @@ function contentBlock(
       );
       return undefined;
     }
+    auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
     return { type: "document", media_type: "application/pdf", data: item.data };
   }
   losses.push(
@@ -589,6 +622,7 @@ function thought(
     step.summary === undefined ? [] : list(step.summary, `${path}.summary`);
   summary.forEach((item, index) => {
     const entry = obj(item, `${path}.summary[${index}]`);
+    auditUnknown(entry, ["type", "text"], `${path}.summary[${index}]`, losses);
     if (entry.type !== "text")
       losses.push(
         loss(
@@ -606,6 +640,7 @@ function thought(
       : text(step.signature, `${path}.signature`);
   if (!thinking && !signature)
     fail(`interactions: ${path} thought requires summary text or a signature`);
+  auditUnknown(step, ["type", "summary", "signature"], path, losses);
   return { type: "thinking", thinking, ...(signature ? { signature } : {}) };
 }
 function call(step: JsonObject, path: string, losses: Loss[]): Block {
@@ -624,6 +659,7 @@ function call(step: JsonObject, path: string, losses: Loss[]): Block {
         "Interactions function_call arguments have no source JSON text",
       ),
     );
+  auditUnknown(step, ["type", "id", "name", "arguments"], path, losses);
   return {
     type: "tool_use",
     id,
@@ -651,6 +687,7 @@ function result(
     );
     return undefined;
   }
+  auditUnknown(step, ["type", "call_id", "result", "is_error"], path, losses);
   return {
     type: "tool_result",
     tool_use_id: callId,
@@ -672,6 +709,12 @@ function tools(value: JsonValue, losses: Loss[]): Tool[] {
       );
       return [];
     }
+    auditUnknown(
+      tool,
+      ["type", "name", "description", "parameters"],
+      `tools[${index}]`,
+      losses,
+    );
     return [
       {
         name: toolName(text(tool.name, `tools[${index}].name`), index),
@@ -868,12 +911,20 @@ function usageOf(
   };
 }
 function validate(messages: readonly Message[]): void {
-  const answered = new Set<string>();
-  messages.forEach((message, index) => {
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
     const calls = message.content.flatMap((block) =>
       block.type === "tool_use" ? [block.id] : [],
     );
-    if (!calls.length) return;
+    if (!calls.length) {
+      if (message.content.some((block) => block.type === "tool_result"))
+        fail(
+          "interactions: tool result does not answer the immediately preceding assistant message",
+        );
+      index += 1;
+      continue;
+    }
     const next = messages[index + 1];
     const results =
       next?.role === "user"
@@ -883,16 +934,8 @@ function validate(messages: readonly Message[]): void {
         : [];
     if (results.join() !== calls.join())
       fail("interactions: function results do not match the preceding calls");
-    calls.forEach((id) => answered.add(id));
-  });
-  messages.forEach((message) =>
-    message.content.forEach((block) => {
-      if (block.type === "tool_result" && !answered.has(block.tool_use_id))
-        fail(
-          "interactions: tool result does not answer the preceding assistant message",
-        );
-    }),
-  );
+    index += 2;
+  }
 }
 function requestSteps(
   messages: readonly Message[],
@@ -926,12 +969,12 @@ function requestSteps(
       });
       if (content.length) stepsOut.push({ type: "user_input", content });
     } else
-      message.content.forEach((block) => {
+      message.content.forEach((block, j) => {
         if (block.type === "text") {
           if (block.signature)
             losses.push(
               loss(
-                `messages[${i}]`,
+                `messages[${i}].content[${j}]`,
                 "signature",
                 "unmapped-field",
                 "Interactions model_output steps have no signature field",
@@ -949,7 +992,7 @@ function requestSteps(
           if (block.signature)
             losses.push(
               loss(
-                `messages[${i}]`,
+                `messages[${i}].content[${j}]`,
                 "signature",
                 "unmapped-field",
                 "Interactions function_call steps have no signature field",
