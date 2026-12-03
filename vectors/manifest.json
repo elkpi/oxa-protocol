@@ -6362,6 +6362,18 @@
       "sha256": "fbc9bb0fe88dce625a795b6d395e7289cd90e25d4bfc1e0e4034b957718fe3e8"
     },
     {
+      "name": "interactions.nonstream.raw-schema-request-to-ir",
+      "file": "interactions/nonstream/raw-schema-request-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "schema",
+        "n-ix-8",
+        "n-ix-10"
+      ],
+      "sha256": "122a69379c1afd46a4b80f59b1461aaf3114accdcce98b9e6bbdc9484a9ec9e7"
+    },
+    {
       "name": "interactions.nonstream.response-extra-usage-to-ir",
       "file": "interactions/nonstream/response-extra-usage-to-ir.json",
       "tags": [
@@ -6380,6 +6392,16 @@
         "n-ix-10"
       ],
       "sha256": "541b866e100f0f02dd0227d0218c5d0f0e2d546a4b834888f37a1584de36211f"
+    },
+    {
+      "name": "interactions.nonstream.response-media-dropped-to-ir",
+      "file": "interactions/nonstream/response-media-dropped-to-ir.json",
+      "tags": [
+        "response",
+        "media",
+        "n-ix-12"
+      ],
+      "sha256": "eef28752773ac943af2767764203b7d894c217a42401ae3db189f049d385a905"
     },
     {
       "name": "interactions.nonstream.search-step-response-to-ir",
@@ -6530,6 +6552,17 @@
       "sha256": "ad59bb5408731634fcc482469d0f9b147559930e601df8604768387a8c98dde6"
     },
     {
+      "name": "interactions.nonstream.tool-call-then-text-run-to-ir",
+      "file": "interactions/nonstream/tool-call-then-text-run-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-7"
+      ],
+      "sha256": "4411d89f79782c369f813f3024ead7d072a09c780047f80618c87d375c4de747"
+    },
+    {
       "name": "interactions.nonstream.tool-call-then-text-to-ir",
       "file": "interactions/nonstream/tool-call-then-text-to-ir.json",
       "tags": [
@@ -6539,6 +6572,18 @@
         "n-ix-7"
       ],
       "sha256": "5291dff89ad2b1624afd4be536b6890a39f20094661ccd7e0130a271ee4eb924"
+    },
+    {
+      "name": "interactions.nonstream.tool-call-then-thought-to-ir",
+      "file": "interactions/nonstream/tool-call-then-thought-to-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-ix-3",
+        "n-ix-6",
+        "n-ix-7"
+      ],
+      "sha256": "41323074587727ccfe1e0e0f25c088046cfd816a8a28af89c2bd65d5972c1956"
     },
     {
       "name": "interactions.nonstream.tool-loop-request-to-ir",
