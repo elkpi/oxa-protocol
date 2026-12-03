@@ -633,14 +633,31 @@ impl StreamEncoder {
                     )));
                 }
                 self.signature_seen = false;
+                let mut initial: Option<Value> = None;
                 match block {
-                    Block::Text { signature, .. } => {
+                    Block::Text {
+                        text, signature, ..
+                    } => {
                         self.open = "model_output".into();
                         self.signature = signature.clone();
+                        if !text.is_empty() {
+                            initial = Some(
+                                json!({"event_type":"step.delta","index":self.next,"delta":{"type":"text","text":text}}),
+                            );
+                        }
                     }
-                    Block::Thinking { signature, .. } => {
+                    Block::Thinking {
+                        thinking,
+                        signature,
+                        ..
+                    } => {
                         self.open = "thought".into();
                         self.signature = signature.clone();
+                        if !thinking.is_empty() {
+                            initial = Some(
+                                json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_summary","content":{"type":"text","text":thinking}}}),
+                            );
+                        }
                     }
                     Block::ToolUse {
                         id,
@@ -686,12 +703,13 @@ impl StreamEncoder {
                         ));
                     }
                 }
-                Ok((
-                    vec![
-                        json!({"event_type":"step.start","index":self.next,"step":{"type":self.open}}),
-                    ],
-                    Vec::new(),
-                ))
+                let mut events = vec![
+                    json!({"event_type":"step.start","index":self.next,"step":{"type":self.open}}),
+                ];
+                if let Some(delta) = initial {
+                    events.push(delta);
+                }
+                Ok((events, Vec::new()))
             }
             Event::ContentBlockDelta { index, delta } => {
                 if self.open.is_empty() || *index != self.next {
@@ -831,11 +849,44 @@ impl StreamEncoder {
                     }
                 };
                 self.finished = true;
+                let mut losses = Vec::new();
+                if usage.output_tokens_details.is_some() {
+                    losses.push(loss(
+                        "usage.reasoning_tokens",
+                        "reasoning_tokens",
+                        LossReason::UnmappedField,
+                        "Interactions reasoning token detail has no confirmed wire field",
+                    ));
+                }
+                if usage.cache_read_input_tokens.is_some() {
+                    losses.push(loss(
+                        "usage.cache_read_input_tokens",
+                        "cache_read_input_tokens",
+                        LossReason::UnmappedField,
+                        "Interactions has no cache read token field",
+                    ));
+                }
+                if usage.cache_creation_input_tokens.is_some() {
+                    losses.push(loss(
+                        "usage.cache_creation_input_tokens",
+                        "cache_creation_input_tokens",
+                        LossReason::UnmappedField,
+                        "Interactions has no cache creation token field",
+                    ));
+                }
+                if usage.input_tokens_details.is_some() {
+                    losses.push(loss(
+                        "usage.cached_tokens",
+                        "cached_tokens",
+                        LossReason::UnmappedField,
+                        "Interactions has no cached token detail field",
+                    ));
+                }
                 Ok((
                     vec![
                         json!({"event_type":"interaction.completed","interaction":{"id":self.id,"status":status,"usage":{"total_input_tokens":usage.input_tokens,"total_output_tokens":usage.output_tokens}}}),
                     ],
-                    Vec::new(),
+                    losses,
                 ))
             }
             Event::MessageDone {} => {

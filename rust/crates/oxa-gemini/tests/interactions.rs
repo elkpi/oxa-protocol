@@ -1057,3 +1057,29 @@ fn encoder_rejects_an_assistant_first_request() {
     };
     assert!(interactions::encode_request_json(&request, &Config::default()).is_err());
 }
+
+#[test]
+fn encode_applies_the_model_map() {
+    let mut config = Config::default();
+    config.model_map.insert("ir-model", "wire-model");
+    let (request, _) = interactions::decode_request_json(
+        r#"{"model":"ir-model","input":"hello"}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    let (request_wire, _) = interactions::encode_request_json(&request, &config).unwrap();
+    assert!(
+        request_wire.contains("\"model\":\"wire-model\""),
+        "{request_wire}"
+    );
+    let (response, _) = interactions::decode_response_json(
+        r#"{"id":"r","model":"ir-model","status":"completed"}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    let (response_wire, _) = interactions::encode_response_json(&response, &config).unwrap();
+    assert!(
+        response_wire.contains("\"model\":\"wire-model\""),
+        "{response_wire}"
+    );
+}

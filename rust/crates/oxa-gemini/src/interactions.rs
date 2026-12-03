@@ -498,11 +498,11 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
 
 pub fn encode_request_json(
     request: &Request,
-    _config: &Config,
+    config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
     let value = serde_json::to_value(request)?;
     let mut losses = Vec::new();
-    let mut out = json!({"model": value["model"]});
+    let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
         let mut parts = Vec::new();
         for (index, block) in system.iter().enumerate() {
@@ -723,7 +723,7 @@ pub fn encode_request_json(
 
 pub fn encode_response_json(
     response: &Response,
-    _config: &Config,
+    config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
     if !matches!(
         response.stop_reason,
@@ -805,7 +805,7 @@ pub fn encode_response_json(
             losses.push(loss(path, field, LossReason::UnmappedField, detail));
         }
     }
-    let out = json!({"id":value["id"],"model":value["model"],"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
+    let out = json!({"id":value["id"],"model": config.map_model(response.model.as_str()),"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
     Ok((
         serialize_steps_with_raw_arguments(out, "steps", &raw_arguments)?,
         losses,
