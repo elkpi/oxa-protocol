@@ -736,3 +736,37 @@ fn stream_encoder_validates_identity_and_tool_blocks() {
         assert!(failed, "expected a structural error for {events:?}");
     }
 }
+
+#[test]
+fn raw_request_losses_follow_source_order() {
+    let raw = r#"{"z":1,"model":"m","input":[{"type":"text","text":"hi","future":null}],"a":3}"#;
+    let (_, losses) = interactions::decode_request_json(raw, &Config::default()).unwrap();
+    let paths: Vec<_> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert_eq!(paths, ["z", "input[0].future", "a"]);
+}
+
+#[test]
+fn invalid_completion_usage_preserves_block_and_discards_partial_losses() {
+    let mut decoder = interactions::StreamDecoder::new();
+    for raw in [
+        r#"{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}"#,
+        r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#,
+    ] {
+        decoder.feed_json(raw).unwrap();
+    }
+    let bad = r#"{"event_type":"interaction.completed","interaction":{"status":"failed","usage":{"extra":1,"total_input_tokens":"bad"}}}"#;
+    assert!(decoder.feed_json(bad).is_err());
+    assert!(decoder.losses().is_empty());
+    let good = r#"{"event_type":"interaction.completed","interaction":{"usage":{"extra":1,"total_input_tokens":1},"status":"failed"}}"#;
+    let events = decoder.feed_json(good).unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(oxa_ir::Event::ContentBlockStop { index: 0 })
+    ));
+    let paths: Vec<_> = decoder
+        .losses()
+        .iter()
+        .map(|loss| loss.path.as_str())
+        .collect();
+    assert_eq!(paths, ["interaction.usage.extra", "interaction.status"]);
+}

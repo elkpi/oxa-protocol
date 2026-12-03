@@ -346,7 +346,10 @@ fn loss_field_key(loss: &Loss) -> (Vec<PathSeg>, String) {
     (parse_path_segs(&loss.path), loss.field.clone())
 }
 
-fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
+pub(crate) fn order_json_losses(raw: &str, losses: &mut [Loss]) -> Result<(), Error> {
+    if losses.len() < 2 {
+        return Ok(());
+    }
     let root: &serde_json::value::RawValue =
         serde_json::from_str(raw).map_err(|err| Error::new(err.to_string()))?;
     let mut nodes = std::collections::HashMap::new();

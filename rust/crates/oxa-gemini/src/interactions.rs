@@ -266,6 +266,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         }
     }
     let request = serde_json::from_value(result)?;
+    crate::decode::order_json_losses(raw, &mut losses)?;
     Ok((request, losses))
 }
 
@@ -278,7 +279,7 @@ fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     }
 }
 
-fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &mut Vec<Loss>) {
+pub(super) fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &mut Vec<Loss>) {
     if let Some(map) = value.as_object() {
         for key in map.keys() {
             if !known.contains(&key.as_str()) {
@@ -454,6 +455,7 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
         "stop_reason": stop,
         "usage": usage,
     }))?;
+    crate::decode::order_json_losses(raw, &mut losses)?;
     Ok((response, losses))
 }
 

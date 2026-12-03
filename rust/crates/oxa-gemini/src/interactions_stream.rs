@@ -3,6 +3,7 @@
 use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 use serde_json::{Map, Value, json};
 
+use super::audit_unknown;
 use crate::Error;
 
 const SERVERS: &[&str] = &[
@@ -67,13 +68,13 @@ fn usage_of(value: Option<&Value>, losses: &mut Vec<Loss>) -> Result<Usage, Erro
                 }
             }
             "total_thought_tokens" => losses.push(loss(
-                "usage.total_thought_tokens",
+                "interaction.usage.total_thought_tokens",
                 "total_thought_tokens",
                 LossReason::UnmappedField,
                 "Interactions total_thought_tokens has no confirmed IR equivalent",
             )),
             other => losses.push(loss(
-                &format!("usage.{other}"),
+                &format!("interaction.usage.{other}"),
                 other,
                 LossReason::UnmappedField,
                 &format!("Interactions {other} has no IR equivalent"),
@@ -113,10 +114,82 @@ impl StreamDecoder {
     }
 
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
-        self.feed(&serde_json::from_str(raw)?)
+        let before = self.losses.len();
+        let events = self.feed(&serde_json::from_str(raw)?)?;
+        crate::decode::order_json_losses(raw, &mut self.losses[before..])?;
+        Ok(events)
     }
 
     pub fn feed(&mut self, event: &Value) -> Result<Vec<Event>, Error> {
+        let before = self.losses.len();
+        let was_dropped = self.open == "drop";
+        match self.feed_event(event) {
+            Ok(events) => {
+                self.audit_event(event, was_dropped);
+                Ok(events)
+            }
+            Err(error) => {
+                self.losses.truncate(before);
+                Err(error)
+            }
+        }
+    }
+
+    fn audit_event(&mut self, event: &Value, was_dropped: bool) {
+        let kind = event
+            .get("event_type")
+            .or_else(|| event.get("type"))
+            .and_then(Value::as_str);
+        let losses = &mut self.losses;
+        match kind {
+            Some("interaction.created" | "interaction.completed") => {
+                audit_unknown(event, &["event_type", "type", "interaction"], "", losses);
+                audit_unknown(
+                    &event["interaction"],
+                    &["id", "model", "status", "object", "usage"],
+                    "interaction",
+                    losses,
+                );
+            }
+            Some("step.start") => {
+                audit_unknown(event, &["event_type", "type", "index", "step"], "", losses);
+                let step = &event["step"];
+                let fields: &[&str] = match step["type"].as_str() {
+                    Some("function_call") => &["type", "id", "name", "arguments"],
+                    Some("thought") => &["type", "summary", "signature"],
+                    Some("model_output") => &["type", "content"],
+                    _ => return,
+                };
+                audit_unknown(step, fields, "step", losses);
+            }
+            Some("step.delta") if !was_dropped => {
+                audit_unknown(event, &["event_type", "type", "index", "delta"], "", losses);
+                let delta = &event["delta"];
+                let fields: &[&str] = match delta["type"].as_str() {
+                    Some("text") => &["type", "text"],
+                    Some("thought_summary") => {
+                        audit_unknown(
+                            &delta["content"],
+                            &["type", "text"],
+                            "delta.content",
+                            losses,
+                        );
+                        &["type", "content"]
+                    }
+                    Some("thought_signature") => &["type", "signature"],
+                    Some("arguments_delta") => &["type", "arguments"],
+                    _ => return,
+                };
+                audit_unknown(delta, fields, "delta", losses);
+            }
+            Some("step.stop") if !was_dropped => {
+                audit_unknown(event, &["event_type", "type", "index"], "", losses);
+            }
+            _ => {}
+        }
+    }
+
+    fn feed_event(&mut self, event: &Value) -> Result<Vec<Event>, Error> {
         if self.flushed {
             return Err(Error::new("interactions: event after Flush"));
         }
@@ -437,7 +510,7 @@ impl StreamDecoder {
             }
             other => {
                 self.losses.push(loss(
-                    "status",
+                    "interaction.status",
                     "status",
                     LossReason::UnmappedValue,
                     &format!("unmapped interaction status {other}"),
