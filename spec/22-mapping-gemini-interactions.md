@@ -112,8 +112,9 @@ a function `Tool`. `name` is required and non-empty. `description` is
 optional. `parameters` is required and MUST be a JSON object; it is
 stored verbatim as `input_schema`. A tool with no `name` or no object
 `parameters` is a structural error, because the IR requires
-`input_schema` on function tools. Every non-function tool reports one
-`unsupported-semantic` loss and is dropped.
+`input_schema` on function tools. An entry that is not an object is a
+structural error; an object whose `type` is missing, `null`, or not
+`"function"` reports one `unsupported-semantic` loss and is dropped.
 
 **N-IX-9.** `generation_config` maps `temperature`, `top_p`,
 `max_output_tokens`, and `stop_sequences` to the same-named IR params
@@ -125,7 +126,9 @@ reports one `unmapped-field` loss at its own path. `tool_choice` values
 `auto`, `any`, and `none` map to those IR modes. `validated`, and a
 choice that carries `allowed_tools`, each report
 one `degraded` loss and the choice becomes `auto`. Any other
-`tool_choice` value is a structural error.
+`tool_choice` value is a structural error. Numeric bounds (for example a
+negative `temperature` or `max_output_tokens`) are not validated here;
+values pass through as written.
 
 **N-IX-10.** `response_format`, when present, MUST be an object or an
 array; `null` or any other type is a structural error. `{type: "text",
@@ -170,9 +173,10 @@ structural error.
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer
 type is a structural error. `total_thought_tokens` reports one
-`unmapped-field` loss and is not added to either total. Absent usage
-uses the zero envelope and reports no loss. Every other usage field
-reports one `unmapped-field` loss.
+`unmapped-field` loss and is not added to either total. Only an absent
+usage field uses the zero envelope and reports no loss; a `usage` member
+that is present but not an object, including `null`, is a structural
+error. Every other usage field reports one `unmapped-field` loss.
 
 ## 5. Encode — IR → Interactions
 
@@ -223,7 +227,9 @@ emits nothing and records no loss.
 **N-IX-19.** `step.start` opens one block; emitted IR block indexes are
 contiguous from zero. Native step indexes MAY skip values, including
 when no step is dropped; a delta or stop whose native index does not
-match the open step is a structural error. `model_output` opens an
+match the open step is a structural error. `step` MUST be an object
+with a string `type`; `delta` MUST be an object with a string `type`.
+`model_output` opens an
 empty text block, `thought` opens an
 empty thinking block, and `function_call` is buffered until `step.stop`. Its `tool_use` input is
 the exact concatenation of `arguments_delta` fragments, and a call with
@@ -240,12 +246,17 @@ no open step, or a stop with no open step is a structural error.
 tool block; on a buffered tool block it is held until the block opens
 and is emitted after the argument fragments. `arguments_delta.arguments`
 is opaque JSON text and becomes `input_json_delta.partial_json` without
-parsing; it is legal only in `function_call`. Any other delta type
-records one `unsupported-semantic` loss.
+parsing; it is legal only in `function_call`. A `text`, `arguments`, or
+`signature` member that is missing or not a string is a structural
+error, and `thought_summary` requires a `content.text` string. Any other
+delta type records one `unsupported-semantic` loss.
 
 **N-IX-21.** `interaction.completed` requires `status`. `completed` is
 `end_turn` and `requires_action` is `tool_use`. Any other status is
-`other` plus one `unmapped-value` loss. An open step is stopped before
+`other` plus one `unmapped-value` loss. A `requires_action` completion
+with no retained function call, or a `completed` completion with a
+retained function call, is a structural error, mirroring N-IX-13. An
+open step is stopped before
 the message delta. Usage on this event follows N-IX-14. Encoding is the
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
@@ -258,6 +269,9 @@ the current native step and MUST match on its deltas and stop, including
 for dropped steps. A block-level `signature` carried on `content_block_start`
 is written as one `thought_signature` delta immediately before
 `step.stop`, because `step.start` has no signature field. An encoder
+requires a non-empty `message_start` id and model and a tool block with
+a non-empty id and name and an object-valued input; a violation is a
+structural error. An encoder
 MUST validate INV-5 and INV-6 itself before writing native events: it
 rejects an event before `message_start`, a duplicate `message_start`, a
 non-contiguous block index, a delta or stop whose index does not match
