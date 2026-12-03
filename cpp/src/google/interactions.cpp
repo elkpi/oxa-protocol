@@ -723,14 +723,22 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response) 
     out.set("status", json::Value::string(response.stop_reason == "tool_use" ? "requires_action" : "completed"));
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
-    auto add_usage_loss = [&](bool present, const char* path, const char* field, const char* detail) {
-        if (present) losses.push_back(make_loss(path, field, "unmapped-field", detail));
-    };
-    add_usage_loss(response.usage.output_tokens_details.has_value(), "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field");
-    add_usage_loss(response.usage.cache_read_input_tokens.has_value(), "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field");
-    add_usage_loss(response.usage.cache_creation_input_tokens.has_value(), "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field");
-    add_usage_loss(response.usage.input_tokens_details.has_value(), "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field");
+    auto usage_loss_list = usage_losses(response.usage);
+    losses.insert(losses.end(), std::make_move_iterator(usage_loss_list.begin()), std::make_move_iterator(usage_loss_list.end()));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+std::vector<ir::Loss> usage_losses(const ir::Usage& usage) {
+    std::vector<ir::Loss> losses;
+    if (usage.output_tokens_details.has_value())
+        losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
+    if (usage.cache_read_input_tokens.has_value())
+        losses.push_back(make_loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"));
+    if (usage.cache_creation_input_tokens.has_value())
+        losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
+    if (usage.input_tokens_details.has_value())
+        losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
+    return losses;
 }
 
 }  // namespace oxa::google::interactions

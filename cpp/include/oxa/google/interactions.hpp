@@ -11,6 +11,10 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire);
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request);
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response);
 
+// Reports IR usage details the Interactions wire envelope cannot carry. The
+// non-streaming and streaming encoders share it so both report identical losses.
+std::vector<ir::Loss> usage_losses(const ir::Usage& usage);
+
 // Streaming converters (spec/22 §6).
 class StreamDecoder {
 public:

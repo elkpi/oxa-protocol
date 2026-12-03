@@ -487,14 +487,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         json::Value raw = event_object("interaction.completed");
         raw.set("interaction", std::move(interaction));
         events.push_back(std::move(raw));
-        if (message->usage.output_tokens_details.has_value())
-            losses.push_back(make_loss("usage.reasoning_tokens", "reasoning_tokens", "unmapped-field", "Interactions reasoning token detail has no confirmed wire field"));
-        if (message->usage.cache_read_input_tokens.has_value())
-            losses.push_back(make_loss("usage.cache_read_input_tokens", "cache_read_input_tokens", "unmapped-field", "Interactions has no cache read token field"));
-        if (message->usage.cache_creation_input_tokens.has_value())
-            losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
-        if (message->usage.input_tokens_details.has_value())
-            losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
+        auto usage_losses_ = usage_losses(message->usage);
+        losses.insert(losses.end(), std::make_move_iterator(usage_losses_.begin()), std::make_move_iterator(usage_losses_.end()));
         finished_ = true;
     } else if (std::holds_alternative<ir::MessageDone>(event)) {
         if (!finished_) return invalid("interactions: message_done before message_delta");
