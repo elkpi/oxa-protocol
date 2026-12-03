@@ -544,6 +544,29 @@ int main() {
             return 414;
         }
     }
+    {
+        auto wire = oxa::json::parse(R"({"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":{ "type" : "object" }}})");
+        if (!wire.ok()) return 415;
+        auto first = oxa::google::interactions::decode_request(*wire);
+        if (!first.ok()) return 416;
+        auto encoded = oxa::google::interactions::encode_request(first->value);
+        if (!encoded.ok()) return 417;
+        // In-process round trip: the encoder emits a raw schema span that the
+        // decoder must accept without serialization.
+        if (!oxa::google::interactions::decode_request(encoded->value).ok()) {
+            std::cerr << "in-process structured-output round trip failed\n";
+            return 418;
+        }
+        auto array_schema = oxa::json::parse(R"({"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":[]}})");
+        if (!array_schema.ok() || oxa::google::interactions::decode_request(*array_schema).ok()) {
+            std::cerr << "array schema was accepted\n";
+            return 419;
+        }
+    }
+    {
+        auto assistant_first = oxa::json::parse(R"({"model":"m","input":[{"type":"model_output","content":[{"type":"text","text":"x"}]}]})");
+        if (!assistant_first.ok() || oxa::google::interactions::decode_request(*assistant_first).ok()) return 420;
+    }
     std::cout << "ok\n";
     return 0;
 }

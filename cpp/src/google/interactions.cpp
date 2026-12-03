@@ -53,9 +53,14 @@ std::string raw_object(const json::Value& value) {
     return slice.empty() ? json::serialize(value) : std::string(slice);
 }
 
-StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
+StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses, bool response = false) {
     if (!item.is_object() || item.get("type") == nullptr || !item.get("type")->is_string()) return invalid("interactions: " + path + " content type is required");
     const std::string& kind = item.get("type")->as_string();
+    if (response && (kind == "image" || kind == "document" || kind == "audio" || kind == "video")) {
+        // Interactions media is request-side only in this face.
+        losses.push_back(make_loss(path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"));
+        return std::optional<ir::Block>{};
+    }
     if (kind == "text") {
         if (item.get("text") == nullptr || !item.get("text")->is_string()) return invalid("interactions: " + path + " text is required");
         if (item.get("annotations") != nullptr) losses.push_back(make_loss(path + ".annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"));
@@ -83,35 +88,12 @@ StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const 
     return std::optional<ir::Block>{};
 }
 
-StatusOr<std::vector<ir::Block>> content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses) {
+StatusOr<std::vector<ir::Block>> content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses, bool response = false) {
     std::vector<ir::Block> blocks;
     if (value == nullptr) return blocks;
     if (!value->is_array()) return invalid("interactions: " + path + " must be an array");
     for (std::size_t i = 0; i < value->as_array().size(); ++i) {
-        auto block = content_block(value->as_array()[i], path + "[" + std::to_string(i) + "]", losses);
-        if (!block.ok()) return block.status();
-        if (block->has_value()) blocks.push_back(std::move(**block));
-    }
-    return blocks;
-}
-
-// Response-side content: media items report one loss and are dropped, because
-// Interactions media is request-side only in this face.
-StatusOr<std::vector<ir::Block>> response_content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses) {
-    std::vector<ir::Block> blocks;
-    if (value == nullptr) return blocks;
-    if (!value->is_array()) return invalid("interactions: " + path + " must be an array");
-    for (std::size_t i = 0; i < value->as_array().size(); ++i) {
-        const json::Value& item = value->as_array()[i];
-        const std::string item_path = path + "[" + std::to_string(i) + "]";
-        if (item.get("type") != nullptr && item.get("type")->is_string()) {
-            const std::string& kind = item.get("type")->as_string();
-            if (kind == "image" || kind == "document" || kind == "audio" || kind == "video") {
-                losses.push_back(make_loss(item_path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"));
-                continue;
-            }
-        }
-        auto block = content_block(item, item_path, losses);
+        auto block = content_block(value->as_array()[i], path + "[" + std::to_string(i) + "]", losses, response);
         if (!block.ok()) return block.status();
         if (block->has_value()) blocks.push_back(std::move(**block));
     }
@@ -440,9 +422,20 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) {
             audit_unknown(*format, {"type", "mime_type", "schema"}, "response_format", losses);
             ir::ResponseFormat response_format;
             if (const json::Value* schema = format->get("schema")) {
-                if (!schema->is_object()) return invalid("interactions: response_format schema must be an object");
-                response_format.type = "json_schema";
-                response_format.schema = *schema;
+                // Accept a raw JSON span (our own encoder emits one to preserve
+                // the source text) as long as it parses to an object; store a
+                // plain object that still carries the source span for re-encode.
+                if (schema->is_raw()) {
+                    auto parsed = json::parse(schema->as_raw_text());
+                    if (!parsed.ok() || !parsed->is_object()) return invalid("interactions: response_format schema must be an object");
+                    response_format.type = "json_schema";
+                    response_format.schema = *parsed;
+                } else if (schema->is_object()) {
+                    response_format.type = "json_schema";
+                    response_format.schema = *schema;
+                } else {
+                    return invalid("interactions: response_format schema must be an object");
+                }
             } else response_format.type = "json_object";
             params.response_format = std::move(response_format);
             has_params = true;
@@ -497,7 +490,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
             const std::string path = "steps[" + std::to_string(i) + "]";
             if (kind == "user_input" || kind == "function_result") return invalid("interactions: " + path + " " + kind + " is not response content");
             if (kind == "model_output") {
-                auto blocks = response_content_list(step.get("content"), path + ".content", losses);
+                auto blocks = content_list(step.get("content"), path + ".content", losses, true);
                 if (!blocks.ok()) return blocks.status();
                 audit_unknown(step, {"type", "content"}, path, losses);
                 content.insert(content.end(), std::make_move_iterator(blocks->begin()), std::make_move_iterator(blocks->end()));
@@ -611,6 +604,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
         out.set("system_instruction", json::Value::string(std::move(instruction)));
     }
     if (input.as_array().empty()) return invalid("interactions: request has no encodable input");
+    {
+        const json::Value& first = input.as_array()[0];
+        const json::Value* type = first.get("type");
+        if (type == nullptr || !type->is_string() || type->as_string() != "user_input") {
+            return invalid("interactions: request must begin with a user message (INV-2)");
+        }
+    }
     out.set("input", std::move(input));
     if (request.tools.has_value()) {
         json::Value tools = json::Value::array();
@@ -646,7 +646,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request) {
                 json::Value format = json::Value::object(); format.set("type", json::Value::string("text"));
                 if (rf.type == "json_schema") {
                     format.set("mime_type", json::Value::string("application/json"));
-                    if (!rf.schema.has_value()) return invalid("interactions: json_schema response format requires a schema");
+                    if (!rf.schema.has_value() || !rf.schema->is_object()) return invalid("interactions: json_schema response format requires an object schema");
                     // Preserve the schema source text (spec/01 §3.7.1): the IR
                     // value retains its source span, so emit it verbatim.
                     auto preserved = json::preserve_source(*rf.schema);
