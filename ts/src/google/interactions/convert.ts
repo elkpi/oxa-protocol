@@ -19,6 +19,7 @@ import {
   type JsonValue,
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
+import { orderJsonLosses } from "../../json/loss-order.js";
 
 const servers = new Set([
   "google_search_call",
@@ -80,7 +81,7 @@ function loss(
   return { path, field, reason, detail };
 }
 
-function auditUnknown(
+export function auditUnknown(
   obj: JsonObject,
   known: readonly string[],
   path: string,
@@ -222,7 +223,7 @@ export function decodeRequest(wire: JsonObject): ConversionResult<Request> {
       ...(Object.keys(params).length ? { params } : {}),
       ...(native.length ? { native } : {}),
     },
-    losses,
+    losses: orderJsonLosses(wire, losses),
   };
 }
 
@@ -281,7 +282,7 @@ export function decodeResponse(wire: JsonObject): ConversionResult<Response> {
       stop_reason: statusOf(wire.status, calls, losses),
       usage: usageOf(wire.usage, losses),
     },
-    losses,
+    losses: orderJsonLosses(wire, losses),
   };
 }
 
@@ -955,7 +956,10 @@ function validate(messages: readonly Message[]): void {
             block.type === "tool_result" ? [block.tool_use_id] : [],
           )
         : [];
-    if (results.join() !== calls.join())
+    if (
+      results.length !== calls.length ||
+      calls.some((id, i) => id !== results[i])
+    )
       fail("interactions: function results do not match the preceding calls");
     index += 2;
   }

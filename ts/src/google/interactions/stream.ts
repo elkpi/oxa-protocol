@@ -10,6 +10,8 @@ import {
   type JsonValue,
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
+import { orderJsonLosses } from "../../json/loss-order.js";
+import { auditUnknown } from "./convert.js";
 
 const servers = new Set([
   "google_search_call",
@@ -76,12 +78,12 @@ function usageOf(value: JsonValue | undefined): {
   let output = 0n;
   for (const key of Object.keys(fields).sort()) {
     if (key === "total_input_tokens" || key === "total_output_tokens") {
-      const parsed = count(fields[key], `usage.${key}`);
+      const parsed = count(fields[key], `interaction.usage.${key}`);
       if (key === "total_input_tokens") input = parsed;
       else output = parsed;
     } else if (key === "total_thought_tokens") {
       losses.push({
-        path: "usage.total_thought_tokens",
+        path: "interaction.usage.total_thought_tokens",
         field: "total_thought_tokens",
         reason: "unmapped-field",
         detail:
@@ -89,7 +91,7 @@ function usageOf(value: JsonValue | undefined): {
       });
     } else {
       losses.push({
-        path: `usage.${key}`,
+        path: `interaction.usage.${key}`,
         field: key,
         reason: "unmapped-field",
         detail: `Interactions ${key} has no IR equivalent`,
@@ -122,6 +124,72 @@ export class InteractionsStreamDecoder {
   }
 
   Feed(event: JsonObject): readonly Event[] {
+    const before = this.#losses.length;
+    const wasDropped = this.#open === "drop";
+    let events: readonly Event[];
+    try {
+      events = this.#feed(event);
+    } catch (error) {
+      this.#losses.length = before;
+      throw error;
+    }
+    this.#auditEvent(event, wasDropped);
+    const ordered = orderJsonLosses(event, this.#losses.splice(before));
+    for (const item of ordered) this.#losses.push(item);
+    return events;
+  }
+
+  #auditEvent(event: JsonObject, wasDropped: boolean): void {
+    const kind = event.event_type ?? event.type;
+    const envelope = ["event_type", "type"];
+    if (kind === "interaction.created" || kind === "interaction.completed") {
+      auditUnknown(event, [...envelope, "interaction"], "", this.#losses);
+      auditUnknown(
+        object(event.interaction, "interaction"),
+        ["id", "model", "status", "object", "usage"],
+        "interaction",
+        this.#losses,
+      );
+    } else if (kind === "step.start") {
+      auditUnknown(event, [...envelope, "index", "step"], "", this.#losses);
+      if (this.#open === "drop") return;
+      const step = object(event.step, "step");
+      const members =
+        step.type === "function_call"
+          ? ["id", "name", "arguments"]
+          : step.type === "thought"
+            ? ["summary", "signature"]
+            : ["content"];
+      auditUnknown(step, ["type", ...members], "step", this.#losses);
+    } else if (kind === "step.delta" && !wasDropped) {
+      auditUnknown(event, [...envelope, "index", "delta"], "", this.#losses);
+      const delta = object(event.delta, "delta");
+      switch (delta.type) {
+        case "text":
+          auditUnknown(delta, ["type", "text"], "delta", this.#losses);
+          break;
+        case "thought_summary":
+          auditUnknown(delta, ["type", "content"], "delta", this.#losses);
+          auditUnknown(
+            object(delta.content, "content"),
+            ["type", "text"],
+            "delta.content",
+            this.#losses,
+          );
+          break;
+        case "thought_signature":
+          auditUnknown(delta, ["type", "signature"], "delta", this.#losses);
+          break;
+        case "arguments_delta":
+          auditUnknown(delta, ["type", "arguments"], "delta", this.#losses);
+          break;
+      }
+    } else if (kind === "step.stop" && !wasDropped) {
+      auditUnknown(event, [...envelope, "index"], "", this.#losses);
+    }
+  }
+
+  #feed(event: JsonObject): readonly Event[] {
     if (this.#flushed) fail("interactions: event after Flush");
     if (this.#completed) fail("interactions: event after completion");
     const kind = event.event_type ?? event.type;
@@ -360,7 +428,7 @@ export class InteractionsStreamDecoder {
     } else {
       stop = "other";
       this.#losses.push({
-        path: "status",
+        path: "interaction.status",
         field: "status",
         reason: "unmapped-value",
         detail: `unmapped interaction status ${status}`,

@@ -621,3 +621,32 @@ test("stream decoder rejects deltas after or a second signature", () => {
     });
   }
 });
+
+test("function results match exact call IDs even when IDs contain commas", () => {
+  const first = {
+    model: "m",
+    input: [
+      { type: "function_call", id: "a,b", name: "f", arguments: {} },
+      { type: "function_call", id: "c", name: "f", arguments: {} },
+      { type: "function_result", call_id: "a", result: "1" },
+      { type: "function_result", call_id: "b,c", result: "2" },
+    ],
+  };
+  assert.throws(
+    () => decodeRequest(object(parseJson(JSON.stringify(first)), "request")),
+    /do not match/,
+  );
+  first.input[2]!.call_id = "a,b";
+  first.input[3]!.call_id = "c";
+  decodeRequest(object(parseJson(JSON.stringify(first)), "request"));
+});
+
+test("request losses follow raw member order across nested objects", () => {
+  const raw =
+    '{"z":1,"model":"m","input":[{"type":"text","text":"hi","future":null}],"a":3}';
+  const result = decodeRequest(object(parseJson(raw), "request"));
+  assert.deepEqual(
+    result.losses.map((loss) => loss.path),
+    ["z", "input[0].future", "a"],
+  );
+});
