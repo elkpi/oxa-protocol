@@ -14,15 +14,22 @@ from oxa.ir import (
     STOP_END_TURN,
     STOP_OTHER,
     STOP_TOOL_USE,
+    ApplyPatchToolUseBlock,
+    CitationDelta,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    CustomToolInputDelta,
+    CustomToolUseBlock,
+    DocumentBlock,
     Event,
+    ImageBlock,
     InputJsonDelta,
     Loss,
     MessageDelta,
     MessageDone,
     MessageStart,
+    RedactedThinkingBlock,
     SignatureDelta,
     TextBlock,
     TextDelta,
@@ -415,6 +422,42 @@ class StreamDecoder:
         return events
 
 
+def _stream_block_kind(block: Any) -> str:
+    if isinstance(block, TextBlock):
+        return "text"
+    if isinstance(block, ThinkingBlock):
+        return "thinking"
+    if isinstance(block, ToolUseBlock):
+        return "tool"
+    if isinstance(block, CustomToolUseBlock):
+        return "custom"
+    if isinstance(block, ApplyPatchToolUseBlock):
+        return "apply_patch"
+    if isinstance(block, ImageBlock):
+        return "image"
+    if isinstance(block, DocumentBlock):
+        return "document"
+    if isinstance(block, RedactedThinkingBlock):
+        return "redacted"
+    return "other"
+
+
+def _delta_fits_block(kind: str, delta: Any) -> bool:
+    if kind == "text":
+        return isinstance(delta, (TextDelta, CitationDelta, SignatureDelta))
+    if kind == "thinking":
+        return isinstance(delta, (ThinkingDelta, SignatureDelta))
+    if kind == "tool":
+        return isinstance(delta, (InputJsonDelta, SignatureDelta))
+    if kind == "custom":
+        return isinstance(delta, CustomToolInputDelta)
+    return False
+
+
+def _citation_loss() -> Loss:
+    return Loss("block", "citations", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no text citation representation")
+
+
 class StreamEncoder:
     """Renders IR events as parsed Interactions SSE payloads."""
 
@@ -424,6 +467,8 @@ class StreamEncoder:
         self._model = ""
         self._next = 0
         self._open = ""
+        self._block_kind = ""
+        self._citation_lossed = False
         self._signature = ""
         self._signature_seen = False
         self._signature_pending = ""
@@ -466,6 +511,9 @@ class StreamEncoder:
                     f"interactions: content block index {event.index}, want {self._next}"
                 )
             self._signature_seen = False
+            self._block_kind = _stream_block_kind(event.block)
+            self._citation_lossed = False
+            losses: list[Loss] = []
             block = event.block
             if isinstance(block, (TextBlock, ThinkingBlock, ToolUseBlock)):
                 self._signature = block.signature or ""
@@ -496,14 +544,20 @@ class StreamEncoder:
                 self._open = "drop"
                 return [], [Loss("block", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this block")]
             start = {"event_type": "step.start", "index": self._next, "step": {"type": self._open}}
+            events = [start]
+            if isinstance(block, TextBlock) and block.citations:
+                losses.append(_citation_loss())
+                self._citation_lossed = True
             if isinstance(block, TextBlock) and block.text:
-                return [start, {"event_type": "step.delta", "index": self._next, "delta": {"type": "text", "text": block.text}}], []
-            if isinstance(block, ThinkingBlock) and block.thinking:
-                return [start, {"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_summary", "content": {"type": "text", "text": block.thinking}}}], []
-            return [start], []
+                events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "text", "text": block.text}})
+            elif isinstance(block, ThinkingBlock) and block.thinking:
+                events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_summary", "content": {"type": "text", "text": block.thinking}}})
+            return events, losses
         if isinstance(event, ContentBlockDelta):
             if not self._open or event.index != self._next:
                 raise InteractionsStreamError("interactions: delta does not match open block")
+            if not _delta_fits_block(self._block_kind, event.delta):
+                raise InteractionsStreamError("interactions: delta type does not match the open block")
             if self._open == "drop":
                 return [], []
             if self._signature_seen:
@@ -530,15 +584,20 @@ class StreamEncoder:
                     raise InteractionsStreamError(f"interactions: input delta on {self._open} block")
                 self._fragments.append(delta.partial_json)
                 payload = {"type": "arguments_delta", "arguments": delta.partial_json}
+            elif isinstance(delta, CitationDelta):
+                if self._citation_lossed:
+                    return [], []
+                self._citation_lossed = True
+                return [], [_citation_loss()]
             else:
-                return [], [Loss("delta", "type", LOSS_UNSUPPORTED_SEMANTIC, "Interactions has no representation for this delta")]
+                raise InteractionsStreamError("interactions: unsupported delta for the open block")
             return [{"event_type": "step.delta", "index": self._next, "delta": payload}], []
         if isinstance(event, ContentBlockStop):
             if not self._open or event.index != self._next:
                 raise InteractionsStreamError("interactions: stop does not match open block")
             if self._open == "drop":
                 self._next += 1
-                self._open, self._signature, self._signature_seen, self._signature_pending = "", "", False, ""
+                self._open, self._block_kind, self._signature, self._signature_seen, self._signature_pending, self._citation_lossed = "", "", "", False, "", False
                 return [], []
             events = []
             if self._open == "function_call":
@@ -553,7 +612,7 @@ class StreamEncoder:
                 events.append({"event_type": "step.delta", "index": self._next, "delta": {"type": "thought_signature", "signature": self._signature_pending}})
             events.append({"event_type": "step.stop", "index": self._next})
             self._next += 1
-            self._open, self._signature, self._signature_seen, self._signature_pending = "", "", False, ""
+            self._open, self._block_kind, self._signature, self._signature_seen, self._signature_pending, self._citation_lossed = "", "", "", False, "", False
             return events, []
         if isinstance(event, MessageDelta):
             if self._open:

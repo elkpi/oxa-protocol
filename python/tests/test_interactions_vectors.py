@@ -17,6 +17,7 @@ from oxa.ir import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
     InputJsonDelta,
     Message,
     MessageDelta,
@@ -250,6 +251,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             [start, delta(0, TextDelta(text="a")), message_delta, done],
             [start, text, delta(0, InputJsonDelta(partial_json="{}")), stop(0), message_delta, done],
             [start, tool, delta(0, TextDelta(text="a")), stop(0), message_delta, done],
+            [start, ContentBlockStart(index=0, block=ImageBlock(media_type="image/png", data="QQ==")), delta(0, TextDelta(text="a")), stop(0), message_delta, done],
             [start, text, delta(1, TextDelta(text="a")), stop(0), message_delta, done],
             [start, text, stop(1), message_delta, done],
             [start, text, message_delta],
@@ -418,7 +420,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 42)
+        self.assertEqual(len(vectors), 43)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

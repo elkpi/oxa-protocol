@@ -180,10 +180,9 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                     if content:
                         steps.append({"type": "user_input", "content": content})
                         content = []
-                    if len(block.content) != 1 or not isinstance(block.content[0], TextBlock):
-                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result requires one text block")
-                    first = block.content[0]
-                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": first.text}
+                    if not block.content or not all(isinstance(part, TextBlock) for part in block.content):
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": "".join(part.text for part in block.content)}
                     if block.is_error:
                         item["is_error"] = True
                     steps.append(item)
