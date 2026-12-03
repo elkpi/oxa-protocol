@@ -95,6 +95,29 @@ StatusOr<std::vector<ir::Block>> content_list(const json::Value* value, const st
     return blocks;
 }
 
+// Response-side content: media items report one loss and are dropped, because
+// Interactions media is request-side only in this face.
+StatusOr<std::vector<ir::Block>> response_content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses) {
+    std::vector<ir::Block> blocks;
+    if (value == nullptr) return blocks;
+    if (!value->is_array()) return invalid("interactions: " + path + " must be an array");
+    for (std::size_t i = 0; i < value->as_array().size(); ++i) {
+        const json::Value& item = value->as_array()[i];
+        const std::string item_path = path + "[" + std::to_string(i) + "]";
+        if (item.get("type") != nullptr && item.get("type")->is_string()) {
+            const std::string& kind = item.get("type")->as_string();
+            if (kind == "image" || kind == "document" || kind == "audio" || kind == "video") {
+                losses.push_back(make_loss(item_path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"));
+                continue;
+            }
+        }
+        auto block = content_block(item, item_path, losses);
+        if (!block.ok()) return block.status();
+        if (block->has_value()) blocks.push_back(std::move(**block));
+    }
+    return blocks;
+}
+
 StatusOr<ir::Block> thought_block(const json::Value& step, const std::string& path, std::vector<ir::Loss>& losses) {
     std::string thinking;
     if (const json::Value* summary = step.get("summary")) {
@@ -138,7 +161,7 @@ StatusOr<ir::ToolUseBlock> function_call(const json::Value& step, const std::str
 }
 
 void append_block(std::vector<ir::Message>& messages, std::string role, ir::Block block) {
-    if (!messages.empty() && messages.back().role == role && ((role == "assistant" && std::holds_alternative<ir::ToolUseBlock>(block)) || (role == "user" && std::holds_alternative<ir::ToolResultBlock>(block)))) {
+    if (!messages.empty() && messages.back().role == role) {
         messages.back().content.push_back(std::move(block));
         return;
     }
@@ -146,6 +169,14 @@ void append_block(std::vector<ir::Message>& messages, std::string role, ir::Bloc
     message.role = std::move(role);
     message.content.push_back(std::move(block));
     messages.push_back(std::move(message));
+}
+
+// The message side a step keeps open. A step of that side joins the currently
+// open message instead of starting a new one.
+std::optional<std::string> open_side(std::string_view kind) {
+    if (kind == "model_output" || kind == "thought" || kind == "function_call") return std::string("assistant");
+    if (kind == "user_input" || kind == "function_result") return std::string("user");
+    return std::nullopt;
 }
 
 Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, std::string_view prev_kind = "") {
@@ -157,9 +188,8 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
         if (!blocks->empty()) {
             audit_unknown(step, {"type", "content"}, path, losses);
             const std::string role = kind == "user_input" ? "user" : "assistant";
-            const bool joins = !messages.empty() && messages.back().role == role &&
-                ((kind == "model_output" && prev_kind == "function_call") ||
-                 (kind == "user_input" && prev_kind == "function_result"));
+            const auto open = open_side(prev_kind);
+            const bool joins = !messages.empty() && messages.back().role == role && open.has_value() && *open == role;
             if (joins) {
                 for (auto& block : *blocks) messages.back().content.push_back(std::move(block));
             } else {
@@ -452,7 +482,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) {
             const std::string path = "steps[" + std::to_string(i) + "]";
             if (kind == "user_input" || kind == "function_result") return invalid("interactions: " + path + " " + kind + " is not response content");
             if (kind == "model_output") {
-                auto blocks = content_list(step.get("content"), path + ".content", losses);
+                auto blocks = response_content_list(step.get("content"), path + ".content", losses);
                 if (!blocks.ok()) return blocks.status();
                 audit_unknown(step, {"type", "content"}, path, losses);
                 content.insert(content.end(), std::make_move_iterator(blocks->begin()), std::make_move_iterator(blocks->end()));

@@ -48,7 +48,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 36) return 7;
+    if (!report->failures.empty() || report->executed != 40) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -480,6 +480,37 @@ int main() {
         if (!feed(R"({"event_type":"interaction.completed","interaction":{"id":"r","status":"completed"}})").ok()) {
             std::cerr << "matching completion id rejected\n";
             return 81;
+        }
+    }
+    {
+        oxa::google::interactions::StreamDecoder decoder;
+        const auto feed = [&](std::string_view raw) { return decoder.feed(*oxa::json::parse(raw)); };
+        if (!feed(R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}})").ok()) return 82;
+        if (feed(R"({"event_type":"interaction.completed","interaction":{"id":"","status":"completed"}})").ok()) {
+            std::cerr << "empty completion id accepted\n";
+            return 83;
+        }
+        if (!feed(R"({"event_type":"interaction.completed","interaction":{"id":null,"status":"completed"}})").ok()) {
+            std::cerr << "null completion id rejected\n";
+            return 84;
+        }
+    }
+    {
+        auto wire = oxa::json::parse(R"({"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"chart"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"document","mime_type":"application/pdf","data":"AA=="}]}]})");
+        if (!wire.ok()) return 404;
+        auto result = oxa::google::interactions::decode_response(*wire);
+        if (!result.ok() || result->value.content.size() != 1 || result->losses.size() != 2) {
+            std::cerr << "response media was not dropped with one loss each\n";
+            return 405;
+        }
+    }
+    {
+        auto wire = oxa::json::parse(R"({"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"Weather?"}]},{"type":"function_call","id":"fc_1","name":"weather","arguments":{}},{"type":"model_output","content":[{"type":"text","text":"one"}]},{"type":"model_output","content":[{"type":"text","text":"two"}]},{"type":"thought","summary":[{"type":"text","text":"Hmm"}]},{"type":"function_result","call_id":"fc_1","result":"18 C"}]})");
+        if (!wire.ok()) return 406;
+        auto decoded = oxa::google::interactions::decode_request(*wire);
+        if (!decoded.ok() || decoded->value.messages.size() != 3 || decoded->value.messages[1].content.size() != 4) {
+            std::cerr << "same-side step run did not merge into one message\n";
+            return 407;
         }
     }
     std::cout << "ok\n";

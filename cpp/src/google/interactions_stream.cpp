@@ -268,11 +268,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
     OXA_ASSIGN_OR_RETURN(std::string status, required_string(field(raw, "status"), "status"));
     if (const json::Value* id = field(raw, "id"); id != nullptr && !id->is_null()) {
         if (!id->is_string()) return invalid("interactions: interaction.completed id must be a string");
-        if (!id->as_string().empty() && !id_.empty() && id->as_string() != id_) return invalid("interactions: interaction.completed id does not match the stream identity");
+        if (!id_.empty() && id->as_string() != id_) return invalid("interactions: interaction.completed id does not match the stream identity");
     }
     if (const json::Value* model = field(raw, "model"); model != nullptr && !model->is_null()) {
         if (!model->is_string()) return invalid("interactions: interaction.completed model must be a string");
-        if (!model->as_string().empty() && !model_.empty() && model->as_string() != model_) return invalid("interactions: interaction.completed model does not match the stream identity");
+        if (!model_.empty() && model->as_string() != model_) return invalid("interactions: interaction.completed model does not match the stream identity");
     }
     const int retained_calls = calls_ + (open_ == "tool" ? 1 : 0);
     std::string stop_reason = std::string(ir::STOP_END_TURN);
