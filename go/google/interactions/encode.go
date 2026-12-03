@@ -115,24 +115,33 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 			return nil, enc.losses, fmt.Errorf("interactions: end_turn response contains a function call")
 		}
 	}
-	for _, l := range []struct {
-		present             bool
-		path, field, detail string
-	}{
-		{resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"},
-		{resp.Usage.CacheReadInputTokens != nil, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"},
-		{resp.Usage.CacheCreationInputTokens != nil, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"},
-		{resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"},
-	} {
-		if l.present {
-			enc.loss(l.path, l.field, ir.LossUnmappedField, l.detail)
-		}
-	}
+	enc.losses = append(enc.losses, usageLosses(resp.Usage)...)
 	raw, err := marshalWire(map[string]any{
 		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
 		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},
 	})
 	return raw, enc.losses, err
+}
+
+// usageLosses reports IR usage details the Interactions resource cannot carry.
+// The non-streaming response encoder and the streaming encoder share it so the
+// two paths report identical losses.
+func usageLosses(usage ir.Usage) []ir.Loss {
+	var losses []ir.Loss
+	for _, l := range []struct {
+		present             bool
+		path, field, detail string
+	}{
+		{usage.OutputTokensDetails != nil && usage.OutputTokensDetails.ReasoningTokens != nil, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"},
+		{usage.CacheReadInputTokens != nil, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"},
+		{usage.CacheCreationInputTokens != nil, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"},
+		{usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens != nil, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"},
+	} {
+		if l.present {
+			losses = append(losses, ir.Loss{Path: l.path, Field: l.field, Reason: ir.LossUnmappedField, Detail: l.detail})
+		}
+	}
+	return losses
 }
 
 // marshalWire preserves opaque JSON members while serializing the surrounding wire object.

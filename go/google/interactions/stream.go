@@ -600,20 +600,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
 		}
 		e.finished = true
-		var losses []ir.Loss
-		for _, l := range []struct {
-			present             bool
-			path, field, detail string
-		}{
-			{event.Usage.OutputTokensDetails != nil && event.Usage.OutputTokensDetails.ReasoningTokens != nil, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"},
-			{event.Usage.CacheReadInputTokens != nil, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"},
-			{event.Usage.CacheCreationInputTokens != nil, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"},
-			{event.Usage.InputTokensDetails != nil && event.Usage.InputTokensDetails.CachedTokens != nil, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"},
-		} {
-			if l.present {
-				losses = append(losses, ir.Loss{Path: l.path, Field: l.field, Reason: ir.LossUnmappedField, Detail: l.detail})
-			}
-		}
+		losses := usageLosses(event.Usage)
 		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, losses, nil
 	case ir.MessageDone:
 		if !e.finished {
