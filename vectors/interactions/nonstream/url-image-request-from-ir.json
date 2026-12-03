@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.url-image-request-from-ir",
+  "description": "A request URL image has no Interactions form and is dropped with a loss while the text survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          { "type": "text", "text": "hi" },
+          { "type": "image", "url": "https://example.invalid/p.png" }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      { "type": "user_input", "content": [{ "type": "text", "text": "hi" }] }
+    ]
+  },
+  "expected_losses": [
+    { "path": "messages[0].content[1]", "field": "type", "reason": "unsupported-semantic" }
+  ],
+  "tags": ["request", "loss", "n-ix-15"]
+}

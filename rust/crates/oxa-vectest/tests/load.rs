@@ -119,7 +119,7 @@ fn repository_loader_includes_all_spec_2_vectors() {
     ] {
         vectors.extend(load_vectors(&root, face, mode).expect("load vectors"));
     }
-    assert_eq!(vectors.len(), 862);
+    assert_eq!(vectors.len(), 864);
     assert_eq!(
         vectors
             .iter()
