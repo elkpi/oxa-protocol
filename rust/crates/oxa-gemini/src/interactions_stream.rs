@@ -573,6 +573,8 @@ pub struct StreamEncoder {
     model: String,
     next: i64,
     open: String,
+    block_kind: String,
+    citation_lossed: bool,
     signature: Option<String>,
     signature_seen: bool,
     signature_pending: Option<String>,
@@ -582,6 +584,48 @@ pub struct StreamEncoder {
     started: bool,
     finished: bool,
     done: bool,
+}
+
+fn stream_block_kind(block: &Block) -> &'static str {
+    match block {
+        Block::Text { .. } => "text",
+        Block::Thinking { .. } => "thinking",
+        Block::ToolUse { .. } => "tool",
+        Block::CustomToolUse { .. } => "custom",
+        Block::ApplyPatchToolUse { .. } => "apply_patch",
+        Block::Image { .. } => "image",
+        Block::Document { .. } => "document",
+        Block::RedactedThinking { .. } => "redacted",
+        _ => "other",
+    }
+}
+
+fn delta_fits_block(kind: &str, delta: &Delta) -> bool {
+    match kind {
+        "text" => matches!(
+            delta,
+            Delta::TextDelta { .. } | Delta::CitationDelta { .. } | Delta::SignatureDelta { .. }
+        ),
+        "thinking" => matches!(
+            delta,
+            Delta::ThinkingDelta { .. } | Delta::SignatureDelta { .. }
+        ),
+        "tool" => matches!(
+            delta,
+            Delta::InputJsonDelta { .. } | Delta::SignatureDelta { .. }
+        ),
+        "custom" => matches!(delta, Delta::CustomToolInputDelta { .. }),
+        _ => false,
+    }
+}
+
+fn citation_loss() -> Loss {
+    loss(
+        "block",
+        "citations",
+        LossReason::UnsupportedSemantic,
+        "Interactions has no text citation representation",
+    )
 }
 
 impl StreamEncoder {
@@ -633,13 +677,23 @@ impl StreamEncoder {
                     )));
                 }
                 self.signature_seen = false;
+                self.block_kind = stream_block_kind(block).into();
+                self.citation_lossed = false;
+                let mut start_losses = Vec::new();
                 let mut initial: Option<Value> = None;
                 match block {
                     Block::Text {
-                        text, signature, ..
+                        text,
+                        citations,
+                        signature,
+                        ..
                     } => {
                         self.open = "model_output".into();
                         self.signature = signature.clone();
+                        if citations.as_ref().is_some_and(|items| !items.is_empty()) {
+                            start_losses.push(citation_loss());
+                            self.citation_lossed = true;
+                        }
                         if !text.is_empty() {
                             initial = Some(
                                 json!({"event_type":"step.delta","index":self.next,"delta":{"type":"text","text":text}}),
@@ -709,11 +763,16 @@ impl StreamEncoder {
                 if let Some(delta) = initial {
                     events.push(delta);
                 }
-                Ok((events, Vec::new()))
+                Ok((events, start_losses))
             }
             Event::ContentBlockDelta { index, delta } => {
                 if self.open.is_empty() || *index != self.next {
                     return Err(Error::new("interactions: delta does not match open block"));
+                }
+                if !delta_fits_block(&self.block_kind, delta) {
+                    return Err(Error::new(
+                        "interactions: delta type does not match the open block",
+                    ));
                 }
                 if self.open == "drop" {
                     return Ok((Vec::new(), Vec::new()));
@@ -764,15 +823,16 @@ impl StreamEncoder {
                         self.fragments.push(partial_json.clone());
                         json!({"type":"arguments_delta","arguments":partial_json})
                     }
+                    Delta::CitationDelta { .. } => {
+                        if self.citation_lossed {
+                            return Ok((Vec::new(), Vec::new()));
+                        }
+                        self.citation_lossed = true;
+                        return Ok((Vec::new(), vec![citation_loss()]));
+                    }
                     _ => {
-                        return Ok((
-                            Vec::new(),
-                            vec![loss(
-                                "delta",
-                                "type",
-                                LossReason::UnsupportedSemantic,
-                                "Interactions has no representation for this delta",
-                            )],
+                        return Err(Error::new(
+                            "interactions: unsupported delta for the open block",
                         ));
                     }
                 };
@@ -788,6 +848,8 @@ impl StreamEncoder {
                 if self.open == "drop" {
                     self.next += 1;
                     self.open.clear();
+                    self.block_kind.clear();
+                    self.citation_lossed = false;
                     self.signature = None;
                     self.signature_seen = false;
                     return Ok((Vec::new(), Vec::new()));
@@ -813,6 +875,8 @@ impl StreamEncoder {
                 events.push(json!({"event_type":"step.stop","index":self.next}));
                 self.next += 1;
                 self.open.clear();
+                self.block_kind.clear();
+                self.citation_lossed = false;
                 self.signature_seen = false;
                 Ok((events, Vec::new()))
             }

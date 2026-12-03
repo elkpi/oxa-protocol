@@ -231,6 +231,22 @@ fn stream_encoder_rejects_out_of_grammar_ir() {
         ],
         vec![
             stream_start(),
+            oxa_ir::Event::ContentBlockStart {
+                index: 0,
+                block: oxa_ir::Block::Image {
+                    media_type: Some("image/png".into()),
+                    data: Some("QQ==".into()),
+                    url: None,
+                    native: Vec::new(),
+                },
+            },
+            stream_delta(0, text_delta()),
+            stream_stop(0),
+            stream_message_delta(),
+            stream_done(),
+        ],
+        vec![
+            stream_start(),
             stream_text(0),
             stream_delta(1, text_delta()),
             stream_stop(0),
@@ -490,7 +506,7 @@ fn shared_stream_vectors_match_the_public_converter() {
     };
     match oxa_vectest::run_stream_in(Path::new(env!("CARGO_MANIFEST_DIR")), &mut conv) {
         Ok(oxa_vectest::Outcome::Ran(report)) => {
-            assert_eq!(report.executed, 6, "{:#?}", report.failures);
+            assert_eq!(report.executed, 9, "{:#?}", report.failures);
             assert!(report.failures.is_empty(), "{:#?}", report.failures);
         }
         other => panic!("stream vector run failed: {other:?}"),
@@ -1082,4 +1098,53 @@ fn encode_applies_the_model_map() {
         response_wire.contains("\"model\":\"wire-model\""),
         "{response_wire}"
     );
+}
+
+#[test]
+fn tool_result_concatenates_text_blocks() {
+    let text = |value: &str| oxa_ir::Block::Text {
+        text: value.into(),
+        citations: None,
+        logprobs: None,
+        signature: None,
+        native: Vec::new(),
+    };
+    let request = oxa_ir::Request {
+        model: "m".into(),
+        system: Vec::new(),
+        messages: vec![
+            oxa_ir::Message {
+                role: oxa_ir::Role::User,
+                content: vec![text("Weather?")],
+            },
+            oxa_ir::Message {
+                role: oxa_ir::Role::Assistant,
+                content: vec![oxa_ir::Block::ToolUse {
+                    id: "fc_1".into(),
+                    name: "weather".into(),
+                    input: "{}".into(),
+                    signature: None,
+                    native: Vec::new(),
+                }],
+            },
+            oxa_ir::Message {
+                role: oxa_ir::Role::User,
+                content: vec![oxa_ir::Block::ToolResult {
+                    tool_use_id: "fc_1".into(),
+                    content: vec![text("18 "), text("C")],
+                    is_error: None,
+                    native: Vec::new(),
+                }],
+            },
+        ],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    };
+    let (wire, _) = interactions::encode_request_json(&request, &Config::default()).unwrap();
+    assert!(wire.contains("\"result\":\"18 C\""), "{wire}");
 }

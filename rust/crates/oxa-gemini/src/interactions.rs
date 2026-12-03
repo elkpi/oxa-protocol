@@ -1084,12 +1084,26 @@ fn function_result(block: &Value, path: &str) -> Result<Value, Error> {
                 "interactions: {path}: function result requires one content block"
             ))
         })?;
-    if content.len() != 1 || content[0].get("type").and_then(Value::as_str) != Some("text") {
+    if content.is_empty() {
         return Err(Error::new(format!(
-            "interactions: {path}: function result content must be text"
+            "interactions: {path}: function result requires one content block"
         )));
     }
-    let mut step = json!({"type":"function_result","call_id":block["tool_use_id"],"result":content[0]["text"]});
+    let mut result_text = String::new();
+    for part in content {
+        let text = part
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|_| part.get("type").and_then(Value::as_str) == Some("text"))
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "interactions: {path}: function result content must be text"
+                ))
+            })?;
+        result_text.push_str(text);
+    }
+    let mut step =
+        json!({"type":"function_result","call_id":block["tool_use_id"],"result":result_text});
     if block.get("is_error") == Some(&json!(true)) {
         step["is_error"] = json!(true);
     }
