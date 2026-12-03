@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from oxa.google.interactions.decode import _audit_unknown, _order_json_losses, _source_document
+from oxa.google.interactions.encode import _usage_losses
 from oxa.ir import (
     LOSS_UNMAPPED_FIELD,
     LOSS_UNMAPPED_VALUE,
@@ -101,19 +102,6 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
                 )
             )
     return Usage(input_tokens=input_tokens, output_tokens=output_tokens), losses
-
-
-def _usage_losses(usage: Usage) -> list[Loss]:
-    losses: list[Loss] = []
-    if usage.output_tokens_details is not None and usage.output_tokens_details.reasoning_tokens is not None:
-        losses.append(Loss("usage.reasoning_tokens", "reasoning_tokens", LOSS_UNMAPPED_FIELD, "Interactions reasoning token detail has no confirmed wire field"))
-    if usage.cache_read_input_tokens is not None:
-        losses.append(Loss("usage.cache_read_input_tokens", "cache_read_input_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cache read token field"))
-    if usage.cache_creation_input_tokens is not None:
-        losses.append(Loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cache creation token field"))
-    if usage.input_tokens_details is not None and usage.input_tokens_details.cached_tokens is not None:
-        losses.append(Loss("usage.cached_tokens", "cached_tokens", LOSS_UNMAPPED_FIELD, "Interactions has no cached token detail field"))
-    return losses
 
 
 class StreamDecoder:

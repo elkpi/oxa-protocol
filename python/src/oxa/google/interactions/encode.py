@@ -18,6 +18,7 @@ from oxa.ir.types import (
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    Usage,
 )
 from oxa.modelmap import Table
 
@@ -144,16 +145,22 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
     return out, losses
 
 
-def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+def _usage_losses(usage: Usage) -> list[Loss]:
+    """Usage details the Interactions wire envelope cannot carry."""
     losses: list[Loss] = []
     for present, path, field, detail in (
-        (resp.usage.output_tokens_details is not None and resp.usage.output_tokens_details.reasoning_tokens is not None, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"),
-        (resp.usage.cache_read_input_tokens is not None, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"),
-        (resp.usage.cache_creation_input_tokens is not None, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"),
-        (resp.usage.input_tokens_details is not None and resp.usage.input_tokens_details.cached_tokens is not None, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"),
+        (usage.output_tokens_details is not None and usage.output_tokens_details.reasoning_tokens is not None, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"),
+        (usage.cache_read_input_tokens is not None, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"),
+        (usage.cache_creation_input_tokens is not None, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"),
+        (usage.input_tokens_details is not None and usage.input_tokens_details.cached_tokens is not None, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"),
     ):
         if present:
             losses.append(Loss(path, field, "unmapped-field", detail))
+    return losses
+
+
+def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    losses: list[Loss] = _usage_losses(resp.usage)
     steps = _response_steps(resp.content, losses)
     calls = sum(1 for step in steps if step.get("type") == "function_call")
     if resp.stop_reason == "tool_use" and calls == 0:
