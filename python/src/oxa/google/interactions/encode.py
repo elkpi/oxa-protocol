@@ -121,6 +121,8 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             generation["tool_choice"] = req.tool_choice.mode
         else:
             losses.append(Loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"))
+        if req.tool_choice.disable_parallel is not None:
+            losses.append(Loss("tool_choice", "disable_parallel", "unmapped-field", "Interactions has no parallel tool control"))
     if req.params is not None:
         for present, path, field, detail in (
             (bool(req.params.reasoning_effort), "params.reasoning_effort", "reasoning_effort", "Interactions has no reasoning_effort field"),
@@ -182,6 +184,9 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                         content = []
                     if not block.content or not all(isinstance(part, TextBlock) for part in block.content):
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    for k, part in enumerate(block.content):
+                        if part.citations:
+                            losses.append(Loss(f"messages[{i}].content[{j}].content[{k}]", "citations", "unsupported-semantic", "Interactions has no text citation representation"))
                     item = {"type": "function_result", "call_id": block.tool_use_id, "result": "".join(part.text for part in block.content)}
                     if block.is_error:
                         item["is_error"] = True

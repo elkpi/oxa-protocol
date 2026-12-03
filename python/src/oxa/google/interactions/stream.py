@@ -602,7 +602,7 @@ class StreamEncoder:
             if not self._open or event.index != self._next:
                 raise InteractionsStreamError("interactions: stop does not match open block")
             if self._open == "drop":
-                if self._block_kind == "custom" and "".join(self._fragments) != self._custom_input:
+                if self._block_kind == "custom" and self._fragments and "".join(self._fragments) != self._custom_input:
                     raise InteractionsStreamError("interactions: custom tool input does not match delta fragments")
                 self._next += 1
                 self._open, self._block_kind, self._signature, self._signature_seen, self._signature_pending, self._citation_lossed = "", "", "", False, "", False
