@@ -218,6 +218,10 @@ reports one `degraded` loss and joins as ordinary text. Messages encode
 as a step array: user text, images, and PDFs become `user_input`;
 assistant text becomes `model_output`; thinking becomes `thought`; tool
 use and result become `function_call` and `function_result`. A
+`ToolResultBlock` whose content is one or more text blocks writes their
+concatenation, in order, as the `function_result` string; content that is
+empty or contains a non-text block is a structural error, because
+Interactions carries only a string result. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
@@ -342,7 +346,14 @@ is written as one `thought_signature` delta immediately before
 `step.stop`, because `step.start` has no signature field. A block's initial
 `text` or thinking content carried on `content_block_start` is written as the
 first `text` or `thought_summary` delta after `step.start`, so a stream whose
-block opens with content does not lose it. Usage members the completion
+block opens with content does not lose it. A text block that carries
+`citations` on `content_block_start`, or the first `CitationDelta` on a block,
+reports exactly one `unsupported-semantic` loss at that block, field
+`citations`; later `CitationDelta`s on the same block are absorbed, because
+Interactions has no text-citation stream delta. A delta whose type does not
+match the open block — including any delta on a block that admits none, even
+when that block is dropped — is a structural error (INV-5, [01 §5.2]). Usage
+members the completion
 envelope cannot carry (`cache_read_input_tokens`, `cache_creation_input_tokens`,
 `cached_tokens`, `reasoning_tokens`) report one `unmapped-field` loss each on
 the completion event, as in N-IX-17. An encoder
