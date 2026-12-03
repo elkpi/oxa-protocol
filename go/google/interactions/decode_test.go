@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v3/modelmap"
 )
 
 func TestToolChoiceObjectRequiresAllowedTools(t *testing.T) {
@@ -586,5 +587,38 @@ func TestEncoderRejectsRequestThatBecomesAssistantFirstAfterDropping(t *testing.
 	}}
 	if _, _, err := EncodeRequestJSON(req); err == nil {
 		t.Fatal("expected an encode error when dropping the leading user message yields an assistant-first request")
+	}
+}
+
+func TestModelMapAppliesOnBothDirections(t *testing.T) {
+	req, _, err := DecodeRequestJSON([]byte(`{"model":"in","input":"hi"}`), WithModelMap(modelmap.Table{"in": "ir"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Model != "ir" {
+		t.Fatalf("decode model = %q", req.Model)
+	}
+	wire, _, err := EncodeRequestJSON(req, WithModelMap(modelmap.Table{"ir": "out"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"model":"out"`) {
+		t.Fatalf("encode model not mapped: %s", wire)
+	}
+	d := NewStreamDecoder(WithModelMap(modelmap.Table{"in": "ir"}))
+	events, err := d.FeedJSON([]byte(`{"event_type":"interaction.created","interaction":{"id":"r","model":"in"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start, ok := events[0].(ir.MessageStart); !ok || start.Model != "ir" {
+		t.Fatalf("stream decode events = %+v", events)
+	}
+	e := NewStreamEncoder(WithModelMap(modelmap.Table{"ir": "out"}))
+	encoded, _, err := e.Apply(ir.MessageStart{ID: "r", Model: "ir"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded[0]), `"model":"out"`) {
+		t.Fatalf("stream encode model not mapped: %s", encoded[0])
 	}
 }

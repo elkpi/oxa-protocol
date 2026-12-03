@@ -11,12 +11,13 @@ import (
 )
 
 // EncodeRequestJSON converts an IR request into an Interactions request.
-func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if req == nil || req.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
+	o := newOptions(opts...)
 	enc := &encoder{}
-	out := map[string]any{"model": req.Model}
+	out := map[string]any{"model": o.models.Map(req.Model)}
 	if len(req.System) > 0 {
 		parts := make([]string, len(req.System))
 		for i, block := range req.System {
@@ -86,10 +87,11 @@ func EncodeRequestJSON(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
 }
 
 // EncodeResponseJSON converts an IR response into an Interactions resource.
-func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+func EncodeResponseJSON(resp *ir.Response, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if resp == nil || resp.ID == "" || resp.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: response id and model are required")
 	}
+	o := newOptions(opts...)
 	status, err := encodeStatus(resp.StopReason)
 	if err != nil {
 		return nil, nil, err
@@ -117,7 +119,7 @@ func EncodeResponseJSON(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	}
 	enc.losses = append(enc.losses, usageLosses(resp.Usage)...)
 	raw, err := marshalWire(map[string]any{
-		"id": resp.ID, "model": resp.Model, "status": status, "steps": steps,
+		"id": resp.ID, "model": o.models.Map(resp.Model), "status": status, "steps": steps,
 		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},
 	})
 	return raw, enc.losses, err
@@ -243,6 +245,9 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 				if block.Signature != "" {
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 				}
+				if len(block.Citations) > 0 {
+					e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+				}
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
 				step, err := thoughtStep(block, path)
@@ -285,6 +290,9 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 			if block.Signature != "" {
 				e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 			}
+			if len(block.Citations) > 0 {
+				e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
+			}
 			content = append(content, map[string]any{"type": "text", "text": block.Text})
 		case ir.ThinkingBlock:
 			flush()
@@ -319,6 +327,9 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 	case ir.TextBlock:
 		if block.Signature != "" {
 			e.loss(path, "signature", ir.LossUnmappedField, "Interactions text content has no signature field")
+		}
+		if len(block.Citations) > 0 {
+			e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
 		}
 		return map[string]any{"type": "text", "text": block.Text}, true, nil
 	case ir.ImageBlock:

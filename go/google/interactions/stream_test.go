@@ -523,3 +523,34 @@ func TestStreamEncoderReportsGranularUsageLosses(t *testing.T) {
 		t.Fatalf("usage losses = %+v", losses)
 	}
 }
+
+func TestStreamEncoderRejectsCustomFragmentMismatch(t *testing.T) {
+	mismatch := []ir.Event{
+		streamStart(),
+		ir.ContentBlockStart{Index: 0, Block: ir.CustomToolUseBlock{ID: "c", Name: "f", Input: []byte(`"abc"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.CustomToolInputDelta{Text: []byte(`"xyz"`)}},
+	}
+	enc := NewStreamEncoder()
+	for _, event := range mismatch {
+		if _, _, err := enc.Apply(event); err != nil {
+			t.Fatalf("unexpected error before stop: %v", err)
+		}
+	}
+	if _, _, err := enc.Apply(streamStop(0)); err == nil {
+		t.Fatal("expected a structural error for a mismatched dropped custom tool block")
+	}
+
+	valid := []ir.Event{
+		streamStart(),
+		ir.ContentBlockStart{Index: 0, Block: ir.CustomToolUseBlock{ID: "c", Name: "f", Input: []byte(`"abc"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.CustomToolInputDelta{Text: []byte(`"ab"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.CustomToolInputDelta{Text: []byte(`"c"`)}},
+		streamStop(0),
+	}
+	enc = NewStreamEncoder()
+	for _, event := range valid {
+		if _, _, err := enc.Apply(event); err != nil {
+			t.Fatalf("valid custom fragments rejected: %v", err)
+		}
+	}
+}

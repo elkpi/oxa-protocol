@@ -17,17 +17,18 @@ func (d *decoder) loss(path, field string, reason ir.LossReason, detail string) 
 }
 
 // DecodeRequestJSON converts an Interactions request into an IR request.
-func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
+func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, nil, fmt.Errorf("interactions: request: %w", err)
 	}
 	d := &decoder{}
+	o := newOptions(opts...)
 	model, ok, err := jsonString(obj["model"])
 	if err != nil || !ok || model == "" {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
-	req := &ir.Request{Model: model}
+	req := &ir.Request{Model: o.models.Map(model)}
 	if rawSys, ok := obj["system_instruction"]; ok {
 		sys, present, err := jsonString(rawSys)
 		if err != nil || !present {
@@ -115,12 +116,13 @@ func DecodeRequestJSON(raw []byte) (*ir.Request, []ir.Loss, error) {
 }
 
 // DecodeResponseJSON converts an Interactions resource into an IR response.
-func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
+func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, nil, fmt.Errorf("interactions: response: %w", err)
 	}
 	d := &decoder{}
+	o := newOptions(opts...)
 	id, ok, err := jsonString(obj["id"])
 	if err != nil || !ok || id == "" {
 		return nil, nil, fmt.Errorf("interactions: response id is required")
@@ -165,7 +167,7 @@ func DecodeResponseJSON(raw []byte) (*ir.Response, []ir.Loss, error) {
 		}
 	}
 	ir.OrderJSONLosses(raw, d.losses)
-	return &ir.Response{ID: id, Model: model, Content: content, StopReason: stop, Usage: usage}, d.losses, nil
+	return &ir.Response{ID: id, Model: o.models.Map(model), Content: content, StopReason: stop, Usage: usage}, d.losses, nil
 }
 
 func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
@@ -187,7 +189,7 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 			if err != nil {
 				return nil, fmt.Errorf("interactions: input: %w", err)
 			}
-			if err := d.requestStep(kind, obj, "input", &msgs, ""); err != nil {
+			if _, err := d.requestStep(kind, obj, "input", &msgs, ""); err != nil {
 				return nil, err
 			}
 			if len(msgs) == 0 {
@@ -216,12 +218,14 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 				if err != nil {
 					return nil, fmt.Errorf("interactions: input[%d]: %w", i, err)
 				}
-				if err := d.requestStep(kind, obj, fmt.Sprintf("input[%d]", i), &msgs, prevKind); err != nil {
+				projected, err := d.requestStep(kind, obj, fmt.Sprintf("input[%d]", i), &msgs, prevKind)
+				if err != nil {
 					return nil, err
 				}
-				// Dropped (unknown/server) steps leave no IR message, so they
-				// must not break the same-side run used for joining.
-				if recognizedStep(kind) {
+				// Only a step that projected IR content advances the joining
+				// history. Dropped (unknown/server) steps and steps whose content
+				// was entirely dropped stay transparent to the same-side run.
+				if projected {
 					prevKind = kind
 				}
 			}
@@ -249,7 +253,7 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 	}
 }
 
-func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path string, msgs *[]ir.Message, prevKind string) error {
+func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path string, msgs *[]ir.Message, prevKind string) (bool, error) {
 	joinAssistant := func(blocks ...ir.Block) {
 		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
 			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
@@ -268,39 +272,43 @@ func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path 
 	case "user_input", "model_output":
 		blocks, err := d.contents(obj["content"], path+".content")
 		if err != nil || len(blocks) == 0 {
-			return err
+			return false, err
 		}
 		d.auditUnknown(obj, keySet("type", "content"), path)
 		if kind == "model_output" {
 			joinAssistant(blocks...)
-			return nil
+			return true, nil
 		}
 		// A user_input step joins the open user message only inside a tool turn
 		// (the previous step was a function_result). Two plain user messages stay
 		// separate so the message boundary survives.
 		if prevKind == "function_result" {
 			joinUser(blocks...)
-			return nil
+			return true, nil
 		}
 		*msgs = append(*msgs, ir.Message{Role: ir.RoleUser, Content: blocks})
+		return true, nil
 	case "thought":
 		block, ok, err := d.thought(obj, path)
 		if err != nil || !ok {
-			return err
+			return false, err
 		}
 		joinAssistant(block)
+		return true, nil
 	case "function_call":
 		block, err := d.call(obj, path)
 		if err != nil {
-			return err
+			return false, err
 		}
 		joinAssistant(block)
+		return true, nil
 	case "function_result":
 		block, ok, err := d.result(obj, path)
 		if err != nil || !ok {
-			return err
+			return false, err
 		}
 		joinUser(block)
+		return true, nil
 	default:
 		detail := "Interactions step has no supported IR representation"
 		if serverStep(kind) {
@@ -308,7 +316,7 @@ func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path 
 		}
 		d.loss(path, "type", ir.LossUnsupportedSemantic, detail)
 	}
-	return nil
+	return false, nil
 }
 
 func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, int, error) {
@@ -843,17 +851,6 @@ func isStepKind(kind string) bool {
 		return true
 	}
 	return serverStep(kind)
-}
-
-// recognizedStep reports whether a step type projects to IR content. Dropped
-// (unknown or server) steps project nothing and are transparent to the
-// same-side run used when joining adjacent steps.
-func recognizedStep(kind string) bool {
-	switch kind {
-	case "user_input", "model_output", "thought", "function_call", "function_result":
-		return true
-	}
-	return false
 }
 
 // stepLike reports whether raw is an object whose `type` should be projected as
