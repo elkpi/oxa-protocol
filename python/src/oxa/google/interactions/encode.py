@@ -138,7 +138,13 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
     ):
         if present:
             losses.append(Loss(path, field, "unmapped-field", detail))
-    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": _response_steps(resp.content, losses), "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+    steps = _response_steps(resp.content, losses)
+    calls = sum(1 for step in steps if step.get("type") == "function_call")
+    if resp.stop_reason == "tool_use" and calls == 0:
+        raise InteractionsError("interactions: tool_use response has no retained function call")
+    if resp.stop_reason == "end_turn" and calls > 0:
+        raise InteractionsError("interactions: end_turn response contains a function call")
+    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
 
 
 def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
@@ -167,12 +173,16 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
         else:
             for j, block in enumerate(message.content):
                 if isinstance(block, TextBlock):
+                    if block.signature:
+                        losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
                     steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
                 elif isinstance(block, ThinkingBlock):
                     steps.append(_thought(block))
                 elif isinstance(block, ToolUseBlock):
                     if not block.id or not block.name:
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] tool_use requires id and name")
+                    if block.signature:
+                        losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
                     steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
@@ -189,6 +199,8 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             content = []
     for index, block in enumerate(blocks):
         if isinstance(block, TextBlock):
+            if block.signature:
+                losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
             content.append({"type": "text", "text": block.text})
         elif isinstance(block, ThinkingBlock):
             flush()
@@ -197,6 +209,8 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             flush()
             if not block.id or not block.name:
                 raise InteractionsError(f"interactions: content[{index}] tool_use requires id and name")
+            if block.signature:
+                losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
             steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
         else:
             losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
@@ -206,14 +220,18 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
 
 def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None:
     if isinstance(block, TextBlock):
+        if block.signature:
+            losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
         return {"type": "text", "text": block.text}
     if isinstance(block, ImageBlock):
-        if not block.media_type or not block.data:
-            raise InteractionsError(f"interactions: {path} image requires data and media_type")
+        if block.url or not block.data or not block.media_type:
+            losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image has no supported representation"))
+            return None
         return {"type": "image", "mime_type": block.media_type, "data": block.data}
     if isinstance(block, DocumentBlock):
-        if block.media_type != "application/pdf" or not block.data:
-            raise InteractionsError(f"interactions: {path} document requires PDF data")
+        if block.url or block.file_id or block.media_type != "application/pdf" or not block.data:
+            losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported representation"))
+            return None
         return {"type": "document", "mime_type": block.media_type, "data": block.data}
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return None

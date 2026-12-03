@@ -120,6 +120,7 @@ class StreamDecoder:
         self._args: list[str] = []
         self._pending: list[Event] = []
         self._calls = 0
+        self._sig_seen = False
         self._losses: list[Loss] = []
 
     def losses(self) -> list[Loss]:
@@ -187,6 +188,7 @@ class StreamDecoder:
         if isinstance(index, bool) or not isinstance(index, int) or index < 0:
             raise InteractionsStreamError("interactions: step.start requires a non-negative index")
         self._native_index = index
+        self._sig_seen = False
         step = _object(event.get("step"), "step")
         kind = _string(step.get("type"), "step.type")
         if kind == "model_output":
@@ -222,6 +224,8 @@ class StreamDecoder:
         if kind == "text":
             if self._open != "text":
                 raise InteractionsStreamError("interactions: text delta outside model_output")
+            if self._sig_seen:
+                raise InteractionsStreamError("interactions: text delta after signature")
             text = delta.get("text")
             if not isinstance(text, str):
                 raise InteractionsStreamError("interactions: text delta must be a string")
@@ -229,6 +233,8 @@ class StreamDecoder:
         if kind == "thought_summary":
             if self._open != "thinking":
                 raise InteractionsStreamError("interactions: thought summary outside thought")
+            if self._sig_seen:
+                raise InteractionsStreamError("interactions: thought summary after signature")
             content = delta.get("content")
             if not isinstance(content, dict) or not isinstance(content.get("text"), str):
                 raise InteractionsStreamError("interactions: thought summary requires content.text")
@@ -237,6 +243,9 @@ class StreamDecoder:
         if kind == "thought_signature":
             if self._open not in ("thinking", "text", "tool"):
                 raise InteractionsStreamError("interactions: signature has no open block")
+            if self._sig_seen:
+                raise InteractionsStreamError("interactions: second signature on one block")
+            self._sig_seen = True
             signature = delta.get("signature")
             if not isinstance(signature, str):
                 raise InteractionsStreamError("interactions: signature must be a string")
@@ -248,6 +257,8 @@ class StreamDecoder:
         if kind == "arguments_delta":
             if self._open != "tool":
                 raise InteractionsStreamError("interactions: arguments delta outside function_call")
+            if self._sig_seen:
+                raise InteractionsStreamError("interactions: arguments delta after signature")
             arguments = delta.get("arguments")
             if not isinstance(arguments, str):
                 raise InteractionsStreamError("interactions: arguments delta must be a string")
@@ -293,6 +304,7 @@ class StreamDecoder:
         events.append(ContentBlockStop(index=self._next))
         self._next += 1
         self._open = ""
+        self._sig_seen = False
         return events
 
     def _complete(self, raw: Any) -> list[Event]:
@@ -340,6 +352,7 @@ class StreamEncoder:
         self._signature_pending = ""
         self._tool_input = ""
         self._fragments: list[str] = []
+        self._calls = 0
         self._started = False
         self._finished = False
         self._done = False
@@ -444,6 +457,7 @@ class StreamEncoder:
                 return [], []
             events = []
             if self._open == "function_call":
+                self._calls += 1
                 if self._fragments and "".join(self._fragments) != self._tool_input:
                     raise InteractionsStreamError("interactions: tool input does not match delta fragments")
                 if not self._fragments:
@@ -462,8 +476,12 @@ class StreamEncoder:
             if self._finished:
                 raise InteractionsStreamError("interactions: duplicate message_delta")
             if event.stop_reason == STOP_TOOL_USE:
+                if self._calls == 0:
+                    raise InteractionsStreamError("interactions: tool_use stream has no function call")
                 status = "requires_action"
             elif event.stop_reason == STOP_END_TURN:
+                if self._calls:
+                    raise InteractionsStreamError("interactions: end_turn stream contains a function call")
                 status = "completed"
             else:
                 raise InteractionsStreamError(f"interactions: stop reason {event.stop_reason} cannot be encoded")

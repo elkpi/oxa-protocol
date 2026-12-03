@@ -156,7 +156,6 @@ class InteractionsVectorsTest(unittest.TestCase):
             Request(model="m", messages=user, tools=[Tool(name="f", input_schema=[])]),
             Request(model="m", messages=user, tools=[Tool(name="", input_schema={})]),
             Request(model="m", messages=[Message("assistant", [ToolUseBlock(id="", name="", input="{}")])]),
-            Request(model="m", messages=[Message("user", [ImageBlock(media_type="image/png", data="")])]),
         ):
             with self.subTest(request=request):
                 with self.assertRaises(interactions.InteractionsError):
@@ -267,10 +266,63 @@ class InteractionsVectorsTest(unittest.TestCase):
             ContentBlockStart(index=1, block=ToolUseBlock(id="c", name="f", input="{}")),
             delta(1, InputJsonDelta(partial_json="{}")),
             stop(1),
-            message_delta,
+            MessageDelta(stop_reason="tool_use", usage=Usage()),
             done,
         ]:
             encoder.apply(event)
+
+    def test_encoder_media_and_signature_losses(self) -> None:
+        from oxa.ir import DocumentBlock, ImageBlock, Message, Request, Response, ToolUseBlock as TUB
+
+        def encode_req(messages: list) -> tuple[dict, list]:
+            return encode_request(Request(model="m", messages=messages))
+
+        wire, losses = encode_req([Message("user", [TextBlock(text="hi"), ImageBlock(url="https://example.invalid/p.png")])])
+        self.assertEqual(wire["input"], [{"type": "user_input", "content": [{"type": "text", "text": "hi"}]}])
+        self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("messages[0].content[1]", "type", "unsupported-semantic")])
+        _, losses = encode_req([Message("user", [TextBlock(text="hi"), DocumentBlock(file_id="files/abc")])])
+        self.assertEqual([(x.path, x.reason) for x in losses], [("messages[0].content[1]", "unsupported-semantic")])
+        _, losses = encode_req([Message("assistant", [TextBlock(text="x", signature="SIG")])])
+        self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("messages[0].content[0]", "signature", "unmapped-field")])
+        wire, losses = encode_response(Response(id="r", model="m", stop_reason="end_turn", content=[TextBlock(text="hi", signature="SIG")], usage=Usage()))
+        self.assertNotIn("SIG", str(wire))
+        self.assertEqual([(x.path, x.field, x.reason) for x in losses], [("content[0]", "signature", "unmapped-field")])
+
+    def test_encoder_rejects_status_call_mismatch(self) -> None:
+        from oxa.ir import CustomToolUseBlock, Message, Request, Response, ToolUseBlock as TUB
+        with self.assertRaises(interactions.InteractionsError):
+            encode_response(Response(id="r", model="m", stop_reason="tool_use", content=[CustomToolUseBlock(id="c", name="f", input="x")], usage=Usage()))
+        with self.assertRaises(interactions.InteractionsError):
+            encode_response(Response(id="r", model="m", stop_reason="end_turn", content=[TUB(id="c", name="f", input="{}")], usage=Usage()))
+        # tool_use with a retained call encodes
+        encode_response(Response(id="r", model="m", stop_reason="tool_use", content=[TUB(id="c", name="f", input="{}")], usage=Usage()))
+        # stream encoder: tool block then end_turn is rejected
+        enc = StreamEncoder()
+        for event in [MessageStart(id="r", model="m"), ContentBlockStart(index=0, block=TUB(id="c", name="f", input="{}")), ContentBlockStop(index=0)]:
+            enc.apply(event)
+        with self.assertRaises(interactions.InteractionsStreamError):
+            enc.apply(MessageDelta(stop_reason="end_turn", usage=Usage()))
+
+    def test_stream_decoder_rejects_signature_ordering(self) -> None:
+        created = {"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}}
+        stop = {"event_type": "step.stop", "index": 0}
+        cases = [
+            [created, {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "S"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "late"}}],
+            [created, {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "S1"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "S2"}}],
+            [created, {"event_type": "step.start", "index": 0, "step": {"type": "function_call", "id": "c", "name": "f"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "S"}},
+             {"event_type": "step.delta", "index": 0, "delta": {"type": "arguments_delta", "arguments": "{}"}}],
+        ]
+        for events in cases:
+            with self.subTest(events=events):
+                decoder = StreamDecoder()
+                with self.assertRaises(interactions.InteractionsStreamError):
+                    for event in events:
+                        decoder.feed(event)
 
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
