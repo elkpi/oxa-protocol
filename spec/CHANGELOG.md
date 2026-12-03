@@ -7,6 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+- Interactions stream decoders audit unknown members on recognized events and payloads, reject null step indexes, and commit completion losses only after status and usage validate. Tool result IDs are compared individually in call order, and raw-input losses follow JSON encounter order.
+
 - Gemini Interactions non-streaming face (spec/22 §1–§5, N-IX-1 through N-IX-17): an independent face maps the Interactions `steps` schema to IR and back. Text, request-side images and PDFs, function tools and results, thought summaries and signatures, usage, generation settings, structured output, and explicit losses for excluded constructs are covered by golden vectors in all five implementations.
 - Interactions conversion also reports losses for media references it cannot carry (URL images, URL or file_id documents) and for text/function-call block signatures, rejects completion/encode statuses that disagree with the retained function calls, and rejects stream deltas that follow or repeat a signature on one block.
 - Interactions conversion enforces unique function-call ids per turn and requires each tool result to immediately follow the assistant call it answers. Empty requests and non-function tool declarations on encode are structural errors and losses respectively. Stream decoding rejects an empty signature and, after a failed completion status, leaves the open step unclosed without recording usage losses so a retry reports them once. Unknown members are audited across content items, steps, thought summaries, function calls/results, tool declarations, generation_config, response_format, and usage, including an explicit `annotations: null`.

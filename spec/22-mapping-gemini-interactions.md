@@ -250,7 +250,7 @@ different identity is a structural error. `interaction.status_update`
 emits nothing and records no loss.
 
 **N-IX-19.** `step.start` opens one block; emitted IR block indexes are
-contiguous from zero. Native step indexes MAY skip values, including
+contiguous from zero. Native step indexes MUST be non-negative JSON integers. They MAY skip values, including
 when no step is dropped; a delta or stop whose native index does not
 match the open step is a structural error. `step` MUST be an object
 with a string `type`; `delta` MUST be an object with a string `type`.
@@ -286,10 +286,9 @@ structural error.
 with no retained function call, or a `completed` completion with a
 retained function call, is a structural error, mirroring N-IX-13. An
 open step is stopped before
-the message delta, but a completion that fails its status validation is
-a structural error that leaves the open step unclosed and records no
-usage losses, so a corrected retry still closes the step and reports the
-usage losses exactly once. Usage on this event follows N-IX-14. Encoding is the
+the message delta. A completion that fails status or usage validation
+leaves the open step unclosed and commits no losses from that event. A
+corrected completion can close the step and report its losses once. Usage on this event follows N-IX-14. Encoding is the
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
@@ -312,6 +311,16 @@ non-contiguous block index, a delta or stop whose index does not match
 the open block, a delta type that does not match the open block, and a
 `message_delta` while a block is open or a second `message_delta`
 ([20](20-streaming-semantics.md) §2.1 and §2.3).
+
+**N-IX-22.** Auditing recognized stream events follows [02](02-loss-policy.md)
+§4. Unknown members of an event envelope, a recognized `interaction`
+payload, a supported `step` or `delta`, or a `thought_summary.content`
+object report one `unmapped-field` loss at the corresponding event-relative
+path, even for an explicit `null`. The completion's usage members follow
+N-IX-14. An unsupported event or nested unit absorbs its own members, and
+deltas for dropped steps remain ignored. When source positions are available,
+losses from one event follow the JSON member encounter order. Earlier events'
+losses stay in their original order.
 
 ## 7. Not lossless
 
