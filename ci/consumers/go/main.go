@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/elkpi/oxa-protocol/go/v3/google/gemini"
+	"github.com/elkpi/oxa-protocol/go/v3/google/interactions"
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
 )
@@ -121,6 +122,17 @@ func main() {
 	}
 	if err := ir.ValidateNativeRequest(nativeReq); err != nil {
 		fmt.Fprintf(os.Stderr, "validate native request failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	interactionsWire, interactionsLosses, err := interactions.EncodeRequestJSON(decoded)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Interactions request conversion failed: %v, losses: %v\n", err, interactionsLosses)
+		os.Exit(1)
+	}
+	interactionsDecoded, interactionsLosses, err := interactions.DecodeRequestJSON(interactionsWire)
+	if err != nil || len(interactionsDecoded.Messages) != 1 {
+		fmt.Fprintf(os.Stderr, "Interactions request round trip failed: %v, losses: %v\n", err, interactionsLosses)
 		os.Exit(1)
 	}
 
