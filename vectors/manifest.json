@@ -6249,6 +6249,16 @@
       "sha256": "4102564feaa4aeed0e9df9f673287fb47905f5e1e2e80ca3de0757f62fef13a5"
     },
     {
+      "name": "interactions.nonstream.annotations-null-request-to-ir",
+      "file": "interactions/nonstream/annotations-null-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "n-ix-4"
+      ],
+      "sha256": "0014b9fec6940433da195fb8e3db22c5c97adede40cc979d9685faa43f3801a3"
+    },
+    {
       "name": "interactions.nonstream.annotations-request-to-ir",
       "file": "interactions/nonstream/annotations-request-to-ir.json",
       "tags": [
@@ -6267,6 +6277,17 @@
         "n-ix-4"
       ],
       "sha256": "e90d23c8e0c6a7e69a411d55bc71dc9c87ab8ca95bb9696838ac065581306307"
+    },
+    {
+      "name": "interactions.nonstream.custom-tool-from-ir",
+      "file": "interactions/nonstream/custom-tool-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "loss",
+        "n-ix-15"
+      ],
+      "sha256": "e189e6a8b52f235eb0f5395b87358e6acc185688c8a1e5db2438b482a9223565"
     },
     {
       "name": "interactions.nonstream.image-request-to-ir",
@@ -6308,6 +6329,16 @@
         "n-ix-15"
       ],
       "sha256": "2c8c77a7cb2a6199ce299369615ac5893b0af69bbb52c77894676ced5b0e443c"
+    },
+    {
+      "name": "interactions.nonstream.nested-unknown-to-ir",
+      "file": "interactions/nonstream/nested-unknown-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "n-ix-4"
+      ],
+      "sha256": "596f42565acb244e99e0dadfefd5076b117aa09cc0b729364dec0c58442e1d5f"
     },
     {
       "name": "interactions.nonstream.non-function-tool-to-ir",

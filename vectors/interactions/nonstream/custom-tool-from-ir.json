@@ -1,0 +1,23 @@
+{
+  "name": "interactions.nonstream.custom-tool-from-ir",
+  "description": "A non-function IR tool declaration is omitted with one unsupported-semantic loss while the message survives.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }],
+    "tools": [{ "type": "custom", "name": "f" }]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [{ "type": "user_input", "content": [{ "type": "text", "text": "hi" }] }]
+  },
+  "expected_losses": [
+    { "path": "tools[0]", "field": "type", "reason": "unsupported-semantic" }
+  ],
+  "tags": ["request", "tools", "loss", "n-ix-15"]
+}

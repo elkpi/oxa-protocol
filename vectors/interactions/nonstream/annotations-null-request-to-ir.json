@@ -1,0 +1,21 @@
+{
+  "name": "interactions.nonstream.annotations-null-request-to-ir",
+  "description": "An explicit null annotations member still reports one unmapped-field loss (null is not absence).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [{ "type": "text", "text": "hi", "annotations": null }]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }]
+  },
+  "expected_losses": [
+    { "path": "input[0].annotations", "field": "annotations", "reason": "unmapped-field" }
+  ],
+  "tags": ["request", "loss", "n-ix-4"]
+}
