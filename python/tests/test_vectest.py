@@ -9,12 +9,12 @@ from oxa._wire import RawJSONObject
 from oxa.ir import Loss
 from oxa.jev.number_token import NumberToken
 from oxa.vectest import (
+    FloatToken,
     compare_json,
     compare_losses,
     find_repo_root,
     load_vectors,
 )
-from oxa.vectest.compare import FloatToken
 
 
 class VectestHarnessTest(unittest.TestCase):
