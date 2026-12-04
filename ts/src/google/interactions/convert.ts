@@ -409,8 +409,7 @@ export function encodeRequest(
     } else if (
       request.tool_choice?.disable_parallel !== undefined &&
       annotation.source === "anthropic" &&
-      (annotation.kind === "disable_parallel_tool_use" ||
-        annotation.omission?.field === "disable_parallel_tool_use")
+      annotation.kind === "disable_parallel_tool_use"
     ) {
       continue;
     } else
