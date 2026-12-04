@@ -56,12 +56,36 @@ def _token_is_float(value: Any) -> bool:
     return isinstance(token, str) and any(ch in token for ch in ".eE")
 
 
+def _builtin_is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _number_or_none(value: Any, is_token: bool) -> Decimal | None:
     if is_token:
         return _token_number(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return Decimal(str(value))
     return None
+
+
+def _carrier_source(carrier: RawJSONObject) -> Any:
+    """Parses a raw carrier's source text, mirroring what dump_json emits.
+
+    A carrier whose materialized dict no longer matches its retained raw text
+    would fail real encoding with "raw JSON no longer matches its value"; the
+    comparison must fail the same way instead of silently comparing the stale
+    source text. The staleness check reuses dump_json's exact comparison
+    (plain-float parse), then re-parses with exact tokens for the actual
+    comparison.
+    """
+    from oxa._raw_schema import _same_value, _reject_constant
+
+    if not _same_value(json.loads(carrier.raw, parse_constant=_reject_constant), dict(carrier)):
+        raise AssertionError(
+            "raw JSON no longer matches its value: the carrier dict was edited "
+            "after construction and would fail encoding"
+        )
+    return json.loads(carrier.raw, parse_float=FloatToken)
 
 
 def compare_json(expected: Any, actual: Any, path: str = "") -> None:
@@ -73,9 +97,9 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
     # schema numbers are compared by their exact decimal token, not the rounded
     # Python floats materialized from them.
     if isinstance(expected, RawJSONObject):
-        expected = json.loads(expected.raw, parse_float=FloatToken)
+        expected = _carrier_source(expected)
     if isinstance(actual, RawJSONObject):
-        actual = json.loads(actual.raw, parse_float=FloatToken)
+        actual = _carrier_source(actual)
 
     expected_is_token = _token_number(expected) is not None
     actual_is_token = _token_number(actual) is not None
@@ -84,10 +108,14 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
         # numbers (Jev carries raw number literals, INV-1); builtin-vs-
         # builtin comparisons below keep the INV-7 int/float distinction.
         loc = path or "<root>"
-        expected_int = isinstance(expected, int) and not isinstance(expected, bool)
-        actual_int = isinstance(actual, int) and not isinstance(actual, bool)
-        if (expected_int and actual_is_token and _token_is_float(actual)) or (
-            actual_int and expected_is_token and _token_is_float(expected)
+        # INV-7: an integer does not match a float spelling, whichever side
+        # carries the token.
+        expected_float_token = expected_is_token and _token_is_float(expected)
+        actual_float_token = actual_is_token and _token_is_float(actual)
+        if (
+            (_builtin_is_int(expected) and actual_float_token)
+            or (_builtin_is_int(actual) and expected_float_token)
+            or (expected_is_token and actual_is_token and expected_float_token != actual_float_token)
         ):
             raise AssertionError(
                 f"type mismatch at {loc}: integer does not match float (INV-7)"

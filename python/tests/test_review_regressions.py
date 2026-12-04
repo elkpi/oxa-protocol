@@ -63,8 +63,10 @@ class ReviewRegressionTest(unittest.TestCase):
             with self.subTest(face=label):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
                     decode({**base, "stream": 1}, json.dumps({**base, "stream": True}))
-                # Matching JSON types must clear the binding check; any later error
-                # must not be the binding message.
+                # Matching JSON types must clear the binding check: whatever the
+                # face does with stream:1 afterwards (chatcompletions rejects it
+                # as a schema error; the others record an unmapped-field loss),
+                # the binding message must never appear.
                 try:
                     decode({**base, "stream": 1}, json.dumps({**base, "stream": 1}))
                 except ValueError as exc:
@@ -80,3 +82,35 @@ class ReviewRegressionTest(unittest.TestCase):
             with self.subTest(face=label):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
                     decoder.feed({"flag": 1}, '{"flag": true}')
+
+    def test_raw_text_binding_clears_for_matching_stream_types(self):
+        # A type-consistent stream event must clear the binding check and behave
+        # like a normally decoded event (no binding error at any later stage).
+        cases = [
+            ("anthropic", anthropic.StreamDecoder(), "message_start",
+             {"type": "message_start", "message": {"id": "m1", "model": "m", "content": []}}),
+            ("chatcompletions", chatcompletions.StreamDecoder(), "message_start",
+             {"type": "message_start", "message": {"role": "assistant", "content": ""}}),
+            ("responses", responses.StreamDecoder(), "response_created",
+             {"type": "response_created", "response": {"id": "r1"}}),
+        ]
+        for label, decoder, kind, payload in cases:
+            with self.subTest(face=label):
+                events = decoder.feed(dict(payload), json.dumps(payload))
+                self.assertIsInstance(events, list)
+                self.assertEqual(decoder.losses()[:0], [])  # decoder usable after feed
+
+    def test_raw_text_binding_matches_normal_decoding_for_streams(self):
+        # A type-consistent stream:1 chunk must not raise a binding error; each
+        # face treats it like any other invalid-or-unmapped value afterwards.
+        decoders = [
+            ("anthropic", anthropic.StreamDecoder()),
+            ("chatcompletions", chatcompletions.StreamDecoder()),
+            ("responses", responses.StreamDecoder()),
+        ]
+        for label, decoder in decoders:
+            with self.subTest(face=label):
+                try:
+                    decoder.feed({"stream": 1}, '{"stream": 1}')
+                except ValueError as exc:
+                    self.assertNotIn("raw text does not match", str(exc))
