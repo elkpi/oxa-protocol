@@ -5,13 +5,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from oxa._wire import RawJSONObject
 from oxa.ir import Loss
+from oxa.jev.number_token import NumberToken
 from oxa.vectest import (
     compare_json,
     compare_losses,
     find_repo_root,
     load_vectors,
 )
+from oxa.vectest.compare import FloatToken
 
 
 class VectestHarnessTest(unittest.TestCase):
@@ -92,6 +95,99 @@ class VectestHarnessTest(unittest.TestCase):
         # Bool vs int
         with self.assertRaises(AssertionError):
             compare_json({"x": True}, {"x": 1})
+
+    def test_compare_json_compares_decimals_exactly(self) -> None:
+        # vectors/README.md rule 2: numbers compare numerically and exactly.
+        long_decimal = "0.12345678901234567890123456789"
+        rounded = "0.12345678901234568"
+        # Within-range rounding is a difference, whichever side is expected.
+        for expected, actual in [
+            (FloatToken(long_decimal), FloatToken(rounded)),
+            (FloatToken(rounded), FloatToken(long_decimal)),
+            (FloatToken(long_decimal), float(rounded)),
+        ]:
+            with self.subTest(expected=expected, actual=actual):
+                with self.assertRaisesRegex(AssertionError, "number differs"):
+                    compare_json(expected, actual)
+        # Equivalent spellings of one exact value are equal.
+        compare_json(FloatToken("10.0"), FloatToken("1e+01"))
+        compare_json(FloatToken("1.50"), FloatToken("1.5"))
+        compare_json(FloatToken("1e2"), FloatToken("100.0"))
+        # A token matches the builtin number holding the same exact value.
+        compare_json(FloatToken("0.5"), 0.5)
+        compare_json(FloatToken("7"), 7)
+
+    def test_compare_json_keeps_integer_type_fidelity_for_tokens(self) -> None:
+        # INV-7 holds for every pairing of token and builtin numbers: an integer
+        # literal never matches a float literal, and bool is not a number.
+        equal_pairs = [
+            # token vs token, integer literals
+            (FloatToken("1"), FloatToken("1")),
+            (NumberToken("1"), NumberToken("1")),
+            (NumberToken("1"), FloatToken("1")),
+            (FloatToken("1"), NumberToken("1")),
+            # token vs token, float literals with equivalent spellings
+            (FloatToken("1.0"), FloatToken("1.00")),
+            (FloatToken("10.0"), NumberToken("1e+01")),
+            # token vs builtin, integer literals
+            (FloatToken("2"), 2),
+            (2, FloatToken("2")),
+            (NumberToken("2"), 2),
+            # token vs builtin, float literals
+            (FloatToken("2.5"), 2.5),
+            (2.5, NumberToken("2.5")),
+            (FloatToken("10.0"), 10.0),
+        ]
+        for expected, actual in equal_pairs:
+            with self.subTest(expected=repr(expected), actual=repr(actual)):
+                compare_json(expected, actual)
+
+        mismatching_pairs = [
+            # integer literal vs float literal, in every representation pairing
+            (FloatToken("1.0"), NumberToken("1")),
+            (NumberToken("1"), FloatToken("1.0")),
+            (FloatToken("1.0"), 1),
+            (1, FloatToken("1.0")),
+            (NumberToken("1.0"), 1),
+            (1, NumberToken("1.0")),
+            (FloatToken("1"), 1.0),
+            (1.0, FloatToken("1")),
+            # a bool is never a number
+            (FloatToken("1"), True),
+            (False, NumberToken("0")),
+        ]
+        for expected, actual in mismatching_pairs:
+            with self.subTest(expected=repr(expected), actual=repr(actual)):
+                with self.assertRaises(AssertionError):
+                    compare_json(expected, actual)
+
+    def test_compare_json_compares_carriers_by_their_source_text(self) -> None:
+        long_decimal = "0.12345678901234567890123456789"
+        raw = '{"maximum":%s}' % long_decimal
+        expected = {"maximum": FloatToken(long_decimal)}
+
+        # The materialized dict holds a rounded float; the source text does not.
+        carrier = RawJSONObject(raw)
+        self.assertEqual(carrier["maximum"], float(long_decimal))
+        compare_json(expected, carrier)
+        compare_json(carrier, carrier)
+
+        # A plain dict with the rounded float is not the same value.
+        with self.assertRaisesRegex(AssertionError, "number differs"):
+            compare_json(expected, {"maximum": float(long_decimal)})
+
+        # An edited carrier would fail real encoding, so it must fail here too
+        # instead of passing on its stale source text — on either side.
+        replaced = RawJSONObject(raw)
+        replaced["maximum"] = 1.0
+        added_key = RawJSONObject(raw)
+        added_key["extra"] = True
+        for stale in (replaced, added_key):
+            with self.subTest(carrier=dict(stale)):
+                with self.assertRaisesRegex(AssertionError, "no longer matches"):
+                    compare_json(expected, stale)
+                with self.assertRaisesRegex(AssertionError, "no longer matches"):
+                    compare_json(stale, expected)
 
     def test_compare_json_does_not_hide_or_mutate_missing_tool_groups(self) -> None:
         actual = {"messages": []}

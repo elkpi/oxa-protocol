@@ -26,16 +26,12 @@ def _same_value(left: Any, right: Any) -> bool:
     return left == right
 
 
-def _reject_constant(_: str) -> None:
-    raise ValueError("invalid JSON constant")
-
-
 def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], schema: dict[str, Any], raw: str | None) -> str:
     from oxa._wire import dump_json
 
     if raw is None:
         return dump_json(value)
-    from oxa._wire import RawDocument
+    from oxa._wire import RawDocument, _reject_constant
 
     try:
         parsed = json.loads(raw, parse_constant=_reject_constant)

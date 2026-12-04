@@ -18,12 +18,17 @@ from oxa.ir import Loss
 
 
 class FloatToken:
-    """A parsed JSON float that remembers its exact source token.
+    """A parsed JSON number that remembers its exact source token.
 
     Vector documents are read with ``parse_float=FloatToken`` so expected
     decimals keep their full precision; a plain ``float`` would round them to
     binary and hide within-range precision loss (vectors/README.md rule 2:
     numbers compare numerically, exactly).
+
+    Deliberately duck-typed like the Jev face's ``NumberToken`` (``token`` +
+    exact ``Decimal value``) so one comparison path serves both, but owned by
+    the harness: a face must not become a dependency of the vector runner.
+    Values are always compared through their ``Decimal``, never with ``==``.
     """
 
     __slots__ = ("token", "value")
@@ -56,7 +61,11 @@ def _token_is_float(value: Any) -> bool:
     return isinstance(token, str) and any(ch in token for ch in ".eE")
 
 
-def _builtin_is_int(value: Any) -> bool:
+def _is_integer_number(value: Any, is_token: bool) -> bool:
+    """True when value is an integer number — a builtin int, or a token whose
+    literal has no fraction or exponent. Bools are not numbers."""
+    if is_token:
+        return not _token_is_float(value)
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -78,7 +87,8 @@ def _carrier_source(carrier: RawJSONObject) -> Any:
     (plain-float parse), then re-parses with exact tokens for the actual
     comparison.
     """
-    from oxa._raw_schema import _same_value, _reject_constant
+    from oxa._raw_schema import _same_value
+    from oxa._wire import _reject_constant
 
     if not _same_value(json.loads(carrier.raw, parse_constant=_reject_constant), dict(carrier)):
         raise AssertionError(
@@ -108,14 +118,10 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
         # numbers (Jev carries raw number literals, INV-1); builtin-vs-
         # builtin comparisons below keep the INV-7 int/float distinction.
         loc = path or "<root>"
-        # INV-7: an integer does not match a float spelling, whichever side
-        # carries the token.
-        expected_float_token = expected_is_token and _token_is_float(expected)
-        actual_float_token = actual_is_token and _token_is_float(actual)
-        if (
-            (_builtin_is_int(expected) and actual_float_token)
-            or (_builtin_is_int(actual) and expected_float_token)
-            or (expected_is_token and actual_is_token and expected_float_token != actual_float_token)
+        # INV-7: an integer does not match a float, whichever side carries the
+        # token.
+        if _is_integer_number(expected, expected_is_token) != _is_integer_number(
+            actual, actual_is_token
         ):
             raise AssertionError(
                 f"type mismatch at {loc}: integer does not match float (INV-7)"
