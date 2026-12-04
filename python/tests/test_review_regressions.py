@@ -2,6 +2,7 @@ import json
 import unittest
 from oxa.anthropic import messages as anthropic
 from oxa.openai import chatcompletions, responses
+from oxa.vectest import find_repo_root
 
 
 class ReviewRegressionTest(unittest.TestCase):
@@ -104,23 +105,14 @@ class ReviewRegressionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
                     decoder.feed({"flag": 1}, '{"flag": true}')
 
-    # Native first events, one per face, taken from the golden stream vectors.
-    _FIRST_EVENTS = [
-        (
-            "anthropic",
-            '{"type":"message_start","message":{"id":"m1","model":"m","content":[]}}',
-        ),
-        (
-            "chatcompletions",
-            '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"m",'
-            '"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
-        ),
-        (
-            "responses",
-            '{"type":"response.created","response":{"id":"resp_1","object":"response",'
-            '"status":"in_progress","model":"m","output":[]}}',
-        ),
-    ]
+    # A golden stream vector per face whose first event opens the stream. Reading
+    # the event from the vector keeps this test from drifting away from the wire
+    # it claims to cover (no inlined event literals).
+    _FIRST_EVENT_VECTORS = {
+        "anthropic": "vectors/anthropic/stream/citations-delta-to-ir.json",
+        "chatcompletions": "vectors/chatcompletions/stream/custom-tool-call-to-ir.json",
+        "responses": "vectors/responses/stream/apply-patch-call-create-file-to-ir.json",
+    }
 
     @staticmethod
     def _decode_event(module, payload):
@@ -140,16 +132,21 @@ class ReviewRegressionTest(unittest.TestCase):
     def test_raw_text_binding_clears_for_real_stream_events(self):
         # A type-consistent raw binding must be transparent: binding the raw
         # text of a real first event yields exactly what the unbound call yields.
+        root = find_repo_root()
+        if root is None:
+            self.skipTest("repository root not found (running as standalone package)")
+            return
         modules = {
             "anthropic": anthropic,
             "chatcompletions": chatcompletions,
             "responses": responses,
         }
-        for label, payload in self._FIRST_EVENTS:
+        for label, rel in self._FIRST_EVENT_VECTORS.items():
             with self.subTest(face=label):
-                module = modules[label]
+                document = json.loads((root / rel).read_text(encoding="utf-8"))
+                payload = json.dumps(document["input"]["events"][0])
                 bound_events, bound_losses, unbound_events, unbound_losses = (
-                    self._decode_event(module, payload)
+                    self._decode_event(modules[label], payload)
                 )
                 # The event really decodes: a stream opens with an IR event.
                 self.assertTrue(bound_events, "first event must produce an IR event")
@@ -160,7 +157,7 @@ class ReviewRegressionTest(unittest.TestCase):
                 self.assertEqual(bound_events, unbound_events)
                 self.assertEqual(bound_losses, unbound_losses)
 
-    def test_unbound_stream_event_shares_the_binding_type_check(self):
+    def test_stream_binding_rejects_every_type_mismatch(self):
         # The same check must guard every JSON type, not just booleans: a wire
         # value may never be validated against raw text spelling another type.
         modules = {
@@ -180,3 +177,25 @@ class ReviewRegressionTest(unittest.TestCase):
                         ValueError, "raw text does not match the input object"
                     ):
                         module.StreamDecoder().feed(wire, raw)
+
+    def test_request_and_stream_binding_agree_on_type_mismatch(self):
+        # Request decoding (audit_decode) and stream feeding (audit_feed) share
+        # one JSON-type-sensitive check, so the same wire/raw type mismatch must
+        # be rejected identically on either entry point.
+        cases = [
+            ("anthropic", anthropic.decode_request, anthropic.StreamDecoder()),
+            ("chatcompletions", chatcompletions.decode_request, chatcompletions.StreamDecoder()),
+            ("responses", responses.decode_request, responses.StreamDecoder()),
+        ]
+        wire = {"value": 1}
+        raw = '{"value": true}'
+        for label, decode_request, decoder in cases:
+            with self.subTest(face=label):
+                with self.assertRaisesRegex(
+                    ValueError, "raw text does not match the input object"
+                ):
+                    decode_request(wire, raw)
+                with self.assertRaisesRegex(
+                    ValueError, "raw text does not match the input object"
+                ):
+                    decoder.feed(dict(wire), raw)
