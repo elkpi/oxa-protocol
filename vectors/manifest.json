@@ -6410,6 +6410,17 @@
       "sha256": "36bc1a768771dcf9fa13acc8e4d6b172c23e7055a9335946ba8e8102bd8df68d"
     },
     {
+      "name": "interactions.nonstream.native-omission-default-from-ir",
+      "file": "interactions/nonstream/native-omission-default-from-ir.json",
+      "tags": [
+        "request",
+        "native",
+        "loss",
+        "n-ix-16"
+      ],
+      "sha256": "14cabede1ab61d2c7947f8ff285f3515532d7cf3f4c4624b515893381c154035"
+    },
+    {
       "name": "interactions.nonstream.nested-unknown-to-ir",
       "file": "interactions/nonstream/nested-unknown-to-ir.json",
       "tags": [
