@@ -696,13 +696,8 @@ pub fn encode_request_json(
                 .and_then(|choice| choice.get("disable_parallel"))
                 .is_some()
                 && annotation.get("source").and_then(Value::as_str) == Some("anthropic")
-                && (annotation.get("kind").and_then(Value::as_str)
+                && annotation.get("kind").and_then(Value::as_str)
                     == Some("disable_parallel_tool_use")
-                    || annotation
-                        .get("omission")
-                        .and_then(|omission| omission.get("field"))
-                        .and_then(Value::as_str)
-                        == Some("disable_parallel_tool_use"))
             {
                 continue;
             }
