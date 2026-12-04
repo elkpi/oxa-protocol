@@ -67,36 +67,21 @@ class _RawObject(dict[str, Any]):
 
 
 def _dump_wire(value: Any) -> str:
-    """Serialize the wire document, preserving retained raw-JSON objects verbatim.
+    """Serialize the wire document via the shared raw-preserving serializer."""
+    from oxa._wire import dump_json
 
-    Raw carriers (the shared RawJSONObject and Gemini's _RawObject) are emitted
-    as their source text after a type-sensitive re-validation, so an IR edit
-    fails instead of writing back a stale value.
-    """
-    from oxa._raw_schema import _same_value
-    from oxa._wire import RawJSONObject, _reject_constant
-
-    if isinstance(value, (RawJSONObject, _RawObject)):
-        if not _same_value(json.loads(value.raw, parse_constant=_reject_constant), dict(value)):
-            _fail("raw JSON object no longer matches its value")
-        return value.raw
-    if isinstance(value, dict):
-        return (
-            "{"
-            + ",".join(
-                json.dumps(k, ensure_ascii=False) + ":" + _dump_wire(v) for k, v in value.items()
-            )
-            + "}"
-        )
-    if isinstance(value, list):
-        return "[" + ",".join(_dump_wire(v) for v in value) + "]"
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    try:
+        return dump_json(value)
+    except ValueError as exc:
+        _fail(str(exc))
 
 
 def _parse_object(text: str, what: str) -> dict[str, Any]:
+    from oxa._wire import _reject_constant
+
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
+        value = json.loads(text, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise GeminiEncodeError(f"{what}: {exc}") from exc
     if not isinstance(value, dict):
         raise GeminiEncodeError(f"{what} must be a JSON object")

@@ -232,9 +232,11 @@ def _finish_reason(stop: str, losses: list[Loss]) -> str:
 
 
 def _parse_object(text: str, what: str) -> dict[str, Any]:
+    from oxa._wire import _reject_constant
+
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
+        value = json.loads(text, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise GeminiStreamEncodeError(f"gemini: {what}: {exc}") from exc
     if not isinstance(value, dict):
         raise GeminiStreamEncodeError(f"gemini: {what} must be a JSON object")
