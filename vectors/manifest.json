@@ -4221,6 +4221,16 @@
       "sha256": "67b81845c0e5665754e0657d74cc14730f10e26825a40314603b11d7663cebd2"
     },
     {
+      "name": "cross.nonstream.interactions-to-chatcompletions-tool-schema-precision",
+      "file": "cross/nonstream/interactions-to-chatcompletions-tool-schema-precision.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools"
+      ],
+      "sha256": "b5b22707cff9f585ed3faf03d37d3949347763e040870e5a2d9e20d165886aab"
+    },
+    {
       "name": "cross.nonstream.interactions-to-gemini-text-request",
       "file": "cross/nonstream/interactions-to-gemini-text-request.json",
       "tags": [
@@ -4271,6 +4281,16 @@
       "sha256": "1834c88a30abb7723639861694c24a7f07a081a90ecd30765280b149e2d6823d"
     },
     {
+      "name": "cross.nonstream.interactions-to-gemini-tool-schema-precision",
+      "file": "cross/nonstream/interactions-to-gemini-tool-schema-precision.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools"
+      ],
+      "sha256": "aa4740f252c6782a362f40180094bb480dde5517a44b261e7fee70187695a049"
+    },
+    {
       "name": "cross.nonstream.interactions-to-responses-text-request",
       "file": "cross/nonstream/interactions-to-responses-text-request.json",
       "tags": [
@@ -4319,6 +4339,16 @@
         "tools"
       ],
       "sha256": "e3e734a97cece0426d362740dad18847a2ce0347f0ab80cf94f8ab3acbf81b97"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-responses-tool-schema-precision",
+      "file": "cross/nonstream/interactions-to-responses-tool-schema-precision.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools"
+      ],
+      "sha256": "61049375c8207834de714549190c39a1021079ed98482f1a79f67d68dc20a904"
     },
     {
       "name": "cross.nonstream.jev-to-anthropic-request",

@@ -100,7 +100,7 @@ test("runs Interactions requests across the other conversational faces", () => {
       chatcompletions,
       responses,
     }),
-    7,
+    9,
   );
 });
 

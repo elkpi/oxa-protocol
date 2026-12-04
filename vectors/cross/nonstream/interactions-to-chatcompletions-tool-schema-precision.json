@@ -1,0 +1,33 @@
+{
+  "name": "cross.nonstream.interactions-to-chatcompletions-tool-schema-precision",
+  "description": "An Interactions function tool carries its high-precision schema number to Chat Completions without loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "interactions"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {
+    "model": "m",
+    "input": "hi",
+    "generation_config": {"max_output_tokens": 32},
+    "tools": [{
+      "type": "function",
+      "name": "f",
+      "parameters": {"type": "object", "properties": {"x": {"type": "number", "maximum": 0.12345678901234567890123456789}}}
+    }]
+  },
+  "expected_output": {
+    "model": "m",
+    "messages": [{"role": "user", "content": "hi"}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "f",
+        "parameters": {"type": "object", "properties": {"x": {"type": "number", "maximum": 0.12345678901234567890123456789}}}
+      }
+    }],
+    "max_tokens": 32
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools"]
+}

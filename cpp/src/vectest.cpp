@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <string_view>
 #include <tuple>
 
 namespace oxa::vectest {
@@ -135,6 +136,29 @@ StatusOr<std::vector<Vector>> load_cross_vectors(const std::filesystem::path& re
 
 namespace {
 
+// True when a numeric literal spells more significant digits than a double can
+// faithfully round-trip (IEEE-754 shortest form is at most 17 digits). Such a
+// literal carries precision the double value no longer holds, so comparing only
+// as_double() silently hides the loss. Trailing/leading zeros are ignored, so
+// ordinary spellings like "0.1", "3.14", "1.50", or "1e+01" are not flagged.
+bool literal_exceeds_double_precision(std::string_view token) {
+    int significant = 0;
+    int pending_zeros = 0;
+    bool seen_nonzero = false;
+    for (char c : token) {
+        if (c == 'e' || c == 'E') break;
+        if (c < '0' || c > '9') continue;
+        if (c != '0') {
+            seen_nonzero = true;
+            significant += 1 + pending_zeros;
+            pending_zeros = 0;
+        } else if (seen_nonzero) {
+            ++pending_zeros;
+        }
+    }
+    return significant > 17;
+}
+
 Status compare_json_impl(const json::Value& exp, const json::Value& act, const std::string& path) {
     if (exp.is_raw() || act.is_raw()) {
         auto pe = exp.is_raw() ? json::parse(exp.as_raw_text()) : StatusOr<json::Value>(exp);
@@ -194,6 +218,17 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
         if (exp.is_double() && act.is_double()) {
             if (exp.as_double() != act.as_double()) {
                 return invalid_argument(path + ": float differs");
+            }
+            // Same double, but the expected literal may spell more digits than a
+            // double can hold. Require the actual token to reproduce it exactly so
+            // within-range rounding cannot pass unnoticed.
+            const std::string_view expected_token = exp.raw_slice();
+            const std::string_view actual_token = act.raw_slice();
+            if (!expected_token.empty() && !actual_token.empty() &&
+                literal_exceeds_double_precision(expected_token) && actual_token != expected_token) {
+                return invalid_argument(path + ": numeric precision lost, expected \"" +
+                                        std::string(expected_token) + "\", got \"" +
+                                        std::string(actual_token) + "\"");
             }
             return ok_status();
         }
