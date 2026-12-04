@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa._wire import RawJSONObject
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, _function_response_text
 from oxa.ir import (
     LOSS_DEGRADED,
@@ -58,12 +59,18 @@ def _unmapped(path: str, field: str) -> Any:
     return _loss(path, field, LOSS_UNMAPPED_FIELD, f"Gemini {field} has no IR equivalent")
 
 
-class _RawObject(dict[str, Any]):
+class _RawObject(RawJSONObject):
     """An ordinary object that carries its original JSON token for the JSON encoder."""
 
     def __init__(self, value: dict[str, Any], raw: str) -> None:
-        super().__init__(value)
-        self.raw = raw
+        from oxa._wire import RawJSONObject
+
+        try:
+            RawJSONObject.__init__(self, raw)
+        except ValueError as exc:
+            _fail(str(exc))
+        self.clear()
+        self.update(value)
 
 
 def _dump_wire(value: Any) -> str:

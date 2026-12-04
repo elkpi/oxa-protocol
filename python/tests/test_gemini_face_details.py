@@ -377,6 +377,8 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             ToolUseBlock,
         )
         from oxa.google.gemini import StreamEncoder, encode_request, encode_request_json
+        from oxa.google.gemini.encode import GeminiEncodeError
+        from oxa.google.gemini.streamout import GeminiStreamEncodeError
 
         from oxa.ir import ToolResultBlock, TextBlock
 
@@ -397,10 +399,9 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             apply = getattr(encoder, method)
             apply(MessageStart(id="r", model="m"))
             apply(ContentBlockStart(index=0, block=call))
-            with self.assertRaises(ValueError):
-                apply(ContentBlockStop(index=0))
-            with self.assertRaises(ValueError):
-                apply(ContentBlockStop(index=0))
+            for _ in range(2):
+                with self.assertRaises(GeminiStreamEncodeError):
+                    apply(ContentBlockStop(index=0))
 
 
     def test_function_call_argument_bytes_survive_json_output(self) -> None:

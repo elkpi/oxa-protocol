@@ -115,15 +115,16 @@ class RawJSONObject(dict):
 def dump_json(value: Any) -> str:
     """Serialize JSON, emitting raw-JSON carrier objects verbatim.
 
-    A raw carrier (any dict subclass with a ``raw`` attribute, including
-    RawJSONObject and Gemini's _RawObject) is emitted as its source text after a
-    type-sensitive re-validation, so an IR edit invalidates the retained text
-    instead of emitting a stale value.
+    A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
+    _RawObject) is emitted as its source text after a type-sensitive
+    re-validation, so an IR edit invalidates the retained text instead of
+    emitting a stale value. A plain dict or an unrelated dict subclass is
+    serialized as an ordinary value.
     """
     replacements: list[tuple[tuple, str]] = []
 
     def prepare(item: Any, path: tuple) -> Any:
-        if isinstance(item, dict) and getattr(item, "raw", None) is not None:
+        if isinstance(item, RawJSONObject):
             from oxa._raw_schema import _same_value
 
             if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
