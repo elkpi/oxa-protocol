@@ -3,7 +3,13 @@ import unittest
 from dataclasses import replace
 
 from oxa.anthropic.messages import decode_request_json, encode_request_json
-from oxa.ir import ResponseFormatJsonSchema, dump_request_json, load_request
+from oxa.ir import (
+    Params,
+    Request,
+    ResponseFormatJsonSchema,
+    dump_request_json,
+    load_request,
+)
 from oxa.openai.chatcompletions import decode_request_json as decode_chat_json
 from oxa.openai.responses import decode_request_json as decode_responses_json
 
@@ -12,6 +18,22 @@ class OutputFormatRawTest(unittest.TestCase):
     def test_unnamed_schema_can_be_constructed(self):
         self.assertEqual(ResponseFormatJsonSchema(schema={"type": "object"}).name, "")
         self.assertEqual(ResponseFormatJsonSchema("named", {}).name, "named")
+
+    def test_nonstandard_constant_in_schema_raw_is_rejected(self):
+        # schema_raw is opaque source text but must still be strict JSON. A
+        # non-standard constant (NaN) is rejected with the shared message used
+        # everywhere else ("invalid JSON constant: <value>"), not a terse one.
+        request = Request(
+            model="claude",
+            messages=[],
+            params=Params(
+                response_format=ResponseFormatJsonSchema(
+                    schema={"type": "object"}, schema_raw='{"type":"object","x":NaN}'
+                )
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, r"invalid JSON constant: NaN"):
+            encode_request_json(request)
 
     def test_schema_source_survives_canonical_and_anthropic_json(self):
         schema = '{ "type" : "object", "properties" : { "n" : {"type":"string"} } }'
