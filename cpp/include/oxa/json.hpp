@@ -191,6 +191,9 @@ StatusOr<Value> parse_preserving_schema(std::string_view text, std::vector<std::
 // As above, but permits raw numbers under either of two object paths.
 StatusOr<Value> parse_preserving_schemas(std::string_view text, std::vector<std::string_view> first,
                                          std::vector<std::string_view> second);
+// As above, but permits raw numbers under any of the listed object paths.
+StatusOr<Value> parse_preserving_number_paths(
+    std::string_view text, std::vector<std::vector<std::string_view>> paths);
 
 // Serializes a value. Raw values are emitted verbatim. Object keys are
 // emitted in sorted order.

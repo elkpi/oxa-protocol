@@ -899,7 +899,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
                                                  const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_schema(wire_json, {"response_format", "json_schema", "schema"}));
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_number_paths(
+        wire_json, {{"response_format", "json_schema", "schema"}, {"tools", "function", "parameters"}}));
     return decode_request(v, opts);
 }
 

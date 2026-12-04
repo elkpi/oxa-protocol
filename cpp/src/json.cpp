@@ -17,6 +17,11 @@ public:
           allow_raw_numbers_(allow_raw_numbers), raw_number_path_(std::move(raw_number_path)),
           alternate_raw_number_path_(std::move(alternate_raw_number_path)) {}
 
+    explicit Parser(std::string_view text, bool allow_raw_numbers,
+                    std::vector<std::vector<std::string_view>> raw_number_paths)
+        : source_(std::make_shared<std::string>(text)), text_(*source_),
+          allow_raw_numbers_(allow_raw_numbers), raw_number_paths_(std::move(raw_number_paths)) {}
+
     StatusOr<Value> parse_document() {
         skip_ws();
         OXA_ASSIGN_OR_RETURN(Value v, parse_value(0));
@@ -35,6 +40,7 @@ private:
     bool allow_raw_numbers_ = false;
     std::vector<std::string_view> raw_number_path_;
     std::vector<std::string_view> alternate_raw_number_path_;
+    std::vector<std::vector<std::string_view>> raw_number_paths_;
     std::vector<std::string> path_;
     std::size_t pos_ = 0;
 
@@ -47,8 +53,14 @@ private:
             }
             return true;
         };
-        return matches(raw_number_path_) ||
-               (!alternate_raw_number_path_.empty() && matches(alternate_raw_number_path_));
+        if (matches(raw_number_path_) ||
+            (!alternate_raw_number_path_.empty() && matches(alternate_raw_number_path_))) {
+            return true;
+        }
+        for (const auto& prefix : raw_number_paths_) {
+            if (matches(prefix)) return true;
+        }
+        return false;
     }
 
     char peek() const noexcept { return pos_ < text_.size() ? text_[pos_] : '\0'; }
@@ -516,6 +528,11 @@ StatusOr<Value> parse_preserving_schema(std::string_view text, std::vector<std::
 StatusOr<Value> parse_preserving_schemas(std::string_view text, std::vector<std::string_view> first,
                                          std::vector<std::string_view> second) {
     return Parser(text, true, std::move(first), std::move(second)).parse_document();
+}
+
+StatusOr<Value> parse_preserving_number_paths(
+    std::string_view text, std::vector<std::vector<std::string_view>> paths) {
+    return Parser(text, true, std::move(paths)).parse_document();
 }
 
 std::string serialize(const Value& v) {
