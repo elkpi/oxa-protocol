@@ -1,11 +1,13 @@
 #include "oxa/vectest.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 
 namespace oxa::vectest {
@@ -138,37 +140,12 @@ StatusOr<std::vector<Vector>> load_cross_vectors(const std::filesystem::path& re
 
 namespace {
 
-// An IEEE-754 double's shortest round-trip form is at most 17 significant
-// digits; a literal with more carries precision the double value no longer
-// holds, so comparing only as_double() silently hides the loss.
-constexpr int kMaxDoubleSignificantDigits = 17;
-
-// True when a numeric literal spells more significant digits than a double can
-// faithfully round-trip. Trailing/leading zeros are ignored, so ordinary
-// spellings like "0.1", "3.14", "1.50", or "1e+01" are not flagged.
-bool literal_exceeds_double_precision(std::string_view token) {
-    int significant = 0;
-    int pending_zeros = 0;
-    bool seen_nonzero = false;
-    for (char c : token) {
-        if (c == 'e' || c == 'E') break;
-        if (c < '0' || c > '9') continue;
-        if (c != '0') {
-            seen_nonzero = true;
-            significant += 1 + pending_zeros;
-            pending_zeros = 0;
-        } else if (seen_nonzero) {
-            ++pending_zeros;
-        }
-    }
-    return significant > kMaxDoubleSignificantDigits;
-}
-
 // Normalized decimal identity of a JSON number token: sign, significant digits
 // with leading/trailing zeros stripped, and a decimal exponent. Two tokens with
 // the same identity denote the same exact value regardless of spelling
 // (10.0 == 1e+01 == 1E1; 1.50 == 1.5). std::nullopt signals a malformed token,
-// for which callers fall back to verbatim comparison.
+// which the caller reports as an error rather than degrading the comparison —
+// the same rule the TypeScript harness enforces.
 std::optional<std::string> decimal_identity(std::string_view token) {
     std::size_t i = 0;
     bool negative = i < token.size() && token[i] == '-';
@@ -197,7 +174,12 @@ std::optional<std::string> decimal_identity(std::string_view token) {
         const std::size_t exp_start = i;
         while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
         if (i == exp_start) return std::nullopt;
-        exponent = std::stoll(std::string(token.substr(exp_start, i - exp_start)));
+        // from_chars keeps the exception-free error-handling contract
+        // (cpp/README.md); stoll would throw on absurdly long exponents.
+        const char* exp_begin = token.data() + exp_start;
+        const char* exp_end = token.data() + i;
+        const auto [ptr, ec] = std::from_chars(exp_begin, exp_end, exponent);
+        if (ec != std::errc{} || ptr != exp_end) return std::nullopt;
         if (exp_negative) exponent = -exponent;
     }
     if (i != token.size()) return std::nullopt;
@@ -270,26 +252,30 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
             return ok_status();
         }
         if (exp.is_double() && act.is_double()) {
-            if (exp.as_double() != act.as_double()) {
-                return invalid_argument(path + ": float differs");
-            }
-            // Same double, but the expected literal may spell more digits than a
-            // double can hold. Require the actual token to reproduce it exactly so
-            // within-range rounding cannot pass unnoticed.
+            // Doubles compare by exact decimal identity of their source tokens
+            // (vectors/README.md rule 2: numerically, exactly), so equivalent
+            // spellings (10.0 vs 1e+01) pass but within-range rounding fails —
+            // same as the Python/Rust/Go/TS harnesses. Tokens without spans
+            // (synthesized in-memory values) fall back to the double values.
             const std::string_view expected_token = exp.raw_slice();
             const std::string_view actual_token = act.raw_slice();
-            if (!expected_token.empty() && !actual_token.empty() &&
-                literal_exceeds_double_precision(expected_token)) {
+            if (!expected_token.empty() && !actual_token.empty()) {
                 const auto expected_identity = decimal_identity(expected_token);
                 const auto actual_identity = decimal_identity(actual_token);
-                const bool same = expected_identity && actual_identity
-                                      ? *expected_identity == *actual_identity
-                                      : actual_token == expected_token;
-                if (!same) {
-                    return invalid_argument(path + ": numeric precision lost, expected \"" +
+                if (!expected_identity || !actual_identity) {
+                    return invalid_argument(path + ": malformed number token, expected \"" +
                                             std::string(expected_token) + "\", got \"" +
                                             std::string(actual_token) + "\"");
                 }
+                if (*expected_identity != *actual_identity) {
+                    return invalid_argument(path + ": number differs, expected \"" +
+                                            std::string(expected_token) + "\", got \"" +
+                                            std::string(actual_token) + "\"");
+                }
+                return ok_status();
+            }
+            if (exp.as_double() != act.as_double()) {
+                return invalid_argument(path + ": float differs");
             }
             return ok_status();
         }

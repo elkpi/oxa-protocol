@@ -62,15 +62,12 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             // Decimals compare by exact value (rule 2, "numerically"), not by
             // binary float. `arbitrary_precision` keeps each token verbatim, so
             // normalized decimal identity both accepts equivalent spellings
-            // (10.0 == 1e+01) and catches within-range rounding.
+            // (10.0 == 1e+01) and catches within-range rounding. A malformed
+            // token fails outright instead of degrading the comparison.
             let equal = if expected_float {
-                match (
-                    decimal_identity(&expected_text),
-                    decimal_identity(&actual_text),
-                ) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => expected_text == actual_text,
-                }
+                let expected_id = decimal_identity(&expected_text)?;
+                let actual_id = decimal_identity(&actual_text)?;
+                expected_id == actual_id
             } else {
                 expected_text == actual_text
             };
@@ -112,9 +109,10 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
 /// Normalized decimal identity of a JSON number token: sign, significant
 /// digits with leading/trailing zeros removed, and a decimal exponent. Two
 /// tokens with the same identity denote the same exact value regardless of
-/// spelling (`10.0`, `1e+01`, `1.50` vs `1.5`). Returns `None` on a malformed
-/// token, in which case callers fall back to verbatim comparison.
-fn decimal_identity(token: &str) -> Option<String> {
+/// spelling (`10.0`, `1e+01`, `1.50` vs `1.5`). Malformed tokens fail the
+/// comparison rather than silently degrading to verbatim equality — the same
+/// rule the TypeScript harness enforces.
+fn decimal_identity(token: &str) -> Result<String, String> {
     let bytes = token.as_bytes();
     let mut i = 0usize;
     let negative = bytes.get(i) == Some(&b'-');
@@ -126,7 +124,7 @@ fn decimal_identity(token: &str) -> Option<String> {
         i += 1;
     }
     if i == int_start {
-        return None;
+        return Err(format!("invalid JSON number token {token}"));
     }
     let int_part = &token[int_start..i];
     let mut fraction = "";
@@ -155,20 +153,22 @@ fn decimal_identity(token: &str) -> Option<String> {
             i += 1;
         }
         if i == exp_start {
-            return None;
+            return Err(format!("invalid JSON number token {token}"));
         }
-        exponent = token[exp_start..i].parse::<i64>().ok()?;
+        exponent = token[exp_start..i]
+            .parse::<i64>()
+            .map_err(|_| format!("invalid JSON number token {token}"))?;
         if exp_negative {
             exponent = -exponent;
         }
     }
     if i != bytes.len() {
-        return None;
+        return Err(format!("invalid JSON number token {token}"));
     }
     let mut digits = format!("{int_part}{fraction}");
     digits = digits.trim_start_matches('0').to_string();
     if digits.is_empty() {
-        return Some("+0e0".to_string());
+        return Ok("+0e0".to_string());
     }
     let mut scale = fraction.len() as i64 - exponent;
     while digits.ends_with('0') {
@@ -176,7 +176,7 @@ fn decimal_identity(token: &str) -> Option<String> {
         scale -= 1;
     }
     let sign = if negative { "-" } else { "+" };
-    Some(format!("{sign}{digits}e{scale}"))
+    Ok(format!("{sign}{digits}e{scale}"))
 }
 
 fn is_compatible_spec_version(expected: &Value, actual: &Value) -> bool {
