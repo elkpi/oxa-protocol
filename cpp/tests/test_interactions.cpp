@@ -722,6 +722,24 @@ int main() {
             if (wire.find("0.12345678901234567890123456788") == std::string::npos ||
                 wire.find("0.12345678901234567890123456789") != std::string::npos) return 68;
         }
+        // Ordinary integers keep their numeric type for in-memory consumers.
+        {
+            auto typed_wire = oxa::json::parse_lossless(R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"type":"object","maximum":7}}]})");
+            if (!typed_wire.ok()) return 74;
+            auto typed_request = oxa::google::interactions::decode_request(*typed_wire);
+            if (!typed_request.ok()) return 75;
+            auto typed_chat = oxa::openai::chatcompletions::encode_request(typed_request->value);
+            auto typed_responses = oxa::openai::responses::encode_request(typed_request->value);
+            auto typed_gemini = oxa::google::gemini::encode_request(typed_request->value);
+            if (!typed_chat.ok() || !typed_responses.ok() || !typed_gemini.ok()) return 76;
+            bool typed = typed_chat->value.find("tools")->as_array()[0].find("function")->find("parameters")->find("maximum")->is_int()
+                && typed_responses->value.find("tools")->as_array()[0].find("parameters")->find("maximum")->is_int()
+                && typed_gemini->value.find("tools")->as_array()[0].find("functionDeclarations")->as_array()[0].find("parameters")->find("maximum")->is_int();
+            if (!typed) {
+                std::cerr << "ordinary schema integer lost its numeric type\n";
+                return 77;
+            }
+        }
         // The IR JSON document follows the current value (the subtree above was
         // edited to the ...88 token), and the second generation stays a real
         // object so IR and target reloads succeed.
@@ -756,6 +774,13 @@ int main() {
         if (!changed_ir.ok() || !changed_target.ok() ||
             changed_ir->find("0.12345678901234567890123456788") == std::string::npos ||
             changed_target->value.find("0.12345678901234567890123456788") == std::string::npos) return 73;
+        // Wide numbers survive a self round trip on both JSON-text faces.
+        const std::string wide = R"({"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"f","input_schema":{"maximum":1e400}}]})";
+        auto wide_request = oxa::anthropic::messages::decode_request(std::string_view(wide));
+        if (!wide_request.ok()) return 78;
+        auto wide_target = oxa::anthropic::messages::encode_request_json(wide_request->value);
+        if (!wide_target.ok() || wide_target->value.find("1e400") == std::string::npos ||
+            !oxa::anthropic::messages::decode_request(std::string_view(wide_target->value)).ok()) return 79;
         const std::string huge = R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"maximum":1e400}}]})";
         auto huge_wire = oxa::json::parse_lossless(huge);
         if (!huge_wire.ok()) return 70;
