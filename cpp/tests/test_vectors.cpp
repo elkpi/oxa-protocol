@@ -435,17 +435,25 @@ int main() {
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 
-    // The shared comparator flags within-range precision loss while still
-    // accepting equivalent spellings of the same double (10.0 vs 1e+01).
+    // The shared comparator compares decimal tokens exactly: within-range
+    // precision loss fails while equivalent spellings of the same exact value
+    // (10.0 vs 1e+01) pass, for every float literal — not just ones spelling
+    // more digits than a double can round-trip.
     {
         auto expected = oxa::json::parse("0.12345678901234567890123456789");
         auto rounded = oxa::json::parse("0.12345678901234568");
         auto ten_a = oxa::json::parse("10.0");
         auto ten_b = oxa::json::parse("1e+01");
-        CHECK(expected.ok() && rounded.ok() && ten_a.ok() && ten_b.ok());
+        auto tenths = oxa::json::parse("0.1");
+        auto tenths_expanded = oxa::json::parse("0.1000000000000000055511151231257827");
+        CHECK(expected.ok() && rounded.ok() && ten_a.ok() && ten_b.ok() && tenths.ok() &&
+              tenths_expanded.ok());
         CHECK(!oxa::vectest::compare_json(*expected, *rounded).ok());
+        CHECK(!oxa::vectest::compare_json(*tenths, *tenths_expanded).ok());
         CHECK(oxa::vectest::compare_json(*expected, *expected).ok());
         CHECK(oxa::vectest::compare_json(*ten_a, *ten_b).ok());
+        // Synthesized values without source spans still compare by value.
+        CHECK(oxa::vectest::compare_json(*tenths, oxa::json::Value::real(0.1)).ok());
     }
 
     // Custom tools are supported in Chat Completions and Anthropic without loss.
