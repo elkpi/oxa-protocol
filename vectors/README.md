@@ -42,7 +42,13 @@ them verbatim:
 2. **Integers stay integers.** Numeric leaves compare numerically but with
    type fidelity: expected `1` does not match actual `1.0`. A converter that
    coerces an integer to a floating-point form fails vector comparison even
-   though its output remains schema-valid (spec/01 INV-7).
+   though its output remains schema-valid (spec/01 INV-7). Non-integers compare
+   by exact decimal value, never through a binary float: `0.5` matches `0.50`
+   and `10.0` matches `1e+01`, but `0.12345678901234567890123456789` does not
+   match its double-rounded spelling `0.12345678901234568`. A harness that
+   cannot represent a number token exactly — for example an exponent magnitude
+   above `10^18 - 1`, the default Python `decimal` range — MUST fail the
+   comparison for that token rather than fall back to float equality.
 3. **Raw-JSON strings compare as strings.** `tool_use.input` and
    `input_json_delta.partial_json` are opaque JSON *text* (spec/01 INV-1).
    They compare by exact string equality; the JSON inside them is never
