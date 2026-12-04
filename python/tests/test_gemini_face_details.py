@@ -400,8 +400,9 @@ class GeminiFaceDetailsTest(unittest.TestCase):
             apply(MessageStart(id="r", model="m"))
             apply(ContentBlockStart(index=0, block=call))
             for _ in range(2):
-                with self.assertRaises(GeminiStreamEncodeError):
+                with self.assertRaises(GeminiStreamEncodeError) as caught:
                     apply(ContentBlockStop(index=0))
+                self.assertIn("functionCall args", str(caught.exception))
 
 
     def test_function_call_argument_bytes_survive_json_output(self) -> None:
