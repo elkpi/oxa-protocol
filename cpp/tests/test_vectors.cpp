@@ -456,6 +456,19 @@ int main() {
         CHECK(oxa::vectest::compare_json(*tenths, oxa::json::Value::real(0.1)).ok());
     }
 
+    // An exponent a double cannot hold arrives as a raw token and must be
+    // reported as an error, never crash — the same rejection Rust and
+    // TypeScript make explicit for the same inputs.
+    {
+        for (const char* token : {"1.5e-9223372036854775807", "1e1000000000000000000"}) {
+            auto raw = oxa::json::parse_lossless(token);
+            CHECK(raw.ok());
+            if (raw.ok()) {
+                CHECK(!oxa::vectest::compare_json(*raw, *raw).ok());
+            }
+        }
+    }
+
     // Custom tools are supported in Chat Completions and Anthropic without loss.
     {
         oxa::ir::Request req;

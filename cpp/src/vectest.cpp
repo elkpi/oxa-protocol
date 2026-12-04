@@ -180,6 +180,12 @@ std::optional<std::string> decimal_identity(std::string_view token) {
         const char* exp_end = token.data() + i;
         const auto [ptr, ec] = std::from_chars(exp_begin, exp_end, exponent);
         if (ec != std::errc{} || ptr != exp_end) return std::nullopt;
+        // Only finite doubles reach this function, so the exponent here is
+        // small (|exp| <= ~308) and the `scale` arithmetic below cannot
+        // overflow. Tokens spelling larger exponents are not representable as
+        // doubles: `json::parse` rejects them, they stay raw, and the raw
+        // branch reports "raw JSON failed to parse" — the same rejection the
+        // Rust and TypeScript harnesses make explicit.
         if (exp_negative) exponent = -exponent;
     }
     if (i != token.size()) return std::nullopt;
