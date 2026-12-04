@@ -149,7 +149,7 @@ fn nonstream_cross_vectors() {
     };
     assert_cross(&interactions, &chatcompletions, 5);
     assert_cross(&chatcompletions, &interactions, 4);
-    assert_cross(&interactions, &anthropic, 5);
+    assert_cross(&interactions, &anthropic, 6);
     assert_cross(&anthropic, &interactions, 5);
     assert_cross(&interactions, &responses, 5);
     assert_cross(&responses, &interactions, 4);

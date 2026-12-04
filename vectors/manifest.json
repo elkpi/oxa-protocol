@@ -4161,6 +4161,16 @@
       "sha256": "67f8e6dd771b078e3b0a979ca7f58badb2ebe314c4d7e3dca2ea3414916627c6"
     },
     {
+      "name": "cross.nonstream.interactions-to-anthropic-tool-schema-precision",
+      "file": "cross/nonstream/interactions-to-anthropic-tool-schema-precision.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools"
+      ],
+      "sha256": "4d816dd01c4957af5cc5149b188244b21b776f64e79e13f95efa961b795a3854"
+    },
+    {
       "name": "cross.nonstream.interactions-to-chatcompletions-text",
       "file": "cross/nonstream/interactions-to-chatcompletions-text.json",
       "tags": [
