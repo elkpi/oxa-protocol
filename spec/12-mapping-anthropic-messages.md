@@ -93,6 +93,11 @@ Request-side IR audio has no Anthropic input equivalent and follows [19](19-audi
 | — | `Params.ResponseFormat` | N-AN-12; dropped on encode with unmapped-field loss (since 2.1) |
 | — | `Params.Verbosity` | dropped on encode with one `unmapped-field` loss at `params.verbosity`, field `verbosity` (since 2.5.0) |
 
+For JSON-text inputs and outputs, tool schemas retain number tokens even when
+outside the native numeric range. Source text may be replayed only while it
+matches the current IR value; edits to a numeric token must not restore an old
+value merely because both values round to the same floating-point number.
+
 For ordinary function tools, a present `strict` MUST be a boolean; `null` and
 other types are structural errors, including when the input schema matches a
 custom wrapper. Native tool declarations remain opaque: their provider-specific
