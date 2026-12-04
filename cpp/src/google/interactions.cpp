@@ -711,6 +711,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                    annotation.kind == "disable_parallel_tool_use") {
             continue;
         } else if (annotation.omission.has_value()) losses.push_back(make_loss("native[" + std::to_string(native_index) + "]", annotation.omission->field, annotation.omission->reason, annotation.omission->detail.value_or("")));
+        else losses.push_back(make_loss("native[" + std::to_string(native_index) + "]", annotation.kind, "unsupported-semantic", "Interactions has no destination for native annotation " + annotation.kind));
     }
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
