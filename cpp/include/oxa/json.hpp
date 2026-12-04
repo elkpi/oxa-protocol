@@ -188,6 +188,9 @@ StatusOr<Value> parse(std::string_view text);
 StatusOr<Value> parse_lossless(std::string_view text);
 // 仅在指定 JSON 对象路径下保留超出原生范围的数值。
 StatusOr<Value> parse_preserving_schema(std::string_view text, std::vector<std::string_view> path);
+// As above, but permits raw numbers under either of two object paths.
+StatusOr<Value> parse_preserving_schemas(std::string_view text, std::vector<std::string_view> first,
+                                         std::vector<std::string_view> second);
 
 // Serializes a value. Raw values are emitted verbatim. Object keys are
 // emitted in sorted order.
