@@ -370,13 +370,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
                 out.description = description->as_string();
                 out.has_description = true;
             }
-            // Preserve the parameters source span (spec/22 N-IX-8): the IR value
-            // keeps its raw slice so encoding re-emits it verbatim.
-            {
-                auto preserved = json::preserve_source(*parameters);
-                if (!preserved.ok()) return preserved.status();
-                out.input_schema = std::move(*preserved);
-            }
+            out.input_schema = *parameters;
             audit_unknown(tool, {"type", "name", "description", "parameters"}, "tools[" + std::to_string(i) + "]", losses);
             decoded.push_back(std::move(out));
         }
@@ -660,7 +654,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
             json::Value item = json::Value::object(); item.set("type", json::Value::string("function")); item.set("name", json::Value::string(tool.name));
             if (tool.has_description) item.set("description", json::Value::string(tool.description));
             if (tool.strict.has_value()) losses.push_back(make_loss("tools[" + std::to_string(ti) + "].strict", "strict", "unmapped-field", "Interactions has no strict field"));
-            item.set("parameters", tool.input_schema);
+            // Re-emit the source spelling when the IR value still carries it
+            // (spec/22 N-IX-8); a caller-edited schema loses its span and is
+            // serialized as the current value.
+            json::Value parameters = tool.input_schema;
+            if (auto preserved = json::preserve_source(tool.input_schema); preserved.ok()) parameters = std::move(*preserved);
+            item.set("parameters", std::move(parameters));
             tools.push_back(std::move(item));
         }
         if (!tools.as_array().empty()) out.set("tools", std::move(tools));
