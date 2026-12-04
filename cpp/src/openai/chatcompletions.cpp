@@ -1,4 +1,5 @@
 #include "oxa/openai/chatcompletions.hpp"
+#include "../json_source.hpp"
 #include "chatcompletions_audit.hpp"
 
 #include <algorithm>
@@ -971,7 +972,8 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                 fn.set("description", json::Value::string(t.description));
             }
             if (!t.input_schema.is_null()) {
-                fn.set("parameters", t.input_schema);
+                // Keep each schema number's source token for JSON text output.
+                fn.set("parameters", t.input_schema.is_object() ? json::detail::preserve_schema_numbers(t.input_schema) : t.input_schema);
             }
             if (t.strict.has_value()) fn.set("strict", json::Value::boolean(*t.strict));
             tw.set("function", std::move(fn));
