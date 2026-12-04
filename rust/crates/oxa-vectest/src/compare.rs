@@ -109,6 +109,12 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
     }
 }
 
+/// Largest exponent magnitude the decimal-identity normalization accepts. It
+/// is `10^18 - 1`, the range of a default Python `decimal` context, and small
+/// enough that `fraction.len() - exponent` cannot overflow `i64`. Tokens beyond
+/// it are rejected rather than compared through a rounded double.
+const MAX_EXPONENT_MAGNITUDE: i64 = 999_999_999_999_999_999;
+
 /// Normalized decimal identity of a JSON number token: sign, significant
 /// digits with leading/trailing zeros removed, and a decimal exponent. Two
 /// tokens with the same identity denote the same exact value regardless of
@@ -161,6 +167,12 @@ fn decimal_identity(token: &str) -> Result<String, String> {
         exponent = token[exp_start..i]
             .parse::<i64>()
             .map_err(|_| format!("invalid JSON number token {token}"))?;
+        // Reject exponents a double-scoped harness cannot hold exactly. This
+        // also keeps `scale = fraction.len() - exponent` inside i64 (a token
+        // like `1.5e-9223372036854775807` used to overflow and panic).
+        if exponent > MAX_EXPONENT_MAGNITUDE {
+            return Err(format!("invalid JSON number token {token}"));
+        }
         if exp_negative {
             exponent = -exponent;
         }

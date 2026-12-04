@@ -70,6 +70,35 @@ fn compare_json_detects_within_range_precision_loss() {
 }
 
 #[test]
+fn compare_json_rejects_exponents_it_cannot_hold_exactly() {
+    // Matches the TypeScript harness and C++ (which reports an unparseable raw
+    // token): an exponent magnitude above 10^18 - 1 is rejected, not compared
+    // through a rounded double. This also pins a former i64 overflow panic on
+    // `fraction.len() - exponent` for a token like 1.5e-9223372036854775807.
+    fn number(token: &str) -> Value {
+        Value::Number(serde_json::Number::from_string_unchecked(token.into()))
+    }
+    for token in [
+        "1e1000000000000000000",
+        "1e-1000000000000000000",
+        "1.5e-9223372036854775807",
+    ] {
+        let err = compare_json(&number(token), &number(token)).unwrap_err();
+        assert!(err.contains("invalid JSON number token"), "{token}: {err}");
+    }
+    // At the bound the value still compares exactly.
+    assert!(
+        compare_json(
+            &number("1e999999999999999999"),
+            &number("1e999999999999999999")
+        )
+        .is_ok()
+    );
+    // Beyond 2^53 but well inside the bound: exact, so two neighbours differ.
+    assert!(compare_json(&number("1e9007199254740993"), &number("1e9007199254740992")).is_err());
+}
+
+#[test]
 fn compare_json_fails_on_malformed_number_tokens() {
     // serde_json's arbitrary_precision stores Number tokens verbatim, so a
     // Number can hold a token the decimal-identity grammar cannot parse (built
