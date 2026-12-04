@@ -119,13 +119,16 @@ function decimalIdentity(token: string): string {
   const sign = match[1] === "-" ? "-" : "+";
   const integer = match[2]!;
   const fraction = match[3] ?? "";
-  const exponent = Number.parseInt(match[4] ?? "0", 10);
+  // The exponent is exact: Number.parseInt would round values beyond 2^53 and
+  // silently equate two different numbers (1e9007199254740993 and
+  // 1e9007199254740992). BigInt keeps every digit, like the Rust/C++ harnesses.
+  const exponent = BigInt((match[4] ?? "0").replace(/^\+/, ""));
   let digits = (integer + fraction).replace(/^0+/, "");
   if (digits === "") return "+0e0";
-  let scale = fraction.length - exponent;
+  let scale = BigInt(fraction.length) - exponent;
   while (digits.endsWith("0")) {
     digits = digits.slice(0, -1);
-    scale -= 1;
+    scale -= 1n;
   }
   return `${sign}${digits}e${scale}`;
 }

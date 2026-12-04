@@ -17,6 +17,35 @@ test("distinguishes integers while normalizing decimal spelling", () => {
   assert.equal(compareJson(parseJson("1e+01"), parseJson("10.0")), undefined);
 });
 
+test("compares decimals exactly, including beyond-precision exponents", () => {
+  // vectors/README.md rule 2: numbers compare numerically and exactly.
+  // A long decimal is not equal to its double-rounded spelling.
+  assert.notEqual(
+    compareJson(
+      parseJson("0.12345678901234567890123456789"),
+      parseJson("0.12345678901234568"),
+    ),
+    undefined,
+  );
+  // Exponents beyond 2^53 stay distinct instead of rounding to one number.
+  assert.notEqual(
+    compareJson(
+      parseJson("1e9007199254740993"),
+      parseJson("1e9007199254740992"),
+    ),
+    undefined,
+  );
+  // An exponent sign and leading zeros are spelling, not value.
+  assert.equal(
+    compareJson(parseJson("1e+007"), parseJson("1e7")),
+    undefined,
+  );
+  assert.equal(
+    compareJson(parseJson("1e9007199254740993"), parseJson("1e9007199254740993")),
+    undefined,
+  );
+});
+
 test("compares losses as unordered semantic sets", () => {
   const left = [
     {
