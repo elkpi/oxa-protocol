@@ -124,7 +124,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
             req.tool_choice is not None
             and req.tool_choice.disable_parallel is not None
             and annotation.source == "anthropic"
-            and (annotation.kind == "disable_parallel_tool_use" or (annotation.omission is not None and annotation.omission.field == "disable_parallel_tool_use"))
+            and annotation.kind == "disable_parallel_tool_use"
         ):
             continue
         elif annotation.omission is not None:

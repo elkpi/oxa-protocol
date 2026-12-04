@@ -487,13 +487,58 @@ class InteractionsVectorsTest(unittest.TestCase):
         self.assertEqual(wire["steps"], [{"type": "model_output", "content": [{"type": "text", "text": "x"}]}])
         self.assertEqual([(loss.path, loss.field, loss.reason) for loss in losses], [("content[0]", "logprobs", "unmapped-field")])
 
+    def test_tool_schema_precision_through_ir_and_targets(self) -> None:
+        from oxa.google.gemini import encode_request_json as encode_gemini
+        from oxa.anthropic.messages import encode_request_json as encode_anthropic
+        from oxa.ir.codec import dump_request_json, load_request
+
+        for value in ("0.12345678901234567890123456789", "1e400"):
+            raw = (
+                '{"model":"m","input":"hi","tools":[{"name":"f","type":"function",'
+                '"parameters":{"maximum":' + value + '}}]}'
+            )
+            request, _ = decode_request(json.loads(raw), raw_text=raw)
+            reloaded = load_request(dump_request_json(request))
+            for encode in (encode_request_json, encode_anthropic, encode_gemini):
+                wire, _ = encode(reloaded)
+                self.assertIn(value, wire)
+
+    def test_stale_wire_raw_binding_is_rejected(self) -> None:
+        raw = '{"model":"m","input":"hi","tools":[{"name":"f","type":"function","parameters":{"const":true}}]}'
+        wire = json.loads(raw)
+        wire["tools"][0]["parameters"]["const"] = 1
+        with self.assertRaises(interactions.InteractionsError):
+            decode_request(wire, raw_text=raw)
+
+    def test_distinct_native_annotation_is_not_deduped(self) -> None:
+        from oxa.ir import ToolChoice
+        from oxa.ir.native import NativeAnnotation, NativeOmission
+        from oxa.ir.types import Message, Request
+
+        request = Request(
+            model="m",
+            messages=[Message("user", [TextBlock(text="hi")])],
+            tool_choice=ToolChoice(mode="auto", disable_parallel=True),
+            native=(NativeAnnotation(
+                source="anthropic",
+                kind="top_k",
+                value="5",
+                omission=NativeOmission(field="disable_parallel_tool_use", reason="unmapped-field"),
+            ),),
+        )
+        _, losses = encode_request(request)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tool_choice", "disable_parallel"), ("native[0]", "disable_parallel_tool_use")],
+        )
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 50)
+        self.assertEqual(len(vectors), 51)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(

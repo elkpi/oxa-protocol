@@ -148,8 +148,10 @@ def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | Non
 def _source_document(wire: dict[str, Any], raw_text: str) -> RawDocument | None:
     if not raw_text:
         return None
+    from oxa._raw_schema import _same_value
+
     document = RawDocument(raw_text)
-    if document.data != wire:
+    if not _same_value(document.data, wire):
         raise InteractionsError("interactions: raw text does not match the input object")
     return document
 

@@ -67,6 +67,13 @@ class _RawObject(dict[str, Any]):
 
 
 def _dump_wire(value: Any) -> str:
+    from oxa._raw_schema import _same_value
+    from oxa._wire import RawJSONObject, _reject_constant
+
+    if isinstance(value, RawJSONObject):
+        if not _same_value(json.loads(value.raw, parse_constant=_reject_constant), dict(value)):
+            _fail("raw JSON object no longer matches its value")
+        return value.raw
     if isinstance(value, _RawObject):
         if json.loads(value.raw) != value:
             _fail("raw JSON object no longer matches its value")
