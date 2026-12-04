@@ -36,12 +36,12 @@ test("compares decimals exactly, including beyond-precision exponents", () => {
     undefined,
   );
   // An exponent sign and leading zeros are spelling, not value.
+  assert.equal(compareJson(parseJson("1e+007"), parseJson("1e7")), undefined);
   assert.equal(
-    compareJson(parseJson("1e+007"), parseJson("1e7")),
-    undefined,
-  );
-  assert.equal(
-    compareJson(parseJson("1e9007199254740993"), parseJson("1e9007199254740993")),
+    compareJson(
+      parseJson("1e9007199254740993"),
+      parseJson("1e9007199254740993"),
+    ),
     undefined,
   );
 });
