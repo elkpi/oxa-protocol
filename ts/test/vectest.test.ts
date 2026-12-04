@@ -46,6 +46,29 @@ test("compares decimals exactly, including beyond-precision exponents", () => {
   );
 });
 
+test("rejects exponents a double cannot hold, like Rust and C++", () => {
+  // Beyond 10^18 - 1 the token is rejected rather than compared through a
+  // rounded double — the same inputs Rust and C++ reject.
+  for (const token of [
+    "1e1000000000000000000",
+    "1e-1000000000000000000",
+    "1.5e-9223372036854775807",
+  ]) {
+    assert.throws(
+      () => compareJson(parseJson(token), parseJson(token)),
+      /invalid JSON number token/,
+    );
+  }
+  // At the bound the value still compares exactly.
+  assert.equal(
+    compareJson(
+      parseJson("1e999999999999999999"),
+      parseJson("1e999999999999999999"),
+    ),
+    undefined,
+  );
+});
+
 test("compares losses as unordered semantic sets", () => {
   const left = [
     {

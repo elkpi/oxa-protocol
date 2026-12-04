@@ -111,6 +111,12 @@ function compareSpecVersion(
   return compareValue(expected, actual, path);
 }
 
+// Largest exponent magnitude the decimal-identity normalization accepts:
+// 10^18 - 1, matching the Rust and C++ harnesses and a default Python decimal
+// context. Beyond it the token is rejected rather than compared through a
+// rounded double.
+const MAX_EXPONENT_MAGNITUDE = 999_999_999_999_999_999n;
+
 function decimalIdentity(token: string): string {
   const match = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(
     token,
@@ -121,8 +127,15 @@ function decimalIdentity(token: string): string {
   const fraction = match[3] ?? "";
   // The exponent is exact: Number.parseInt would round values beyond 2^53 and
   // silently equate two different numbers (1e9007199254740993 and
-  // 1e9007199254740992). BigInt keeps every digit, like the Rust/C++ harnesses.
-  const exponent = BigInt((match[4] ?? "0").replace(/^\+/, ""));
+  // 1e9007199254740992). BigInt keeps every digit, and rejects magnitudes the
+  // Rust/C++ harnesses also reject.
+  const exponentText = (match[4] ?? "0").replace(/^[+-]/, "");
+  const exponentMagnitude = BigInt(exponentText);
+  if (exponentMagnitude > MAX_EXPONENT_MAGNITUDE)
+    throw new Error(`invalid JSON number token ${token}`);
+  const exponent = (match[4] ?? "0").startsWith("-")
+    ? -exponentMagnitude
+    : exponentMagnitude;
   let digits = (integer + fraction).replace(/^0+/, "");
   if (digits === "") return "+0e0";
   let scale = BigInt(fraction.length) - exponent;
