@@ -63,14 +63,35 @@ class ReviewRegressionTest(unittest.TestCase):
             with self.subTest(face=label):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
                     decode({**base, "stream": 1}, json.dumps({**base, "stream": True}))
-                # Matching JSON types must clear the binding check: whatever the
-                # face does with stream:1 afterwards (chatcompletions rejects it
-                # as a schema error; the others record an unmapped-field loss),
-                # the binding message must never appear.
-                try:
-                    decode({**base, "stream": 1}, json.dumps({**base, "stream": 1}))
-                except ValueError as exc:
-                    self.assertNotIn("raw text does not match", str(exc))
+
+    def test_type_consistent_stream_flag_reaches_the_face_decoder(self):
+        # With matching JSON types the binding check is transparent, so each
+        # face sees the value and applies its own rule. The expected outcome per
+        # face is pinned so a skipped or mis-firing binding check both fail.
+        text = [{"role": "user", "content": "hi"}]
+        cases = [
+            # label, module, base request, behaviour for stream: 1
+            ("anthropic", anthropic, {"model": "m", "max_tokens": 1, "messages": text}, "loss"),
+            ("chatcompletions", chatcompletions, {"model": "m", "messages": text}, "schema error"),
+            ("responses", responses, {"model": "m", "input": "hi"}, "loss"),
+        ]
+        for label, module, base, behaviour in cases:
+            with self.subTest(face=label, stream=1):
+                wire = {**base, "stream": 1}
+                if behaviour == "schema error":
+                    # Chat Completions validates stream as a boolean: the face's
+                    # own message, never the binding one.
+                    with self.assertRaisesRegex(ValueError, "^chatcompletions: stream must be a boolean"):
+                        module.decode_request(wire, json.dumps(wire))
+                else:
+                    _, losses = module.decode_request(wire, json.dumps(wire))
+                    self.assertIn(("stream", "stream", "unmapped-field"), [
+                        (loss.path, loss.field, loss.reason) for loss in losses
+                    ])
+            # stream: true is a well-formed value on every face.
+            with self.subTest(face=label, stream=True):
+                wire = {**base, "stream": True}
+                module.decode_request(wire, json.dumps(wire))
 
     def test_raw_text_binding_is_json_type_sensitive_for_streams(self):
         decoders = [
@@ -83,34 +104,79 @@ class ReviewRegressionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
                     decoder.feed({"flag": 1}, '{"flag": true}')
 
-    def test_raw_text_binding_clears_for_matching_stream_types(self):
-        # A type-consistent stream event must clear the binding check and behave
-        # like a normally decoded event (no binding error at any later stage).
-        cases = [
-            ("anthropic", anthropic.StreamDecoder(), "message_start",
-             {"type": "message_start", "message": {"id": "m1", "model": "m", "content": []}}),
-            ("chatcompletions", chatcompletions.StreamDecoder(), "message_start",
-             {"type": "message_start", "message": {"role": "assistant", "content": ""}}),
-            ("responses", responses.StreamDecoder(), "response_created",
-             {"type": "response_created", "response": {"id": "r1"}}),
-        ]
-        for label, decoder, kind, payload in cases:
-            with self.subTest(face=label):
-                events = decoder.feed(dict(payload), json.dumps(payload))
-                self.assertIsInstance(events, list)
-                self.assertEqual(decoder.losses()[:0], [])  # decoder usable after feed
+    # Native first events, one per face, taken from the golden stream vectors.
+    _FIRST_EVENTS = [
+        (
+            "anthropic",
+            '{"type":"message_start","message":{"id":"m1","model":"m","content":[]}}',
+        ),
+        (
+            "chatcompletions",
+            '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"m",'
+            '"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}',
+        ),
+        (
+            "responses",
+            '{"type":"response.created","response":{"id":"resp_1","object":"response",'
+            '"status":"in_progress","model":"m","output":[]}}',
+        ),
+    ]
 
-    def test_raw_text_binding_matches_normal_decoding_for_streams(self):
-        # A type-consistent stream:1 chunk must not raise a binding error; each
-        # face treats it like any other invalid-or-unmapped value afterwards.
-        decoders = [
-            ("anthropic", anthropic.StreamDecoder()),
-            ("chatcompletions", chatcompletions.StreamDecoder()),
-            ("responses", responses.StreamDecoder()),
-        ]
-        for label, decoder in decoders:
+    @staticmethod
+    def _decode_event(module, payload):
+        """Feeds payload to a fresh decoder twice: with its raw text bound and
+        unbound. Returns (bound_events, bound_losses, unbound_events, unbound_losses)."""
+        bound = module.StreamDecoder()
+        bound_events = bound.feed(json.loads(payload), payload)
+        unbound = module.StreamDecoder()
+        unbound_events = unbound.feed(json.loads(payload))
+        return (
+            bound_events,
+            [(loss.path, loss.field, loss.reason) for loss in bound.losses()],
+            unbound_events,
+            [(loss.path, loss.field, loss.reason) for loss in unbound.losses()],
+        )
+
+    def test_raw_text_binding_clears_for_real_stream_events(self):
+        # A type-consistent raw binding must be transparent: binding the raw
+        # text of a real first event yields exactly what the unbound call yields.
+        modules = {
+            "anthropic": anthropic,
+            "chatcompletions": chatcompletions,
+            "responses": responses,
+        }
+        for label, payload in self._FIRST_EVENTS:
             with self.subTest(face=label):
-                try:
-                    decoder.feed({"stream": 1}, '{"stream": 1}')
-                except ValueError as exc:
-                    self.assertNotIn("raw text does not match", str(exc))
+                module = modules[label]
+                bound_events, bound_losses, unbound_events, unbound_losses = (
+                    self._decode_event(module, payload)
+                )
+                # The event really decodes: a stream opens with an IR event.
+                self.assertTrue(bound_events, "first event must produce an IR event")
+                self.assertEqual(
+                    [type(event) for event in bound_events],
+                    [type(event) for event in unbound_events],
+                )
+                self.assertEqual(bound_events, unbound_events)
+                self.assertEqual(bound_losses, unbound_losses)
+
+    def test_unbound_stream_event_shares_the_binding_type_check(self):
+        # The same check must guard every JSON type, not just booleans: a wire
+        # value may never be validated against raw text spelling another type.
+        modules = {
+            "anthropic": anthropic,
+            "chatcompletions": chatcompletions,
+            "responses": responses,
+        }
+        mismatches = [
+            ("string vs number", {"id": 1}, '{"id":"1"}'),
+            ("null vs false", {"id": False}, '{"id":null}'),
+            ("object vs array", {"id": []}, '{"id":{}}'),
+        ]
+        for label, module in modules.items():
+            for name, wire, raw in mismatches:
+                with self.subTest(face=label, case=name):
+                    with self.assertRaisesRegex(
+                        ValueError, "raw text does not match the input object"
+                    ):
+                        module.StreamDecoder().feed(wire, raw)
