@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
 
@@ -136,11 +138,14 @@ StatusOr<std::vector<Vector>> load_cross_vectors(const std::filesystem::path& re
 
 namespace {
 
+// An IEEE-754 double's shortest round-trip form is at most 17 significant
+// digits; a literal with more carries precision the double value no longer
+// holds, so comparing only as_double() silently hides the loss.
+constexpr int kMaxDoubleSignificantDigits = 17;
+
 // True when a numeric literal spells more significant digits than a double can
-// faithfully round-trip (IEEE-754 shortest form is at most 17 digits). Such a
-// literal carries precision the double value no longer holds, so comparing only
-// as_double() silently hides the loss. Trailing/leading zeros are ignored, so
-// ordinary spellings like "0.1", "3.14", "1.50", or "1e+01" are not flagged.
+// faithfully round-trip. Trailing/leading zeros are ignored, so ordinary
+// spellings like "0.1", "3.14", "1.50", or "1e+01" are not flagged.
 bool literal_exceeds_double_precision(std::string_view token) {
     int significant = 0;
     int pending_zeros = 0;
@@ -156,7 +161,56 @@ bool literal_exceeds_double_precision(std::string_view token) {
             ++pending_zeros;
         }
     }
-    return significant > 17;
+    return significant > kMaxDoubleSignificantDigits;
+}
+
+// Normalized decimal identity of a JSON number token: sign, significant digits
+// with leading/trailing zeros stripped, and a decimal exponent. Two tokens with
+// the same identity denote the same exact value regardless of spelling
+// (10.0 == 1e+01 == 1E1; 1.50 == 1.5). std::nullopt signals a malformed token,
+// for which callers fall back to verbatim comparison.
+std::optional<std::string> decimal_identity(std::string_view token) {
+    std::size_t i = 0;
+    bool negative = i < token.size() && token[i] == '-';
+    if (negative) ++i;
+    const std::size_t int_start = i;
+    while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+    if (i == int_start) return std::nullopt;
+    const std::string int_part(token.substr(int_start, i - int_start));
+    std::string fraction;
+    if (i < token.size() && token[i] == '.') {
+        ++i;
+        const std::size_t frac_start = i;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        fraction.assign(token.substr(frac_start, i - frac_start));
+    }
+    long long exponent = 0;
+    if (i < token.size() && (token[i] == 'e' || token[i] == 'E')) {
+        ++i;
+        bool exp_negative = false;
+        if (i < token.size() && token[i] == '+') {
+            ++i;
+        } else if (i < token.size() && token[i] == '-') {
+            exp_negative = true;
+            ++i;
+        }
+        const std::size_t exp_start = i;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        if (i == exp_start) return std::nullopt;
+        exponent = std::stoll(std::string(token.substr(exp_start, i - exp_start)));
+        if (exp_negative) exponent = -exponent;
+    }
+    if (i != token.size()) return std::nullopt;
+    std::string digits = int_part + fraction;
+    const std::size_t first_nonzero = digits.find_first_not_of('0');
+    digits = first_nonzero == std::string::npos ? std::string() : digits.substr(first_nonzero);
+    if (digits.empty()) return std::string("+0e0");
+    long long scale = static_cast<long long>(fraction.size()) - exponent;
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        --scale;
+    }
+    return std::string(negative ? "-" : "+") + digits + "e" + std::to_string(scale);
 }
 
 Status compare_json_impl(const json::Value& exp, const json::Value& act, const std::string& path) {
@@ -225,10 +279,17 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
             const std::string_view expected_token = exp.raw_slice();
             const std::string_view actual_token = act.raw_slice();
             if (!expected_token.empty() && !actual_token.empty() &&
-                literal_exceeds_double_precision(expected_token) && actual_token != expected_token) {
-                return invalid_argument(path + ": numeric precision lost, expected \"" +
-                                        std::string(expected_token) + "\", got \"" +
-                                        std::string(actual_token) + "\"");
+                literal_exceeds_double_precision(expected_token)) {
+                const auto expected_identity = decimal_identity(expected_token);
+                const auto actual_identity = decimal_identity(actual_token);
+                const bool same = expected_identity && actual_identity
+                                      ? *expected_identity == *actual_identity
+                                      : actual_token == expected_token;
+                if (!same) {
+                    return invalid_argument(path + ": numeric precision lost, expected \"" +
+                                            std::string(expected_token) + "\", got \"" +
+                                            std::string(actual_token) + "\"");
+                }
             }
             return ok_status();
         }

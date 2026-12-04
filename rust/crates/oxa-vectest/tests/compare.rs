@@ -56,6 +56,20 @@ fn compare_json_cases() {
 }
 
 #[test]
+fn compare_json_detects_within_range_precision_loss() {
+    // A long decimal must not match its double-rounded spelling.
+    let expected = value(r#"{"maximum":0.12345678901234567890123456789}"#);
+    let rounded = value(r#"{"maximum":0.12345678901234568}"#);
+    assert!(
+        compare_json(&expected, &rounded).is_err(),
+        "precision loss must fail comparison"
+    );
+    // Equivalent spellings of the same exact value stay equal.
+    assert!(compare_json(&value(r#"{"n":10.0}"#), &value(r#"{"n":1e+01}"#)).is_ok());
+    assert!(compare_json(&expected, &expected).is_ok());
+}
+
+#[test]
 fn compare_json_accepts_transitional_spec_versions() {
     let cases = [
         ("0.1.0", "0.2.0"),

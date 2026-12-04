@@ -56,13 +56,24 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             let actual_text = actual.to_string();
             let expected_float = expected_text.contains(['.', 'e', 'E']);
             let actual_float = actual_text.contains(['.', 'e', 'E']);
-            let equal = expected_float == actual_float
-                && (expected_text == actual_text
-                    || (expected_float
-                        && expected
-                            .as_f64()
-                            .zip(actual.as_f64())
-                            .is_some_and(|(a, b)| a == b && a.is_finite())));
+            if expected_float != actual_float {
+                return Err(format!("{path}: integer/float type mismatch (INV-7)"));
+            }
+            // Decimals compare by exact value (rule 2, "numerically"), not by
+            // binary float. `arbitrary_precision` keeps each token verbatim, so
+            // normalized decimal identity both accepts equivalent spellings
+            // (10.0 == 1e+01) and catches within-range rounding.
+            let equal = if expected_float {
+                match (
+                    decimal_identity(&expected_text),
+                    decimal_identity(&actual_text),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => expected_text == actual_text,
+                }
+            } else {
+                expected_text == actual_text
+            };
             if equal {
                 Ok(())
             } else {
@@ -96,6 +107,76 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             type_name(actual)
         )),
     }
+}
+
+/// Normalized decimal identity of a JSON number token: sign, significant
+/// digits with leading/trailing zeros removed, and a decimal exponent. Two
+/// tokens with the same identity denote the same exact value regardless of
+/// spelling (`10.0`, `1e+01`, `1.50` vs `1.5`). Returns `None` on a malformed
+/// token, in which case callers fall back to verbatim comparison.
+fn decimal_identity(token: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    let mut i = 0usize;
+    let negative = bytes.get(i) == Some(&b'-');
+    if negative {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == int_start {
+        return None;
+    }
+    let int_part = &token[int_start..i];
+    let mut fraction = "";
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        fraction = &token[frac_start..i];
+    }
+    let mut exponent: i64 = 0;
+    if matches!(bytes.get(i), Some(&b'e') | Some(&b'E')) {
+        i += 1;
+        let mut exp_negative = false;
+        match bytes.get(i) {
+            Some(&b'+') => i += 1,
+            Some(&b'-') => {
+                exp_negative = true;
+                i += 1;
+            }
+            _ => {}
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return None;
+        }
+        exponent = token[exp_start..i].parse::<i64>().ok()?;
+        if exp_negative {
+            exponent = -exponent;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let mut digits = format!("{int_part}{fraction}");
+    digits = digits.trim_start_matches('0').to_string();
+    if digits.is_empty() {
+        return Some("+0e0".to_string());
+    }
+    let mut scale = fraction.len() as i64 - exponent;
+    while digits.ends_with('0') {
+        digits.pop();
+        scale -= 1;
+    }
+    let sign = if negative { "-" } else { "+" };
+    Some(format!("{sign}{digits}e{scale}"))
 }
 
 fn is_compatible_spec_version(expected: &Value, actual: &Value) -> bool {

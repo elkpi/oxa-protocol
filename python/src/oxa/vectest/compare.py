@@ -8,17 +8,38 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from decimal import Decimal
 from typing import Any
 
+from oxa._wire import RawJSONObject
 from oxa.ir import Loss
+
+
+class FloatToken:
+    """A parsed JSON float that remembers its exact source token.
+
+    Vector documents are read with ``parse_float=FloatToken`` so expected
+    decimals keep their full precision; a plain ``float`` would round them to
+    binary and hide within-range precision loss (vectors/README.md rule 2:
+    numbers compare numerically, exactly).
+    """
+
+    __slots__ = ("token", "value")
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.value = Decimal(token)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"FloatToken({self.token!r})"
 
 
 def _token_number(value: Any) -> Decimal | None:
     """Unwraps token-preserving number wrappers (e.g. the Jev face's
-    NumberToken) to their exact decimal; builtin numbers and everything
-    else return None."""
+    NumberToken or a FloatToken) to their exact decimal; builtin numbers and
+    everything else return None."""
     if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
         return None
     if isinstance(value, Decimal):
@@ -28,6 +49,11 @@ def _token_number(value: Any) -> Decimal | None:
     if isinstance(token, str) and isinstance(raw, Decimal):
         return raw
     return None
+
+
+def _token_is_float(value: Any) -> bool:
+    token = getattr(value, "token", None)
+    return isinstance(token, str) and any(ch in token for ch in ".eE")
 
 
 def _number_or_none(value: Any, is_token: bool) -> Decimal | None:
@@ -43,6 +69,14 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
 
     Raises AssertionError describing the first mismatch path.
     """
+    # A raw carrier keeps its source text; compare what it will emit, so opaque
+    # schema numbers are compared by their exact decimal token, not the rounded
+    # Python floats materialized from them.
+    if isinstance(expected, RawJSONObject):
+        expected = json.loads(expected.raw, parse_float=FloatToken)
+    if isinstance(actual, RawJSONObject):
+        actual = json.loads(actual.raw, parse_float=FloatToken)
+
     expected_is_token = _token_number(expected) is not None
     actual_is_token = _token_number(actual) is not None
     if expected_is_token or actual_is_token:
@@ -50,6 +84,14 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
         # numbers (Jev carries raw number literals, INV-1); builtin-vs-
         # builtin comparisons below keep the INV-7 int/float distinction.
         loc = path or "<root>"
+        expected_int = isinstance(expected, int) and not isinstance(expected, bool)
+        actual_int = isinstance(actual, int) and not isinstance(actual, bool)
+        if (expected_int and actual_is_token and _token_is_float(actual)) or (
+            actual_int and expected_is_token and _token_is_float(expected)
+        ):
+            raise AssertionError(
+                f"type mismatch at {loc}: integer does not match float (INV-7)"
+            )
         expected_number = _number_or_none(expected, expected_is_token)
         actual_number = _number_or_none(actual, actual_is_token)
         if expected_number is None or actual_number is None:
