@@ -362,7 +362,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
             const json::Value* name = tool.get("name");
             if (name == nullptr || !name->is_string() || name->as_string().empty()) return invalid("interactions: tools[" + std::to_string(i) + "] function requires a name");
             const json::Value* parameters = tool.get("parameters");
-            if (parameters == nullptr || !parameters->is_object()) return invalid("interactions: tools[" + std::to_string(i) + "] parameters must be an object");
+            if (parameters == nullptr || !object_like(*parameters)) return invalid("interactions: tools[" + std::to_string(i) + "] parameters must be an object");
             ir::Tool out;
             out.name = name->as_string();
             if (const json::Value* description = tool.get("description")) {
@@ -370,7 +370,13 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
                 out.description = description->as_string();
                 out.has_description = true;
             }
-            out.input_schema = *parameters;
+            // Preserve the parameters source span (spec/22 N-IX-8): the IR value
+            // keeps its raw slice so encoding re-emits it verbatim.
+            {
+                auto preserved = json::preserve_source(*parameters);
+                if (!preserved.ok()) return preserved.status();
+                out.input_schema = std::move(*preserved);
+            }
             audit_unknown(tool, {"type", "name", "description", "parameters"}, "tools[" + std::to_string(i) + "]", losses);
             decoded.push_back(std::move(out));
         }
@@ -650,7 +656,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 continue;
             }
             if (tool.name.empty()) return invalid("interactions: tool requires a name");
-            if (!tool.input_schema.is_object()) return invalid("interactions: tool requires an object input_schema");
+            if (!object_like(tool.input_schema)) return invalid("interactions: tool requires an object input_schema");
             json::Value item = json::Value::object(); item.set("type", json::Value::string("function")); item.set("name", json::Value::string(tool.name));
             if (tool.has_description) item.set("description", json::Value::string(tool.description));
             if (tool.strict.has_value()) losses.push_back(make_loss("tools[" + std::to_string(ti) + "].strict", "strict", "unmapped-field", "Interactions has no strict field"));

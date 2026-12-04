@@ -684,6 +684,26 @@ int main() {
         }
     }
 
+
+    // Tool declaration parameters preserve their source spelling, including a
+    // long decimal that a double round trip would round (spec/22 N-IX-8).
+    {
+        const std::string input = R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"x":{"maximum":0.12345678901234567890123456789}}}}]})";
+        auto wire = oxa::json::parse_lossless(input);
+        if (!wire.ok()) return 56;
+        auto decoded = oxa::google::interactions::decode_request(*wire);
+        if (!decoded.ok()) return 57;
+        auto encoded = oxa::google::interactions::encode_request(decoded->value);
+        if (!encoded.ok()) return 58;
+        const std::string text = oxa::json::serialize(encoded->value);
+        if (text.find("0.12345678901234567890123456789") == std::string::npos) {
+            std::cerr << "tool parameters lost their source spelling: " << text << '\n';
+            return 59;
+        }
+        auto round_trip = oxa::json::parse_lossless(text);
+        if (!round_trip.ok() || !oxa::google::interactions::decode_request(*round_trip).ok()) return 60;
+    }
+
     std::cout << "ok\n";
     return 0;
 }
