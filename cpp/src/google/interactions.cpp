@@ -700,17 +700,17 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
         }
         if (!generation.as_object().empty()) out.set("generation_config", std::move(generation));
     }
-    for (const ir::NativeAnnotation& annotation : request.native) {
+    for (std::size_t native_index = 0; native_index < request.native.size(); ++native_index) {
+        const ir::NativeAnnotation& annotation = request.native[native_index];
         if (annotation.source == "google" && annotation.kind == "previous_interaction_id") {
             auto previous = json::parse(annotation.value);
             if (!previous.ok() || !previous->is_string()) return invalid("interactions: previous_interaction_id annotation is invalid");
             out.set("previous_interaction_id", json::Value::string(previous->as_string()));
         } else if (request.tool_choice.has_value() && request.tool_choice->disable_parallel.has_value() &&
                    annotation.source == "anthropic" &&
-                   (annotation.kind == "disable_parallel_tool_use" ||
-                    (annotation.omission.has_value() && annotation.omission->field == "disable_parallel_tool_use"))) {
+                   annotation.kind == "disable_parallel_tool_use") {
             continue;
-        } else if (annotation.omission.has_value()) losses.push_back(make_loss("native", annotation.omission->field, annotation.omission->reason, annotation.omission->detail.value_or("")));
+        } else if (annotation.omission.has_value()) losses.push_back(make_loss("native[" + std::to_string(native_index) + "]", annotation.omission->field, annotation.omission->reason, annotation.omission->detail.value_or("")));
     }
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
