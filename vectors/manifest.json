@@ -6398,6 +6398,18 @@
       "sha256": "4b06589f135e4b25b03460fd10f1edb5e7d7e8d4fd14e4f061454ffc11123b36"
     },
     {
+      "name": "interactions.nonstream.native-distinct-omission-not-dedup-from-ir",
+      "file": "interactions/nonstream/native-distinct-omission-not-dedup-from-ir.json",
+      "tags": [
+        "request",
+        "tool-choice",
+        "native",
+        "loss",
+        "n-ix-16"
+      ],
+      "sha256": "36bc1a768771dcf9fa13acc8e4d6b172c23e7055a9335946ba8e8102bd8df68d"
+    },
+    {
       "name": "interactions.nonstream.nested-unknown-to-ir",
       "file": "interactions/nonstream/nested-unknown-to-ir.json",
       "tags": [
