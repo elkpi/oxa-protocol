@@ -2,6 +2,7 @@
 
 #include "interactions_audit.hpp"
 #include "interactions_internal.hpp"
+#include "../json_source.hpp"
 #include "loss_order.hpp"
 #include <optional>
 #include <set>
@@ -666,7 +667,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
             // Re-emit the source spelling when the IR value still carries it
             // (spec/22 N-IX-8); a caller-edited schema loses its span and is
             // serialized as the current value.
-            json::Value parameters = tool.input_schema;
+            json::Value parameters = json::detail::preserve_schema_numbers(tool.input_schema);
             if (auto preserved = json::preserve_source(tool.input_schema); preserved.ok()) parameters = std::move(*preserved);
             item.set("parameters", std::move(parameters));
             tools.push_back(std::move(item));

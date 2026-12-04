@@ -1,4 +1,5 @@
 #include "oxa/ir.hpp"
+#include "json_source.hpp"
 
 #include <unordered_set>
 
@@ -1201,10 +1202,10 @@ StatusOr<std::string> dump_request_json(const Request& r) {
             for (std::size_t i = 0; i < r.tools->size(); ++i) {
                 const auto& tool = (*r.tools)[i];
                 if (tool.type != "function" || !tool.input_schema.is_object()) continue;
-                auto preserved = json::preserve_source(tool.input_schema);
-                if (!preserved.ok()) continue;
                 auto* node = tools->as_array()[i].find("input_schema");
-                if (node != nullptr) *node = std::move(*preserved);
+                if (!node) continue;
+                auto preserved = json::preserve_source(tool.input_schema);
+                *node = preserved.ok() ? std::move(*preserved) : json::detail::preserve_schema_numbers(tool.input_schema);
             }
         }
     }

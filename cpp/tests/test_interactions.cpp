@@ -1,3 +1,4 @@
+#include "oxa/anthropic/messages.hpp"
 #include "oxa/google/interactions.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/vectest.hpp"
@@ -711,6 +712,37 @@ int main() {
         if (!ir_round_trip.ok()) return 63;
         auto reloaded = oxa::ir::load_request(*ir_round_trip);
         if (!reloaded.ok()) return 64;
+        auto direct = oxa::google::interactions::decode_request(encoded->value);
+        if (!direct.ok() || !direct->value.tools->front().input_schema.is_object() ||
+            !oxa::ir::load_request(oxa::ir::dump_request(direct->value)).ok()) return 65;
+        auto target = oxa::anthropic::messages::encode_request_json(direct->value);
+        if (!target.ok() || target->value.find("0.12345678901234567890123456789") == std::string::npos) {
+            std::cerr << "Anthropic output lost tool schema precision\n";
+            return 66;
+        }
+        auto edited = oxa::json::parse_lossless("0.12345678901234567890123456788");
+        if (!edited.ok()) return 67;
+        auto* maximum = direct->value.tools->front().input_schema.find("properties")->find("x")->find("maximum");
+        if (!maximum) return 68;
+        *maximum = *edited;
+        auto changed = oxa::google::interactions::encode_request(direct->value);
+        if (!changed.ok() || oxa::json::serialize(changed->value).find("0.12345678901234567890123456788") == std::string::npos) {
+            std::cerr << "edited schema number was replaced by stale source\n";
+            return 69;
+        }
+        auto changed_ir = oxa::ir::dump_request_json(direct->value);
+        auto changed_target = oxa::anthropic::messages::encode_request_json(direct->value);
+        if (!changed_ir.ok() || !changed_target.ok() ||
+            changed_ir->find("0.12345678901234567890123456788") == std::string::npos ||
+            changed_target->value.find("0.12345678901234567890123456788") == std::string::npos) return 73;
+        const std::string huge = R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"maximum":1e400}}]})";
+        auto huge_wire = oxa::json::parse_lossless(huge);
+        if (!huge_wire.ok()) return 70;
+        auto huge_req = oxa::google::interactions::decode_request(*huge_wire);
+        if (!huge_req.ok()) return 71;
+        auto huge_target = oxa::anthropic::messages::encode_request_json(huge_req->value);
+        if (!huge_target.ok() || huge_target->value.find("1e400") == std::string::npos ||
+            !oxa::anthropic::messages::decode_request(std::string_view(huge_target->value)).ok()) return 72;
     }
 
     std::cout << "ok\n";
