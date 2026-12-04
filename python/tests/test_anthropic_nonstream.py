@@ -4,8 +4,10 @@ import unittest
 
 from oxa.anthropic.messages import (
     decode_request,
+    decode_request_json,
     decode_response,
     encode_request,
+    encode_request_json,
     encode_response,
 )
 from oxa.ir import (
@@ -251,16 +253,10 @@ class AnthropicNonstreamTest(unittest.TestCase):
         self.assertIn("system content must be text", str(cm.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_tool_schema_number_tokens_survive_json_round_trip(self) -> None:
-        """Tool schema numbers keep their source spelling; edits are not overwritten."""
+        """Tool schema numbers keep their source spelling through both decoders."""
         import json
         from decimal import Decimal
-
-        from oxa.anthropic.messages import decode_request_json, encode_request_json
 
         raw = (
             '{"model":"m","max_tokens":32,'
@@ -268,16 +264,30 @@ if __name__ == "__main__":
             '"tools":[{"name":"f","input_schema":{"type":"object","properties":{'
             '"x":{"type":"number","maximum":0.12345678901234567890123456789}}}}]}'
         )
-        request, _ = decode_request_json(raw)
-        output, _ = encode_request_json(request)
-        actual = json.loads(output, parse_float=Decimal)["tools"][0]["input_schema"]["properties"]["x"]["maximum"]
-        self.assertEqual(str(actual), "0.12345678901234567890123456789")
+        for label, decode in (
+            ("decode_request_json", lambda: decode_request_json(raw)),
+            ("decode_request", lambda: decode_request(json.loads(raw), raw_text=raw)),
+        ):
+            with self.subTest(decoder=label):
+                request, _ = decode()
+                output, _ = encode_request_json(request)
+                actual = json.loads(output, parse_float=Decimal)[
+                    "tools"
+                ][0]["input_schema"]["properties"]["x"]["maximum"]
+                self.assertEqual(str(actual), "0.12345678901234567890123456789")
 
-        huge = raw.replace("0.12345678901234567890123456789", "1e400")
+        huge = raw.replace(
+            "0.12345678901234567890123456789", "1e400"
+        )
         huge_request, _ = decode_request_json(huge)
         huge_output, _ = encode_request_json(huge_request)
         self.assertIn("1e400", huge_output)
 
+        request, _ = decode_request_json(raw)
         request.tools[0].input_schema["maximum"] = 1
         with self.assertRaises(ValueError):
             encode_request_json(request)
+
+
+if __name__ == "__main__":
+    unittest.main()
