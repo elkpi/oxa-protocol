@@ -67,15 +67,17 @@ class _RawObject(dict[str, Any]):
 
 
 def _dump_wire(value: Any) -> str:
+    """Serialize the wire document, preserving retained raw-JSON objects verbatim.
+
+    Raw carriers (the shared RawJSONObject and Gemini's _RawObject) are emitted
+    as their source text after a type-sensitive re-validation, so an IR edit
+    fails instead of writing back a stale value.
+    """
     from oxa._raw_schema import _same_value
     from oxa._wire import RawJSONObject, _reject_constant
 
-    if isinstance(value, RawJSONObject):
+    if isinstance(value, (RawJSONObject, _RawObject)):
         if not _same_value(json.loads(value.raw, parse_constant=_reject_constant), dict(value)):
-            _fail("raw JSON object no longer matches its value")
-        return value.raw
-    if isinstance(value, _RawObject):
-        if json.loads(value.raw) != value:
             _fail("raw JSON object no longer matches its value")
         return value.raw
     if isinstance(value, dict):

@@ -532,13 +532,30 @@ class InteractionsVectorsTest(unittest.TestCase):
             [("tool_choice", "disable_parallel"), ("native[0]", "disable_parallel_tool_use")],
         )
 
+    def test_round_trip_via_both_public_encoders(self) -> None:
+        from oxa.ir import ToolResultBlock, ToolUseBlock
+
+        request = Request(
+            model="m",
+            messages=[
+                Message("user", [TextBlock(text="hi")]),
+                Message("assistant", [ToolUseBlock(id="a", name="f", input='{ "count": 1 }')]),
+                Message("user", [ToolResultBlock(tool_use_id="a", content=[TextBlock(text="ok")])]),
+            ],
+        )
+        wire, _ = encode_request(request)
+        raw, _ = encode_request_json(request)
+        result, losses = decode_request(wire, raw_text=raw)
+        self.assertEqual(result.messages[1].content[0].input, '{ "count": 1 }')
+        self.assertEqual(losses, [])
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 51)
+        self.assertEqual(len(vectors), 52)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(
