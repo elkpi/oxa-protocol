@@ -1,6 +1,9 @@
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
 #include "oxa/google/interactions.hpp"
 #include "oxa/modelmap.hpp"
+#include "oxa/openai/chatcompletions.hpp"
+#include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
 
 #include <cstdio>
@@ -703,11 +706,29 @@ int main() {
         }
         auto round_trip = oxa::json::parse_lossless(text);
         if (!round_trip.ok() || !oxa::google::interactions::decode_request(*round_trip).ok()) return 60;
-        // The IR JSON document keeps the source spelling, and the second
-        // generation stays a real object so IR and target reloads succeed.
+        // Replacing a whole subtree with a raw span must invalidate the stale
+        // source so the edited token is emitted instead.
+        auto schema = oxa::json::parse_lossless(R"({"type":"object","properties":{"x":{"maximum":0.12345678901234567890123456788}}})");
+        if (!schema.ok()) return 65;
+        *decoded->value.tools->front().input_schema.find("properties")->find("x") = std::move(*schema);
+        auto edited_result = oxa::google::interactions::encode_request(decoded->value);
+        if (!edited_result.ok() || oxa::json::serialize(edited_result->value).find("0.12345678901234567890123456788") == std::string::npos) return 66;
+        // The other JSON-text faces keep the number's source spelling too.
+        auto gemini = oxa::google::gemini::encode_request(decoded->value);
+        auto chat = oxa::openai::chatcompletions::encode_request(decoded->value);
+        auto responses = oxa::openai::responses::encode_request(decoded->value);
+        if (!gemini.ok() || !chat.ok() || !responses.ok()) return 67;
+        for (const auto& wire : {oxa::json::serialize(gemini->value), oxa::json::serialize(chat->value), oxa::json::serialize(responses->value)}) {
+            if (wire.find("0.12345678901234567890123456788") == std::string::npos ||
+                wire.find("0.12345678901234567890123456789") != std::string::npos) return 68;
+        }
+        // The IR JSON document follows the current value (the subtree above was
+        // edited to the ...88 token), and the second generation stays a real
+        // object so IR and target reloads succeed.
         auto ir_text = oxa::ir::dump_request_json(decoded->value);
         if (!ir_text.ok()) return 61;
-        if (ir_text->find("0.12345678901234567890123456789") == std::string::npos) return 62;
+        if (ir_text->find("0.12345678901234567890123456788") == std::string::npos ||
+            ir_text->find("0.12345678901234567890123456789") != std::string::npos) return 62;
         auto ir_round_trip = oxa::json::parse_lossless(*ir_text);
         if (!ir_round_trip.ok()) return 63;
         auto reloaded = oxa::ir::load_request(*ir_round_trip);

@@ -423,6 +423,19 @@ bool equal_values(const Value& a, const Value& b);
 // different source number. Keep the source-token check separate from ordinary
 // structural equality: this check decides whether source text is safe to replay.
 bool source_numbers_match(const Value& original, const Value& current) {
+    // A caller may swap a whole subtree for a raw span (for example a new tool
+    // schema). Two raw tokens guard the replay by their text; a raw side that
+    // parses to a value is compared against the other side. A token that stays
+    // raw after parsing (outside the native numeric range) cannot be checked
+    // against a plain number and does not block the replay.
+    if (original.is_raw() && current.is_raw()) return original.as_raw_text() == current.as_raw_text();
+    if (original.is_raw() || current.is_raw()) {
+        const Value& raw_side = original.is_raw() ? original : current;
+        const Value& other_side = original.is_raw() ? current : original;
+        auto parsed = parse_lossless(raw_side.as_raw_text());
+        if (!parsed.ok() || parsed->is_raw()) return true;
+        return source_numbers_match(other_side, *parsed);
+    }
     if (original.is_object() && current.is_object()) {
         for (const auto& [key, child] : original.as_object()) {
             const auto* other = current.find(key);
