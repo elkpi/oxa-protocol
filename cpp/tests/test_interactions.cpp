@@ -702,6 +702,15 @@ int main() {
         }
         auto round_trip = oxa::json::parse_lossless(text);
         if (!round_trip.ok() || !oxa::google::interactions::decode_request(*round_trip).ok()) return 60;
+        // The IR JSON document keeps the source spelling, and the second
+        // generation stays a real object so IR and target reloads succeed.
+        auto ir_text = oxa::ir::dump_request_json(decoded->value);
+        if (!ir_text.ok()) return 61;
+        if (ir_text->find("0.12345678901234567890123456789") == std::string::npos) return 62;
+        auto ir_round_trip = oxa::json::parse_lossless(*ir_text);
+        if (!ir_round_trip.ok()) return 63;
+        auto reloaded = oxa::ir::load_request(*ir_round_trip);
+        if (!reloaded.ok()) return 64;
     }
 
     std::cout << "ok\n";

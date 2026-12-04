@@ -363,6 +363,9 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
             if (name == nullptr || !name->is_string() || name->as_string().empty()) return invalid("interactions: tools[" + std::to_string(i) + "] function requires a name");
             const json::Value* parameters = tool.get("parameters");
             if (parameters == nullptr || !object_like(*parameters)) return invalid("interactions: tools[" + std::to_string(i) + "] parameters must be an object");
+            // Parse raw parameters back to a real object so the IR value passes
+            // every object-typed consumer; the source span survives the copy, so
+            // encoding still re-emits the original spelling (spec/22 N-IX-8).
             ir::Tool out;
             out.name = name->as_string();
             if (const json::Value* description = tool.get("description")) {
@@ -370,7 +373,13 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
                 out.description = description->as_string();
                 out.has_description = true;
             }
-            out.input_schema = *parameters;
+            if (parameters->is_raw()) {
+                auto parsed = json::parse_lossless(parameters->as_raw_text());
+                if (!parsed.ok()) return parsed.status();
+                out.input_schema = std::move(*parsed);
+            } else {
+                out.input_schema = *parameters;
+            }
             audit_unknown(tool, {"type", "name", "description", "parameters"}, "tools[" + std::to_string(i) + "]", losses);
             decoded.push_back(std::move(out));
         }
