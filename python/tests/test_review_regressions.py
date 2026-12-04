@@ -1,7 +1,7 @@
 import json
 import unittest
 from oxa.anthropic import messages as anthropic
-from oxa.openai import responses
+from oxa.openai import chatcompletions, responses
 
 
 class ReviewRegressionTest(unittest.TestCase):
@@ -50,3 +50,22 @@ class ReviewRegressionTest(unittest.TestCase):
         decoder.feed_json('{"type":"content_block_start","index":0,"content_block":{"type":"image","extra":null,"source":{"type":"url","url":"example","extra":{}}}}')
         decoder.feed_json('{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi","extra":false}}')
         self.assertEqual(len(decoder.losses()), 1)
+
+    def test_raw_text_binding_is_json_type_sensitive_across_faces(self):
+        # Raw-text binding must compare JSON types, so a wire value of 1 cannot be
+        # validated against a raw document that spells true (Python treats 1 == True).
+        decoders = [
+            anthropic.decode_request,
+            chatcompletions.decode_request,
+            responses.decode_request,
+        ]
+        for decode in decoders:
+            with self.subTest(face=decode.__module__):
+                with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
+                    decode({"flag": 1}, '{"flag": true}')
+                # Matching types must not trip the binding check (any later schema
+                # error is unrelated and must not be the binding message).
+                try:
+                    decode({"flag": 1}, '{"flag": 1}')
+                except ValueError as exc:
+                    self.assertNotIn("raw text does not match", str(exc))

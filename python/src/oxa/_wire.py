@@ -7,6 +7,7 @@ from typing import Any
 
 from oxa.ir import Loss
 from oxa._wire_fields import PROFILES
+from oxa._raw_schema import _same_value
 
 
 def _reject_constant(value: str) -> None:
@@ -319,7 +320,7 @@ def audit_decode(face: str, kind: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: {kind} must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and document.data != wire:
+            if document is not None and not _same_value(document.data, wire):
                 raise ValueError(f"{face}: raw text does not match the input object")
             value, losses = function(wire, document or "", table)
             audited, positions = _audit(wire, face, kind, document, losses)
@@ -335,7 +336,7 @@ def audit_feed(face: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: stream event must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and document.data != wire:
+            if document is not None and not _same_value(document.data, wire):
                 raise ValueError(f"{face}: raw text does not match the input object")
             skipped_indexes = getattr(self, "_skipped", ())
             idx = wire.get("index")
