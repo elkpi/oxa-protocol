@@ -7,7 +7,6 @@ from typing import Any
 
 from oxa.ir import Loss
 from oxa._wire_fields import PROFILES
-from oxa._raw_schema import _same_value
 
 
 def _reject_constant(value: str) -> None:
@@ -320,8 +319,14 @@ def audit_decode(face: str, kind: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: {kind} must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and not _same_value(document.data, wire):
-                raise ValueError(f"{face}: raw text does not match the input object")
+            if document is not None and wire is not document.data:
+                # Type-sensitive compare: JSON `true` must not validate against
+                # a wire `1` (Python treats True == 1). Imported lazily to keep
+                # _wire free of a module-level cycle with _raw_schema.
+                from oxa._raw_schema import _same_value
+
+                if not _same_value(document.data, wire):
+                    raise ValueError(f"{face}: raw text does not match the input object")
             value, losses = function(wire, document or "", table)
             audited, positions = _audit(wire, face, kind, document, losses)
             return value, _merge(losses, audited, positions)
@@ -336,8 +341,11 @@ def audit_feed(face: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: stream event must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and not _same_value(document.data, wire):
-                raise ValueError(f"{face}: raw text does not match the input object")
+            if document is not None and wire is not document.data:
+                from oxa._raw_schema import _same_value
+
+                if not _same_value(document.data, wire):
+                    raise ValueError(f"{face}: raw text does not match the input object")
             skipped_indexes = getattr(self, "_skipped", ())
             idx = wire.get("index")
             is_skipped = idx in skipped_indexes if idx is not None else False

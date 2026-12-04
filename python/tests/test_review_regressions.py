@@ -55,17 +55,28 @@ class ReviewRegressionTest(unittest.TestCase):
         # Raw-text binding must compare JSON types, so a wire value of 1 cannot be
         # validated against a raw document that spells true (Python treats 1 == True).
         decoders = [
-            anthropic.decode_request,
-            chatcompletions.decode_request,
-            responses.decode_request,
+            ("anthropic", anthropic.decode_request, {"model": "m", "max_tokens": 1, "messages": []}),
+            ("chatcompletions", chatcompletions.decode_request, {"model": "m", "messages": []}),
+            ("responses", responses.decode_request, {"model": "m", "input": ""}),
         ]
-        for decode in decoders:
-            with self.subTest(face=decode.__module__):
+        for label, decode, base in decoders:
+            with self.subTest(face=label):
                 with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
-                    decode({"flag": 1}, '{"flag": true}')
-                # Matching types must not trip the binding check (any later schema
-                # error is unrelated and must not be the binding message).
+                    decode({**base, "stream": 1}, json.dumps({**base, "stream": True}))
+                # Matching JSON types must clear the binding check; any later error
+                # must not be the binding message.
                 try:
-                    decode({"flag": 1}, '{"flag": 1}')
+                    decode({**base, "stream": 1}, json.dumps({**base, "stream": 1}))
                 except ValueError as exc:
                     self.assertNotIn("raw text does not match", str(exc))
+
+    def test_raw_text_binding_is_json_type_sensitive_for_streams(self):
+        decoders = [
+            ("anthropic", anthropic.StreamDecoder()),
+            ("chatcompletions", chatcompletions.StreamDecoder()),
+            ("responses", responses.StreamDecoder()),
+        ]
+        for label, decoder in decoders:
+            with self.subTest(face=label):
+                with self.assertRaisesRegex(ValueError, "raw text does not match the input object"):
+                    decoder.feed({"flag": 1}, '{"flag": true}')
