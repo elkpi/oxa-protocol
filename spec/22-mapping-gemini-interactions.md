@@ -265,8 +265,9 @@ annotation. Encoding it to any other face reports one
 `unsupported-semantic` loss and omits it. Encoding any other native
 annotation follows that annotation's owning face; this face does not
 invent a destination for it. When the generic `ToolChoice.disable_parallel`
-is present, the matching `disable_parallel_tool_use` native annotation
-omission is not reported a second time.
+is present, the matching native annotation — `source: "anthropic"` and
+`kind: "disable_parallel_tool_use"` — is not reported a second time; any other
+annotation (even one whose omission names the same field) is still reported.
 
 **N-IX-17.** Response encoding writes one Interaction with the IR id,
 model, steps, and status `completed` (for `end_turn`) or
