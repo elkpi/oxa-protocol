@@ -1204,8 +1204,12 @@ StatusOr<std::string> dump_request_json(const Request& r) {
                 if (tool.type != "function" || !tool.input_schema.is_object()) continue;
                 auto* node = tools->as_array()[i].find("input_schema");
                 if (!node) continue;
+                // Replay the whole-object source only when it is actually raw;
+                // otherwise keep per-number tokens (a caller edit drops the span).
                 auto preserved = json::preserve_source(tool.input_schema);
-                *node = preserved.ok() ? std::move(*preserved) : json::detail::preserve_schema_numbers(tool.input_schema);
+                *node = preserved.ok() && preserved->is_raw()
+                             ? std::move(*preserved)
+                             : json::detail::preserve_schema_numbers(tool.input_schema);
             }
         }
     }

@@ -11,14 +11,7 @@ namespace {
 class Parser {
 public:
     explicit Parser(std::string_view text, bool allow_raw_numbers = false,
-                    std::vector<std::string_view> raw_number_path = {},
-                    std::vector<std::string_view> alternate_raw_number_path = {})
-        : source_(std::make_shared<std::string>(text)), text_(*source_),
-          allow_raw_numbers_(allow_raw_numbers), raw_number_path_(std::move(raw_number_path)),
-          alternate_raw_number_path_(std::move(alternate_raw_number_path)) {}
-
-    explicit Parser(std::string_view text, bool allow_raw_numbers,
-                    std::vector<std::vector<std::string_view>> raw_number_paths)
+                    std::vector<std::vector<std::string_view>> raw_number_paths = {})
         : source_(std::make_shared<std::string>(text)), text_(*source_),
           allow_raw_numbers_(allow_raw_numbers), raw_number_paths_(std::move(raw_number_paths)) {}
 
@@ -38,14 +31,14 @@ private:
     std::shared_ptr<const std::string> source_;
     std::string_view text_;
     bool allow_raw_numbers_ = false;
-    std::vector<std::string_view> raw_number_path_;
-    std::vector<std::string_view> alternate_raw_number_path_;
     std::vector<std::vector<std::string_view>> raw_number_paths_;
     std::vector<std::string> path_;
     std::size_t pos_ = 0;
 
     bool raw_number_allowed() const noexcept {
         if (!allow_raw_numbers_) return false;
+        // No path filter means every number may stay raw (parse_lossless).
+        if (raw_number_paths_.empty()) return true;
         const auto matches = [this](const std::vector<std::string_view>& prefix) {
             if (path_.size() < prefix.size()) return false;
             for (std::size_t i = 0; i < prefix.size(); ++i) {
@@ -53,10 +46,6 @@ private:
             }
             return true;
         };
-        if (matches(raw_number_path_) ||
-            (!alternate_raw_number_path_.empty() && matches(alternate_raw_number_path_))) {
-            return true;
-        }
         for (const auto& prefix : raw_number_paths_) {
             if (matches(prefix)) return true;
         }
@@ -522,12 +511,8 @@ StatusOr<Value> parse_lossless(std::string_view text) {
 }
 
 StatusOr<Value> parse_preserving_schema(std::string_view text, std::vector<std::string_view> path) {
-    return Parser(text, true, std::move(path)).parse_document();
-}
-
-StatusOr<Value> parse_preserving_schemas(std::string_view text, std::vector<std::string_view> first,
-                                         std::vector<std::string_view> second) {
-    return Parser(text, true, std::move(first), std::move(second)).parse_document();
+    // Single-path convenience wrapper over the multi-path entry.
+    return Parser(text, true, {std::move(path)}).parse_document();
 }
 
 StatusOr<Value> parse_preserving_number_paths(

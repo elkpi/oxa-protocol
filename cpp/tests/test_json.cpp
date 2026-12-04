@@ -53,13 +53,13 @@ int main() {
     // Both designated schema paths accept large numbers, while other fields
     // retain the normal numeric-range checks.
     {
-        auto parsed = oxa::json::parse_preserving_schemas(
+        auto parsed = oxa::json::parse_preserving_number_paths(
             R"({"tools":[{"input_schema":{"maximum":1e400}}],"output_config":{"format":{"schema":{"maximum":1e400}}}})",
-            {"output_config", "format", "schema"}, {"tools", "input_schema"});
+            {{"output_config", "format", "schema"}, {"tools", "input_schema"}});
         CHECK(parsed.ok());
-        auto outside = oxa::json::parse_preserving_schemas(
+        auto outside = oxa::json::parse_preserving_number_paths(
             R"({"tools":[{"input_schema":{},"unknown":1e400}]})",
-            {"output_config", "format", "schema"}, {"tools", "input_schema"});
+            {{"output_config", "format", "schema"}, {"tools", "input_schema"}});
         CHECK(!outside.ok());
     }
 

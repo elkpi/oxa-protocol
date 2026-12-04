@@ -1181,8 +1181,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
                                                  const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_schemas(
-        wire_json, {"output_config", "format", "schema"}, {"tools", "input_schema"}));
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_number_paths(
+        wire_json, {{"output_config", "format", "schema"}, {"tools", "input_schema"}}));
     return decode_request(v, opts);
 }
 
@@ -1982,7 +1982,9 @@ StatusOr<Conversion<std::string>> encode_request_json(const ir::Request& req, co
             if ((tool.type.empty() || tool.type == "function") && tool.input_schema.is_object()) {
                 if (auto* schema = target.find("input_schema")) {
                     auto preserved = json::preserve_source(tool.input_schema);
-                    *schema = preserved.ok() ? std::move(*preserved) : json::detail::preserve_schema_numbers(tool.input_schema);
+                    *schema = preserved.ok() && preserved->is_raw()
+                                  ? std::move(*preserved)
+                                  : json::detail::preserve_schema_numbers(tool.input_schema);
                 }
             }
         }

@@ -6,11 +6,17 @@
 
 namespace oxa::json::detail {
 
-// Shortest round-trip spelling of a double, matching the serializer's output.
+// Shortest round-trip spelling of a double, matching the serializer's output
+// (which appends ".0" to whole-valued doubles such as 7.0).
 inline std::string canonical_double(double d) {
     char buffer[64];
     auto result = std::to_chars(buffer, buffer + sizeof(buffer), d);
-    return std::string(buffer, static_cast<std::size_t>(result.ptr - buffer));
+    std::string text(buffer, static_cast<std::size_t>(result.ptr - buffer));
+    if (text.find('.') == std::string::npos && text.find('e') == std::string::npos &&
+        text.find('E') == std::string::npos) {
+        text += ".0";
+    }
+    return text;
 }
 
 // Prepare an opaque schema for JSON text output while keeping objects usable in

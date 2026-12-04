@@ -740,6 +740,30 @@ int main() {
                 return 77;
             }
         }
+        // Whole-valued doubles (7.0) keep their double type on every face,
+        // including the Interactions object encoder.
+        {
+            auto double_wire = oxa::json::parse_lossless(R"({"model":"m","input":"hi","tools":[{"type":"function","name":"f","parameters":{"type":"object","maximum":7.0}}]})");
+            if (!double_wire.ok()) return 80;
+            auto double_request = oxa::google::interactions::decode_request(*double_wire);
+            if (!double_request.ok()) return 81;
+            auto double_ix = oxa::google::interactions::encode_request(double_request->value);
+            auto double_chat = oxa::openai::chatcompletions::encode_request(double_request->value);
+            auto double_responses = oxa::openai::responses::encode_request(double_request->value);
+            auto double_gemini = oxa::google::gemini::encode_request(double_request->value);
+            if (!double_ix.ok() || !double_chat.ok() || !double_responses.ok() || !double_gemini.ok()) return 82;
+            auto* ix_params = double_ix->value.find("tools")->as_array()[0].find("parameters");
+            bool ix_object = ix_params->is_object();
+            bool typed_double = ix_params->find("maximum")->is_double()
+                && double_chat->value.find("tools")->as_array()[0].find("function")->find("parameters")->find("maximum")->is_double()
+                && double_responses->value.find("tools")->as_array()[0].find("parameters")->find("maximum")->is_double()
+                && double_gemini->value.find("tools")->as_array()[0].find("functionDeclarations")->as_array()[0].find("parameters")->find("maximum")->is_double();
+            if (!ix_object || !typed_double) {
+                std::cerr << "whole-valued double lost its numeric type or object form\n";
+                return 83;
+            }
+            if (oxa::json::serialize(double_ix->value).find("\"maximum\":7.0") == std::string::npos) return 84;
+        }
         // The IR JSON document follows the current value (the subtree above was
         // edited to the ...88 token), and the second generation stays a real
         // object so IR and target reloads succeed.
