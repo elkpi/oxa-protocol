@@ -70,6 +70,38 @@ fn compare_json_detects_within_range_precision_loss() {
 }
 
 #[test]
+fn compare_json_fails_on_malformed_number_tokens() {
+    // serde_json's arbitrary_precision stores Number tokens verbatim, so a
+    // Number can hold a token the decimal-identity grammar cannot parse (built
+    // here via from_string_unchecked). It must fail the comparison instead of
+    // degrading to float equality, and the failure must name the JSON path of
+    // the offending leaf like every other comparison error.
+    fn number(token: &str) -> serde_json::Value {
+        serde_json::Value::Number(serde_json::Number::from_string_unchecked(token.to_string()))
+    }
+    fn nested(n: serde_json::Value) -> serde_json::Value {
+        let mut inner = serde_json::Map::new();
+        inner.insert("n".to_string(), n);
+        let mut outer = serde_json::Map::new();
+        outer.insert("nested".to_string(), serde_json::Value::Object(inner));
+        serde_json::Value::Object(outer)
+    }
+
+    // Malformed on the expected side.
+    let err = compare_json(&nested(number("1.5.0.5")), &nested(number("1.5"))).unwrap_err();
+    assert_eq!(
+        err,
+        "structural mismatch at .nested.n: invalid JSON number token 1.5.0.5"
+    );
+    // Malformed on the actual side reports the same path.
+    let err = compare_json(&nested(number("1.5")), &nested(number("1.5.0.5"))).unwrap_err();
+    assert_eq!(
+        err,
+        "structural mismatch at .nested.n: invalid JSON number token 1.5.0.5"
+    );
+}
+
+#[test]
 fn compare_json_accepts_transitional_spec_versions() {
     let cases = [
         ("0.1.0", "0.2.0"),
