@@ -109,12 +109,6 @@ func RunCrossStream(t *testing.T, source, target StreamConverter) {
 			} else if setter, ok := source.(vectorTagSetter); ok {
 				setter.SetVectorTags(v.Tags)
 			}
-			if setter, ok := target.(vectorTagSetter); ok && v.Target.Protocol == "chatcompletions" && hasTag(v.Tags, "gemini-compat-encode") {
-				setter.SetVectorTags([]string{"gemini-compat-encode"})
-				defer setter.SetVectorTags(nil)
-			} else if setter, ok := source.(vectorTagSetter); ok {
-				setter.SetVectorTags(v.Tags)
-			}
 			if resetter, ok := source.(streamVectorResetter); ok {
 				resetter.ResetStreamVector()
 			}
