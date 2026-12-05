@@ -497,6 +497,21 @@ int main() {
         CHECK(wide_diff.message().find("11e399") != std::string::npos);
     }
 
+    // Native integers keep exact int64 comparison and remain distinct from
+    // floating-point numbers and out-of-range raw integers.
+    {
+        auto max = oxa::json::parse("9223372036854775807");
+        auto min = oxa::json::parse("-9223372036854775808");
+        auto wide = oxa::json::parse_lossless("9223372036854775808");
+        auto floating = oxa::json::parse("1.0");
+        CHECK(max.ok() && min.ok() && wide.ok() && floating.ok());
+        CHECK(oxa::vectest::compare_json(*max, *max).ok());
+        CHECK(oxa::vectest::compare_json(*min, *min).ok());
+        CHECK(!oxa::vectest::compare_json(*max, *min).ok());
+        CHECK(!oxa::vectest::compare_json(*max, *wide).ok());
+        CHECK(!oxa::vectest::compare_json(oxa::json::Value::integer(1), *floating).ok());
+    }
+
     // An exponent a double cannot hold arrives as a raw token and must be
     // reported as an error, never crash — the same rejection Rust and
     // TypeScript make explicit for the same inputs.

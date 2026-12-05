@@ -220,6 +220,15 @@ std::string number_token(const json::Value& value) {
 }
 
 Status compare_numbers(const json::Value& exp, const json::Value& act, const std::string& path) {
+    // Native integers already carry exact int64 values; avoid constructing and
+    // normalizing decimal strings for this common case.
+    if (exp.is_int() && act.is_int()) {
+        if (exp.as_int() != act.as_int())
+            return invalid_argument(path + ": number differs, expected \"" +
+                                    std::to_string(exp.as_int()) + "\", got \"" +
+                                    std::to_string(act.as_int()) + "\"");
+        return ok_status();
+    }
     const auto expected = number_token(exp);
     const auto actual = number_token(act);
     const bool expected_int = expected.find_first_of(".eE") == std::string::npos;
