@@ -212,6 +212,31 @@ std::optional<std::string> decimal_identity(std::string_view token) {
     return std::string(negative ? "-" : "+") + digits + "e" + std::to_string(scale);
 }
 
+// Raw values reaching this helper have already been validated by parse_lossless
+// and are numeric scalars too wide for the JSON value's native number types.
+std::string number_token(const json::Value& value) {
+    if (value.is_raw()) return value.as_raw_text();
+    return value.raw_slice().empty() ? json::serialize(value) : std::string(value.raw_slice());
+}
+
+Status compare_numbers(const json::Value& exp, const json::Value& act, const std::string& path) {
+    const auto expected = number_token(exp);
+    const auto actual = number_token(act);
+    const bool expected_int = expected.find_first_of(".eE") == std::string::npos;
+    const bool actual_int = actual.find_first_of(".eE") == std::string::npos;
+    if (expected_int != actual_int)
+        return invalid_argument(path + ": integer/float type mismatch (INV-7)");
+    const auto expected_identity = decimal_identity(expected);
+    const auto actual_identity = decimal_identity(actual);
+    if (!expected_identity || !actual_identity)
+        return invalid_argument(path + ": invalid number token, expected \"" + expected +
+                                "\", got \"" + actual + "\"");
+    if (*expected_identity != *actual_identity)
+        return invalid_argument(path + ": number differs, expected \"" + expected +
+                                "\", got \"" + actual + "\"");
+    return ok_status();
+}
+
 Status compare_json_impl(const json::Value& exp, const json::Value& act, const std::string& path) {
     if (exp.is_raw() || act.is_raw()) {
         auto pe = exp.is_raw() ? json::parse_lossless(exp.as_raw_text()) : StatusOr<json::Value>(exp);
@@ -220,21 +245,9 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
         if (!pe->is_raw() && !pa->is_raw()) return compare_json_impl(*pe, *pa, path);
         // A lossless parse leaves out-of-range numeric scalars as raw tokens.
         // Other values are parsed normally above, including raw containers.
-        const auto number_token = [](const json::Value& v) {
-            if (v.is_raw()) return v.as_raw_text();
-            return v.raw_slice().empty() ? json::serialize(v) : std::string(v.raw_slice());
-        };
         if ((!pe->is_number() && !pe->is_raw()) || (!pa->is_number() && !pa->is_raw()))
             return invalid_argument(path + ": kind mismatch");
-        const auto et = number_token(*pe);
-        const auto at = number_token(*pa);
-        const bool eint = et.find_first_of(".eE") == std::string::npos;
-        const bool aint = at.find_first_of(".eE") == std::string::npos;
-        if (eint != aint) return invalid_argument(path + ": integer/float type mismatch (INV-7)");
-        const auto ei = decimal_identity(et);
-        const auto ai = decimal_identity(at);
-        if (!ei || !ai) return invalid_argument(path + ": invalid number token");
-        return *ei == *ai ? ok_status() : invalid_argument(path + ": number differs");
+        return compare_numbers(*pe, *pa, path);
     }
 
     if (exp.is_object() && act.is_object()) {
@@ -276,38 +289,7 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
     }
 
     if (exp.is_number() && act.is_number()) {
-        if (exp.is_int() && act.is_int()) {
-            if (exp.as_int() != act.as_int()) {
-                return invalid_argument(path + ": expected int " + std::to_string(exp.as_int()) +
-                                        ", got " + std::to_string(act.as_int()));
-            }
-            return ok_status();
-        }
-        if (exp.is_double() && act.is_double()) {
-            // Doubles compare by exact decimal identity of their source tokens
-            // (vectors/README.md rule 2: numerically, exactly), so equivalent
-            // spellings (10.0 vs 1e+01) pass but within-range rounding fails —
-            // same as the Python/Rust/Go/TS harnesses. For synthesized values
-            // without source spans, compare their serialized decimal spelling.
-            const std::string expected_token = exp.raw_slice().empty() ? json::serialize(exp) : std::string(exp.raw_slice());
-            const std::string actual_token = act.raw_slice().empty() ? json::serialize(act) : std::string(act.raw_slice());
-            {
-                const auto expected_identity = decimal_identity(expected_token);
-                const auto actual_identity = decimal_identity(actual_token);
-                if (!expected_identity || !actual_identity) {
-                    return invalid_argument(path + ": malformed number token, expected \"" +
-                                            std::string(expected_token) + "\", got \"" +
-                                            std::string(actual_token) + "\"");
-                }
-                if (*expected_identity != *actual_identity) {
-                    return invalid_argument(path + ": number differs, expected \"" +
-                                            std::string(expected_token) + "\", got \"" +
-                                            std::string(actual_token) + "\"");
-                }
-                return ok_status();
-            }
-        }
-        return invalid_argument(path + ": integer/float type mismatch (INV-7)");
+        return compare_numbers(exp, act, path);
     }
 
     if (exp.is_string() && act.is_string()) {

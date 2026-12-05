@@ -491,7 +491,10 @@ int main() {
         auto wide_c = oxa::json::parse_lossless("11e399");
         CHECK(wide_a.ok() && wide_b.ok() && wide_c.ok());
         CHECK(oxa::vectest::compare_json(*wide_a, *wide_b).ok());
-        CHECK(!oxa::vectest::compare_json(*wide_a, *wide_c).ok());
+        auto wide_diff = oxa::vectest::compare_json(*wide_a, *wide_c);
+        CHECK(!wide_diff.ok());
+        CHECK(wide_diff.message().find("1e400") != std::string::npos);
+        CHECK(wide_diff.message().find("11e399") != std::string::npos);
     }
 
     // An exponent a double cannot hold arrives as a raw token and must be
