@@ -99,6 +99,15 @@ fn compare_json_rejects_exponents_it_cannot_hold_exactly() {
 }
 
 #[test]
+fn compare_json_accepts_signed_integer_zero() {
+    let negative = Value::Number(serde_json::Number::from_string_unchecked("-0".into()));
+    let positive = Value::Number(serde_json::Number::from_string_unchecked("0".into()));
+    assert!(compare_json(&negative, &positive).is_ok());
+    assert!(compare_json(&positive, &negative).is_ok());
+    assert!(compare_json(&negative, &value("0.0")).is_err());
+}
+
+#[test]
 fn compare_json_accepts_zero_at_any_exponent() {
     // Zero equals any spelling of zero, however large the exponent (rule 2) —
     // checked before the exponent bound, matching C++ and TypeScript.

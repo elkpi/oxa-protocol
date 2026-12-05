@@ -65,17 +65,10 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             // (10.0 == 1e+01) and catches within-range rounding. A malformed
             // token fails outright instead of degrading the comparison. The
             // path is attached here so the message matches every other branch.
-            let equal = if expected_float {
-                let expected_id =
-                    decimal_identity(&expected_text).map_err(|e| format!("{path}: {e}"))?;
-                let actual_id =
-                    decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
-                expected_id == actual_id
-            } else {
+            let expected_id =
                 decimal_identity(&expected_text).map_err(|e| format!("{path}: {e}"))?;
-                decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
-                expected_text == actual_text
-            };
+            let actual_id = decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
+            let equal = expected_id == actual_id;
             if equal {
                 Ok(())
             } else {
