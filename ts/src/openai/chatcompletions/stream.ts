@@ -79,7 +79,6 @@ interface ToolCall {
   readonly fragments: string[];
   skipped: boolean;
   signature?: string;
-  ecLossSeen?: boolean;
 }
 
 /** Incrementally converts Chat Completions chunks to IR stream events. */
@@ -377,14 +376,15 @@ export class ChatCompletionsStreamDecoder {
           delta.extra_content,
         );
         if (invalid || call.type === "custom") {
-          if (call.ecLossSeen !== true) {
-            call.ecLossSeen = true;
-            this.#losses.push({
-              path: `choices[0].delta.tool_calls[${position}]`,
-              field: "extra_content",
-              reason: "unmapped-field",
-            });
-          }
+          // Report once per occurrence: presence alone is a loss and a stream
+          // may repeat the extension across chunks (spec/10 N-CC-18). Loss paths
+          // follow the chunk's array position, not the native index
+          // (spec/02 §4 source encounter order).
+          this.#losses.push({
+            path: `choices[0].delta.tool_calls[${position}]`,
+            field: "extra_content",
+            reason: "unmapped-field",
+          });
         } else if (sig !== undefined) {
           call.signature = sig;
         }

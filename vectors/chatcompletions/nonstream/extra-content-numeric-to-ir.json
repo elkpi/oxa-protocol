@@ -1,0 +1,51 @@
+{
+  "name": "chatcompletions.nonstream.extra-content-numeric-to-ir",
+  "description": "A numeric extra_content is a non-object shape: the tool call still maps normally without a signature, and exactly one parent-level unmapped-field loss is reported rather than per-child audit losses for the JSON number's own fields (spec/10 N-CC-18).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "id": "chatcmpl-ec-num",
+    "object": "chat.completion",
+    "created": 1720000000,
+    "model": "gpt-4o-mini",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" },
+              "extra_content": 42
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "chatcmpl-ec-num",
+    "model": "gpt-4o-mini",
+    "content": [
+      { "type": "tool_use", "id": "call_1", "name": "get_weather", "input": "{\"city\":\"Paris\"}" }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 5, "output_tokens": 3 }
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].message.tool_calls[0]",
+      "field": "extra_content",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": ["response", "tools", "loss", "raw-json"]
+}

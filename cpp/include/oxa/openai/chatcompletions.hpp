@@ -96,7 +96,6 @@ private:
         std::vector<std::string> fragments;
         std::string tool_type = "function";
         std::optional<std::string> signature;
-        bool ec_loss_seen = false;
     };
     std::map<std::int64_t, ToolAccum> tools_;
     std::int64_t next_block_index_ = 0;

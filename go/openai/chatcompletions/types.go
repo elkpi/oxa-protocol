@@ -500,7 +500,18 @@ func (c *ToolCall) UnmarshalJSON(data []byte) error {
 	c.Type = aux.Type
 	c.Function = aux.Function
 	c.Custom = aux.Custom
-	c.ExtraContent = aux.ExtraContent
+	// Go's struct unmarshaller matches json tags case-insensitively, so a
+	// non-standard sibling key such as "Extra_Content" would also populate the
+	// field. Only the exact lowercase key is the modeled extension (spec/10
+	// N-CC-18); drop anything else so the audit reports it as unknown.
+	c.ExtraContent = nil
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields["extra_content"]; ok {
+		c.ExtraContent = raw
+	}
 	return nil
 }
 
@@ -603,6 +614,34 @@ type ToolCallDelta struct {
 	// ExtraContent mirrors ToolCall.ExtraContent on the streaming delta. It is
 	// carried opaquely and interpreted by the decoder (spec/10 N-CC-18).
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+}
+
+func (c *ToolCallDelta) UnmarshalJSON(data []byte) error {
+	type wire struct {
+		Index    int                  `json:"index"`
+		ID       *string              `json:"id,omitempty"`
+		Type     *string              `json:"type,omitempty"`
+		Function *FunctionDelta       `json:"function,omitempty"`
+		Custom   *CustomCallDeltaWire `json:"custom,omitempty"`
+	}
+	var aux wire
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	c.Index = aux.Index
+	c.ID = aux.ID
+	c.Type = aux.Type
+	c.Function = aux.Function
+	c.Custom = aux.Custom
+	c.ExtraContent = nil
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields["extra_content"]; ok {
+		c.ExtraContent = raw
+	}
+	return nil
 }
 
 // FunctionDelta is the incremental function payload of a tool call. Arguments

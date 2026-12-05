@@ -13,14 +13,13 @@ import (
 // tool_calls[index]. Native indexes validate the CC stream only; IR indexes
 // are allocated independently when retained calls are replayed at Flush.
 type streamToolCall struct {
-	index      int
-	id         string
-	name       string
-	fragments  []string
-	skipped    bool
-	isCustom   bool
-	signature  string
-	ecLossSeen bool
+	index     int
+	id        string
+	name      string
+	fragments []string
+	skipped   bool
+	isCustom  bool
+	signature string
 }
 
 // StreamDecoder incrementally converts a Chat Completions chunk stream into IR
@@ -194,16 +193,15 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 		if len(call.ExtraContent) != 0 {
 			sig, invalid := decodeExtraContent(call.ExtraContent)
 			if invalid || record.isCustom {
-				if !record.ecLossSeen {
-					record.ecLossSeen = true
-					// Loss paths follow the chunk's array position, not the native
-					// index: parallel streams may carry one entry at position 0
-					// with index 1 (spec/02 §4 source encounter order).
-					d.losses = append(d.losses, loss(
-						fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "extra_content", ir.LossUnmappedField,
-						"unrecognized extra_content shape; only google.thought_signature is modeled",
-					))
-				}
+				// Report once per occurrence: presence alone is a loss and a
+				// stream may repeat the extension across chunks (spec/10 N-CC-18).
+				// Loss paths follow the chunk's array position, not the native
+				// index: parallel streams may carry one entry at position 0
+				// with index 1 (spec/02 §4 source encounter order).
+				d.losses = append(d.losses, loss(
+					fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "extra_content", ir.LossUnmappedField,
+					"unrecognized extra_content shape; only google.thought_signature is modeled",
+				))
 			} else if sig != "" {
 				record.signature = sig
 			}

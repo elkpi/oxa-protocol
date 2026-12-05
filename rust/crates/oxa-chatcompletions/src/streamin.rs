@@ -17,7 +17,6 @@ struct StreamToolCall {
     skipped: bool,
     tool_type: String,
     signature: Option<String>,
-    ec_loss_seen: bool,
 }
 
 /// Incrementally converts a Chat Completions chunk stream into IR events.
@@ -251,17 +250,17 @@ impl StreamDecoder {
                 let (sig, invalid) =
                     crate::normalize::classify_extra_content(call.extra_content.as_ref());
                 if invalid || record.tool_type == TOOL_TYPE_CUSTOM {
-                    if !record.ec_loss_seen {
-                        record.ec_loss_seen = true;
-                        // Loss paths follow the chunk's array position, not the
-                        // native index (spec/02 §4 source encounter order).
-                        self.losses.push(loss(
-                            format!("choices[0].delta.tool_calls[{position}]"),
-                            "extra_content",
-                            LossReason::UnmappedField,
-                            "unrecognized extra_content shape; only google.thought_signature is modeled",
-                        ));
-                    }
+                    // Report once per occurrence: presence alone is a loss and a
+                    // stream may repeat the extension across chunks
+                    // (spec/10 N-CC-18). Loss paths follow the chunk's array
+                    // position, not the native index (spec/02 §4 source
+                    // encounter order).
+                    self.losses.push(loss(
+                        format!("choices[0].delta.tool_calls[{position}]"),
+                        "extra_content",
+                        LossReason::UnmappedField,
+                        "unrecognized extra_content shape; only google.thought_signature is modeled",
+                    ));
                 } else if let Some(sig) = sig {
                     record.signature = Some(sig);
                 }

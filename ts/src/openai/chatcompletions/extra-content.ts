@@ -10,6 +10,8 @@
  * Shared by the streaming and non-streaming Chat Completions decoders so the
  * classification rule lives in exactly one place.
  */
+import { isJsonNumber } from "../../json/types.js";
+
 export interface ExtraContentClassification {
   readonly signature?: string;
   readonly invalid: boolean;
@@ -19,11 +21,21 @@ export function classifyExtraContentValue(
   extra: unknown,
 ): ExtraContentClassification {
   if (extra === undefined) return { invalid: false };
-  if (extra === null || typeof extra !== "object" || Array.isArray(extra))
+  if (
+    extra === null ||
+    typeof extra !== "object" ||
+    Array.isArray(extra) ||
+    isJsonNumber(extra)
+  )
     return { invalid: true };
   const google = (extra as Record<string, unknown>).google;
   if (google === undefined) return { invalid: false };
-  if (google === null || typeof google !== "object" || Array.isArray(google))
+  if (
+    google === null ||
+    typeof google !== "object" ||
+    Array.isArray(google) ||
+    isJsonNumber(google)
+  )
     return { invalid: true };
   const sigRaw = (google as Record<string, unknown>).thought_signature;
   if (sigRaw === undefined) return { invalid: false };

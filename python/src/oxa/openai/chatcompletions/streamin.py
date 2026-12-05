@@ -44,7 +44,6 @@ class _StreamToolCall:
     skipped: bool = False
     tool_type: str = "function"
     signature: str = ""
-    ec_loss_seen: bool = False
 
 
 class StreamDecoder:
@@ -244,16 +243,19 @@ class StreamDecoder:
             if "extra_content" in call:
                 sig, invalid = _classify_extra_content(call)
                 if invalid or record.tool_type == "custom":
-                    if not record.ec_loss_seen:
-                        record.ec_loss_seen = True
-                        self._losses.append(
-                            loss(
-                                f"choices[0].delta.tool_calls[{position}]",
-                                "extra_content",
-                                LOSS_UNMAPPED_FIELD,
-                                "unrecognized extra_content shape; only google.thought_signature is modeled",
-                            )
+                    # Report once per occurrence: presence alone is a loss and a
+                    # stream may repeat the extension across chunks
+                    # (spec/10 N-CC-18). Loss paths follow the chunk's array
+                    # position, not the native index (spec/02 §4 source
+                    # encounter order).
+                    self._losses.append(
+                        loss(
+                            f"choices[0].delta.tool_calls[{position}]",
+                            "extra_content",
+                            LOSS_UNMAPPED_FIELD,
+                            "unrecognized extra_content shape; only google.thought_signature is modeled",
                         )
+                    )
                 elif sig:
                     record.signature = sig
 

@@ -2058,6 +2058,18 @@
       "sha256": "158081ea70e3d529a08fb36625f0a38b14a1a7deffc32bd0cc902a64b0c9970e"
     },
     {
+      "name": "chatcompletions.nonstream.extra-content-case-sibling-to-ir",
+      "file": "chatcompletions/nonstream/extra-content-case-sibling-to-ir.json",
+      "tags": [
+        "response",
+        "tools",
+        "signature",
+        "loss",
+        "raw-json"
+      ],
+      "sha256": "6e02775cbdbe5f02c1da1518dba13a3e4cb3673b737735298c8eb3655f307421"
+    },
+    {
       "name": "chatcompletions.nonstream.extra-content-malformed-thought-signature-to-ir",
       "file": "chatcompletions/nonstream/extra-content-malformed-thought-signature-to-ir.json",
       "tags": [
@@ -2080,6 +2092,17 @@
         "lenient"
       ],
       "sha256": "76fc1c56f659fe9d275401c3db04dac6aea5bae4e991d11c72ee23929b7b1848"
+    },
+    {
+      "name": "chatcompletions.nonstream.extra-content-numeric-to-ir",
+      "file": "chatcompletions/nonstream/extra-content-numeric-to-ir.json",
+      "tags": [
+        "response",
+        "tools",
+        "loss",
+        "raw-json"
+      ],
+      "sha256": "1ff019a99e35c151bf2fc09fe2aeccd46c837d3273e6a4f1bffe411bcb66ab22"
     },
     {
       "name": "chatcompletions.nonstream.extra-content-unknown-to-ir",
@@ -2842,6 +2865,17 @@
         "raw-json"
       ],
       "sha256": "d88df30bb36cb0e873b568ff52c3ed8970f52b8385db8fa0808b586603522af7"
+    },
+    {
+      "name": "chatcompletions.stream.extra-content-repeated-loss-to-ir",
+      "file": "chatcompletions/stream/extra-content-repeated-loss-to-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "loss",
+        "raw-json"
+      ],
+      "sha256": "e093df62d1516c7492118f3f276797fd21046a039983142c710dee25c61b1aab"
     },
     {
       "name": "chatcompletions.stream.m7-tool-calls-from-ir",

@@ -2115,15 +2115,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (const auto* ec = tc.find("extra_content"); ec != nullptr) {
                 auto [signature, invalid] = classify_extra_content(ec);
                 if (invalid || record.tool_type == "custom") {
-                    if (!record.ec_loss_seen) {
-                        record.ec_loss_seen = true;
-                        // Loss paths follow the chunk array position, not the
-                        // native index (spec/02 §4 source encounter order).
-                        losses_.push_back(make_cc_loss(
-                            "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
-                            "extra_content", ir::LOSS_UNMAPPED_FIELD,
-                            "unrecognized extra_content shape; only google.thought_signature is modeled"));
-                    }
+                    // Report once per occurrence: presence alone is a loss and a
+                    // stream may repeat the extension across chunks
+                    // (spec/10 N-CC-18). Loss paths follow the chunk array
+                    // position, not the native index (spec/02 §4 source
+                    // encounter order).
+                    losses_.push_back(make_cc_loss(
+                        "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
+                        "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                        "unrecognized extra_content shape; only google.thought_signature is modeled"));
                 } else if (signature) {
                     record.signature = *signature;
                 }
