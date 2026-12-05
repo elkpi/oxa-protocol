@@ -9,12 +9,19 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
-from decimal import Decimal
+from decimal import Context, Decimal, MAX_PREC, localcontext
 from typing import Any
 
 from oxa._wire import RawJSONObject
 from oxa.ir import Loss
+
+# Largest exponent magnitude a comparison accepts for non-zero numbers
+# (vectors/README.md rule 2). Also the bound every other harness uses.
+MAX_EXPONENT_MAGNITUDE = 999_999_999_999_999_999
+# Context that admits every in-range token for construction.
+_WIDE_CONTEXT = Context(Emax=MAX_EXPONENT_MAGNITUDE, Emin=-MAX_EXPONENT_MAGNITUDE, prec=MAX_PREC)
 
 
 class FloatToken:
@@ -29,13 +36,44 @@ class FloatToken:
     exact ``Decimal value``) so one comparison path serves both, but owned by
     the harness: a face must not become a dependency of the vector runner.
     Values are always compared through their ``Decimal``, never with ``==``.
+
+    A non-zero token whose exponent magnitude exceeds ``MAX_EXPONENT_MAGNITUDE``
+    raises ValueError at construction, like the Rust/TypeScript harnesses; zero
+    is accepted at any exponent.
     """
 
     __slots__ = ("token", "value")
 
     def __init__(self, token: str) -> None:
         self.token = token
-        self.value = Decimal(token)
+        self.value = _exact_decimal(token)
+
+
+def _exact_decimal(token: str) -> Decimal:
+    """Parses a number token to its exact Decimal under rule 2.
+
+    The default ``decimal`` context refuses to construct some spellings
+    outright (``0.0e-9223372036854775807`` raises InvalidOperation because the
+    context limits total digits, and even a widened context caps digit counts
+    at ssize_t), so classify the token textually first, mirroring the grammar
+    of the Rust/TypeScript/C++ decimal-identity functions:
+
+    - every digit zero → exact zero at any exponent (rule 2);
+    - otherwise an exponent magnitude above ``MAX_EXPONENT_MAGNITUDE`` is
+      rejected, like the other harnesses;
+    - otherwise the token fits a widened context and parses exactly.
+    """
+    match = re.fullmatch(r"(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?", token)
+    if match is None:
+        raise ValueError(f"invalid JSON number token {token}")
+    digits = (match.group(2) or "") + (match.group(3) or "")
+    if not digits.strip("0"):
+        return Decimal(0)
+    exponent = int(match.group(4) or "0")
+    if abs(exponent) > MAX_EXPONENT_MAGNITUDE:
+        raise ValueError(f"invalid JSON number token {token}")
+    with localcontext(_WIDE_CONTEXT):
+        return Decimal(token)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"FloatToken({self.token!r})"
