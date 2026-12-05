@@ -311,6 +311,27 @@ Each rule has a stable ID usable as a vector tag.
       `empty positional tool group cannot be represented on the target face`.
   - A `CompactionBlock` in `messages[i].content[j]` emits `unsupported-semantic` loss, field `type`:
     `Anthropic compaction block cannot be represented on the target face`.
+- **N-CC-18 (tool-call thought signature, since 3.7.0).** Some
+  OpenAI-compatible backends (notably Gemini) attach a vendor extension object
+  to a tool call: `extra_content.google.thought_signature`. This is the
+  OpenAI-compatibility spelling of the same reasoning-replay token that the
+  native Gemini face carries as `thoughtSignature` (spec/18).
+  - **Decode.** When a `tool_calls[]` entry (nonstream
+    `message.tool_calls[]` or stream `choices[0].delta.tool_calls[]`) carries
+    exactly `extra_content.google.thought_signature` as a non-empty string, it
+    maps verbatim to the resulting `ToolUseBlock.Signature` (INV-1 opaque
+    string, spec/01 §3.4). The signature is emitted on the block (nonstream) or
+    on `content_block_start` (stream). Only this exact shape is recognized; any
+    other `extra_content` content (other vendors, extra keys, non-string or
+    empty signatures) is not interpreted, and the raw JSON audit reports each
+    unrecognized property as an `unmapped-field` loss (spec/02 §4).
+  - **Encode.** An IR `ToolUseBlock.Signature` renders as
+    `extra_content.google.thought_signature` on the corresponding tool call
+    (nonstream) or on the tool call's first delta, or a supplemental delta when
+    the signature arrives only as a `signature_delta` (stream). This replaces
+    the former `unmapped-field` loss for tool-use signatures. `TextBlock`
+    signatures and reasoning signatures remain `unmapped-field` losses: Chat
+    Completions has no text-part or `reasoning_content` signature field.
 
 ## 8. Loss Catalog
 
@@ -349,7 +370,8 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | unrecognized non-exempt property on a recognized Chat Completions object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4 |
 | IR native request annotations with no CC representation | unmapped-field / degraded / unsupported-semantic | IR → request | reported on encode per spec/15 §4 |
 | IR stop reason outside the five known values | structural error | IR → response | not a loss; conversion fails |
-| IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no host field |
+| IR `text` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no text-part signature field. IR `tool_use` block signatures map instead via `extra_content.google.thought_signature` (N-CC-18) |
+| unrecognized `tool_calls[].extra_content` property (other vendor, extra key, non-string signature) | unmapped-field | request/response → IR | since 3.7.0: one loss per unrecognized property; only `extra_content.google.thought_signature` is modeled (N-CC-18) |
 
 ## 9. References
 
