@@ -66,6 +66,8 @@ class _StreamEncodeBlock:
     # carriers in the same block are absorbed.
     part_signature_reported: bool = False
     part_signature_delta_seen: bool = False
+    signature: str | None = None
+    signature_emitted: bool = False
 
 
 _PART_SIGNATURE_DETAIL = (
@@ -131,6 +133,9 @@ class StreamEncoder:
                 if active.part_signature_delta_seen:
                     raise ValueError("chatcompletions: duplicate signature_delta")
                 active.part_signature_delta_seen = True
+                if active.kind == "tool":
+                    self._queue_tool_signature(active, ev.delta.signature)
+                    return [], []
                 if active.part_signature_reported:
                     return [], []
                 active.part_signature_reported = True
@@ -267,17 +272,8 @@ class StreamEncoder:
                     tool_input=ev.block.input,
                     native_index=native_idx,
                     tool_type="function",
+                    signature=(ev.block.signature or None),
                 )
-                if ev.block.signature:
-                    self._active.part_signature_reported = True
-                    return [], [
-                        loss(
-                            f"events[{ordinal}].block",
-                            "signature",
-                            LOSS_UNMAPPED_FIELD,
-                            _PART_SIGNATURE_DETAIL,
-                        )
-                    ]
                 return [], []
             raise ValueError("chatcompletions: ContentBlockStart carries unsupported block")
 
@@ -447,6 +443,11 @@ class StreamEncoder:
             call_delta["id"] = block.tool_id
             call_delta["type"] = TOOL_TYPE_FUNCTION
             func["name"] = block.tool_name
+            if block.signature and not block.signature_emitted:
+                call_delta["extra_content"] = {
+                    "google": {"thought_signature": block.signature}
+                }
+                block.signature_emitted = True
 
         call_delta["function"] = func
         block.tool_started = True
@@ -466,6 +467,29 @@ class StreamEncoder:
                 }
             ],
         }
+
+    def _queue_tool_signature(self, block: _StreamEncodeBlock, signature: str) -> None:
+        """Carries a tool-block signature that arrives as a signature_delta."""
+        if not signature or block.signature_emitted:
+            return
+        block.signature_emitted = True
+        call_delta: dict[str, Any] = {
+            "index": block.native_index,
+            "extra_content": {"google": {"thought_signature": signature}},
+        }
+        self._pending_tools.append({
+            "id": self._id,
+            "object": OBJECT_CHAT_COMPLETION_CHUNK,
+            "created": 0,
+            "model": self._model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [call_delta]},
+                    "finish_reason": None,
+                }
+            ],
+        })
 
     def _make_custom_tool_argument_chunk(self, block: _StreamEncodeBlock, input_delta: str) -> dict[str, Any]:
         call_delta: dict[str, Any] = {

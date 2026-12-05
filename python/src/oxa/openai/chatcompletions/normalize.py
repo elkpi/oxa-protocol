@@ -286,6 +286,18 @@ def decode_image_url(raw: str, path: str) -> tuple[Block, Loss | None]:
     return ImageBlock(media_type=media_type, data=data), None
 
 
+def _tool_call_signature(call: dict[str, Any]) -> str | None:
+    """Extracts the Gemini thought signature from extra_content.google.thought_signature."""
+    extra = call.get("extra_content")
+    if not isinstance(extra, dict):
+        return None
+    google = extra.get("google")
+    if not isinstance(google, dict):
+        return None
+    sig = google.get("thought_signature")
+    return sig if isinstance(sig, str) and sig else None
+
+
 def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Block], list[Loss]]:
     """N-CC-3 appends function tool calls after the assistant's normal content."""
     blocks: list[Block] = []
@@ -318,6 +330,7 @@ def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Bloc
                 id=call.get("id", ""),
                 name=func.get("name", ""),
                 input=func.get("arguments", ""),
+                signature=_tool_call_signature(call),
             )
         )
     return blocks, losses
@@ -763,17 +776,10 @@ def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, 
                     )
                 )
         elif isinstance(block, ToolUseBlock):
+            call: dict[str, Any] = {"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}}
             if block.signature:
-                losses.append(
-                    loss(
-                        f"{path}[{index}].signature",
-                        "signature",
-                        LOSS_UNMAPPED_FIELD,
-                        "Chat Completions carries no signature field on "
-                        "content parts or tool_calls",
-                    )
-                )
-            tool_calls.append({"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}})
+                call["extra_content"] = {"google": {"thought_signature": block.signature}}
+            tool_calls.append(call)
         elif isinstance(block, CustomToolUseBlock):
             tool_calls.append({
                 "id": block.id,

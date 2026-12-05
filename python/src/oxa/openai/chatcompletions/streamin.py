@@ -42,6 +42,7 @@ class _StreamToolCall:
     fragments: list[str] = field(default_factory=list)
     skipped: bool = False
     tool_type: str = "function"
+    signature: str = ""
 
 
 class StreamDecoder:
@@ -236,6 +237,14 @@ class StreamDecoder:
             if record.skipped:
                 continue
 
+            extra = call.get("extra_content")
+            if isinstance(extra, dict):
+                google = extra.get("google")
+                if isinstance(google, dict):
+                    sig = google.get("thought_signature")
+                    if isinstance(sig, str) and sig:
+                        record.signature = sig
+
             if record.tool_type == "custom":
                 custom = call.get("custom")
                 if isinstance(custom, dict):
@@ -307,6 +316,7 @@ class StreamDecoder:
                             id=call.id,
                             name=call.name,
                             input=full_input,
+                            signature=(call.signature or None),
                         ),
                     )
                 )
