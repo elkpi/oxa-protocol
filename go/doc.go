@@ -30,8 +30,9 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v3.5.1 fixes Chat Completions streaming to tolerate a repeated identical
-// delta.role while keeping a conflicting role a structural error. Every
-// language wave passes the shared 880-vector suite counted by the face
-// runners (spec/README), including the Interactions face vectors.
-const Version = "3.5.1"
+// v3.6.0 adds the Google Gemini Interactions face (spec/22) across all five
+// implementations: non-streaming and streaming, function tools and results,
+// thought summaries and signatures, usage, and explicit losses for excluded
+// constructs. Every language wave passes the shared 898-vector suite
+// (spec/README).
+const Version = "3.6.0"

@@ -1,6 +1,6 @@
 # 22 — Mapping Gemini Interactions
 
-Status: non-streaming and streaming profiles implemented. The wire baseline is the Interactions `steps` schema,
+Status: ready. Applies from implementation version 3.6.0. The wire baseline is the Interactions `steps` schema,
 `POST /v1beta/interactions`, API revision `2026-05-20`. The rules below are
 pinned by golden vectors and the five implementations. This document does
 not change the IR contract `0.3.0`.

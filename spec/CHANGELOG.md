@@ -7,6 +7,8 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+## 3.6.0 - 2026-12-05
+
 - Interactions message-boundary and fidelity pass (spec/22): `user_input` joins the open user message only inside a tool turn (previous step would be a `function_result`), so two plain user messages, and two adjacent assistant messages, keep their wire form; the boundary that the wire cannot encode is documented as not lossless (§7). Dropped unknown/server steps are now transparent to the same-side joining history (N-IX-3). The projection must be non-empty and start with a user message, else it is a structural error (INV-2). `ResponseFormat.name` and `.description` report one `unmapped-field` loss each on encode (N-IX-15). Rust and C++ now preserve the `response_format.schema` source text across the JSON-text encode, and Python rejects a mutated schema whose source sidecar no longer matches by value (spec/01 §3.7.1).
 
 - Interactions run-merging projection (spec/22 N-IX-3): consecutive same-side steps merge into one IR message — a `model_output` step joins an open assistant message, a `user_input` step joins an open user message — so a tool call followed by text, or text interleaved between tool results, survives decode/encode round-trips. Response-side media (`image`/`document`/`audio`/`video` in a response `model_output`) reports one `unsupported-semantic` loss instead of entering the IR (N-IX-12). Stream completion identity rejects an explicit empty `id`/`model` while absent or `null` stays accepted (N-IX-21).
