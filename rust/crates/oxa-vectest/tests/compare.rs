@@ -115,6 +115,19 @@ fn compare_json_accepts_zero_at_any_exponent() {
 }
 
 #[test]
+fn compare_json_rejects_malformed_zero_tokens() {
+    // A malformed exponent or extra characters must not be read as zero: the
+    // whole token grammar is validated before the zero shortcut runs.
+    fn number(token: &str) -> Value {
+        Value::Number(serde_json::Number::from_string_unchecked(token.into()))
+    }
+    for token in ["0e", "0.0e+", "0.0.5", "0e-"] {
+        let err = compare_json(&number(token), &number("0.0")).unwrap_err();
+        assert!(err.contains("invalid JSON number token"), "{token}: {err}");
+    }
+}
+
+#[test]
 fn compare_json_fails_on_malformed_number_tokens() {
     // serde_json's arbitrary_precision stores Number tokens verbatim, so a
     // Number can hold a token the decimal-identity grammar cannot parse (built

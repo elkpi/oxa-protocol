@@ -147,16 +147,13 @@ fn decimal_identity(token: &str) -> Result<String, String> {
     }
     let mut digits = format!("{int_part}{fraction}");
     digits = digits.trim_start_matches('0').to_string();
-    // Zero equals any spelling of zero, however large the exponent: check the
-    // mantissa before the exponent bound (matching C++ and rule 2 in
-    // vectors/README.md).
-    if digits.is_empty() {
-        return Ok("+0e0".to_string());
-    }
-    let mut exponent: i64 = 0;
+    // Validate the exponent grammar separately from its value so the whole token
+    // is known well-formed before the zero shortcut runs: a malformed exponent
+    // (0e, 0.0e+, 0.0.5) must be rejected, not read as zero.
+    let mut exp_text: Option<&str> = None;
+    let mut exp_negative = false;
     if matches!(bytes.get(i), Some(&b'e') | Some(&b'E')) {
         i += 1;
-        let mut exp_negative = false;
         match bytes.get(i) {
             Some(&b'+') => i += 1,
             Some(&b'-') => {
@@ -172,7 +169,20 @@ fn decimal_identity(token: &str) -> Result<String, String> {
         if i == exp_start {
             return Err(format!("invalid JSON number token {token}"));
         }
-        exponent = token[exp_start..i]
+        exp_text = Some(&token[exp_start..i]);
+    }
+    if i != bytes.len() {
+        return Err(format!("invalid JSON number token {token}"));
+    }
+    // Zero equals any spelling of zero, however large the exponent (rule 2),
+    // checked after the grammar is validated and before the exponent is
+    // converted to i64, so an absurd exponent on a zero mantissa is fine.
+    if digits.is_empty() {
+        return Ok("+0e0".to_string());
+    }
+    let mut exponent: i64 = 0;
+    if let Some(text) = exp_text {
+        exponent = text
             .parse::<i64>()
             .map_err(|_| format!("invalid JSON number token {token}"))?;
         // Reject exponents a double-scoped harness cannot hold exactly. This
@@ -184,9 +194,6 @@ fn decimal_identity(token: &str) -> Result<String, String> {
         if exp_negative {
             exponent = -exponent;
         }
-    }
-    if i != bytes.len() {
-        return Err(format!("invalid JSON number token {token}"));
     }
     let mut scale = fraction.len() as i64 - exponent;
     while digits.ends_with('0') {
