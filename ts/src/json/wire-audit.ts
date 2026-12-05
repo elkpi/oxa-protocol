@@ -178,6 +178,12 @@ function lossKeyOrder(
   if (parent !== undefined) {
     const order = keyOrder.get(fieldKey(parent, loss.field));
     if (order !== undefined) return order;
+  } else {
+    // A loss rooted at its parent object (e.g. a malformed extra_content at the
+    // tool-call path, field extra_content) orders by that member's key, not by
+    // the parent object's.
+    const direct = keyOrder.get(fieldKey(parsePath(loss.path), loss.field));
+    if (direct !== undefined) return direct;
   }
   return keyOrder.get(nodeKey(parsePath(loss.path))) ?? maxOrder;
 }
