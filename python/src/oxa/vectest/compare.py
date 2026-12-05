@@ -43,11 +43,12 @@ class FloatToken:
     Rust/TypeScript/C++ harnesses; zero is accepted at any exponent.
     """
 
-    __slots__ = ("token", "identity")
+    __slots__ = ("token", "identity", "_identity_token")
 
     def __init__(self, token: str) -> None:
         self.token = token
         self.identity = _decimal_identity(token)
+        self._identity_token = token
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"FloatToken({self.token!r})"
@@ -74,9 +75,15 @@ def _decimal_identity(token: str) -> str:
     digits = int_part + fraction
     if not digits.strip("0"):
         return "+0e0"
-    exponent = int(exp_text) if exp_text is not None else 0
-    if abs(exponent) > MAX_EXPONENT_MAGNITUDE:
+    exponent_text = exp_text or "0"
+    exponent_digits = exponent_text.lstrip("+-").lstrip("0") or "0"
+    if len(exponent_digits) > len(str(MAX_EXPONENT_MAGNITUDE)):
         raise ValueError(f"invalid JSON number token {token}")
+    exponent = int(exponent_digits)
+    if exponent > MAX_EXPONENT_MAGNITUDE:
+        raise ValueError(f"invalid JSON number token {token}")
+    if exponent_text.startswith("-"):
+        exponent = -exponent
     significant = digits.lstrip("0")
     scale = len(fraction) - exponent - (len(significant) - len(significant.rstrip("0")))
     sign = "-" if sign_char else "+"
@@ -181,8 +188,16 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
                 "match a non-number"
             )
         try:
-            expected_identity = _decimal_identity(expected_text)
-            actual_identity = _decimal_identity(actual_text)
+            expected_identity = (
+                expected.identity
+                if isinstance(expected, FloatToken) and expected.token == expected._identity_token
+                else _decimal_identity(expected_text)
+            )
+            actual_identity = (
+                actual.identity
+                if isinstance(actual, FloatToken) and actual.token == actual._identity_token
+                else _decimal_identity(actual_text)
+            )
         except ValueError as exc:
             raise AssertionError(f"{loc}: {exc}") from exc
         if expected_identity != actual_identity:

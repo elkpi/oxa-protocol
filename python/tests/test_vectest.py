@@ -116,6 +116,12 @@ class VectestHarnessTest(unittest.TestCase):
         # A token matches the builtin number holding the same exact value.
         compare_json(FloatToken("0.5"), 0.5)
         compare_json(FloatToken("7"), 7)
+        # A changed token must not reuse the identity cached at construction.
+        changed = FloatToken("1.0")
+        changed.token = "2.0"
+        compare_json(changed, FloatToken("2.0"))
+        with self.assertRaises(AssertionError):
+            compare_json(changed, FloatToken("1.0"))
 
     def test_compare_json_keeps_integer_type_fidelity_for_tokens(self) -> None:
         # INV-7 holds for every pairing of token and builtin numbers: an integer
@@ -160,6 +166,18 @@ class VectestHarnessTest(unittest.TestCase):
             with self.subTest(expected=repr(expected), actual=repr(actual)):
                 with self.assertRaises(AssertionError):
                     compare_json(expected, actual)
+
+    def test_compare_json_accepts_long_exponent_with_leading_zeros(self) -> None:
+        spelling = "1e+" + "0" * 4500 + "1"
+        compare_json(FloatToken(spelling), FloatToken("10.0"))
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "vectors" / "cross" / "nonstream"
+            directory.mkdir(parents=True)
+            (directory / "example.json").write_text(
+                '{"input":{},"expected_output":{"n":' + spelling + '}}', encoding="utf-8"
+            )
+            vectors = load_vectors(Path(temporary), "cross", "nonstream")
+            compare_json(vectors[0].expected_output, {"n": 10.0})
 
     def test_compare_json_applies_zero_and_exponent_rule(self) -> None:
         # Zero matches any spelling of zero, however large the exponent (rule 2).
