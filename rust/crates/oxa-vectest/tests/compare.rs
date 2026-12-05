@@ -128,6 +128,18 @@ fn compare_json_rejects_malformed_zero_tokens() {
 }
 
 #[test]
+fn compare_json_rejects_malformed_integer_tokens() {
+    for token in ["00", "-00", "01", "1x", "-", ""] {
+        let number = Value::Number(serde_json::Number::from_string_unchecked(token.into()));
+        let error = compare_json(&number, &number).unwrap_err();
+        assert!(
+            error.contains("invalid JSON number token"),
+            "{token}: {error}"
+        );
+    }
+}
+
+#[test]
 fn compare_json_fails_on_malformed_number_tokens() {
     // serde_json's arbitrary_precision stores Number tokens verbatim, so a
     // Number can hold a token the decimal-identity grammar cannot parse (built

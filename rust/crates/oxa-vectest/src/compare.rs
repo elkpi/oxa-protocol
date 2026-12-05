@@ -72,6 +72,8 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
                     decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
                 expected_id == actual_id
             } else {
+                decimal_identity(&expected_text).map_err(|e| format!("{path}: {e}"))?;
+                decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
                 expected_text == actual_text
             };
             if equal {
