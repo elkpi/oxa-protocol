@@ -145,6 +145,14 @@ fn decimal_identity(token: &str) -> Result<String, String> {
         }
         fraction = &token[frac_start..i];
     }
+    let mut digits = format!("{int_part}{fraction}");
+    digits = digits.trim_start_matches('0').to_string();
+    // Zero equals any spelling of zero, however large the exponent: check the
+    // mantissa before the exponent bound (matching C++ and rule 2 in
+    // vectors/README.md).
+    if digits.is_empty() {
+        return Ok("+0e0".to_string());
+    }
     let mut exponent: i64 = 0;
     if matches!(bytes.get(i), Some(&b'e') | Some(&b'E')) {
         i += 1;
@@ -179,11 +187,6 @@ fn decimal_identity(token: &str) -> Result<String, String> {
     }
     if i != bytes.len() {
         return Err(format!("invalid JSON number token {token}"));
-    }
-    let mut digits = format!("{int_part}{fraction}");
-    digits = digits.trim_start_matches('0').to_string();
-    if digits.is_empty() {
-        return Ok("+0e0".to_string());
     }
     let mut scale = fraction.len() as i64 - exponent;
     while digits.ends_with('0') {

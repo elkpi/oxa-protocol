@@ -99,6 +99,22 @@ fn compare_json_rejects_exponents_it_cannot_hold_exactly() {
 }
 
 #[test]
+fn compare_json_accepts_zero_at_any_exponent() {
+    // Zero equals any spelling of zero, however large the exponent (rule 2) —
+    // checked before the exponent bound, matching C++ and TypeScript.
+    fn number(token: &str) -> Value {
+        Value::Number(serde_json::Number::from_string_unchecked(token.into()))
+    }
+    for (a, b) in [
+        ("0.0e-9223372036854775807", "0.0e-9223372036854775806"),
+        ("0e9999999999999999999999", "0.0"),
+        ("0.0e-9223372036854775807", "0e9999999999999999999999"),
+    ] {
+        assert!(compare_json(&number(a), &number(b)).is_ok(), "{a} vs {b}");
+    }
+}
+
+#[test]
 fn compare_json_fails_on_malformed_number_tokens() {
     // serde_json's arbitrary_precision stores Number tokens verbatim, so a
     // Number can hold a token the decimal-identity grammar cannot parse (built
