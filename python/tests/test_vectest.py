@@ -116,6 +116,13 @@ class VectestHarnessTest(unittest.TestCase):
         # A token matches the builtin number holding the same exact value.
         compare_json(FloatToken("0.5"), 0.5)
         compare_json(FloatToken("7"), 7)
+        # The derived identity must not be writable independently of the token.
+        first = FloatToken("1.0")
+        second = FloatToken("2.0")
+        with self.assertRaises(AttributeError):
+            second.identity = first.identity
+        with self.assertRaises(AssertionError):
+            compare_json(first, second)
         # A changed token must not reuse the identity cached at construction.
         changed = FloatToken("1.0")
         changed.token = "2.0"

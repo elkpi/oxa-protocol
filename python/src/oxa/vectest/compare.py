@@ -43,12 +43,20 @@ class FloatToken:
     Rust/TypeScript/C++ harnesses; zero is accepted at any exponent.
     """
 
-    __slots__ = ("token", "identity", "_identity_token")
+    __slots__ = ("token", "_identity", "_identity_token")
 
     def __init__(self, token: str) -> None:
         self.token = token
-        self.identity = _decimal_identity(token)
+        self._identity = _decimal_identity(token)
         self._identity_token = token
+
+    @property
+    def identity(self) -> str:
+        """Return the cached identity while it matches the current token."""
+        if self.token != self._identity_token:
+            self._identity = _decimal_identity(self.token)
+            self._identity_token = self.token
+        return self._identity
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"FloatToken({self.token!r})"
@@ -189,13 +197,11 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
             )
         try:
             expected_identity = (
-                expected.identity
-                if isinstance(expected, FloatToken) and expected.token == expected._identity_token
+                expected.identity if isinstance(expected, FloatToken)
                 else _decimal_identity(expected_text)
             )
             actual_identity = (
-                actual.identity
-                if isinstance(actual, FloatToken) and actual.token == actual._identity_token
+                actual.identity if isinstance(actual, FloatToken)
                 else _decimal_identity(actual_text)
             )
         except ValueError as exc:
