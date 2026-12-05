@@ -469,6 +469,24 @@ int main() {
         }
     }
 
+    // Zero equals any spelling of zero, however large the exponent (rule 2):
+    // the exponent bound must not reject a zero mantissa, and an integer zero
+    // is still a different spelling from a float zero (INV-7).
+    {
+        auto zero_a = oxa::json::parse("0.0e-99999999999999999999");
+        auto zero_b = oxa::json::parse("0e-99999999999999999999");
+        auto zero_c = oxa::json::parse("0.0e9999999999999999999999");
+        auto int_zero = oxa::json::parse("0");
+        CHECK(zero_a.ok() && zero_b.ok() && zero_c.ok() && int_zero.ok());
+        if (zero_a.ok() && zero_b.ok() && zero_c.ok()) {
+            CHECK(oxa::vectest::compare_json(*zero_a, *zero_b).ok());
+            CHECK(oxa::vectest::compare_json(*zero_c, *zero_a).ok());
+        }
+        if (int_zero.ok() && zero_a.ok()) {
+            CHECK(!oxa::vectest::compare_json(*int_zero, *zero_a).ok());
+        }
+    }
+
     // Custom tools are supported in Chat Completions and Anthropic without loss.
     {
         oxa::ir::Request req;

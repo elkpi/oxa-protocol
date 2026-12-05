@@ -140,6 +140,11 @@ StatusOr<std::vector<Vector>> load_cross_vectors(const std::filesystem::path& re
 
 namespace {
 
+// Largest exponent magnitude a non-zero token may carry (vectors/README.md
+// rule 2), shared with the Rust/TypeScript/Python harnesses. Kept below
+// LLONG_MAX so the `scale` arithmetic cannot overflow.
+constexpr long long kMaxExponentMagnitude = 999999999999999999LL;
+
 // Normalized decimal identity of a JSON number token: sign, significant digits
 // with leading/trailing zeros stripped, and a decimal exponent. Two tokens with
 // the same identity denote the same exact value regardless of spelling
@@ -161,40 +166,44 @@ std::optional<std::string> decimal_identity(std::string_view token) {
         while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
         fraction.assign(token.substr(frac_start, i - frac_start));
     }
-    long long exponent = 0;
+    // Validate the exponent grammar separately from its value so a zero mantissa
+    // is accepted at any exponent and a malformed exponent is never read as zero.
+    bool has_exponent = false;
+    bool exp_negative = false;
+    std::size_t exp_start = 0;
+    std::size_t exp_end = 0;
     if (i < token.size() && (token[i] == 'e' || token[i] == 'E')) {
         ++i;
-        bool exp_negative = false;
         if (i < token.size() && token[i] == '+') {
             ++i;
         } else if (i < token.size() && token[i] == '-') {
             exp_negative = true;
             ++i;
         }
-        const std::size_t exp_start = i;
+        exp_start = i;
         while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
         if (i == exp_start) return std::nullopt;
-        // from_chars keeps the exception-free error-handling contract
-        // (cpp/README.md); stoll would throw on absurdly long exponents.
-        const char* exp_begin = token.data() + exp_start;
-        const char* exp_end = token.data() + i;
-        const auto [ptr, ec] = std::from_chars(exp_begin, exp_end, exponent);
-        if (ec != std::errc{} || ptr != exp_end) return std::nullopt;
-        // The all-zero early return below happens BEFORE the `scale`
-        // arithmetic, so even an absurd exponent on a zero mantissa (which
-        // json::parse accepts as a finite double, e.g. 0.0e-99999999999999...)
-        // cannot overflow `fraction.size() - exponent` here. A non-zero
-        // mantissa with such an exponent is not representable as a finite
-        // double, so json::parse rejects the token and the raw branch reports
-        // it — the same rejection Rust and TypeScript make explicit for
-        // non-zero tokens with an exponent magnitude above 10^18 - 1.
-        if (exp_negative) exponent = -exponent;
+        exp_end = i;
+        has_exponent = true;
     }
     if (i != token.size()) return std::nullopt;
     std::string digits = int_part + fraction;
     const std::size_t first_nonzero = digits.find_first_not_of('0');
     digits = first_nonzero == std::string::npos ? std::string() : digits.substr(first_nonzero);
+    // Zero equals any spelling of zero, however large the exponent (rule 2),
+    // checked after the grammar is validated and before the exponent is parsed.
     if (digits.empty()) return std::string("+0e0");
+    long long exponent = 0;
+    if (has_exponent) {
+        // from_chars keeps the exception-free error-handling contract
+        // (cpp/README.md); stoll would throw on absurdly long exponents.
+        const char* exp_ptr_begin = token.data() + exp_start;
+        const char* exp_ptr_end = token.data() + exp_end;
+        const auto [ptr, ec] = std::from_chars(exp_ptr_begin, exp_ptr_end, exponent);
+        if (ec != std::errc{} || ptr != exp_ptr_end) return std::nullopt;
+        if (exponent > kMaxExponentMagnitude) return std::nullopt;
+        if (exp_negative) exponent = -exponent;
+    }
     long long scale = static_cast<long long>(fraction.size()) - exponent;
     while (!digits.empty() && digits.back() == '0') {
         digits.pop_back();
