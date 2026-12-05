@@ -36,29 +36,33 @@ func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return "", true
 	}
-	var wrapper struct {
-		Google json.RawMessage `json:"google"`
-	}
+	// Decode into maps so only the exact lowercase keys are recognized: Go's
+	// struct unmarshaller matches field tags case-insensitively, which would
+	// let a "Google" sibling override the exact "google" value (spec/10 N-CC-18).
+	var wrapper map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &wrapper); err != nil {
 		return "", true
 	}
-	googleRaw := bytes.TrimSpace(wrapper.Google)
-	if len(googleRaw) == 0 {
-		return "", false // no google key: unknown sibling keys are audited separately
+	googleRaw, ok := wrapper["google"]
+	if !ok {
+		return "", false // no exact google key: unknown sibling keys are audited separately
 	}
+	googleRaw = bytes.TrimSpace(googleRaw)
 	if bytes.Equal(googleRaw, []byte("null")) {
 		return "", true
 	}
-	if googleRaw[0] != '{' {
+	if len(googleRaw) == 0 || googleRaw[0] != '{' {
 		return "", true
 	}
-	var google struct {
-		ThoughtSignature json.RawMessage `json:"thought_signature"`
-	}
+	var google map[string]json.RawMessage
 	if err := json.Unmarshal(googleRaw, &google); err != nil {
 		return "", true
 	}
-	sigRaw := bytes.TrimSpace(google.ThoughtSignature)
+	sigRaw, ok := google["thought_signature"]
+	if !ok {
+		return "", false
+	}
+	sigRaw = bytes.TrimSpace(sigRaw)
 	if len(sigRaw) == 0 {
 		return "", false
 	}

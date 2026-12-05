@@ -87,7 +87,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 - **¹ R/A/C→G privileged instruction**：developer 层级 system block 在目标面无对应层级，`degraded | system[i] | role`（N-GM-21，L14）。
 - **² 结构化输出**：两套 schema 方言原样携带、不翻译，因此定级为 P；方言被上游拒绝的风险是已记录的盲区（research R2），不属于 loss。
-- **³ G→R/A/C 签名**：`unmapped-field | <block path>.signature | signature`（Wave 0a 规则），块其余部分正常转换。自 3.7.0 起 G→C 例外：`tool_use` 块签名经 `extra_content.google.thought_signature` 保留（P，N-CC-18），仅 `text` 块签名仍 D；G→R、G→A 仍全部 D。G→G 零损。
+- **³ G→R/A/C 签名**：`unmapped-field | <block path>.signature | signature`（Wave 0a 规则），块其余部分正常转换。自 3.7.0 起 G→C：默认仍为 D³（与 G→R/G→A 一致）；仅当调用方启用 Gemini 兼容输出（`gemini_compat_output`）时 `tool_use` 块签名经 `extra_content.google.thought_signature` 保留（P，N-CC-18），`text` 块签名仍 D。G→G 零损。
 - **⁴ R/A/C→G 签名**：带签名的块原样写回；无签名的 function-call 历史 `degraded | messages[i].content[j] | signature`（N-GM-27，L17）。
 - **⁵ native tool**：跨面整项省略，`unsupported-semantic | tools[i] | type`，detail 为 N-NT-3 原文（L15）。
 - **⁶ safetySettings**：`unsupported-semantic | native[i] | safety_settings`（L26）。

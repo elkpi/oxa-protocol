@@ -212,7 +212,10 @@ whose wire has no host field for it omits the signature and records one
 `unmapped-field` loss per block, field `signature`, rooted at the block. Since
 3.7.0 the Chat Completions face has a host field for a `ToolUseBlock` signature
 — the Gemini compatibility extension `extra_content.google.thought_signature`
-(spec/10 N-CC-18) — so only its `TextBlock` signatures are omitted; Responses,
+(spec/10 N-CC-18). That host field is opt-in on encode: by default the
+signature is still omitted with the usual loss (standard Chat output stays
+clean); it is rendered only when the caller enables Gemini-compatible output.
+Chat Completions `TextBlock` signatures are always omitted. Responses,
 Anthropic Messages, and Jev omit both. A signature inside a block that is
 omitted as a whole unit is covered by that unit's loss (spec/02 §4).
 

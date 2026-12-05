@@ -529,6 +529,15 @@ func droppedUnits(losses []ir.Loss) map[string]bool {
 			}
 			dropped[loss.Path] = true
 		}
+		// A parent-level extra_content loss (malformed shape or a custom call
+		// carrying the extension) already covers the whole extension unit; the
+		// audit must not additionally report its child keys (spec/10 N-CC-18).
+		if loss.Field == "extra_content" {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[loss.Path+".extra_content"] = true
+		}
 	}
 	return dropped
 }

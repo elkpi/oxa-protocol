@@ -58,6 +58,8 @@ export interface NonstreamOptions {
   readonly geminiCompatOutput?: boolean;
 }
 
+import { classifyExtraContentValue } from "./extra-content.js";
+
 const AUDIO_LOSS_DETAIL =
   "audio input has no representation on the target face";
 
@@ -1299,30 +1301,6 @@ function decodeContent(
   return blocks;
 }
 
-// classifyExtraContent classifies the opaque extra_content value. It returns
-// the mapped signature (if any) and whether the present value is an
-// unrecognized shape that must be reported as an unmapped-field loss: a
-// non-object wrapper, non-object google, or non-string thought_signature.
-// Unknown sibling keys are left to the raw JSON audit (spec/10 N-CC-18).
-function classifyExtraContent(call: JsonObject): {
-  signature?: string;
-  invalid: boolean;
-} {
-  const extra = call.extra_content;
-  if (extra === undefined) return { invalid: false };
-  if (extra === null || typeof extra !== "object" || Array.isArray(extra))
-    return { invalid: true };
-  const google = (extra as JsonObject).google;
-  if (google === undefined) return { invalid: false };
-  if (google === null || typeof google !== "object" || Array.isArray(google))
-    return { invalid: true };
-  const sig = (google as JsonObject).thought_signature;
-  if (sig === undefined) return { invalid: false };
-  if (typeof sig !== "string") return { invalid: true };
-  if (sig === "") return { invalid: false };
-  return { signature: sig, invalid: false };
-}
-
 function decodeToolCalls(
   value: JsonValue | undefined,
   path: string,
@@ -1353,7 +1331,9 @@ function decodeToolCalls(
       continue;
     }
     const fn = object(call.function, `${path}[${index}].function`);
-    const { signature, invalid } = classifyExtraContent(call);
+    const { signature, invalid } = classifyExtraContentValue(
+      call.extra_content,
+    );
     if (invalid)
       losses.push(loss(`${path}[${index}]`, "extra_content", "unmapped-field"));
     blocks.push({

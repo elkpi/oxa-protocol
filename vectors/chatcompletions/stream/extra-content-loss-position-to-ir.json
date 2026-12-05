@@ -1,0 +1,154 @@
+{
+  "name": "chatcompletions.stream.extra-content-loss-position-to-ir",
+  "description": "In a parallel tool stream a later chunk carries one entry at array position 0 whose native index is 1 with a malformed extra_content and an unknown sibling: both losses are reported at the chunk's array position choices[0].delta.tool_calls[0] in source encounter order, not at the native index (spec/02 §4).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "a",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                },
+                {
+                  "index": 1,
+                  "id": "b",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "extra_content": null,
+                  "other_field": 0
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "a",
+          "name": "f",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "tool_use",
+          "id": "b",
+          "name": "f",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[0]",
+      "field": "extra_content",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "choices[0].delta.tool_calls[0].other_field",
+      "field": "other_field",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "loss",
+    "parallel",
+    "position",
+    "raw-json"
+  ]
+}

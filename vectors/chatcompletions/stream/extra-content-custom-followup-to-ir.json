@@ -1,0 +1,119 @@
+{
+  "name": "chatcompletions.stream.extra-content-custom-followup-to-ir",
+  "description": "A custom tool call declared in one chunk and carrying the vendor extra_content in a later chunk reports exactly one unmapped-field loss at the extra_content path; the custom call still decodes to a CustomToolUseBlock (spec/10 N-CC-18).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "a",
+                  "type": "custom",
+                  "custom": {
+                    "name": "f",
+                    "input": "x"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "extra_content": {
+                    "other_vendor": true
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "custom_tool_use",
+          "id": "a",
+          "name": "f",
+          "input": "x"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "custom_tool_input_delta",
+          "text": "x"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[0]",
+      "field": "extra_content",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "signature",
+    "gemini",
+    "custom",
+    "loss"
+  ]
+}

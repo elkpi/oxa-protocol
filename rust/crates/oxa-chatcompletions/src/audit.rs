@@ -233,11 +233,18 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    let dropped: BTreeSet<String> = losses
+    let mut dropped: BTreeSet<String> = losses
         .iter()
         .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
         .map(|loss| loss.path.clone())
         .collect();
+    // A parent-level extra_content loss already covers the whole extension
+    // unit; do not additionally audit its child keys (spec/10 N-CC-18).
+    for loss in &losses {
+        if loss.field == "extra_content" {
+            dropped.insert(format!("{}.extra_content", loss.path));
+        }
+    }
     walk(
         root,
         name,

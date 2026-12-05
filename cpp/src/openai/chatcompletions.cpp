@@ -2085,7 +2085,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
 
     // Process tool calls in delta
     if (const auto* tc_arr = delta->find("tool_calls"); tc_arr && tc_arr->is_array()) {
+        std::int64_t position = 0;
         for (const auto& tc : tc_arr->as_array()) {
+            const std::int64_t slot = position++;
             std::int64_t idx = 0;
             if (const auto* iv = tc.find("index"); iv && iv->is_int()) idx = iv->as_int();
             auto& record = tools_[idx];
@@ -2115,8 +2117,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 if (invalid || record.tool_type == "custom") {
                     if (!record.ec_loss_seen) {
                         record.ec_loss_seen = true;
+                        // Loss paths follow the chunk array position, not the
+                        // native index (spec/02 §4 source encounter order).
                         losses_.push_back(make_cc_loss(
-                            "choices[0].delta.tool_calls[" + std::to_string(idx) + "]",
+                            "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
                             "extra_content", ir::LOSS_UNMAPPED_FIELD,
                             "unrecognized extra_content shape; only google.thought_signature is modeled"));
                     }
@@ -2540,7 +2544,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(ij->partial_json));
                 tc.set("function", std::move(fn));
-                if (active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
                     active_->signature_emitted = true;
                     json::Value g = json::Value::object();
                     g.set("thought_signature", json::Value::string(*active_->signature));
@@ -2609,7 +2613,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(active_->tool_input));
                 tc.set("function", std::move(fn));
-                if (active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
                     active_->signature_emitted = true;
                     json::Value g = json::Value::object();
                     g.set("thought_signature", json::Value::string(*active_->signature));

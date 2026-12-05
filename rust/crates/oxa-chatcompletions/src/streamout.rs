@@ -58,7 +58,6 @@ pub struct StreamEncoder {
     // Deferred unmapped-field losses for omitted tool signatures (default
     // output); emitted with the next returned result.
     deferred_losses: Vec<Loss>,
-    signature_ordinal: Option<usize>,
 }
 
 impl StreamEncoder {
@@ -84,11 +83,10 @@ impl StreamEncoder {
             tool_signature: None,
             tool_signature_emitted: false,
             deferred_losses: Vec::new(),
-            signature_ordinal: None,
         }
     }
 
-    fn queue_tool_signature(&mut self, signature: &str) {
+    fn queue_tool_signature(&mut self, signature: &str, ordinal: usize) {
         // A block-start signature is authoritative; a later SignatureDelta is
         // absorbed so the rendered signature never depends on argument chunking.
         // Default output omits signatures with a deferred unmapped-field loss;
@@ -102,7 +100,7 @@ impl StreamEncoder {
             }
             self.tool_signature_emitted = true;
             self.deferred_losses.push(loss(
-                format!("events[{}].delta", self.signature_ordinal.unwrap_or(0)),
+                format!("events[{ordinal}].delta"),
                 "signature",
                 LossReason::UnmappedField,
                 "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
@@ -195,7 +193,6 @@ impl StreamEncoder {
                 self.part_signature_delta_seen = false;
                 self.tool_signature = None;
                 self.tool_signature_emitted = false;
-                self.signature_ordinal = None;
                 self.deferred_losses.clear();
                 match block {
                     Block::Text {
@@ -317,7 +314,6 @@ impl StreamEncoder {
                             citation_loss_seen: false,
                         });
                         self.tool_signature = signature.clone().filter(|s| !s.is_empty());
-                        self.signature_ordinal = Some(ordinal);
                         if self.tool_signature.is_some() && !self.config.gemini_compat_output {
                             self.deferred_losses.push(loss(
                                 format!("events[{ordinal}].block"),
@@ -426,7 +422,7 @@ impl StreamEncoder {
                         return Err(Error::new("chatcompletions: duplicate signature_delta"));
                     }
                     self.part_signature_delta_seen = true;
-                    self.queue_tool_signature(signature);
+                    self.queue_tool_signature(signature, ordinal);
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let Some(active) = &mut self.active else {
@@ -535,7 +531,10 @@ impl StreamEncoder {
                             ));
                         };
                         active.fragments.push(partial_json.clone());
-                        let extra = if !active.tool_started && !self.tool_signature_emitted {
+                        let extra = if self.config.gemini_compat_output
+                            && !active.tool_started
+                            && !self.tool_signature_emitted
+                        {
                             self.tool_signature.clone()
                         } else {
                             None
@@ -594,7 +593,10 @@ impl StreamEncoder {
                         // Synthesize native argument delta
                         let full = act.tool_input.clone();
                         act.fragments.push(full.clone());
-                        let extra = if !act.tool_started && !self.tool_signature_emitted {
+                        let extra = if self.config.gemini_compat_output
+                            && !act.tool_started
+                            && !self.tool_signature_emitted
+                        {
                             self.tool_signature.clone()
                         } else {
                             None

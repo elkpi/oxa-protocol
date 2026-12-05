@@ -270,7 +270,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 					return nil, nil, fmt.Errorf("chatcompletions: duplicate signature_delta")
 				}
 				e.active.signatureDeltaSeen = true
-				e.queueToolSignature(e.active, delta.Signature)
+				e.queueToolSignature(e.active, delta.Signature, ordinal)
 				return nil, nil, nil
 			}
 			if e.active.signatureDeltaSeen {
@@ -422,15 +422,17 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 // when the block has no start signature and gemini-compat output is enabled is
 // the delta emitted as a supplemental tool_calls delta carrying
 // extra_content.google.thought_signature.
-func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string) {
+func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string, ordinal int) {
 	if signature == "" || block == nil || block.signature != "" || block.signatureEmitted {
 		return
 	}
 	if !e.geminiCompat {
 		if !block.signatureLossSeen {
 			block.signatureLossSeen = true
+			// The omission is carried by this signature_delta event, so the loss
+			// points at the delta ordinal, not the block-start ordinal.
 			block.pendingLosses = append(block.pendingLosses,
-				partSignatureLoss(fmt.Sprintf("events[%d].delta", block.startOrdinal)))
+				partSignatureLoss(fmt.Sprintf("events[%d].delta", ordinal)))
 		}
 		return
 	}

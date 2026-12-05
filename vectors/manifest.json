@@ -2818,6 +2818,32 @@
       "sha256": "0850dab362aeaf025883dec82f30ee75272aa235da7a0a5d0ca7596d361e23c2"
     },
     {
+      "name": "chatcompletions.stream.extra-content-custom-followup-to-ir",
+      "file": "chatcompletions/stream/extra-content-custom-followup-to-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "signature",
+        "gemini",
+        "custom",
+        "loss"
+      ],
+      "sha256": "87238dfb5badbaa97a9879673eea5ef7989b92a640cfad24e29a4d3c7b142c90"
+    },
+    {
+      "name": "chatcompletions.stream.extra-content-loss-position-to-ir",
+      "file": "chatcompletions/stream/extra-content-loss-position-to-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "loss",
+        "parallel",
+        "position",
+        "raw-json"
+      ],
+      "sha256": "d88df30bb36cb0e873b568ff52c3ed8970f52b8385db8fa0808b586603522af7"
+    },
+    {
       "name": "chatcompletions.stream.m7-tool-calls-from-ir",
       "file": "chatcompletions/stream/m7-tool-calls-from-ir.json",
       "tags": [
@@ -2901,6 +2927,18 @@
         "gemini"
       ],
       "sha256": "67ae0327c96fcdbfb7f6179df1288c9c39263f4a2ed481f4647b767b47c7237a"
+    },
+    {
+      "name": "chatcompletions.stream.tool-signature-default-omitted-multi-from-ir",
+      "file": "chatcompletions/stream/tool-signature-default-omitted-multi-from-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "signature",
+        "gemini",
+        "default"
+      ],
+      "sha256": "ff1dc91ffa36ade1ea0620c43c560f234f387b55d4d4ab0dd4111a93632ae58a"
     },
     {
       "name": "chatcompletions.stream.tool-signature-delta-only-from-ir",

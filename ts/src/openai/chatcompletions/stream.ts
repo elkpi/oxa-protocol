@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { classifyExtraContentValue } from "./extra-content.js";
 import {
   encodeUsageInteger,
   parseUsageInteger,
@@ -372,33 +373,9 @@ export class ChatCompletionsStreamDecoder {
       }
       if (call.skipped) return;
       if (delta.extra_content !== undefined) {
-        const extra = delta.extra_content as unknown;
-        let invalid = false;
-        let sig: string | undefined;
-        if (
-          extra === null ||
-          typeof extra !== "object" ||
-          Array.isArray(extra)
-        ) {
-          invalid = true;
-        } else {
-          const google = (extra as Record<string, unknown>).google;
-          if (google !== undefined) {
-            if (
-              google === null ||
-              typeof google !== "object" ||
-              Array.isArray(google)
-            ) {
-              invalid = true;
-            } else {
-              const s = (google as Record<string, unknown>).thought_signature;
-              if (s !== undefined) {
-                if (typeof s !== "string") invalid = true;
-                else if (s !== "") sig = s;
-              }
-            }
-          }
-        }
+        const { signature: sig, invalid } = classifyExtraContentValue(
+          delta.extra_content,
+        );
         if (invalid || call.type === "custom") {
           if (call.ecLossSeen !== true) {
             call.ecLossSeen = true;
@@ -531,8 +508,10 @@ export class ChatCompletionsStreamEncoder {
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
       case "content_block_start": {
-        const result = this.#startBlock(event, ordinal);
         this.#partSignatureDeltaSeen = false;
+        this.#toolSignatureLossEmitted = false;
+        this.#toolSignatureLossOrdinal = undefined;
+        const result = this.#startBlock(event, ordinal);
         const hasSignature =
           (event.block.type === "text" || event.block.type === "thinking") &&
           event.block.signature !== undefined;
