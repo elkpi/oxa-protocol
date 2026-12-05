@@ -5,12 +5,30 @@ use std::path::Path;
 
 /// Face-generic stream adapter over one face's decoder/encoder pair; mirrors
 /// the per-crate `StreamVectorConverter` adapters in the face test suites.
+/// N-CC-18: only the chatcompletions adapter carries the flag; for other
+/// faces this is a no-op. `is_cc` must be a plain `true`/`false` token so the
+/// macro can dispatch on it (captured fragments cannot match tokens).
+macro_rules! gemini_compat_reset {
+    ($adapter:ident, true) => {{
+        $adapter.config.gemini_compat_output = $adapter.gemini_compat;
+        $adapter.decoder = oxa_chatcompletions::StreamDecoder::new(&$adapter.config);
+        $adapter.encoder = oxa_chatcompletions::StreamEncoder::new(&$adapter.config);
+    }};
+    ($adapter:ident, false) => {
+        let _ = &$adapter;
+    };
+}
+
 macro_rules! stream_converter {
     ($name:ident, $face:literal, $crate_:ident) => {
+        stream_converter!($name, $face, $crate_, false);
+    };
+    ($name:ident, $face:literal, $crate_:ident, $is_cc:tt) => {
         struct $name {
             config: $crate_::Config,
             decoder: $crate_::StreamDecoder,
             encoder: $crate_::StreamEncoder,
+            gemini_compat: bool,
         }
 
         impl $name {
@@ -22,6 +40,7 @@ macro_rules! stream_converter {
                     config,
                     decoder,
                     encoder,
+                    gemini_compat: false,
                 }
             }
         }
@@ -29,6 +48,14 @@ macro_rules! stream_converter {
         impl oxa_vectest::StreamConverter for $name {
             fn face(&self) -> &'static str {
                 $face
+            }
+
+            fn set_vector_tags(&mut self, tags: &[String]) {
+                // N-CC-18: only the chatcompletions face has a gemini-compat
+                // encode option; other faces ignore the tag. The flag is stored
+                // here and applied by reset_stream_vector through the
+                // gemini_compat_reset! invocation below.
+                self.gemini_compat = tags.iter().any(|tag| tag == "gemini-compat-encode");
             }
 
             fn decode_native_event(&mut self, event: &str) -> Result<Vec<oxa_ir::Event>, String> {
@@ -56,6 +83,7 @@ macro_rules! stream_converter {
             }
 
             fn reset_stream_vector(&mut self) {
+                gemini_compat_reset!(self, $is_cc);
                 self.decoder = $crate_::StreamDecoder::new(&self.config);
                 self.encoder = $crate_::StreamEncoder::new(&self.config);
             }
@@ -64,7 +92,12 @@ macro_rules! stream_converter {
 }
 
 stream_converter!(Anthropic, "anthropic", oxa_anthropic);
-stream_converter!(ChatCompletions, "chatcompletions", oxa_chatcompletions);
+stream_converter!(
+    ChatCompletions,
+    "chatcompletions",
+    oxa_chatcompletions,
+    true
+);
 stream_converter!(Gemini, "gemini", oxa_gemini);
 stream_converter!(Responses, "responses", oxa_responses);
 

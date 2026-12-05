@@ -8,6 +8,7 @@ from typing import Any
 from oxa._wire import RawDocument, audit_feed
 from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
+    LOSS_UNMAPPED_FIELD,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
@@ -31,7 +32,7 @@ from oxa.ir import (
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import TOOL_TYPE_FUNCTION
 from oxa.openai.chatcompletions.decode import decode_finish_reason
-from oxa.openai.chatcompletions.normalize import loss
+from oxa.openai.chatcompletions.normalize import _classify_extra_content, loss
 
 
 @dataclass(slots=True)
@@ -42,6 +43,7 @@ class _StreamToolCall:
     fragments: list[str] = field(default_factory=list)
     skipped: bool = False
     tool_type: str = "function"
+    signature: str = ""
 
 
 class StreamDecoder:
@@ -200,7 +202,7 @@ class StreamDecoder:
         return events
 
     def _record_tool_calls(self, calls: list[dict[str, Any]]) -> None:
-        for call in calls:
+        for position, call in enumerate(calls):
             idx = int(call.get("index", 0))
             if idx > len(self._tool_calls):
                 raise ValueError(
@@ -223,9 +225,11 @@ class StreamDecoder:
                 record.tool_type = "custom"
 
             if kind is not None and kind != TOOL_TYPE_FUNCTION and kind != "custom" and not record.skipped:
+                # Loss paths follow the chunk's array position, not the native
+                # index (spec/02 §4 source encounter order).
                 self._losses.append(
                     loss(
-                        f"choices[0].delta.tool_calls[{idx}]",
+                        f"choices[0].delta.tool_calls[{position}]",
                         "type",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         f"Chat Completions streamed tool type {kind!r} has no IR equivalent",
@@ -235,6 +239,25 @@ class StreamDecoder:
 
             if record.skipped:
                 continue
+
+            if "extra_content" in call:
+                sig, invalid = _classify_extra_content(call)
+                if invalid or record.tool_type == "custom":
+                    # Report once per occurrence: presence alone is a loss and a
+                    # stream may repeat the extension across chunks
+                    # (spec/10 N-CC-18). Loss paths follow the chunk's array
+                    # position, not the native index (spec/02 §4 source
+                    # encounter order).
+                    self._losses.append(
+                        loss(
+                            f"choices[0].delta.tool_calls[{position}]",
+                            "extra_content",
+                            LOSS_UNMAPPED_FIELD,
+                            "unrecognized extra_content shape; only google.thought_signature is modeled",
+                        )
+                    )
+                elif sig:
+                    record.signature = sig
 
             if record.tool_type == "custom":
                 custom = call.get("custom")
@@ -307,6 +330,7 @@ class StreamDecoder:
                             id=call.id,
                             name=call.name,
                             input=full_input,
+                            signature=(call.signature or None),
                         ),
                     )
                 )

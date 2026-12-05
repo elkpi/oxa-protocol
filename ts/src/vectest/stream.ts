@@ -46,6 +46,7 @@ interface NormalizedToolUseBlock {
   readonly id: string;
   readonly name: string;
   readonly input: string;
+  readonly signature?: string;
 }
 interface NormalizedCustomToolUseBlock {
   readonly type: "custom_tool_use";
@@ -153,7 +154,9 @@ function normalize(stream: EventStream): NormalizedStream {
             : [],
         thinking: event.block.type === "thinking" ? event.block.thinking : "",
         signature:
-          event.block.type === "thinking" ? event.block.signature : undefined,
+          event.block.type === "thinking" || event.block.type === "tool_use"
+            ? event.block.signature
+            : undefined,
       };
       continue;
     }
@@ -217,6 +220,9 @@ function normalize(stream: EventStream): NormalizedStream {
           id: open!.block.id,
           name: open!.block.name,
           input: open!.block.input,
+          ...(open!.signature === undefined
+            ? {}
+            : { signature: open!.signature }),
         });
       } else if (open!.block.type === "custom_tool_use") {
         blocks.push({
@@ -338,6 +344,8 @@ function compareBlock(
   if (expected.type === "tool_use" && actual.type === "tool_use") {
     if (expected.id !== actual.id) return "tool id differs";
     if (expected.name !== actual.name) return "tool name differs";
+    if (expected.signature !== actual.signature)
+      return "tool signature differs";
     return expected.input === actual.input ? undefined : "tool input differs";
   }
   if (

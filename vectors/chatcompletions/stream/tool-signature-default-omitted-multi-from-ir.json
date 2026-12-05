@@ -1,0 +1,230 @@
+{
+  "name": "chatcompletions.stream.tool-signature-default-omitted-multi-from-ir",
+  "description": "Default (non-Gemini-compat) encoding of a three-tool IR stream with signatures: every tool signature is omitted with its own unmapped-field loss (block-start signatures at events[1]/[4].block, the delta-only signature at events[7].delta) and no chunk carries extra_content, across all three tools (spec/10 N-CC-18).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "0",
+          "name": "f",
+          "input": "{}",
+          "signature": "START"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "tool_use",
+          "id": "1",
+          "name": "f",
+          "input": "{}",
+          "signature": "START"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "content_block_start",
+        "index": 2,
+        "block": {
+          "type": "tool_use",
+          "id": "2",
+          "name": "f",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "DELTA"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 2
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "0",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "id": "1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 2,
+                  "id": "2",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 0
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[1].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[4].block",
+      "field": "signature",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[7].delta",
+      "field": "signature",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "signature",
+    "gemini",
+    "default"
+  ]
+}

@@ -1,4 +1,6 @@
 #include "oxa/openai/chatcompletions.hpp"
+
+#include <algorithm>
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
 
@@ -9,6 +11,12 @@ public:
     std::string_view face() const override {
         return "chatcompletions";
     }
+
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        gemini_compat = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
+    }
+private:
+    mutable bool gemini_compat = false;
 
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(
         const oxa::json::Value& wire) const override {
@@ -22,12 +30,16 @@ public:
 
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(
         const oxa::ir::Request& req) const override {
-        return oxa::openai::chatcompletions::encode_request(req);
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat;
+        return oxa::openai::chatcompletions::encode_request(req, opts);
     }
 
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(
         const oxa::ir::Response& resp) const override {
-        return oxa::openai::chatcompletions::encode_response(resp);
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat;
+        return oxa::openai::chatcompletions::encode_response(resp, opts);
     }
 };
 
@@ -41,7 +53,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 89);
+    CHECK(rep_res->executed == 95);
 
     // The result is hoisted on output; its signature loss still refers to
     // its original position in the IR message.

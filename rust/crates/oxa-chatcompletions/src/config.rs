@@ -11,6 +11,12 @@ pub struct Config {
     /// with identity fallback; the table applies on both conversion
     /// directions.
     pub models: Option<Table>,
+    /// Opts encode into rendering a `ToolUseBlock` signature as the Gemini
+    /// extension `extra_content.google.thought_signature` (spec/10 N-CC-18).
+    /// Decode always recognizes the extension. Default `false`: a tool
+    /// signature is omitted with an unmapped-field loss so standard Chat
+    /// Completions targets never receive the non-standard field.
+    pub gemini_compat_output: bool,
 }
 
 impl Config {
@@ -18,7 +24,14 @@ impl Config {
     pub fn with_model_map(table: Table) -> Self {
         Config {
             models: Some(table),
+            gemini_compat_output: false,
         }
+    }
+
+    /// Opts encode into Gemini-compatible tool-signature output (N-CC-18).
+    pub fn with_gemini_compat_output(mut self) -> Self {
+        self.gemini_compat_output = true;
+        self
     }
 
     pub(crate) fn map_model(&self, model: &str) -> String {

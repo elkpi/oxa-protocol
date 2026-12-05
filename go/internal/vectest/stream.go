@@ -46,6 +46,9 @@ func RunStream(t *testing.T, conv StreamConverter) {
 	for _, v := range vectors {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
+			if setter, ok := conv.(vectorTagSetter); ok {
+				setter.SetVectorTags(v.Tags)
+			}
 			if resetter, ok := conv.(streamVectorResetter); ok {
 				resetter.ResetStreamVector()
 			}

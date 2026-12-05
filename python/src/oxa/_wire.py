@@ -194,6 +194,13 @@ def _audit(
     if document:
         positions.update(document.key_positions)
     dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
+    # A parent-level extra_content loss covers the whole extension unit; do not
+    # additionally audit its child keys (spec/10 N-CC-18).
+    dropped.update(
+        f"{loss.path}.extra_content"
+        for loss in existing
+        if loss.field == "extra_content"
+    )
     fallback = 1 << 60
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):

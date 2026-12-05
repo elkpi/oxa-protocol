@@ -1,0 +1,29 @@
+{
+  "name": "chatcompletions.stream.tool-call-thought-signature-to-ir",
+  "description": "A streamed tool call whose delta carries extra_content.google.thought_signature decodes to an IR tool_use block carrying the signature verbatim, emitted at content_block_start (since 3.7.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "events": [
+      { "id": "chatcmpl-sig", "object": "chat.completion.chunk", "created": 0, "model": "gemini-3-pro-preview", "choices": [{ "index": 0, "delta": { "role": "assistant" }, "finish_reason": null }] },
+      { "id": "chatcmpl-sig", "object": "chat.completion.chunk", "created": 0, "model": "gemini-3-pro-preview", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" }, "extra_content": { "google": { "thought_signature": "SIG_A" } } }] }, "finish_reason": null }] },
+      { "id": "chatcmpl-sig", "object": "chat.completion.chunk", "created": 0, "model": "gemini-3-pro-preview", "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }] },
+      { "id": "chatcmpl-sig", "object": "chat.completion.chunk", "created": 0, "model": "gemini-3-pro-preview", "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20 } }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "chatcmpl-sig", "model": "gemini-3-pro-preview" },
+      { "type": "content_block_start", "index": 0, "block": { "type": "tool_use", "id": "call_1", "name": "get_weather", "input": "{\"city\":\"Paris\"}", "signature": "SIG_A" } },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"city\":\"Paris\"}" } },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "message_delta", "stop_reason": "tool_use", "usage": { "input_tokens": 12, "output_tokens": 8 } },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "tools", "signature", "gemini"]
+}

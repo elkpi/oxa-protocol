@@ -496,6 +496,7 @@ fn stream_decoder_errors() {
                     kind: Some("function".to_string()),
                     function: None,
                     custom: None,
+                    extra_content: None,
                 }]),
                 ..Default::default()
             },

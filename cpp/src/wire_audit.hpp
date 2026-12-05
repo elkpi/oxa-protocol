@@ -33,6 +33,9 @@ inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_vie
     std::set<std::string> dropped;
     for (const auto& loss : existing) {
         if (loss.reason == ir::LOSS_UNSUPPORTED_SEMANTIC) dropped.insert(loss.path);
+        // A parent-level extra_content loss covers the whole extension unit; do
+        // not additionally audit its child keys (spec/10 N-CC-18).
+        if (loss.field == "extra_content") dropped.insert(loss.path + ".extra_content");
     }
     std::vector<ir::Loss> extra;
     std::size_t fallback = 0;

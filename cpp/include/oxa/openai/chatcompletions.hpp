@@ -38,6 +38,10 @@ inline constexpr std::string_view OBJECT_CHAT_COMPLETION_CHUNK = "chat.completio
 
 struct Options {
     modelmap::Table model_map;
+    // N-CC-18: opts encode into rendering tool signatures as
+    // extra_content.google.thought_signature; default off so standard Chat
+    // targets never receive the non-standard field.
+    bool gemini_compat_output = false;
 };
 
 // Non-streaming converters (spec/10 §4).
@@ -91,6 +95,7 @@ private:
         std::string arguments;
         std::vector<std::string> fragments;
         std::string tool_type = "function";
+        std::optional<std::string> signature;
     };
     std::map<std::int64_t, ToolAccum> tools_;
     std::int64_t next_block_index_ = 0;
@@ -124,6 +129,9 @@ private:
         bool citation_loss_seen = false;
         bool part_signature_reported = false;
         bool part_signature_delta_seen = false;
+        std::optional<std::string> signature;
+        bool signature_emitted = false;
+        bool signature_loss_emitted = false;
     };
     std::optional<ActiveBlock> active_;
     std::vector<json::Value> pending_tools_;

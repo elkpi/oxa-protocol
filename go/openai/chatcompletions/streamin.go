@@ -19,6 +19,7 @@ type streamToolCall struct {
 	fragments []string
 	skipped   bool
 	isCustom  bool
+	signature string
 }
 
 // StreamDecoder incrementally converts a Chat Completions chunk stream into IR
@@ -159,7 +160,7 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 }
 
 func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
-	for _, call := range calls {
+	for position, call := range calls {
 		if call.Index < 0 || call.Index > len(d.toolCalls) {
 			return fmt.Errorf("chatcompletions: tool_calls index %d is not the next consecutive native index", call.Index)
 		}
@@ -179,7 +180,7 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 			} else if *call.Type != ToolTypeFunction || call.Custom != nil {
 				if !record.skipped {
 					d.losses = append(d.losses, loss(
-						fmt.Sprintf("choices[0].delta.tool_calls[%d]", call.Index), "type", ir.LossUnsupportedSemantic,
+						fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "type", ir.LossUnsupportedSemantic,
 						fmt.Sprintf("Chat Completions streamed tool type %q has no IR equivalent", *call.Type),
 					))
 					record.skipped = true
@@ -188,6 +189,22 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 		}
 		if record.skipped {
 			continue
+		}
+		if len(call.ExtraContent) != 0 {
+			sig, invalid := decodeExtraContent(call.ExtraContent)
+			if invalid || record.isCustom {
+				// Report once per occurrence: presence alone is a loss and a
+				// stream may repeat the extension across chunks (spec/10 N-CC-18).
+				// Loss paths follow the chunk's array position, not the native
+				// index: parallel streams may carry one entry at position 0
+				// with index 1 (spec/02 §4 source encounter order).
+				d.losses = append(d.losses, loss(
+					fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "extra_content", ir.LossUnmappedField,
+					"unrecognized extra_content shape; only google.thought_signature is modeled",
+				))
+			} else if sig != "" {
+				record.signature = sig
+			}
 		}
 		if record.isCustom {
 			if call.Custom != nil {
@@ -268,9 +285,13 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 			events = append(events, ir.ContentBlockStop{Index: index})
 			continue
 		}
+		toolBlock := ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input}
+		if call.signature != "" {
+			toolBlock.Signature = call.signature
+		}
 		events = append(events, ir.ContentBlockStart{
 			Index: index,
-			Block: ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input},
+			Block: toolBlock,
 		})
 		for _, fragment := range call.fragments {
 			partial, err := json.Marshal(fragment)

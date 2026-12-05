@@ -1,6 +1,6 @@
 {
   "name": "chatcompletions.nonstream.part-signature-response-from-ir",
-  "description": "An IR response whose text and tool_use blocks carry a part-level signature encodes to the face with the signature omitted and one unmapped-field loss per block (spec/01 §3.4).",
+  "description": "An IR response whose text block carries a part-level signature and whose tool_use block carries a thought signature: the text signature is omitted with one unmapped-field loss (Chat Completions has no text-part signature field), while the tool_use signature is restored as extra_content.google.thought_signature (since 3.7.0).",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "from-ir",
@@ -52,6 +52,11 @@
               "function": {
                 "name": "weather",
                 "arguments": "{\"city\":\"Paris\"}"
+              },
+              "extra_content": {
+                "google": {
+                  "thought_signature": "SIG_CALL"
+                }
               }
             }
           ]
@@ -70,16 +75,12 @@
       "path": "content[0].signature",
       "field": "signature",
       "reason": "unmapped-field"
-    },
-    {
-      "path": "content[1].signature",
-      "field": "signature",
-      "reason": "unmapped-field"
     }
   ],
   "tags": [
     "response",
     "loss",
-    "signature"
+    "signature",
+    "gemini-compat-encode"
   ]
 }

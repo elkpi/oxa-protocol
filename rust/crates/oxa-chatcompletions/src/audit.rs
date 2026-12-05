@@ -233,11 +233,18 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    let dropped: BTreeSet<String> = losses
+    let mut dropped: BTreeSet<String> = losses
         .iter()
         .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
         .map(|loss| loss.path.clone())
         .collect();
+    // A parent-level extra_content loss already covers the whole extension
+    // unit; do not additionally audit its child keys (spec/10 N-CC-18).
+    for loss in &losses {
+        if loss.field == "extra_content" {
+            dropped.insert(format!("{}.extra_content", loss.path));
+        }
+    }
     walk(
         root,
         name,
@@ -404,9 +411,23 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             },
             None => shape("function_call", object),
         },
-        "function_call" => Some(&[("id", ""), ("type", ""), ("function", "function")]),
-        "custom_call" => Some(&[("id", ""), ("type", ""), ("custom", "custom_args")]),
+        "function_call" => Some(&[
+            ("id", ""),
+            ("type", ""),
+            ("function", "function"),
+            ("extra_content", "extra_content"),
+        ]),
+        "custom_call" => Some(&[
+            ("id", ""),
+            ("type", ""),
+            ("custom", "custom_args"),
+            // N-CC-18: extra_content on a custom tool call reports one
+            // parent-level loss; its children are not audited separately.
+            ("extra_content", ""),
+        ]),
         "custom_args" => Some(&[("name", ""), ("input", "")]),
+        "extra_content" => Some(&[("google", "google_extra")]),
+        "google_extra" => Some(&[("thought_signature", "")]),
         "tool_choice" => match tag(object, "type") {
             Some(value) => match value.as_str() {
                 "function" => shape("named_choice", object),
@@ -449,6 +470,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("type", ""),
             ("function", "function_delta"),
             ("custom", "custom_args"),
+            ("extra_content", "extra_content"),
         ]),
         "function_delta" => Some(&[("name", ""), ("arguments", "")]),
         "usage" => Some(&[

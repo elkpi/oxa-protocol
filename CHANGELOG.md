@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Chat Completions now maps the Gemini OpenAI-compatibility tool-call extension
+  `extra_content.google.thought_signature` (spec/10 N-CC-18) across all five
+  implementations (Go, TypeScript, Rust, Python, C++): decode restores the token
+  to `ToolUseBlock.Signature`, and encode renders it back on the tool call (or a
+  supplemental delta in streams). Encode is opt-in: by default a tool signature
+  is omitted with one `unmapped-field` loss (standard Chat targets never receive
+  the non-standard field); callers targeting Gemini-compatible Chat backends
+  enable it per conversion (Go `WithGeminiCompatOutput`, Rust
+  `Config::with_gemini_compat_output`, TS/Python `geminiCompatOutput` /
+  `gemini_compat_output`, C++ `Options.gemini_compat_output`). A block-start
+  signature is authoritative over a later `signature_delta`, the rendered value
+  does not depend on argument chunking, and a delta-only signature rides on the
+  first declared tool delta. A malformed value (non-string or null signature,
+  non-object `extra_content`/`google`, or a custom call carrying
+  `extra_content`) is reported as one `unmapped-field` loss per occurrence
+  (never a structural error), uniformly across implementations; only exact key
+  names are recognized, so a case-variant sibling such as `Extra_Content` is
+  audited as unknown instead of overriding the signature.
+  This lets a Gemini thought signature round-trip through the Chat face instead
+  of surfacing as an `unmapped-field` loss that trips a fail-closed stream
+  decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses in
+  both modes. The shared golden suite is now 911 vectors; manifest regenerated.
+  Rust note: `ToolCall`/`ToolCallDelta` carry
+  `extra_content: Option<serde_json::Value>` and `Config` gains
+  `gemini_compat_output: bool`, so downstream code constructing either with
+  struct literals must add the field (or use `..Default::default()`).
+
+### Fixed
+
+- Chat Completions thought-signature follow-ups: a reused streaming
+  `ToolCallDelta` keeps fields the next chunk omits (default `encoding/json`
+  semantics) while still mapping only the exact lowercase `extra_content` key;
+  a malformed `extra_content` and an unknown sibling loss report in raw source
+  order (Go and TypeScript); default stream encode reports a signature omission
+  on the event that carries it and uses source event ordinals even across
+  filtered blocks; C++ `vectest` runners keep their const-compatible signatures
+  with per-vector tags as a const adapter hook. N-CC-18 now spells out the two
+  legal stream positions for a delta-only signature and a vector locks the
+  arguments-then-signature case; the shared suite is 912 vectors.
+
 ## [v3.6.0] - 2026-12-05
 
 ### Added

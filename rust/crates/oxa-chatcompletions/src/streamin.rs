@@ -16,6 +16,7 @@ struct StreamToolCall {
     fragments: Vec<String>,
     skipped: bool,
     tool_type: String,
+    signature: Option<String>,
 }
 
 /// Incrementally converts a Chat Completions chunk stream into IR events.
@@ -196,7 +197,7 @@ impl StreamDecoder {
     }
 
     fn record_tool_calls(&mut self, calls: &[ToolCallDelta]) -> Result<(), Error> {
-        for call in calls {
+        for (position, call) in calls.iter().enumerate() {
             if call.index > self.tool_calls.len() {
                 return Err(Error::new(format!(
                     "chatcompletions: tool_calls index {} is not the next consecutive native index",
@@ -244,6 +245,25 @@ impl StreamDecoder {
             }
             if record.skipped {
                 continue;
+            }
+            if call.extra_content.is_some() {
+                let (sig, invalid) =
+                    crate::normalize::classify_extra_content(call.extra_content.as_ref());
+                if invalid || record.tool_type == TOOL_TYPE_CUSTOM {
+                    // Report once per occurrence: presence alone is a loss and a
+                    // stream may repeat the extension across chunks
+                    // (spec/10 N-CC-18). Loss paths follow the chunk's array
+                    // position, not the native index (spec/02 §4 source
+                    // encounter order).
+                    self.losses.push(loss(
+                        format!("choices[0].delta.tool_calls[{position}]"),
+                        "extra_content",
+                        LossReason::UnmappedField,
+                        "unrecognized extra_content shape; only google.thought_signature is modeled",
+                    ));
+                } else if let Some(sig) = sig {
+                    record.signature = Some(sig);
+                }
             }
             if record.tool_type == TOOL_TYPE_CUSTOM {
                 if let Some(custom) = &call.custom {
@@ -340,7 +360,7 @@ impl StreamDecoder {
                         name: call.name.clone(),
                         input: full_input,
                         native: Vec::new(),
-                        signature: None,
+                        signature: call.signature.clone(),
                     },
                 });
                 for fragment in &call.fragments {

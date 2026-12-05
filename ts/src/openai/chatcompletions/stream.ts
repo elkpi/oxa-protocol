@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { classifyExtraContentValue } from "./extra-content.js";
 import {
   encodeUsageInteger,
   parseUsageInteger,
@@ -52,6 +53,9 @@ export interface ChatCompletionsToolCallDelta {
   readonly type?: string;
   readonly function?: { readonly name?: string; readonly arguments?: string };
   readonly custom?: { readonly name?: string; readonly input?: string };
+  readonly extra_content?: {
+    readonly google?: { readonly thought_signature?: string };
+  };
 }
 export interface ChatCompletionsUsage {
   readonly prompt_tokens: bigint | JsonNumber;
@@ -74,6 +78,7 @@ interface ToolCall {
   type?: "function" | "custom";
   readonly fragments: string[];
   skipped: boolean;
+  signature?: string;
 }
 
 /** Incrementally converts Chat Completions chunks to IR stream events. */
@@ -285,6 +290,9 @@ export class ChatCompletionsStreamDecoder {
             id: call.id,
             name: call.name,
             input: jsonText(call.fragments.join("")),
+            ...(call.signature === undefined
+              ? {}
+              : { signature: call.signature }),
           },
         });
         for (const fragment of call.fragments)
@@ -317,7 +325,7 @@ export class ChatCompletionsStreamDecoder {
   }
 
   #recordToolCalls(calls: readonly ChatCompletionsToolCallDelta[]): void {
-    for (const delta of calls) {
+    calls.forEach((delta, position) => {
       if (
         !Number.isInteger(delta.index) ||
         delta.index < 0 ||
@@ -355,25 +363,43 @@ export class ChatCompletionsStreamDecoder {
         !call.skipped
       ) {
         this.#losses.push({
-          path: `choices[0].delta.tool_calls[${delta.index}]`,
+          path: `choices[0].delta.tool_calls[${position}]`,
           field: "type",
           reason: "unsupported-semantic",
           detail: `Chat Completions streamed tool type ${JSON.stringify(delta.type)} has no IR equivalent`,
         });
         call.skipped = true;
       }
-      if (call.skipped) continue;
+      if (call.skipped) return;
+      if (delta.extra_content !== undefined) {
+        const { signature: sig, invalid } = classifyExtraContentValue(
+          delta.extra_content,
+        );
+        if (invalid || call.type === "custom") {
+          // Report once per occurrence: presence alone is a loss and a stream
+          // may repeat the extension across chunks (spec/10 N-CC-18). Loss paths
+          // follow the chunk's array position, not the native index
+          // (spec/02 §4 source encounter order).
+          this.#losses.push({
+            path: `choices[0].delta.tool_calls[${position}]`,
+            field: "extra_content",
+            reason: "unmapped-field",
+          });
+        } else if (sig !== undefined) {
+          call.signature = sig;
+        }
+      }
       if (call.type === "custom") {
         if (delta.custom?.name !== undefined) call.name += delta.custom.name;
         if (delta.custom?.input !== undefined)
           call.fragments.push(delta.custom.input);
-        continue;
+        return;
       }
-      if (delta.function === undefined) continue;
+      if (delta.function === undefined) return;
       if (delta.function.name !== undefined) call.name += delta.function.name;
       if (delta.function.arguments !== undefined)
         call.fragments.push(delta.function.arguments);
-    }
+    });
   }
 
   #finish(reason: string): StopReason {
@@ -403,6 +429,8 @@ export class ChatCompletionsStreamDecoder {
 
 export interface ChatCompletionsStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** N-CC-18: opts tool-call signatures into extra_content; default off. */
+  readonly geminiCompatOutput?: boolean;
 }
 
 type EncoderBlock =
@@ -438,11 +466,14 @@ type EncoderBlock =
       readonly fragments: string[];
       readonly toolType?: "function" | "custom";
       started: boolean;
+      signature?: string;
+      signatureEmitted?: boolean;
     };
 
 /** Incrementally converts IR stream events to Chat Completions chunks. */
 export class ChatCompletionsStreamEncoder {
   readonly #modelMapper: ModelMapper | undefined;
+  readonly #geminiCompatOutput: boolean;
   #id = "";
   #model = "";
   #started = false;
@@ -456,10 +487,13 @@ export class ChatCompletionsStreamEncoder {
   #pendingTools: ChatCompletionsChunk[] = [];
   #eventOrdinal = 0;
   #partSignatureLossSeen = false;
+  #toolSignatureLossOrdinal: number | undefined;
+  #toolSignatureLossEmitted = false;
   #partSignatureDeltaSeen = false;
 
   constructor(options: ChatCompletionsStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#geminiCompatOutput = options.geminiCompatOutput === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ChatCompletionsChunk[]> {
@@ -474,12 +508,12 @@ export class ChatCompletionsStreamEncoder {
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
       case "content_block_start": {
-        const result = this.#startBlock(event, ordinal);
         this.#partSignatureDeltaSeen = false;
+        this.#toolSignatureLossEmitted = false;
+        this.#toolSignatureLossOrdinal = undefined;
+        const result = this.#startBlock(event, ordinal);
         const hasSignature =
-          (event.block.type === "text" ||
-            event.block.type === "tool_use" ||
-            event.block.type === "thinking") &&
+          (event.block.type === "text" || event.block.type === "thinking") &&
           event.block.signature !== undefined;
         this.#partSignatureLossSeen = hasSignature;
         return hasSignature
@@ -509,6 +543,13 @@ export class ChatCompletionsStreamEncoder {
             if (this.#partSignatureDeltaSeen)
               this.#lifecycle("duplicate signature_delta");
             this.#partSignatureDeltaSeen = true;
+            if (this.#active.kind === "tool") {
+              return this.#queueToolSignature(
+                this.#active,
+                event.delta.signature,
+                ordinal,
+              );
+            }
             if (this.#partSignatureLossSeen) return this.#result([]);
             this.#partSignatureLossSeen = true;
             return {
@@ -689,8 +730,29 @@ export class ChatCompletionsStreamEncoder {
       nativeIndex: this.#nextNativeTool++,
       fragments: [],
       started: false,
+      ...(event.block.signature === undefined
+        ? {}
+        : { signature: event.block.signature }),
     };
     this.#toolSeen = true;
+    if (event.block.signature !== undefined && event.block.signature !== "") {
+      if (!this.#geminiCompatOutput) {
+        if (!this.#toolSignatureLossEmitted) {
+          this.#toolSignatureLossEmitted = true;
+          this.#toolSignatureLossOrdinal = ordinal;
+          return {
+            value: [],
+            losses: [
+              {
+                path: `events[${ordinal}].block`,
+                field: "signature",
+                reason: "unmapped-field",
+              },
+            ],
+          };
+        }
+      }
+    }
     return this.#result([]);
   }
 
@@ -861,16 +923,81 @@ export class ChatCompletionsStreamEncoder {
     block: Extract<EncoderBlock, { kind: "tool" }>,
     arguments_: string,
   ): void {
+    const emitSignature =
+      this.#geminiCompatOutput &&
+      !block.started &&
+      block.signature !== undefined &&
+      block.signatureEmitted !== true;
     const toolCall: ChatCompletionsToolCallDelta = !block.started
       ? {
           index: block.nativeIndex,
           id: block.id,
           type: "function",
           function: { name: block.name, arguments: arguments_ },
+          ...(emitSignature
+            ? {
+                extra_content: {
+                  google: { thought_signature: block.signature! },
+                },
+              }
+            : {}),
         }
       : { index: block.nativeIndex, function: { arguments: arguments_ } };
+    if (emitSignature) block.signatureEmitted = true;
     block.started = true;
     this.#pendingTools.push(this.#chunk({ tool_calls: [toolCall] }));
+  }
+
+  // Carries a tool-block signature that arrives as a signature_delta rather than
+  // on the block start. A block-start signature is authoritative, so this is
+  // absorbed when the block already carries one; otherwise it emits a
+  // supplemental tool_calls delta carrying extra_content.google.thought_signature.
+  #queueToolSignature(
+    block: Extract<EncoderBlock, { kind: "tool" }>,
+    signature: string,
+    ordinal: number,
+  ): ConversionResult<readonly ChatCompletionsChunk[]> {
+    if (
+      signature === "" ||
+      block.signature !== undefined ||
+      block.signatureEmitted === true
+    )
+      return this.#result([]);
+    if (!this.#geminiCompatOutput) {
+      if (!this.#toolSignatureLossEmitted) {
+        this.#toolSignatureLossEmitted = true;
+        this.#toolSignatureLossOrdinal = ordinal;
+        return {
+          value: [],
+          losses: [
+            {
+              path: `events[${ordinal}].delta`,
+              field: "signature",
+              reason: "unmapped-field",
+            },
+          ],
+        };
+      }
+      return this.#result([]);
+    }
+    if (!block.started) {
+      // No declaration emitted yet: attach to the first (synthesized) argument
+      // delta so extra_content never precedes id/type/function.
+      block.signature = signature;
+      return this.#result([]);
+    }
+    block.signatureEmitted = true;
+    this.#pendingTools.push(
+      this.#chunk({
+        tool_calls: [
+          {
+            index: block.nativeIndex,
+            extra_content: { google: { thought_signature: signature } },
+          },
+        ],
+      }),
+    );
+    return this.#result([]);
   }
 
   #queueCustomToolArguments(

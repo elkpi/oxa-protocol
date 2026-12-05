@@ -293,6 +293,24 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
     return invalid_argument(path + ": content must be a string or parts array");
 }
 
+// Classifies an opaque extra_content value. Returns (signature, invalid):
+// invalid marks a non-object wrapper, non-object google, or non-string
+// thought_signature that must be reported as an unmapped-field loss. Unknown
+// sibling keys are left to the raw JSON audit (spec/10 N-CC-18).
+static std::pair<std::optional<std::string>, bool> classify_extra_content(const json::Value* ec) {
+    if (!ec) return {std::nullopt, false};
+    if (!ec->is_object()) return {std::nullopt, true};
+    const auto* g = ec->find("google");
+    if (!g) return {std::nullopt, false};
+    if (!g->is_object()) return {std::nullopt, true};
+    const auto* s = g->find("thought_signature");
+    if (!s) return {std::nullopt, false};
+    if (!s->is_string()) return {std::nullopt, true};
+    const std::string& str = s->as_string();
+    if (str.empty()) return {std::nullopt, false};
+    return {str, false};
+}
+
 std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
     const json::Value* tool_calls, const std::string& path) {
     std::vector<ir::Block> blocks;
@@ -305,6 +323,11 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
         const auto* type_val = tc.find("type");
         std::string kind = type_val && type_val->is_string() ? type_val->as_string() : "";
         if (kind == "custom") {
+            if (tc.find("extra_content") != nullptr) {
+                losses.push_back(make_cc_loss(
+                    path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                    "extra_content is not supported on custom tool calls"));
+            }
             std::string id;
             if (const auto* id_val = tc.find("id"); id_val && id_val->is_string()) id = id_val->as_string();
             std::string name;
@@ -330,7 +353,15 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
             if (const auto* nv = fn->find("name"); nv && nv->is_string()) name = nv->as_string();
             if (const auto* av = fn->find("arguments"); av && av->is_string()) args = av->as_string();
         }
-        blocks.push_back(ir::ToolUseBlock{std::move(id), std::move(name), std::move(args)});
+        ir::ToolUseBlock block{std::move(id), std::move(name), std::move(args)};
+        auto [signature, invalid] = classify_extra_content(tc.find("extra_content"));
+        if (invalid) {
+            losses.push_back(make_cc_loss(
+                path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                "unrecognized extra_content shape; only google.thought_signature is modeled"));
+        }
+        block.signature = signature;
+        blocks.push_back(std::move(block));
     }
     return {blocks, losses};
 }
@@ -1196,8 +1227,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
                     }
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
-                    push_part_signature_loss(losses, tu->signature,
-                                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     json::Value tcw = json::Value::object();
                     tcw.set("id", json::Value::string(tu->id));
                     tcw.set("type", json::Value::string("function"));
@@ -1205,6 +1234,20 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     fn.set("name", json::Value::string(tu->name));
                     fn.set("arguments", json::Value::string(tu->input));
                     tcw.set("function", std::move(fn));
+                    if (tu->signature && !tu->signature->empty()) {
+                        if (opts.gemini_compat_output) {
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(*tu->signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tcw.set("extra_content", std::move(ec));
+                        } else {
+                            losses.push_back(make_cc_loss(
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].signature",
+                                "signature", ir::LOSS_UNMAPPED_FIELD,
+                                "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
+                    }
                     tc_arr.push_back(std::move(tcw));
                 } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
                     json::Value tcw = json::Value::object();
@@ -1862,7 +1905,6 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
             }
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
-            push_part_signature_loss(losses, tu->signature, "content[" + std::to_string(i) + "]");
             json::Value tcw = json::Value::object();
             tcw.set("id", json::Value::string(tu->id));
             tcw.set("type", json::Value::string("function"));
@@ -1870,6 +1912,20 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             fn.set("name", json::Value::string(tu->name));
             fn.set("arguments", json::Value::string(tu->input));
             tcw.set("function", std::move(fn));
+            if (tu->signature && !tu->signature->empty()) {
+                if (opts.gemini_compat_output) {
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*tu->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tcw.set("extra_content", std::move(ec));
+                } else {
+                    losses.push_back(make_cc_loss(
+                        "content[" + std::to_string(i) + "].signature", "signature",
+                        ir::LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
+            }
             tc_arr.push_back(std::move(tcw));
         } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
             json::Value tcw = json::Value::object();
@@ -2029,7 +2085,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
 
     // Process tool calls in delta
     if (const auto* tc_arr = delta->find("tool_calls"); tc_arr && tc_arr->is_array()) {
+        std::int64_t position = 0;
         for (const auto& tc : tc_arr->as_array()) {
+            const std::int64_t slot = position++;
             std::int64_t idx = 0;
             if (const auto* iv = tc.find("index"); iv && iv->is_int()) idx = iv->as_int();
             auto& record = tools_[idx];
@@ -2052,6 +2110,22 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                     std::string a = av->as_string();
                     record.arguments += a;
                     record.fragments.push_back(std::move(a));
+                }
+            }
+            if (const auto* ec = tc.find("extra_content"); ec != nullptr) {
+                auto [signature, invalid] = classify_extra_content(ec);
+                if (invalid || record.tool_type == "custom") {
+                    // Report once per occurrence: presence alone is a loss and a
+                    // stream may repeat the extension across chunks
+                    // (spec/10 N-CC-18). Loss paths follow the chunk array
+                    // position, not the native index (spec/02 §4 source
+                    // encounter order).
+                    losses_.push_back(make_cc_loss(
+                        "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
+                        "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                        "unrecognized extra_content shape; only google.thought_signature is modeled"));
+                } else if (signature) {
+                    record.signature = *signature;
                 }
             }
         }
@@ -2123,8 +2197,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
             }
             events.push_back(ir::ContentBlockStop{idx});
         } else {
-            events.push_back(ir::ContentBlockStart{
-                idx, ir::ToolUseBlock{call.id, call.name, call.arguments}});
+            ir::ToolUseBlock tub{call.id, call.name, call.arguments};
+            tub.signature = call.signature;
+            events.push_back(ir::ContentBlockStart{idx, std::move(tub)});
             for (const auto& frag : call.fragments) {
                 events.push_back(ir::ContentBlockDelta{
                     idx, ir::InputJsonDelta{frag}});
@@ -2279,10 +2354,13 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.tool_input = tu->input;
             act.native_index = next_native_tool_++;
             if (tu->signature && !tu->signature->empty()) {
-                act.part_signature_reported = true;
-                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
-                                              ir::LOSS_UNMAPPED_FIELD,
-                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+                act.signature = tu->signature;
+                if (!opts_.gemini_compat_output) {
+                    act.signature_loss_emitted = true;
+                    losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                                  ir::LOSS_UNMAPPED_FIELD,
+                                                  "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
             }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
@@ -2344,6 +2422,43 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     return invalid_argument("chatcompletions: duplicate signature_delta");
                 }
                 active_->part_signature_delta_seen = true;
+                if (active_->kind == ActiveBlock::Kind::Tool) {
+                    const auto& sd = std::get<ir::SignatureDelta>(cbd->delta);
+                    // A block-start signature is authoritative; a later delta is
+                    // absorbed so the rendered signature never depends on chunking.
+                    const bool has_start_signature = active_->signature && !active_->signature->empty();
+                    if (!opts_.gemini_compat_output) {
+                        if (!active_->signature_emitted && !has_start_signature && !sd.signature.empty()) {
+                            active_->signature_emitted = true;
+                            losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
+                                                          ir::LOSS_UNMAPPED_FIELD,
+                                                          "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
+                        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+                    }
+                    if (!has_start_signature && !sd.signature.empty()) {
+                        if (!active_->tool_started) {
+                            // No declaration emitted yet: attach to the first
+                            // synthesized delta so extra_content never precedes it.
+                            active_->signature = sd.signature;
+                        } else if (!active_->signature_emitted) {
+                            active_->signature_emitted = true;
+                            json::Value delta = json::Value::object();
+                            json::Value tcs = json::Value::array();
+                            json::Value tc = json::Value::object();
+                            tc.set("index", json::Value::integer(active_->native_index));
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(sd.signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tc.set("extra_content", std::move(ec));
+                            tcs.push_back(std::move(tc));
+                            delta.set("tool_calls", std::move(tcs));
+                            pending_tools_.push_back(make_base_chunk(std::move(delta)));
+                        }
+                    }
+                    return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+                }
                 if (!active_->part_signature_reported) {
                     active_->part_signature_reported = true;
                     losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
@@ -2429,6 +2544,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(ij->partial_json));
                 tc.set("function", std::move(fn));
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                    active_->signature_emitted = true;
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*active_->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tc.set("extra_content", std::move(ec));
+                }
             } else {
                 json::Value fn = json::Value::object();
                 fn.set("arguments", json::Value::string(ij->partial_json));
@@ -2490,6 +2613,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(active_->tool_input));
                 tc.set("function", std::move(fn));
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                    active_->signature_emitted = true;
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*active_->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tc.set("extra_content", std::move(ec));
+                }
                 tcs.push_back(std::move(tc));
                 delta.set("tool_calls", std::move(tcs));
                 pending_tools_.push_back(make_base_chunk(std::move(delta)));

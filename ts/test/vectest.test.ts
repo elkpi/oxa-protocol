@@ -200,6 +200,48 @@ test("normalizes equivalent text and tool stream chunking", () => {
   assert.equal(compareStreams(first, second), undefined);
 });
 
+test("distinguishes tool-use signatures in equivalent stream chunking", () => {
+  // spec/10 N-CC-18: the tool signature is part of the normalized block, so a
+  // stream that drops or changes it must not compare equal to one that keeps
+  // it, even when the call shape and input are identical.
+  const withSignature = (signature?: string) =>
+    ({
+      events: [
+        { type: "message_start", id: "m", model: "model" },
+        {
+          type: "content_block_start",
+          index: 0,
+          block: {
+            type: "tool_use",
+            id: "call_1",
+            name: "weather",
+            input: jsonText('{"city":"Paris"}'),
+            ...(signature === undefined ? {} : { signature }),
+          },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          stop_reason: "tool_use",
+          usage: { input_tokens: 1n, output_tokens: 1n },
+        },
+        { type: "message_done" },
+      ],
+    }) as const;
+  assert.equal(
+    compareStreams(withSignature("sig-a"), withSignature("sig-a")),
+    undefined,
+  );
+  assert.notEqual(
+    compareStreams(withSignature("sig-a"), withSignature("sig-b")),
+    undefined,
+  );
+  assert.notEqual(
+    compareStreams(withSignature("sig-a"), withSignature()),
+    undefined,
+  );
+});
+
 test("finds and loads repository vectors without native JSON coercion", () => {
   const root = findRepoRoot(process.cwd());
   assert.equal(root, resolve(process.cwd(), ".."));
@@ -207,7 +249,7 @@ test("finds and loads repository vectors without native JSON coercion", () => {
   const vectors = loadVectors(root);
   // SystemOne Jev vectors are Go-only until that face joins the TypeScript
   // wave (spec/17); the loader walks the whole vectors/ tree.
-  assert.equal(vectors.length, 898);
+  assert.equal(vectors.length, 912);
   assert.equal(
     vectors.filter((vector) => vector.document.spec_version === "0.2.0").length,
     420,

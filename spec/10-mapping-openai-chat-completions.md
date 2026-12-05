@@ -311,6 +311,52 @@ Each rule has a stable ID usable as a vector tag.
       `empty positional tool group cannot be represented on the target face`.
   - A `CompactionBlock` in `messages[i].content[j]` emits `unsupported-semantic` loss, field `type`:
     `Anthropic compaction block cannot be represented on the target face`.
+- **N-CC-18 (tool-call thought signature, since 3.7.0).** Some
+  OpenAI-compatible backends (notably Gemini) attach a vendor extension object
+  to a tool call: `extra_content.google.thought_signature`. This is the
+  OpenAI-compatibility spelling of the same reasoning-replay token that the
+  native Gemini face carries as `thoughtSignature` (spec/18).
+  - **Decode.** When a `tool_calls[]` entry (nonstream
+    `message.tool_calls[]` or stream `choices[0].delta.tool_calls[]`) carries
+    `extra_content.google.thought_signature` as a non-empty JSON string, it maps
+    verbatim to the resulting `ToolUseBlock.Signature` (INV-1 opaque string,
+    spec/01 §3.4). The signature is emitted on the block (nonstream) or on
+    `content_block_start` (stream). Only exact key names (lowercase "google",
+    "thought_signature") are recognized. A malformed value — non-string or null
+    signature, non-object `extra_content`/`google`, or a custom tool call
+    carrying `extra_content` — is not mapped and is reported as one `unmapped-field`
+    loss per occurrence rooted at the tool-call path on field `extra_content`
+    (a stream that repeats the malformed extension reports each chunk); this is
+    never a structural error and is uniform across implementations. Unknown
+    sibling keys inside a recognized object are reported individually by the
+    raw JSON audit (spec/02 §4); a case-variant sibling key such as
+    `Extra_Content` is one such unknown key and never overrides the exact
+    lowercase `extra_content`. A known string-valued `thought_signature` that is
+    present does not produce a loss even when siblings do.
+  - **Encode.** By default a `ToolUseBlock.Signature` is omitted with one
+    `unmapped-field` loss (the 3.4.0 rule), keeping standard Chat Completions
+    output free of the non-standard field. Callers that target a
+    Gemini-compatible Chat Completions backend opt in per conversion (Go
+    `WithGeminiCompatOutput`, Rust `Config::with_gemini_compat_output`,
+    TypeScript/Python `geminiCompatOutput`/`gemini_compat_output`, C++
+    `Options.gemini_compat_output`); with the option set the signature renders
+    as `extra_content.google.thought_signature` on the corresponding tool call
+    (nonstream) or in the tool-call stream at exactly one of two positions,
+    matched by native `index`:
+    - a block-start signature is written on the call's first delta (the
+      declaration), so it is independent of argument chunking (N-S-9);
+    - a signature that arrives only as a `signature_delta` is written on the
+      first declared delta when no argument delta has declared the call yet;
+      if an argument delta already declared it, the signature is written as a
+      supplemental `tool_calls` delta after the declaration. IR places
+      `SignatureDelta` after `InputJSONDelta`, so holding the arguments back to
+      merge the signature would break live streaming; `extra_content` never
+      precedes `id`/`type`/`function` in either form.
+
+    A block-start signature is authoritative: a later `signature_delta` is
+    absorbed, so the rendered signature never depends on argument chunking.
+    `TextBlock` signatures and reasoning signatures remain `unmapped-field`
+    losses in both modes. Vectors opt in via the `gemini-compat-encode` tag.
 
 ## 8. Loss Catalog
 
@@ -349,7 +395,8 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | unrecognized non-exempt property on a recognized Chat Completions object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4 |
 | IR native request annotations with no CC representation | unmapped-field / degraded / unsupported-semantic | IR → request | reported on encode per spec/15 §4 |
 | IR stop reason outside the five known values | structural error | IR → response | not a loss; conversion fails |
-| IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no host field |
+| IR `text` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no text-part signature field. IR `tool_use` block signatures map instead via `extra_content.google.thought_signature` (N-CC-18) |
+| unrecognized `tool_calls[].extra_content` property (other vendor, extra key) | unmapped-field | request/response → IR | since 3.7.0: one loss per unrecognized property; only `extra_content.google.thought_signature` string is modeled (N-CC-18). A malformed value (non-string signature, non-object extra_content/google, custom call carrying extra_content) reports one `unmapped-field` on field `extra_content` per occurrence, never a structural error; a case-variant sibling key is audited as unknown |
 
 ## 9. References
 

@@ -1,13 +1,13 @@
 {
   "name": "cross.stream.gemini-to-chatcompletions-tool-arguments",
-  "description": "A signed Gemini function call crosses to Chat Completions as one tool_calls delta with the native id; the call signature is consumed with one loss.",
+  "description": "A signed Gemini function call crosses to Chat Completions as one tool_calls delta with the native id and the thought signature restored as extra_content.google.thought_signature (since 3.7.0).",
   "spec_version": "0.3.0",
   "mode": "stream",
   "conversion": "protocol-to-protocol",
   "source": {"protocol": "gemini"},
   "target": {"protocol": "chatcompletions"},
   "input": {"events": [{"responseId": "resp_gm_tool", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Looking up."}]}}]}, {"responseId": "resp_gm_tool", "modelVersion": "gemini-3-pro", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"functionCall": {"id": "call_g", "name": "weather", "args": {"city": "Paris"}}, "thoughtSignature": "SIG_TOOL"}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 5}}]},
-  "expected_output": {"events":[{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"content":"Looking up."},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_g","type":"function","function":{"name":"weather","arguments":"{\"city\": \"Paris\"}"}}]},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}]},
-  "expected_losses": [{"path": "events[4].block", "field": "signature", "reason": "unmapped-field", "detail": "Chat Completions carries no signature field on content parts or tool_calls"}],
-  "tags": ["stream", "cross", "response", "tool-arguments", "signature"]
+  "expected_output": {"events":[{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"content":"Looking up."},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_g","type":"function","function":{"name":"weather","arguments":"{\"city\": \"Paris\"}"},"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]},"finish_reason":null}]},{"id":"resp_gm_tool","object":"chat.completion.chunk","created":0,"model":"gemini-3-pro","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}]},
+  "expected_losses": [],
+  "tags": ["stream", "cross", "response", "tool-arguments", "signature", "gemini-compat-encode"]
 }

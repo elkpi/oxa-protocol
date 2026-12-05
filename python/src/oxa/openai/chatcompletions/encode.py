@@ -60,6 +60,7 @@ from oxa.openai.chatcompletions.normalize import (
 def encode_request(
     req: Request,
     table: Table | None = None,
+    gemini_compat_output: bool = False,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Converts an IR request to a Chat Completions wire request (IR → face)."""
     from oxa.ir.codec import validate_tool_availability
@@ -201,7 +202,9 @@ def encode_request(
     for index, message in enumerate(req.messages):
         if message.role == IR_ROLE_ASSISTANT:
             msg, msg_losses = encode_assistant_message(
-                message.content, f"messages[{index}].content"
+                message.content,
+                f"messages[{index}].content",
+                gemini_compat_output=gemini_compat_output,
             )
             out["messages"].append(msg)
             losses.extend(msg_losses)
@@ -353,6 +356,7 @@ def encode_response_format(rf: ResponseFormat) -> dict[str, Any]:
 def encode_response(
     resp: Response,
     table: Table | None = None,
+    gemini_compat_output: bool = False,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Converts an IR response to a Chat Completions wire response (IR → face)."""
     finish_reason, finish_loss = encode_finish_reason(resp.stop_reason)
@@ -360,7 +364,7 @@ def encode_response(
     if finish_loss is not None:
         losses.append(finish_loss)
 
-    msg, msg_losses = encode_assistant_message(resp.content, "content")
+    msg, msg_losses = encode_assistant_message(resp.content, "content", gemini_compat_output=gemini_compat_output)
     losses.extend(msg_losses)
     if resp.stop_reason == STOP_TOOL_USE and not msg.get("tool_calls"):
         finish_reason, finish_loss = encode_finish_reason(STOP_END_TURN)

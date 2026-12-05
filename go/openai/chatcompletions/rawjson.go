@@ -260,6 +260,16 @@ func skipRawJSONSpace(raw []byte, position *int) {
 	}
 }
 
+// extraContentRawSchema is the audit schema for the only recognized
+// extra_content shape. The wire field itself is opaque (json.RawMessage), so
+// this override keeps nested auditing (unknown sibling keys still report a
+// loss) while the decoder classifies the value (spec/10 N-CC-18).
+func extraContentRawSchema() *rawJSONSchema {
+	return &rawJSONSchema{fields: map[string]*rawJSONSchema{
+		"google": {fields: map[string]*rawJSONSchema{"thought_signature": nil}},
+	}}
+}
+
 func schemaForRawType(t reflect.Type) *rawJSONSchema {
 	return schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
 }
@@ -345,10 +355,15 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				}
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"id", "type", "custom"}, nil, seen)
+				// N-CC-18: extra_content on a custom tool call reports one
+				// parent-level loss; its children are not audited separately.
+				return rawObjectSchema(t, []string{"id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
+					"extra_content": nil,
+				}, seen)
 			}
-			return rawObjectSchema(t, []string{"id", "type", "function"}, map[string]*rawJSONSchema{
-				"function": rawObjectSchema(reflect.TypeOf(FunctionWire{}), []string{"name", "description", "parameters", "arguments"}, nil, seen),
+			return rawObjectSchema(t, []string{"id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
+				"function":      rawObjectSchema(reflect.TypeOf(FunctionWire{}), []string{"name", "description", "parameters", "arguments"}, nil, seen),
+				"extra_content": extraContentRawSchema(),
 			}, seen)
 		}
 		return schema
@@ -365,9 +380,13 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				}
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"index", "id", "type", "custom"}, nil, seen)
+				return rawObjectSchema(t, []string{"index", "id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
+					"extra_content": nil,
+				}, seen)
 			}
-			return rawObjectSchema(t, []string{"index", "id", "type", "function"}, nil, seen)
+			return rawObjectSchema(t, []string{"index", "id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
+				"extra_content": extraContentRawSchema(),
+			}, seen)
 		}
 		return schema
 	case reflect.TypeOf(Choice{}):
@@ -510,6 +529,15 @@ func droppedUnits(losses []ir.Loss) map[string]bool {
 			}
 			dropped[loss.Path] = true
 		}
+		// A parent-level extra_content loss (malformed shape or a custom call
+		// carrying the extension) already covers the whole extension unit; the
+		// audit must not additionally report its child keys (spec/10 N-CC-18).
+		if loss.Field == "extra_content" {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[loss.Path+".extra_content"] = true
+		}
 	}
 	return dropped
 }
@@ -591,6 +619,11 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
 					return offset
 				}
+			} else if offset, ok := locations.keys[rawJSONKey{loss.Path, loss.Field}]; ok {
+				// A loss rooted at its parent object (e.g. a malformed
+				// extra_content at the tool-call path, field extra_content)
+				// orders by that member's key, not by the parent object's.
+				return offset
 			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
 				parent := loss.Path[:len(loss.Path)-len(suffix)]
 				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {
