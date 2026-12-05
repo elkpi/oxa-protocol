@@ -616,31 +616,32 @@ type ToolCallDelta struct {
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
+// toolCallDeltaPlain is ToolCallDelta without its JSON methods. Decoding a
+// copy preserves fields the chunk omits, matching encoding/json's default
+// behavior for a reused value.
+type toolCallDeltaPlain ToolCallDelta
+
 func (c *ToolCallDelta) UnmarshalJSON(data []byte) error {
-	type wire struct {
-		Index    int                  `json:"index"`
-		ID       *string              `json:"id,omitempty"`
-		Type     *string              `json:"type,omitempty"`
-		Function *FunctionDelta       `json:"function,omitempty"`
-		Custom   *CustomCallDeltaWire `json:"custom,omitempty"`
+	if strings.TrimSpace(string(data)) == "null" {
+		// encoding/json treats null as a no-op on a struct; keep that.
+		return nil
 	}
-	var aux wire
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-	c.Index = aux.Index
-	c.ID = aux.ID
-	c.Type = aux.Type
-	c.Function = aux.Function
-	c.Custom = aux.Custom
-	c.ExtraContent = nil
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	if raw, ok := fields["extra_content"]; ok {
-		c.ExtraContent = raw
+	next := *c
+	if err := json.Unmarshal(data, (*toolCallDeltaPlain)(&next)); err != nil {
+		return err
 	}
+	// Only the exact lowercase key is the modeled extension (spec/10 N-CC-18).
+	// The plain decode above still matches tags case-insensitively, so clear any
+	// sibling value and restore the exact key (or absence).
+	next.ExtraContent = nil
+	if raw, ok := fields["extra_content"]; ok {
+		next.ExtraContent = raw
+	}
+	*c = next
 	return nil
 }
 

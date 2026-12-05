@@ -291,3 +291,120 @@ func TestToolSignatureDefaultOmittedWithoutCompat(t *testing.T) {
 		t.Fatalf("extra_content = %q, want absent", extraSig(tc.ExtraContent))
 	}
 }
+
+// Re-decoding a streaming tool delta into a reused value must keep fields the
+// new chunk omits (encoding/json's default behavior) while still recognizing
+// only the exact lowercase extra_content key.
+func TestToolCallDeltaReusePreservesOmittedFields(t *testing.T) {
+	var delta ToolCallDelta
+	if err := json.Unmarshal([]byte(`{"index":3,"id":"c","type":"function","function":{"name":"f"},"extra_content":{"google":{"thought_signature":"SIG"}}}`), &delta); err != nil {
+		t.Fatalf("first decode: %v", err)
+	}
+	if err := json.Unmarshal([]byte(`{"function":{"arguments":"{}"},"Extra_Content":{"google":{"thought_signature":"OTHER"}}}`), &delta); err != nil {
+		t.Fatalf("second decode: %v", err)
+	}
+	if delta.Index != 3 || delta.ID == nil || *delta.ID != "c" || delta.Type == nil || *delta.Type != "function" {
+		t.Fatalf("omitted fields were reset: %+v", delta)
+	}
+	if delta.Function == nil || delta.Function.Name == nil || *delta.Function.Name != "f" || delta.Function.Arguments == nil || *delta.Function.Arguments != "{}" {
+		t.Fatalf("function delta was replaced instead of merged: %+v", delta.Function)
+	}
+	if delta.ExtraContent != nil {
+		t.Fatalf("extra_content = %s, want absent (case variant must not map)", delta.ExtraContent)
+	}
+	if err := json.Unmarshal([]byte(`null`), &delta); err != nil {
+		t.Fatalf("null decode: %v", err)
+	}
+	if delta.Index != 3 || delta.Function == nil || delta.Function.Arguments == nil {
+		t.Fatalf("null decode changed the value: %+v", delta)
+	}
+}
+
+// A malformed extra_content and an unknown sibling report in source encounter
+// order: the sibling that appears first in the JSON must be reported first.
+func TestMalformedExtraContentLossOrderFollowsSource(t *testing.T) {
+	call := `{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"other_field":0,"extra_content":null}`
+	resp, losses, err := decodeOneResponse(t, call)
+	if err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	_ = resp
+	if len(losses) != 2 || losses[0].Field != "other_field" || losses[1].Field != "extra_content" {
+		t.Fatalf("nonstream losses = %+v, want other_field then extra_content", losses)
+	}
+
+	decoder := NewStreamDecoder()
+	chunk := []byte(`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"other_field":0,"extra_content":null}]},"finish_reason":"tool_calls"}]}`)
+	if _, err := decoder.FeedJSON(chunk); err != nil {
+		t.Fatalf("feed: %v", err)
+	}
+	if _, err := decoder.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	streamLosses := decoder.Losses()
+	if len(streamLosses) != 2 || streamLosses[0].Field != "other_field" || streamLosses[1].Field != "extra_content" {
+		t.Fatalf("stream losses = %+v, want other_field then extra_content", streamLosses)
+	}
+}
+
+// Default encode reports a signature omission on the Apply call for the event
+// that carries it, and loss paths use the source event ordinal even when the
+// custom filter drops an earlier whole block.
+func TestDefaultToolSignatureLossReportsAtSourceEvent(t *testing.T) {
+	encoder := NewStreamEncoder()
+	events := []ir.Event{
+		ir.MessageStart{ID: "m", Model: "example"},
+		ir.ContentBlockStart{Index: 0, Block: ir.ApplyPatchToolUseBlock{ID: "patch", Status: ir.ApplyPatchCallCompleted, Operation: ir.ApplyPatchDeleteFileOperation{Path: "f"}}},
+		ir.ContentBlockStop{Index: 0},
+		ir.ContentBlockStart{Index: 1, Block: ir.ToolUseBlock{ID: "c", Name: "f", Input: json.RawMessage(`"{}"`), Signature: "SIG"}},
+	}
+	for index, event := range events {
+		_, losses, err := encoder.Apply(event)
+		if err != nil {
+			t.Fatalf("apply event %d: %v", index, err)
+		}
+		if index < 3 {
+			for _, loss := range losses {
+				if loss.Field == "signature" {
+					t.Fatalf("signature loss reported early on event %d", index)
+				}
+			}
+			continue
+		}
+		found := false
+		for _, loss := range losses {
+			if loss.Field == "signature" {
+				found = true
+				if loss.Path != "events[3].block" {
+					t.Fatalf("signature loss path = %q, want events[3].block", loss.Path)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("signature loss not reported by the event carrying it")
+		}
+	}
+}
+
+// A delta-only signature omission is reported by the signature_delta event
+// itself, not deferred to the block stop.
+func TestDefaultToolSignatureDeltaLossReportsImmediately(t *testing.T) {
+	encoder := NewStreamEncoder()
+	events := []ir.Event{
+		ir.MessageStart{ID: "m", Model: "example"},
+		ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "c", Name: "f", Input: json.RawMessage(`"{}"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{PartialJSON: json.RawMessage(`"{}"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "SIG"}},
+	}
+	for index, event := range events {
+		_, losses, err := encoder.Apply(event)
+		if err != nil {
+			t.Fatalf("apply event %d: %v", index, err)
+		}
+		if index == 3 {
+			if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Path != "events[3].delta" {
+				t.Fatalf("signature_delta losses = %+v, want one events[3].delta", losses)
+			}
+		}
+	}
+}

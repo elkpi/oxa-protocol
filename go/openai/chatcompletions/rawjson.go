@@ -619,6 +619,11 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
 					return offset
 				}
+			} else if offset, ok := locations.keys[rawJSONKey{loss.Path, loss.Field}]; ok {
+				// A loss rooted at its parent object (e.g. a malformed
+				// extra_content at the tool-call path, field extra_content)
+				// orders by that member's key, not by the parent object's.
+				return offset
 			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
 				parent := loss.Path[:len(loss.Path)-len(suffix)]
 				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {
