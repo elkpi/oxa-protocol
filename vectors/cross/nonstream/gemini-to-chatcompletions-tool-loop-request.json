@@ -1,6 +1,6 @@
 {
   "name": "cross.nonstream.gemini-to-chatcompletions-tool-loop-request",
-  "description": "A signed Gemini tool loop crosses to Chat Completions: both part signatures report one unmapped-field loss each and the synthetic ids travel as ordinary tool_call ids; raw object spans stay byte-faithful (INV-1).",
+  "description": "A signed Gemini tool loop crosses to Chat Completions: the text part signature reports one unmapped-field loss, the functionCall thought signature is restored as extra_content.google.thought_signature on the tool call (since 3.7.0), and the synthetic ids travel as ordinary tool_call ids; raw object spans stay byte-faithful (INV-1).",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "protocol-to-protocol",
@@ -29,7 +29,8 @@
           {
             "id": "gemini_call_1_1",
             "type": "function",
-            "function": { "name": "weather", "arguments": "{\"city\":\"Paris\"}" }
+            "function": { "name": "weather", "arguments": "{\"city\":\"Paris\"}" },
+            "extra_content": { "google": { "thought_signature": "SIG_CALL" } }
           }
         ]
       },
@@ -39,11 +40,6 @@
   "expected_losses": [
     {
       "path": "messages[1].content[0].signature",
-      "field": "signature",
-      "reason": "unmapped-field"
-    },
-    {
-      "path": "messages[1].content[1].signature",
       "field": "signature",
       "reason": "unmapped-field"
     }

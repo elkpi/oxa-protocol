@@ -33,6 +33,11 @@ type streamEncodeBlock struct {
 	toolStarted      bool
 	citationLossSeen bool
 	signatureSeen    bool
+	// signature carries a tool-block thought signature to render as
+	// extra_content on the tool call delta (since 3.7.0). signatureEmitted is
+	// set once it has been written so a later SignatureDelta is absorbed.
+	signature        string
+	signatureEmitted bool
 }
 
 // StreamEncoder incrementally converts an IR event stream into Chat
@@ -170,8 +175,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			e.nextNativeTool++
 			e.toolSeen = true
 			if block.Signature != "" {
-				e.active.signatureSeen = true
-				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal))}, nil
+				e.active.signature = block.Signature
 			}
 			return nil, nil, nil
 		case ir.CustomToolUseBlock:
@@ -247,8 +251,9 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			e.queueCustomArguments(e.active, fragment)
 			return nil, nil, nil
 		case streamToolBlock:
-			if _, ok := event.Delta.(ir.SignatureDelta); ok {
-				return nil, e.partSignatureDeltaLoss(event.Index, ordinal), nil
+			if delta, ok := event.Delta.(ir.SignatureDelta); ok {
+				e.queueToolSignature(e.active, delta.Signature)
+				return nil, nil, nil
 			}
 			delta, ok := event.Delta.(ir.InputJSONDelta)
 			if !ok {
@@ -374,7 +379,24 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 		call.Type = &kind
 		function.Name = &name
 		block.toolStarted = true
+		if block.signature != "" && !block.signatureEmitted {
+			call.ExtraContent = signatureExtraContent(block.signature)
+			block.signatureEmitted = true
+		}
 	}
+	e.pendingTools = append(e.pendingTools, e.chunk(DeltaPayload{ToolCalls: []ToolCallDelta{call}}))
+}
+
+// queueToolSignature carries a tool-block signature that arrives as a
+// SignatureDelta rather than on the block start. It emits a supplemental
+// tool_calls delta carrying extra_content.google.thought_signature, unless the
+// block already emitted its signature (then it is absorbed).
+func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string) {
+	if signature == "" || block == nil || block.signatureEmitted {
+		return
+	}
+	call := ToolCallDelta{Index: block.nativeIndex, ExtraContent: signatureExtraContent(signature)}
+	block.signatureEmitted = true
 	e.pendingTools = append(e.pendingTools, e.chunk(DeltaPayload{ToolCalls: []ToolCallDelta{call}}))
 }
 

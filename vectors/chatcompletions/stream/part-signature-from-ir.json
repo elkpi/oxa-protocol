@@ -1,6 +1,6 @@
 {
   "name": "chatcompletions.stream.part-signature-from-ir",
-  "description": "An IR stream carrying part-level signatures on text and tool_use blocks encodes to the face with each signature omitted and exactly one unmapped-field loss per block (spec/01 §5.2, spec/20).",
+  "description": "An IR stream carrying part-level signatures: a text signature_delta is omitted with one unmapped-field loss, while each tool_use block signature is restored as extra_content.google.thought_signature on that tool call's first delta (since 3.7.0); a second SignatureDelta on an already-signed tool block is absorbed (spec/01 §5.2, spec/20).",
   "spec_version": "0.3.0",
   "mode": "stream",
   "conversion": "from-ir",
@@ -162,6 +162,11 @@
                   "function": {
                     "name": "weather",
                     "arguments": "{\"city\":\"Paris\"}"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "SIG_CALL"
+                    }
                   }
                 }
               ]
@@ -187,6 +192,11 @@
                   "function": {
                     "name": "clock",
                     "arguments": "{\"tz\":\"UTC\"}"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "SIG_CLOCK"
+                    }
                   }
                 }
               ]
@@ -218,16 +228,6 @@
   "expected_losses": [
     {
       "path": "events[3].delta",
-      "field": "signature",
-      "reason": "unmapped-field"
-    },
-    {
-      "path": "events[5].block",
-      "field": "signature",
-      "reason": "unmapped-field"
-    },
-    {
-      "path": "events[8].block",
       "field": "signature",
       "reason": "unmapped-field"
     }

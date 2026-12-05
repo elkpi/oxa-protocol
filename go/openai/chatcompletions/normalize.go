@@ -13,11 +13,28 @@ func loss(path, field string, reason ir.LossReason, detail string) ir.Loss {
 	return ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail}
 }
 
-// partSignatureLoss reports a text or tool_use block signature. Chat
-// Completions has no host field for it (spec/01 §3.4).
+// partSignatureLoss reports a text-block (or reasoning) signature that Chat
+// Completions cannot carry. Tool-use signatures are instead mapped to
+// extra_content.google.thought_signature (since 3.7.0); see toolCallSignature.
 func partSignatureLoss(path string) ir.Loss {
 	return loss(path, "signature", ir.LossUnmappedField,
-		"Chat Completions carries no signature field on content parts or tool_calls")
+		"Chat Completions carries no signature field on text content parts")
+}
+
+// toolCallSignature extracts the Gemini thought signature carried under
+// extra_content.google.thought_signature, an OpenAI-compatibility extension.
+// An empty string means the extension is absent or carries no signature.
+func toolCallSignature(ec *ExtraContentWire) string {
+	if ec == nil || ec.Google == nil || ec.Google.ThoughtSignature == nil {
+		return ""
+	}
+	return *ec.Google.ThoughtSignature
+}
+
+// signatureExtraContent wraps a tool signature in the Gemini
+// extra_content.google.thought_signature wire shape.
+func signatureExtraContent(signature string) *ExtraContentWire {
+	return &ExtraContentWire{Google: &GoogleExtraContentWire{ThoughtSignature: &signature}}
 }
 
 // N-CC-1 normalizes Chat Completions string and parts-array content into IR
@@ -456,9 +473,13 @@ func decodeToolCalls(calls []ToolCall, path string) ([]ir.Block, []ir.Loss) {
 			))
 			continue
 		}
-		blocks = append(blocks, ir.ToolUseBlock{
+		block := ir.ToolUseBlock{
 			ID: call.ID, Name: call.Function.Name, Input: json.RawMessage(input),
-		})
+		}
+		if sig := toolCallSignature(call.ExtraContent); sig != "" {
+			block.Signature = sig
+		}
+		blocks = append(blocks, block)
 	}
 	return blocks, losses
 }
@@ -851,13 +872,14 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 			if err := json.Unmarshal(value.Input, &arguments); err != nil {
 				return Message{}, nil, fmt.Errorf("chatcompletions: %s[%d].input: tool input is not a JSON string: %w", path, i, err)
 			}
-			out.ToolCalls = append(out.ToolCalls, ToolCall{
+			call := ToolCall{
 				ID: value.ID, Type: ToolTypeFunction,
 				Function: FunctionWire{Name: value.Name, Arguments: arguments},
-			})
-			if value.Signature != "" {
-				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
 			}
+			if value.Signature != "" {
+				call.ExtraContent = signatureExtraContent(value.Signature)
+			}
+			out.ToolCalls = append(out.ToolCalls, call)
 		case ir.CustomToolUseBlock:
 			var inputStr string
 			if err := json.Unmarshal(value.Input, &inputStr); err != nil {

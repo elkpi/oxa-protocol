@@ -19,6 +19,7 @@ type streamToolCall struct {
 	fragments []string
 	skipped   bool
 	isCustom  bool
+	signature string
 }
 
 // StreamDecoder incrementally converts a Chat Completions chunk stream into IR
@@ -200,6 +201,9 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 			}
 			continue
 		}
+		if sig := toolCallSignature(call.ExtraContent); sig != "" {
+			record.signature = sig
+		}
 		if call.Function == nil {
 			continue
 		}
@@ -268,9 +272,13 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 			events = append(events, ir.ContentBlockStop{Index: index})
 			continue
 		}
+		toolBlock := ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input}
+		if call.signature != "" {
+			toolBlock.Signature = call.signature
+		}
 		events = append(events, ir.ContentBlockStart{
 			Index: index,
-			Block: ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input},
+			Block: toolBlock,
 		})
 		for _, fragment := range call.fragments {
 			partial, err := json.Marshal(fragment)

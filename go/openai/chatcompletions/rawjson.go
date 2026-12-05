@@ -345,9 +345,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				}
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"id", "type", "custom"}, nil, seen)
+				return rawObjectSchema(t, []string{"id", "type", "custom", "extra_content"}, nil, seen)
 			}
-			return rawObjectSchema(t, []string{"id", "type", "function"}, map[string]*rawJSONSchema{
+			return rawObjectSchema(t, []string{"id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
 				"function": rawObjectSchema(reflect.TypeOf(FunctionWire{}), []string{"name", "description", "parameters", "arguments"}, nil, seen),
 			}, seen)
 		}
@@ -365,9 +365,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				}
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"index", "id", "type", "custom"}, nil, seen)
+				return rawObjectSchema(t, []string{"index", "id", "type", "custom", "extra_content"}, nil, seen)
 			}
-			return rawObjectSchema(t, []string{"index", "id", "type", "function"}, nil, seen)
+			return rawObjectSchema(t, []string{"index", "id", "type", "function", "extra_content"}, nil, seen)
 		}
 		return schema
 	case reflect.TypeOf(Choice{}):
