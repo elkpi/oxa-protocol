@@ -1285,6 +1285,30 @@ function decodeContent(
   return blocks;
 }
 
+// toolCallSignature extracts the Gemini thought signature carried under
+// extra_content.google.thought_signature (an OpenAI-compatibility extension).
+// An empty string means the extension is absent or carries no signature.
+function toolCallSignature(call: JsonObject): string | undefined {
+  const extra = call.extra_content;
+  if (
+    extra === undefined ||
+    extra === null ||
+    typeof extra !== "object" ||
+    Array.isArray(extra)
+  )
+    return undefined;
+  const google = (extra as JsonObject).google;
+  if (
+    google === undefined ||
+    google === null ||
+    typeof google !== "object" ||
+    Array.isArray(google)
+  )
+    return undefined;
+  const sig = (google as JsonObject).thought_signature;
+  return typeof sig === "string" && sig !== "" ? sig : undefined;
+}
+
 function decodeToolCalls(
   value: JsonValue | undefined,
   path: string,
@@ -1311,6 +1335,7 @@ function decodeToolCalls(
       continue;
     }
     const fn = object(call.function, `${path}[${index}].function`);
+    const signature = toolCallSignature(call);
     blocks.push({
       type: "tool_use",
       id: string(call.id, `${path}[${index}].id`),
@@ -1318,6 +1343,7 @@ function decodeToolCalls(
       input: jsonText(
         string(fn.arguments, `${path}[${index}].function.arguments`),
       ),
+      ...(signature === undefined ? {} : { signature }),
     });
   }
   return blocks;
@@ -1635,10 +1661,6 @@ function encodeAssistant(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
     } else if (block.type === "tool_use") {
-      if (block.signature !== undefined)
-        losses.push(
-          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
-        );
       toolCalls.push({
         id: block.id,
         type: "function",
@@ -1646,6 +1668,13 @@ function encodeAssistant(
           name: block.name,
           arguments: block.input,
         },
+        ...(block.signature === undefined
+          ? {}
+          : {
+              extra_content: {
+                google: { thought_signature: block.signature },
+              },
+            }),
       });
     } else if (block.type === "web_search_call")
       losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));

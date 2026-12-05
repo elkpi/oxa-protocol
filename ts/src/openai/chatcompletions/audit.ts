@@ -91,12 +91,19 @@ const CUSTOM: WireAuditSpec = {
   },
 };
 
+const EXTRA_CONTENT: WireAuditSpec = {
+  fields: {
+    google: { fields: { thought_signature: undefined } },
+  },
+};
+
 const TOOL_CALL: WireAuditSpec = {
   fields: {
     id: undefined,
     type: undefined,
     function: FUNCTION_CALL,
     custom: CUSTOM,
+    extra_content: EXTRA_CONTENT,
   },
 };
 
@@ -228,6 +235,7 @@ const TOOL_CALL_DELTA: WireAuditSpec = {
     type: undefined,
     function: FUNCTION_CALL,
     custom: CUSTOM,
+    extra_content: EXTRA_CONTENT,
   },
 };
 

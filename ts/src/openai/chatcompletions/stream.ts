@@ -52,6 +52,9 @@ export interface ChatCompletionsToolCallDelta {
   readonly type?: string;
   readonly function?: { readonly name?: string; readonly arguments?: string };
   readonly custom?: { readonly name?: string; readonly input?: string };
+  readonly extra_content?: {
+    readonly google?: { readonly thought_signature?: string };
+  };
 }
 export interface ChatCompletionsUsage {
   readonly prompt_tokens: bigint | JsonNumber;
@@ -74,6 +77,7 @@ interface ToolCall {
   type?: "function" | "custom";
   readonly fragments: string[];
   skipped: boolean;
+  signature?: string;
 }
 
 /** Incrementally converts Chat Completions chunks to IR stream events. */
@@ -285,6 +289,9 @@ export class ChatCompletionsStreamDecoder {
             id: call.id,
             name: call.name,
             input: jsonText(call.fragments.join("")),
+            ...(call.signature === undefined
+              ? {}
+              : { signature: call.signature }),
           },
         });
         for (const fragment of call.fragments)
@@ -363,6 +370,8 @@ export class ChatCompletionsStreamDecoder {
         call.skipped = true;
       }
       if (call.skipped) continue;
+      const sig = delta.extra_content?.google?.thought_signature;
+      if (typeof sig === "string" && sig !== "") call.signature = sig;
       if (call.type === "custom") {
         if (delta.custom?.name !== undefined) call.name += delta.custom.name;
         if (delta.custom?.input !== undefined)
@@ -438,6 +447,8 @@ type EncoderBlock =
       readonly fragments: string[];
       readonly toolType?: "function" | "custom";
       started: boolean;
+      signature?: string;
+      signatureEmitted?: boolean;
     };
 
 /** Incrementally converts IR stream events to Chat Completions chunks. */
@@ -477,9 +488,7 @@ export class ChatCompletionsStreamEncoder {
         const result = this.#startBlock(event, ordinal);
         this.#partSignatureDeltaSeen = false;
         const hasSignature =
-          (event.block.type === "text" ||
-            event.block.type === "tool_use" ||
-            event.block.type === "thinking") &&
+          (event.block.type === "text" || event.block.type === "thinking") &&
           event.block.signature !== undefined;
         this.#partSignatureLossSeen = hasSignature;
         return hasSignature
@@ -509,6 +518,10 @@ export class ChatCompletionsStreamEncoder {
             if (this.#partSignatureDeltaSeen)
               this.#lifecycle("duplicate signature_delta");
             this.#partSignatureDeltaSeen = true;
+            if (this.#active.kind === "tool") {
+              this.#queueToolSignature(this.#active, event.delta.signature);
+              return this.#result([]);
+            }
             if (this.#partSignatureLossSeen) return this.#result([]);
             this.#partSignatureLossSeen = true;
             return {
@@ -689,6 +702,9 @@ export class ChatCompletionsStreamEncoder {
       nativeIndex: this.#nextNativeTool++,
       fragments: [],
       started: false,
+      ...(event.block.signature === undefined
+        ? {}
+        : { signature: event.block.signature }),
     };
     this.#toolSeen = true;
     return this.#result([]);
@@ -861,16 +877,49 @@ export class ChatCompletionsStreamEncoder {
     block: Extract<EncoderBlock, { kind: "tool" }>,
     arguments_: string,
   ): void {
+    const emitSignature =
+      !block.started &&
+      block.signature !== undefined &&
+      block.signatureEmitted !== true;
     const toolCall: ChatCompletionsToolCallDelta = !block.started
       ? {
           index: block.nativeIndex,
           id: block.id,
           type: "function",
           function: { name: block.name, arguments: arguments_ },
+          ...(emitSignature
+            ? {
+                extra_content: {
+                  google: { thought_signature: block.signature! },
+                },
+              }
+            : {}),
         }
       : { index: block.nativeIndex, function: { arguments: arguments_ } };
+    if (emitSignature) block.signatureEmitted = true;
     block.started = true;
     this.#pendingTools.push(this.#chunk({ tool_calls: [toolCall] }));
+  }
+
+  // Carries a tool-block signature that arrives as a signature_delta rather than
+  // on the block start. Emits a supplemental tool_calls delta carrying
+  // extra_content.google.thought_signature, unless already emitted.
+  #queueToolSignature(
+    block: Extract<EncoderBlock, { kind: "tool" }>,
+    signature: string,
+  ): void {
+    if (signature === "" || block.signatureEmitted === true) return;
+    block.signatureEmitted = true;
+    this.#pendingTools.push(
+      this.#chunk({
+        tool_calls: [
+          {
+            index: block.nativeIndex,
+            extra_content: { google: { thought_signature: signature } },
+          },
+        ],
+      }),
+    );
   }
 
   #queueCustomToolArguments(
