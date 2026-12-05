@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.6.0] - 2026-12-05
+
+### Added
+
+- Gemini Interactions face ([spec/22](spec/22-mapping-gemini-interactions.md))
+  across all five implementations. An independent face maps the Interactions
+  `steps` schema (`POST /v1beta/interactions`) to IR and back: non-streaming
+  requests and responses, the streaming `interaction.created` / step /
+  `interaction.completed` event sequence, text, request-side images and PDFs,
+  function tools and results, thought summaries and signatures, usage,
+  generation settings, and structured output. Unrepresentable constructs
+  (server-tool steps, URL/file documents, media in responses) report explicit
+  losses; type strictness and tool-pairing rules follow spec/22.
+- Cross-face vectors lock Interactions conversions with Chat Completions,
+  Anthropic Messages, Responses, and Gemini in both directions. The shared
+  golden suite is now 898 vectors; manifest regenerated.
+
 ## [v3.5.1] - 2026-12-02
 
 ### Fixed
