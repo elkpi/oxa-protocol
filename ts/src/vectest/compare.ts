@@ -125,25 +125,29 @@ function decimalIdentity(token: string): string {
   const sign = match[1] === "-" ? "-" : "+";
   const integer = match[2]!;
   const fraction = match[3] ?? "";
+  // Zero equals any spelling of zero, however large the exponent: every digit
+  // of the mantissa is a leading zero, so strip first and check before the
+  // exponent bound (matching C++ and the normative rule 2 in vectors/README.md).
+  const digits = (integer + fraction).replace(/^0+/, "");
+  if (digits === "") return "+0e0";
   // The exponent is exact: Number.parseInt would round values beyond 2^53 and
   // silently equate two different numbers (1e9007199254740993 and
   // 1e9007199254740992). BigInt keeps every digit, and rejects magnitudes the
   // Rust/C++ harnesses also reject.
-  const exponentText = (match[4] ?? "0").replace(/^[+-]/, "");
-  const exponentMagnitude = BigInt(exponentText);
+  const exponentText = match[4] ?? "0";
+  const exponentMagnitude = BigInt(exponentText.replace(/^[+-]/, ""));
   if (exponentMagnitude > MAX_EXPONENT_MAGNITUDE)
     throw new Error(`invalid JSON number token ${token}`);
-  const exponent = (match[4] ?? "0").startsWith("-")
+  const exponent = exponentText.startsWith("-")
     ? -exponentMagnitude
     : exponentMagnitude;
-  let digits = (integer + fraction).replace(/^0+/, "");
-  if (digits === "") return "+0e0";
   let scale = BigInt(fraction.length) - exponent;
-  while (digits.endsWith("0")) {
-    digits = digits.slice(0, -1);
+  let significant = digits;
+  while (significant.endsWith("0")) {
+    significant = significant.slice(0, -1);
     scale -= 1n;
   }
-  return `${sign}${digits}e${scale}`;
+  return `${sign}${significant}e${scale}`;
 }
 
 function lossKey(loss: Loss): string {

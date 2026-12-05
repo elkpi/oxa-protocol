@@ -69,6 +69,19 @@ test("rejects exponents a double cannot hold, like Rust and C++", () => {
   );
 });
 
+test("accepts zero at any exponent, like Rust and C++", () => {
+  // Zero equals any spelling of zero, however large the exponent (rule 2) —
+  // checked before the exponent bound.
+  const cases: [string, string][] = [
+    ["0.0e-9223372036854775807", "0.0e-9223372036854775806"],
+    ["0e9999999999999999999999", "0.0"],
+    ["0.0e-9223372036854775807", "0e9999999999999999999999"],
+  ];
+  for (const [a, b] of cases) {
+    assert.equal(compareJson(parseJson(a), parseJson(b)), undefined);
+  }
+});
+
 test("compares losses as unordered semantic sets", () => {
   const left = [
     {

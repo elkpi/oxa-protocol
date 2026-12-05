@@ -45,10 +45,11 @@ them verbatim:
    though its output remains schema-valid (spec/01 INV-7). Non-integers compare
    by exact decimal value, never through a binary float: `0.5` matches `0.50`
    and `10.0` matches `1e+01`, but `0.12345678901234567890123456789` does not
-   match its double-rounded spelling `0.12345678901234568`. A harness that
-   cannot represent a number token exactly — for example an exponent magnitude
-   above `10^18 - 1`, the default Python `decimal` range — MUST fail the
-   comparison for that token rather than fall back to float equality.
+   match its double-rounded spelling `0.12345678901234568`. Zero matches any
+   spelling of zero, however large the exponent (`0.0e-99999999999999999999`
+   equals `0e-99999999999999999999`). A non-zero token whose exponent magnitude
+   exceeds `10^18 - 1` MUST fail the comparison rather than be compared through
+   a rounded double; every harness rejects the same inputs.
 3. **Raw-JSON strings compare as strings.** `tool_use.input` and
    `input_json_delta.partial_json` are opaque JSON *text* (spec/01 INV-1).
    They compare by exact string equality; the JSON inside them is never
