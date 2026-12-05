@@ -10,13 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Chat Completions now maps the Gemini OpenAI-compatibility tool-call extension
-  `extra_content.google.thought_signature` (spec/10 N-CC-18, Go reference
-  implementation): decode restores the token to `ToolUseBlock.Signature`, and
-  encode renders it back on the tool call (or a supplemental delta in streams).
-  This lets a Gemini thought signature round-trip through the Chat face instead
-  of surfacing as an `unmapped-field` loss that trips a fail-closed stream
-  decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses.
-  Other language implementations are updated in follow-up changes.
+  `extra_content.google.thought_signature` (spec/10 N-CC-18) across all five
+  implementations (Go, TypeScript, Rust, Python, C++): decode restores the token
+  to `ToolUseBlock.Signature`, and encode renders it back on the tool call (or a
+  supplemental delta in streams). A block-start signature is authoritative over a
+  later `signature_delta`, so the rendered value does not depend on argument
+  chunking. A malformed (non-string) signature is ignored leniently — no error,
+  no loss — uniformly. This lets a Gemini thought signature round-trip through
+  the Chat face instead of surfacing as an `unmapped-field` loss that trips a
+  fail-closed stream decode. `TextBlock` and reasoning signatures remain
+  `unmapped-field` losses. `extra_content` is a non-standard extension, so this
+  output MUST only target Gemini-compatible Chat backends, not standard OpenAI
+  Chat. Rust note: `ToolCall`/`ToolCallDelta` gain a public `extra_content`
+  field, so downstream code constructing them with struct literals must add it
+  (or use `..Default::default()`).
 
 ## [v3.6.0] - 2026-12-05
 

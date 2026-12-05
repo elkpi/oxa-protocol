@@ -23,18 +23,24 @@ func partSignatureLoss(path string) ir.Loss {
 
 // toolCallSignature extracts the Gemini thought signature carried under
 // extra_content.google.thought_signature, an OpenAI-compatibility extension.
-// An empty string means the extension is absent or carries no signature.
+// A malformed (non-string) value is ignored rather than treated as an error,
+// consistent across implementations; an empty or absent value yields "".
 func toolCallSignature(ec *ExtraContentWire) string {
-	if ec == nil || ec.Google == nil || ec.Google.ThoughtSignature == nil {
+	if ec == nil || ec.Google == nil || len(ec.Google.ThoughtSignature) == 0 {
 		return ""
 	}
-	return *ec.Google.ThoughtSignature
+	var signature string
+	if err := json.Unmarshal(ec.Google.ThoughtSignature, &signature); err != nil {
+		return ""
+	}
+	return signature
 }
 
 // signatureExtraContent wraps a tool signature in the Gemini
 // extra_content.google.thought_signature wire shape.
 func signatureExtraContent(signature string) *ExtraContentWire {
-	return &ExtraContentWire{Google: &GoogleExtraContentWire{ThoughtSignature: &signature}}
+	raw, _ := json.Marshal(signature) // a Go string always marshals to a JSON string
+	return &ExtraContentWire{Google: &GoogleExtraContentWire{ThoughtSignature: raw}}
 }
 
 // N-CC-1 normalizes Chat Completions string and parts-array content into IR

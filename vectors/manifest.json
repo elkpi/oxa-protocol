@@ -2058,6 +2058,18 @@
       "sha256": "158081ea70e3d529a08fb36625f0a38b14a1a7deffc32bd0cc902a64b0c9970e"
     },
     {
+      "name": "chatcompletions.nonstream.extra-content-malformed-thought-signature-to-ir",
+      "file": "chatcompletions/nonstream/extra-content-malformed-thought-signature-to-ir.json",
+      "tags": [
+        "response",
+        "tools",
+        "signature",
+        "gemini",
+        "lenient"
+      ],
+      "sha256": "23c25eb03d5ce46facb6ea223d0c906a0c84fcd9d8aa67c9baedab1c3036bc96"
+    },
+    {
       "name": "chatcompletions.nonstream.extra-content-unknown-to-ir",
       "file": "chatcompletions/nonstream/extra-content-unknown-to-ir.json",
       "tags": [
@@ -2874,6 +2886,18 @@
         "gemini"
       ],
       "sha256": "67ae0327c96fcdbfb7f6179df1288c9c39263f4a2ed481f4647b767b47c7237a"
+    },
+    {
+      "name": "chatcompletions.stream.tool-signature-start-precedence-from-ir",
+      "file": "chatcompletions/stream/tool-signature-start-precedence-from-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "signature",
+        "gemini",
+        "n-s-9"
+      ],
+      "sha256": "8ce955a1806b73e3280bdaa6c8590a4cb1f9a71c9f14626e7c95288e68114eea"
     },
     {
       "name": "chatcompletions.stream.unknown-event-field-to-ir",

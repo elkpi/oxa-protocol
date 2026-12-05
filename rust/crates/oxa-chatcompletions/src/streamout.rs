@@ -84,7 +84,9 @@ impl StreamEncoder {
     }
 
     fn queue_tool_signature(&mut self, signature: &str) {
-        if signature.is_empty() || self.tool_signature_emitted {
+        // A block-start signature is authoritative; a later SignatureDelta is
+        // absorbed so the rendered signature never depends on argument chunking.
+        if signature.is_empty() || self.tool_signature.is_some() || self.tool_signature_emitted {
             return;
         }
         self.tool_signature_emitted = true;
@@ -677,7 +679,7 @@ impl StreamEncoder {
 fn extra_content_for(signature: &str) -> ExtraContentWire {
     ExtraContentWire {
         google: Some(GoogleExtraContentWire {
-            thought_signature: Some(signature.to_string()),
+            thought_signature: Some(serde_json::Value::String(signature.to_string())),
         }),
     }
 }

@@ -207,8 +207,10 @@ pub struct ExtraContentWire {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GoogleExtraContentWire {
+    // Held as a Value so a malformed (non-string) value is ignored rather than
+    // failing the decode (spec/10 N-CC-18); only a JSON string carries a signature.
     #[serde(rename = "thought_signature", skip_serializing_if = "Option::is_none")]
-    pub thought_signature: Option<String>,
+    pub thought_signature: Option<serde_json::Value>,
 }
 
 /// An assistant function invocation. `arguments` is opaque raw JSON text

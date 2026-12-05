@@ -366,7 +366,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 91);
+        CHECK(r->executed == 92);
     }
 
     // 2. Anthropic nonstream

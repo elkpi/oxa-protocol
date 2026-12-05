@@ -251,9 +251,10 @@ impl StreamDecoder {
                     .google
                     .as_ref()
                     .and_then(|g| g.thought_signature.as_ref())
+                    .and_then(|v| v.as_str())
                 && !sig.is_empty()
             {
-                record.signature = Some(sig.clone());
+                record.signature = Some(sig.to_string());
             }
             if record.tool_type == TOOL_TYPE_CUSTOM {
                 if let Some(custom) = &call.custom {

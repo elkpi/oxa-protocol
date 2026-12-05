@@ -469,8 +469,13 @@ class StreamEncoder:
         }
 
     def _queue_tool_signature(self, block: _StreamEncodeBlock, signature: str) -> None:
-        """Carries a tool-block signature that arrives as a signature_delta."""
-        if not signature or block.signature_emitted:
+        """Carries a tool-block signature that arrives as a signature_delta.
+
+        A block-start signature is authoritative, so the delta is absorbed when
+        the block already carries one; the rendered signature never depends on
+        how the arguments were chunked.
+        """
+        if not signature or block.signature or block.signature_emitted:
             return
         block.signature_emitted = True
         call_delta: dict[str, Any] = {

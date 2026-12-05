@@ -512,7 +512,10 @@ type ExtraContentWire struct {
 // GoogleExtraContentWire carries the Gemini thought signature, an opaque
 // reasoning-replay token returned on tool calls (OpenAI compatibility).
 type GoogleExtraContentWire struct {
-	ThoughtSignature *string `json:"thought_signature,omitempty"`
+	// ThoughtSignature is held as raw JSON so a malformed (non-string) value is
+	// ignored rather than failing the whole decode (spec/10 N-CC-18). A valid
+	// JSON string is the opaque signature; anything else yields no signature.
+	ThoughtSignature json.RawMessage `json:"thought_signature,omitempty"`
 }
 
 type CustomCallWire struct {

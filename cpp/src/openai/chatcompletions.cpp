@@ -2368,7 +2368,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 active_->part_signature_delta_seen = true;
                 if (active_->kind == ActiveBlock::Kind::Tool) {
                     const auto& sd = std::get<ir::SignatureDelta>(cbd->delta);
-                    if (!sd.signature.empty() && !active_->signature_emitted) {
+                    // A block-start signature is authoritative; a later delta is
+                    // absorbed so the rendered signature never depends on chunking.
+                    const bool has_start_signature = active_->signature && !active_->signature->empty();
+                    if (!has_start_signature && !sd.signature.empty() && !active_->signature_emitted) {
                         active_->signature_emitted = true;
                         json::Value delta = json::Value::object();
                         json::Value tcs = json::Value::array();

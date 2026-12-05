@@ -404,8 +404,10 @@ fn tool_call_signature(call: &ToolCall) -> Option<String> {
         .google
         .as_ref()?
         .thought_signature
-        .clone()
+        .as_ref()?
+        .as_str()
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, Vec<Loss>) {
@@ -1026,7 +1028,7 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                     .filter(|s| !s.is_empty())
                     .map(|s| ExtraContentWire {
                         google: Some(GoogleExtraContentWire {
-                            thought_signature: Some(s.clone()),
+                            thought_signature: Some(serde_json::Value::String(s.clone())),
                         }),
                     });
                 out.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {

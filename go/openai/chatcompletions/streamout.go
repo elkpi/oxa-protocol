@@ -388,11 +388,13 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 }
 
 // queueToolSignature carries a tool-block signature that arrives as a
-// SignatureDelta rather than on the block start. It emits a supplemental
-// tool_calls delta carrying extra_content.google.thought_signature, unless the
-// block already emitted its signature (then it is absorbed).
+// SignatureDelta rather than on the block start. A block-start signature is
+// authoritative: when the block already carries one, the delta is absorbed so
+// the rendered signature never depends on how the arguments were chunked. Only
+// when the block has no start signature is the delta emitted as a supplemental
+// tool_calls delta carrying extra_content.google.thought_signature.
 func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string) {
-	if signature == "" || block == nil || block.signatureEmitted {
+	if signature == "" || block == nil || block.signature != "" || block.signatureEmitted {
 		return
 	}
 	call := ToolCallDelta{Index: block.nativeIndex, ExtraContent: signatureExtraContent(signature)}

@@ -902,13 +902,19 @@ export class ChatCompletionsStreamEncoder {
   }
 
   // Carries a tool-block signature that arrives as a signature_delta rather than
-  // on the block start. Emits a supplemental tool_calls delta carrying
-  // extra_content.google.thought_signature, unless already emitted.
+  // on the block start. A block-start signature is authoritative, so this is
+  // absorbed when the block already carries one; otherwise it emits a
+  // supplemental tool_calls delta carrying extra_content.google.thought_signature.
   #queueToolSignature(
     block: Extract<EncoderBlock, { kind: "tool" }>,
     signature: string,
   ): void {
-    if (signature === "" || block.signatureEmitted === true) return;
+    if (
+      signature === "" ||
+      block.signature !== undefined ||
+      block.signatureEmitted === true
+    )
+      return;
     block.signatureEmitted = true;
     this.#pendingTools.push(
       this.#chunk({

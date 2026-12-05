@@ -1,0 +1,45 @@
+{
+  "name": "chatcompletions.nonstream.extra-content-malformed-thought-signature-to-ir",
+  "description": "A tool call whose extra_content.google.thought_signature is not a string (a malformed vendor extension) is ignored leniently: the tool_use maps without a signature and no loss is reported, consistently across implementations (spec/10 N-CC-18).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "id": "chatcmpl-bad",
+    "object": "chat.completion",
+    "created": 1720000000,
+    "model": "gpt-4o-mini",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" },
+              "extra_content": { "google": { "thought_signature": 123 } }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "chatcmpl-bad",
+    "model": "gpt-4o-mini",
+    "content": [
+      { "type": "tool_use", "id": "call_1", "name": "get_weather", "input": "{\"city\":\"Paris\"}" }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 5, "output_tokens": 3 }
+  },
+  "expected_losses": [],
+  "tags": ["response", "tools", "signature", "gemini", "lenient"]
+}
