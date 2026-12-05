@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Chat Completions now maps the Gemini OpenAI-compatibility tool-call extension
+  `extra_content.google.thought_signature` (spec/10 N-CC-18, Go reference
+  implementation): decode restores the token to `ToolUseBlock.Signature`, and
+  encode renders it back on the tool call (or a supplemental delta in streams).
+  This lets a Gemini thought signature round-trip through the Chat face instead
+  of surfacing as an `unmapped-field` loss that trips a fail-closed stream
+  decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses.
+  Other language implementations are updated in follow-up changes.
+
 ## [v3.6.0] - 2026-12-05
 
 ### Added
