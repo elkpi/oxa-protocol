@@ -43,20 +43,24 @@ class FloatToken:
     Rust/TypeScript/C++ harnesses; zero is accepted at any exponent.
     """
 
-    __slots__ = ("token", "_identity", "_identity_token")
+    __slots__ = ("token", "_identity_cache")
 
     def __init__(self, token: str) -> None:
         self.token = token
-        self._identity = _decimal_identity(token)
-        self._identity_token = token
+        self._identity_cache = (token, _decimal_identity(token))
+
+    def _identity_for(self, token: str) -> str:
+        cached_token, cached_identity = self._identity_cache
+        if token == cached_token:
+            return cached_identity
+        identity = _decimal_identity(token)
+        self._identity_cache = (token, identity)
+        return identity
 
     @property
     def identity(self) -> str:
-        """Return the cached identity while it matches the current token."""
-        if self.token != self._identity_token:
-            self._identity = _decimal_identity(self.token)
-            self._identity_token = self.token
-        return self._identity
+        """Return the identity for a snapshot of the current token."""
+        return self._identity_for(self.token)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"FloatToken({self.token!r})"
@@ -126,11 +130,9 @@ def _literal_text(value: Any, is_token: bool) -> str | None:
     return None
 
 
-def _is_integer_number(value: Any, is_token: bool) -> bool:
-    """True when value is spelled as an integer (no fraction or exponent), the
-    INV-7 distinction: 1 and 1.0 differ. Bools are not numbers."""
-    text = _literal_text(value, is_token)
-    return text is not None and not any(ch in text for ch in ".eE")
+def _is_integer_number(text: str) -> bool:
+    """Whether a validated number spelling has no fraction or exponent."""
+    return not any(ch in text for ch in ".eE")
 
 
 def _carrier_source(carrier: RawJSONObject) -> Any:
@@ -180,14 +182,8 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
         # builtin numbers (Jev carries raw number literals, INV-1); builtin-vs-
         # builtin comparisons below keep the INV-7 int/float distinction.
         loc = path or "<root>"
-        # INV-7: an integer does not match a float, whichever side carries the
-        # token.
-        if _is_integer_number(expected, expected_is_token) != _is_integer_number(
-            actual, actual_is_token
-        ):
-            raise AssertionError(
-                f"type mismatch at {loc}: integer does not match float (INV-7)"
-            )
+        # Use the same spelling snapshots for type checks and normalization,
+        # even if a caller changes a token while this comparison is running.
         expected_text = _literal_text(expected, expected_is_token)
         actual_text = _literal_text(actual, actual_is_token)
         if expected_text is None or actual_text is None:
@@ -195,13 +191,17 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
                 f"type mismatch at {loc}: a token-preserving number cannot "
                 "match a non-number"
             )
+        if _is_integer_number(expected_text) != _is_integer_number(actual_text):
+            raise AssertionError(
+                f"type mismatch at {loc}: integer does not match float (INV-7)"
+            )
         try:
             expected_identity = (
-                expected.identity if isinstance(expected, FloatToken)
+                expected._identity_for(expected_text) if isinstance(expected, FloatToken)
                 else _decimal_identity(expected_text)
             )
             actual_identity = (
-                actual.identity if isinstance(actual, FloatToken)
+                actual._identity_for(actual_text) if isinstance(actual, FloatToken)
                 else _decimal_identity(actual_text)
             )
         except ValueError as exc:

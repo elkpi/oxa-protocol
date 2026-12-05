@@ -1,9 +1,13 @@
 """Tests for the oxa.vectest package."""
 
+import importlib
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from oxa._wire import RawJSONObject
 from oxa.ir import Loss
@@ -129,6 +133,34 @@ class VectestHarnessTest(unittest.TestCase):
         compare_json(changed, FloatToken("2.0"))
         with self.assertRaises(AssertionError):
             compare_json(changed, FloatToken("1.0"))
+
+    def test_float_token_cache_stays_consistent_when_token_changes_during_read(self) -> None:
+        module = importlib.import_module("oxa.vectest.compare")
+        original = module._decimal_identity
+        started = threading.Event()
+        resume = threading.Event()
+        token = FloatToken("1.0")
+        token.token = "2.0"
+
+        def paused_identity(value):
+            if value == "2.0":
+                started.set()
+                if not resume.wait(5):
+                    raise TimeoutError("identity calculation did not resume")
+            return original(value)
+
+        with patch.object(module, "_decimal_identity", side_effect=paused_identity):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(lambda: token.identity)
+                try:
+                    self.assertTrue(started.wait(5))
+                    token.token = "3.0"
+                finally:
+                    resume.set()
+                self.assertEqual(future.result(timeout=5), "+2e0")
+        compare_json(token, FloatToken("3.0"))
+        with self.assertRaises(AssertionError):
+            compare_json(token, FloatToken("2.0"))
 
     def test_compare_json_keeps_integer_type_fidelity_for_tokens(self) -> None:
         # INV-7 holds for every pairing of token and builtin numbers: an integer
