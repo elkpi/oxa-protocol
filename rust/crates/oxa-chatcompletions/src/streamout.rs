@@ -7,9 +7,10 @@ use crate::encode::{encode_finish_reason, validate_usage};
 use crate::error::Error;
 use crate::normalize::loss;
 use crate::types::{
-    ChoiceDelta, Chunk, CompletionTokensDetailsWire, CustomCallWire, DeltaPayload, FunctionDelta,
-    OBJECT_CHAT_COMPLETION_CHUNK, PromptTokensDetailsWire, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM,
-    TOOL_TYPE_FUNCTION, ToolCallDelta, UsageWire,
+    ChoiceDelta, Chunk, CompletionTokensDetailsWire, CustomCallWire, DeltaPayload,
+    ExtraContentWire, FunctionDelta, GoogleExtraContentWire, OBJECT_CHAT_COMPLETION_CHUNK,
+    PromptTokensDetailsWire, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCallDelta,
+    UsageWire,
 };
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct StreamEncoder {
     event_ordinal: usize,
     part_signature_reported: bool,
     part_signature_delta_seen: bool,
+    tool_signature: Option<String>,
+    tool_signature_emitted: bool,
 }
 
 impl StreamEncoder {
@@ -75,7 +78,40 @@ impl StreamEncoder {
             event_ordinal: 0,
             part_signature_reported: false,
             part_signature_delta_seen: false,
+            tool_signature: None,
+            tool_signature_emitted: false,
         }
+    }
+
+    fn queue_tool_signature(&mut self, signature: &str) {
+        if signature.is_empty() || self.tool_signature_emitted {
+            return;
+        }
+        self.tool_signature_emitted = true;
+        let native_index = self.active.as_ref().map(|a| a.native_index).unwrap_or(0);
+        let call = ToolCallDelta {
+            index: native_index,
+            id: None,
+            kind: None,
+            function: None,
+            custom: None,
+            extra_content: Some(extra_content_for(signature)),
+        };
+        self.pending_tools.push(Chunk {
+            id: self.id.clone(),
+            object: OBJECT_CHAT_COMPLETION_CHUNK.to_string(),
+            created: 0,
+            model: self.model.clone(),
+            choices: vec![ChoiceDelta {
+                index: 0,
+                delta: DeltaPayload {
+                    tool_calls: Some(vec![call]),
+                    ..Default::default()
+                },
+                finish_reason: None,
+            }],
+            usage: None,
+        });
     }
 
     /// Pushes one IR event and returns the chunks and losses it produces.
@@ -120,6 +156,8 @@ impl StreamEncoder {
                 self.next_ir_index += 1;
                 self.part_signature_reported = false;
                 self.part_signature_delta_seen = false;
+                self.tool_signature = None;
+                self.tool_signature_emitted = false;
                 match block {
                     Block::Text {
                         citations,
@@ -239,18 +277,8 @@ impl StreamEncoder {
                             tool_started: false,
                             citation_loss_seen: false,
                         });
-                        let losses = if signature.as_ref().is_some_and(|s| !s.is_empty()) {
-                            self.part_signature_reported = true;
-                            vec![loss(
-                                format!("events[{ordinal}].block"),
-                                "signature",
-                                LossReason::UnmappedField,
-                                "Chat Completions carries no signature field on content parts or tool_calls",
-                            )]
-                        } else {
-                            Vec::new()
-                        };
-                        Ok((Vec::new(), losses))
+                        self.tool_signature = signature.clone().filter(|s| !s.is_empty());
+                        Ok((Vec::new(), Vec::new()))
                     }
                     Block::CustomToolUse {
                         id, name, input, ..
@@ -339,6 +367,20 @@ impl StreamEncoder {
                 }
             }
             Event::ContentBlockDelta { index, delta } => {
+                // A tool-block signature is rendered as extra_content, not a loss.
+                if let Delta::SignatureDelta { signature } = delta
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.index == *index && a.kind == StreamBlockKind::Tool)
+                {
+                    if self.part_signature_delta_seen {
+                        return Err(Error::new("chatcompletions: duplicate signature_delta"));
+                    }
+                    self.part_signature_delta_seen = true;
+                    self.queue_tool_signature(signature);
+                    return Ok((Vec::new(), Vec::new()));
+                }
                 let Some(active) = &mut self.active else {
                     return Err(Error::new(
                         "chatcompletions: ContentBlockDelta out of grammar order",
@@ -445,8 +487,21 @@ impl StreamEncoder {
                             ));
                         };
                         active.fragments.push(partial_json.clone());
-                        let chunk =
-                            make_tool_argument_chunk(&self.id, &self.model, active, partial_json);
+                        let extra = if !active.tool_started && !self.tool_signature_emitted {
+                            self.tool_signature.clone()
+                        } else {
+                            None
+                        };
+                        if extra.is_some() {
+                            self.tool_signature_emitted = true;
+                        }
+                        let chunk = make_tool_argument_chunk(
+                            &self.id,
+                            &self.model,
+                            active,
+                            partial_json,
+                            extra.as_deref(),
+                        );
                         self.pending_tools.push(chunk);
                         Ok((Vec::new(), Vec::new()))
                     }
@@ -491,8 +546,21 @@ impl StreamEncoder {
                         // Synthesize native argument delta
                         let full = act.tool_input.clone();
                         act.fragments.push(full.clone());
-                        let chunk =
-                            make_tool_argument_chunk(&self.id, &self.model, &mut act, &full);
+                        let extra = if !act.tool_started && !self.tool_signature_emitted {
+                            self.tool_signature.clone()
+                        } else {
+                            None
+                        };
+                        if extra.is_some() {
+                            self.tool_signature_emitted = true;
+                        }
+                        let chunk = make_tool_argument_chunk(
+                            &self.id,
+                            &self.model,
+                            &mut act,
+                            &full,
+                            extra.as_deref(),
+                        );
                         self.pending_tools.push(chunk);
                     }
                     if act.fragments.concat() != act.tool_input {
@@ -606,11 +674,20 @@ impl StreamEncoder {
     }
 }
 
+fn extra_content_for(signature: &str) -> ExtraContentWire {
+    ExtraContentWire {
+        google: Some(GoogleExtraContentWire {
+            thought_signature: Some(signature.to_string()),
+        }),
+    }
+}
+
 fn make_tool_argument_chunk(
     id: &str,
     model: &str,
     block: &mut StreamEncodeBlock,
     arguments: &str,
+    extra: Option<&str>,
 ) -> Chunk {
     let function = FunctionDelta {
         arguments: Some(arguments.to_string()),
@@ -619,6 +696,11 @@ fn make_tool_argument_chunk(
         } else {
             None
         },
+    };
+    let extra_content = if !block.tool_started {
+        extra.map(extra_content_for)
+    } else {
+        None
     };
     let call = ToolCallDelta {
         index: block.native_index,
@@ -634,6 +716,7 @@ fn make_tool_argument_chunk(
         },
         function: Some(function),
         custom: None,
+        extra_content,
     };
     block.tool_started = true;
     Chunk {
@@ -681,6 +764,7 @@ fn make_custom_tool_argument_chunk(
         },
         function: None,
         custom: Some(custom),
+        extra_content: None,
     };
     block.tool_started = true;
     Chunk {

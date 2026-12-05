@@ -12,9 +12,9 @@ use oxa_ir::{
 use crate::error::Error;
 use crate::types::{
     CONTENT_PART_TYPE_FILE, CONTENT_PART_TYPE_IMAGE_URL, CONTENT_PART_TYPE_TEXT, ContentPart,
-    ContentValue, CustomCallWire, FileWire, FunctionWire, ImageURLWire, InputAudioWire, Message,
-    ROLE_ASSISTANT, ROLE_TOOL, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED,
-    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCall,
+    ContentValue, CustomCallWire, ExtraContentWire, FileWire, FunctionWire, GoogleExtraContentWire,
+    ImageURLWire, InputAudioWire, Message, ROLE_ASSISTANT, ROLE_TOOL, TOOL_CHOICE_AUTO,
+    TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCall,
 };
 
 pub(crate) fn loss(
@@ -395,6 +395,19 @@ fn is_valid_https_url(raw: &str) -> bool {
 /// N-CC-3 appends function tool calls after the assistant's normal content.
 /// The opaque arguments text becomes the IR raw input text directly (INV-1;
 /// the Rust IR carries the text without its JSON string envelope).
+/// Extracts the Gemini thought signature carried under
+/// `extra_content.google.thought_signature` (an OpenAI-compatibility
+/// extension). An empty signature counts as absent.
+fn tool_call_signature(call: &ToolCall) -> Option<String> {
+    call.extra_content
+        .as_ref()?
+        .google
+        .as_ref()?
+        .thought_signature
+        .clone()
+        .filter(|s| !s.is_empty())
+}
+
 pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, Vec<Loss>) {
     let mut blocks = Vec::with_capacity(calls.len());
     let mut losses = Vec::new();
@@ -428,7 +441,7 @@ pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, 
             name: func.name,
             input: func.arguments,
             native: Vec::new(),
-            signature: None,
+            signature: tool_call_signature(call),
         });
     }
     (blocks, losses)
@@ -1008,9 +1021,14 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                 }
             }
             Block::ToolUse { id, name, input, signature, .. } => {
-                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
-                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
-                }
+                let extra_content = signature
+                    .as_ref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| ExtraContentWire {
+                        google: Some(GoogleExtraContentWire {
+                            thought_signature: Some(s.clone()),
+                        }),
+                    });
                 out.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                     id: id.clone(),
                     kind: TOOL_TYPE_FUNCTION.to_string(),
@@ -1022,6 +1040,7 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                         arguments: input.clone(),
                     }),
                     custom: None,
+                    extra_content,
                 });
             }
             Block::CustomToolUse { id, name, input, .. } => {
@@ -1033,6 +1052,7 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                         name: Some(name.clone()),
                         input: Some(input.clone()),
                     }),
+                    extra_content: None,
                 });
             }
             Block::Document { .. } => losses.push(loss(

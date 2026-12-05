@@ -16,6 +16,7 @@ struct StreamToolCall {
     fragments: Vec<String>,
     skipped: bool,
     tool_type: String,
+    signature: Option<String>,
 }
 
 /// Incrementally converts a Chat Completions chunk stream into IR events.
@@ -245,6 +246,15 @@ impl StreamDecoder {
             if record.skipped {
                 continue;
             }
+            if let Some(extra) = &call.extra_content
+                && let Some(sig) = extra
+                    .google
+                    .as_ref()
+                    .and_then(|g| g.thought_signature.as_ref())
+                && !sig.is_empty()
+            {
+                record.signature = Some(sig.clone());
+            }
             if record.tool_type == TOOL_TYPE_CUSTOM {
                 if let Some(custom) = &call.custom {
                     if let Some(name) = &custom.name {
@@ -340,7 +350,7 @@ impl StreamDecoder {
                         name: call.name.clone(),
                         input: full_input,
                         native: Vec::new(),
-                        signature: None,
+                        signature: call.signature.clone(),
                     },
                 });
                 for fragment in &call.fragments {

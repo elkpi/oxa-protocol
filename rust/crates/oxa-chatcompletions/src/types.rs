@@ -197,6 +197,20 @@ pub struct Message {
     pub function_call: Option<Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraContentWire {
+    #[serde(rename = "google", skip_serializing_if = "Option::is_none")]
+    pub google: Option<GoogleExtraContentWire>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoogleExtraContentWire {
+    #[serde(rename = "thought_signature", skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
+}
+
 /// An assistant function invocation. `arguments` is opaque raw JSON text
 /// (INV-1); it is never parsed on any conversion path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -210,6 +224,8 @@ pub struct ToolCall {
     pub function: Option<FunctionWire>,
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
+    #[serde(rename = "extra_content", skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<ExtraContentWire>,
 }
 
 /// One element of a parts-array message content.
@@ -401,6 +417,8 @@ pub struct ToolCallDelta {
     pub function: Option<FunctionDelta>,
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
+    #[serde(rename = "extra_content", skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<ExtraContentWire>,
 }
 
 /// The incremental function payload of a tool call.
