@@ -1285,28 +1285,28 @@ function decodeContent(
   return blocks;
 }
 
-// toolCallSignature extracts the Gemini thought signature carried under
-// extra_content.google.thought_signature (an OpenAI-compatibility extension).
-// An empty string means the extension is absent or carries no signature.
-function toolCallSignature(call: JsonObject): string | undefined {
+// classifyExtraContent classifies the opaque extra_content value. It returns
+// the mapped signature (if any) and whether the present value is an
+// unrecognized shape that must be reported as an unmapped-field loss: a
+// non-object wrapper, non-object google, or non-string thought_signature.
+// Unknown sibling keys are left to the raw JSON audit (spec/10 N-CC-18).
+function classifyExtraContent(call: JsonObject): {
+  signature?: string;
+  invalid: boolean;
+} {
   const extra = call.extra_content;
-  if (
-    extra === undefined ||
-    extra === null ||
-    typeof extra !== "object" ||
-    Array.isArray(extra)
-  )
-    return undefined;
+  if (extra === undefined) return { invalid: false };
+  if (extra === null || typeof extra !== "object" || Array.isArray(extra))
+    return { invalid: true };
   const google = (extra as JsonObject).google;
-  if (
-    google === undefined ||
-    google === null ||
-    typeof google !== "object" ||
-    Array.isArray(google)
-  )
-    return undefined;
+  if (google === undefined) return { invalid: false };
+  if (google === null || typeof google !== "object" || Array.isArray(google))
+    return { invalid: true };
   const sig = (google as JsonObject).thought_signature;
-  return typeof sig === "string" && sig !== "" ? sig : undefined;
+  if (sig === undefined) return { invalid: false };
+  if (typeof sig !== "string") return { invalid: true };
+  if (sig === "") return { invalid: false };
+  return { signature: sig, invalid: false };
 }
 
 function decodeToolCalls(
@@ -1321,6 +1321,10 @@ function decodeToolCalls(
     const call = object(calls[index], `${path}[${index}]`);
     const type = string(call.type, `${path}[${index}].type`);
     if (type === "custom") {
+      if (call.extra_content !== undefined)
+        losses.push(
+          loss(`${path}[${index}]`, "extra_content", "unmapped-field"),
+        );
       const c = object(call.custom, `${path}[${index}].custom`);
       blocks.push({
         type: "custom_tool_use",
@@ -1335,7 +1339,9 @@ function decodeToolCalls(
       continue;
     }
     const fn = object(call.function, `${path}[${index}].function`);
-    const signature = toolCallSignature(call);
+    const { signature, invalid } = classifyExtraContent(call);
+    if (invalid)
+      losses.push(loss(`${path}[${index}]`, "extra_content", "unmapped-field"));
     blocks.push({
       type: "tool_use",
       id: string(call.id, `${path}[${index}].id`),

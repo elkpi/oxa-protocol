@@ -321,13 +321,14 @@ Each rule has a stable ID usable as a vector tag.
     `extra_content.google.thought_signature` as a non-empty JSON string, it maps
     verbatim to the resulting `ToolUseBlock.Signature` (INV-1 opaque string,
     spec/01 §3.4). The signature is emitted on the block (nonstream) or on
-    `content_block_start` (stream). A malformed signature value (non-string) is
-    ignored leniently — no signature is produced and it is NOT a structural
-    error — uniformly across implementations. Unrecognized sibling properties
-    (other vendors, extra keys under a recognized object) are not interpreted
-    and the raw JSON audit reports each as an `unmapped-field` loss (spec/02 §4).
-    A known string-valued `thought_signature` that is present does not produce a
-    loss even when siblings do.
+    `content_block_start` (stream). A malformed value — non-string signature,
+    non-object `extra_content`/`google`, or a custom tool call carrying
+    `extra_content` — is not mapped and is reported as one `unmapped-field`
+    loss rooted at the tool-call path on field `extra_content`; this is never a
+    structural error and is uniform across implementations. Unknown sibling
+    keys inside a recognized object are reported individually by the raw JSON
+    audit (spec/02 §4). A known string-valued `thought_signature` that is
+    present does not produce a loss even when siblings do.
   - **Encode.** An IR `ToolUseBlock.Signature` renders as
     `extra_content.google.thought_signature` on the corresponding tool call
     (nonstream) or on the tool call's first delta, or a supplemental delta when
@@ -380,7 +381,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | IR native request annotations with no CC representation | unmapped-field / degraded / unsupported-semantic | IR → request | reported on encode per spec/15 §4 |
 | IR stop reason outside the five known values | structural error | IR → response | not a loss; conversion fails |
 | IR `text` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Chat Completions has no text-part signature field. IR `tool_use` block signatures map instead via `extra_content.google.thought_signature` (N-CC-18) |
-| unrecognized `tool_calls[].extra_content` property (other vendor, extra key) | unmapped-field | request/response → IR | since 3.7.0: one loss per unrecognized property; only `extra_content.google.thought_signature` string is modeled (N-CC-18). A malformed non-string `thought_signature` is ignored leniently without a loss or error |
+| unrecognized `tool_calls[].extra_content` property (other vendor, extra key) | unmapped-field | request/response → IR | since 3.7.0: one loss per unrecognized property; only `extra_content.google.thought_signature` string is modeled (N-CC-18). A malformed value (non-string signature, non-object extra_content/google, custom call carrying extra_content) reports one `unmapped-field` on field `extra_content`, never a structural error |
 
 ## 9. References
 

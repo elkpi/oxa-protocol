@@ -286,16 +286,30 @@ def decode_image_url(raw: str, path: str) -> tuple[Block, Loss | None]:
     return ImageBlock(media_type=media_type, data=data), None
 
 
-def _tool_call_signature(call: dict[str, Any]) -> str | None:
-    """Extracts the Gemini thought signature from extra_content.google.thought_signature."""
-    extra = call.get("extra_content")
+def _classify_extra_content(call: dict[str, Any]) -> tuple[str | None, bool]:
+    """Returns (signature, invalid) for the opaque ``extra_content`` value.
+
+    ``invalid`` marks shapes that must be reported as an ``unmapped-field``
+    loss: a non-object wrapper, non-object ``google``, or non-string
+    ``thought_signature``. Unknown sibling keys are left to the raw JSON audit
+    (spec/10 N-CC-18). An empty signature is treated as absent.
+    """
+    if "extra_content" not in call:
+        return None, False
+    extra = call["extra_content"]
     if not isinstance(extra, dict):
-        return None
-    google = extra.get("google")
+        return None, True
+    if "google" not in extra:
+        return None, False
+    google = extra["google"]
     if not isinstance(google, dict):
-        return None
-    sig = google.get("thought_signature")
-    return sig if isinstance(sig, str) and sig else None
+        return None, True
+    if "thought_signature" not in google:
+        return None, False
+    sig = google["thought_signature"]
+    if not isinstance(sig, str):
+        return None, True
+    return (sig or None), False
 
 
 def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Block], list[Loss]]:
@@ -305,6 +319,15 @@ def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Bloc
     for index, call in enumerate(calls):
         call_type = call.get("type", "")
         if call_type == "custom":
+            if "extra_content" in call:
+                losses.append(
+                    loss(
+                        f"{path}[{index}]",
+                        "extra_content",
+                        LOSS_UNMAPPED_FIELD,
+                        "extra_content is not supported on custom tool calls",
+                    )
+                )
             custom = call.get("custom", {})
             blocks.append(
                 CustomToolUseBlock(
@@ -324,13 +347,23 @@ def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Bloc
                 )
             )
             continue
+        signature, invalid = _classify_extra_content(call)
+        if invalid:
+            losses.append(
+                loss(
+                    f"{path}[{index}]",
+                    "extra_content",
+                    LOSS_UNMAPPED_FIELD,
+                    "unrecognized extra_content shape; only google.thought_signature is modeled",
+                )
+            )
         func = call.get("function", {})
         blocks.append(
             ToolUseBlock(
                 id=call.get("id", ""),
                 name=func.get("name", ""),
                 input=func.get("arguments", ""),
-                signature=_tool_call_signature(call),
+                signature=signature,
             )
         )
     return blocks, losses

@@ -2067,7 +2067,7 @@
         "gemini",
         "lenient"
       ],
-      "sha256": "23c25eb03d5ce46facb6ea223d0c906a0c84fcd9d8aa67c9baedab1c3036bc96"
+      "sha256": "52005d8684f26c4e3ff827e4e213b3a09ef08d325ecf4309b2066e38bc38aec0"
     },
     {
       "name": "chatcompletions.nonstream.extra-content-unknown-to-ir",

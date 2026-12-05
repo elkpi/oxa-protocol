@@ -197,22 +197,6 @@ pub struct Message {
     pub function_call: Option<Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ExtraContentWire {
-    #[serde(rename = "google", skip_serializing_if = "Option::is_none")]
-    pub google: Option<GoogleExtraContentWire>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GoogleExtraContentWire {
-    // Held as a Value so a malformed (non-string) value is ignored rather than
-    // failing the decode (spec/10 N-CC-18); only a JSON string carries a signature.
-    #[serde(rename = "thought_signature", skip_serializing_if = "Option::is_none")]
-    pub thought_signature: Option<serde_json::Value>,
-}
-
 /// An assistant function invocation. `arguments` is opaque raw JSON text
 /// (INV-1); it is never parsed on any conversion path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -226,8 +210,11 @@ pub struct ToolCall {
     pub function: Option<FunctionWire>,
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
+    // Opaque vendor extension kept as a Value so any malformed shape decodes
+    // without error; the decoder interprets only google.thought_signature
+    // (spec/10 N-CC-18).
     #[serde(rename = "extra_content", skip_serializing_if = "Option::is_none")]
-    pub extra_content: Option<ExtraContentWire>,
+    pub extra_content: Option<Value>,
 }
 
 /// One element of a parts-array message content.
@@ -420,7 +407,7 @@ pub struct ToolCallDelta {
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
     #[serde(rename = "extra_content", skip_serializing_if = "Option::is_none")]
-    pub extra_content: Option<ExtraContentWire>,
+    pub extra_content: Option<Value>,
 }
 
 /// The incremental function payload of a tool call.

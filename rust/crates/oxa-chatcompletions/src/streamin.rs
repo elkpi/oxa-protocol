@@ -17,6 +17,7 @@ struct StreamToolCall {
     skipped: bool,
     tool_type: String,
     signature: Option<String>,
+    ec_loss_seen: bool,
 }
 
 /// Incrementally converts a Chat Completions chunk stream into IR events.
@@ -246,15 +247,22 @@ impl StreamDecoder {
             if record.skipped {
                 continue;
             }
-            if let Some(extra) = &call.extra_content
-                && let Some(sig) = extra
-                    .google
-                    .as_ref()
-                    .and_then(|g| g.thought_signature.as_ref())
-                    .and_then(|v| v.as_str())
-                && !sig.is_empty()
-            {
-                record.signature = Some(sig.to_string());
+            if call.extra_content.is_some() {
+                let (sig, invalid) =
+                    crate::normalize::classify_extra_content(call.extra_content.as_ref());
+                if invalid || record.tool_type == TOOL_TYPE_CUSTOM {
+                    if !record.ec_loss_seen {
+                        record.ec_loss_seen = true;
+                        self.losses.push(loss(
+                            format!("choices[0].delta.tool_calls[{}]", record.index),
+                            "extra_content",
+                            LossReason::UnmappedField,
+                            "unrecognized extra_content shape; only google.thought_signature is modeled",
+                        ));
+                    }
+                } else if let Some(sig) = sig {
+                    record.signature = Some(sig);
+                }
             }
             if record.tool_type == TOOL_TYPE_CUSTOM {
                 if let Some(custom) = &call.custom {

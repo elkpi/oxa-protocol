@@ -8,6 +8,7 @@ from typing import Any
 from oxa._wire import RawDocument, audit_feed
 from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
+    LOSS_UNMAPPED_FIELD,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
@@ -31,7 +32,7 @@ from oxa.ir import (
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import TOOL_TYPE_FUNCTION
 from oxa.openai.chatcompletions.decode import decode_finish_reason
-from oxa.openai.chatcompletions.normalize import loss
+from oxa.openai.chatcompletions.normalize import _classify_extra_content, loss
 
 
 @dataclass(slots=True)
@@ -43,6 +44,7 @@ class _StreamToolCall:
     skipped: bool = False
     tool_type: str = "function"
     signature: str = ""
+    ec_loss_seen: bool = False
 
 
 class StreamDecoder:
@@ -237,13 +239,21 @@ class StreamDecoder:
             if record.skipped:
                 continue
 
-            extra = call.get("extra_content")
-            if isinstance(extra, dict):
-                google = extra.get("google")
-                if isinstance(google, dict):
-                    sig = google.get("thought_signature")
-                    if isinstance(sig, str) and sig:
-                        record.signature = sig
+            if "extra_content" in call:
+                sig, invalid = _classify_extra_content(call)
+                if invalid or record.tool_type == "custom":
+                    if not record.ec_loss_seen:
+                        record.ec_loss_seen = True
+                        self._losses.append(
+                            loss(
+                                f"choices[0].delta.tool_calls[{record.index}]",
+                                "extra_content",
+                                LOSS_UNMAPPED_FIELD,
+                                "unrecognized extra_content shape; only google.thought_signature is modeled",
+                            )
+                        )
+                elif sig:
+                    record.signature = sig
 
             if record.tool_type == "custom":
                 custom = call.get("custom")

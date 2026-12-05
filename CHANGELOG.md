@@ -15,15 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `ToolUseBlock.Signature`, and encode renders it back on the tool call (or a
   supplemental delta in streams). A block-start signature is authoritative over a
   later `signature_delta`, so the rendered value does not depend on argument
-  chunking. A malformed (non-string) signature is ignored leniently — no error,
-  no loss — uniformly. This lets a Gemini thought signature round-trip through
-  the Chat face instead of surfacing as an `unmapped-field` loss that trips a
-  fail-closed stream decode. `TextBlock` and reasoning signatures remain
-  `unmapped-field` losses. `extra_content` is a non-standard extension, so this
-  output MUST only target Gemini-compatible Chat backends, not standard OpenAI
-  Chat. Rust note: `ToolCall`/`ToolCallDelta` gain a public `extra_content`
-  field, so downstream code constructing them with struct literals must add it
-  (or use `..Default::default()`).
+  chunking, and a delta-only signature rides on the first declared tool delta.
+  A malformed value (non-string signature, non-object `extra_content`/`google`,
+  or a custom call carrying `extra_content`) is reported as one `unmapped-field`
+  loss (never a structural error), uniformly across implementations. This lets a
+  Gemini thought signature round-trip through the Chat face instead of surfacing
+  as an `unmapped-field` loss that trips a fail-closed stream decode. `TextBlock`
+  and reasoning signatures remain `unmapped-field` losses. `extra_content` is a
+  non-standard extension, so this output MUST only target Gemini-compatible Chat
+  backends, not standard OpenAI Chat. Rust note: `ToolCall`/`ToolCallDelta` carry
+  `extra_content: Option<serde_json::Value>`, so downstream code constructing
+  them with struct literals must add the field (or use `..Default::default()`).
 
 ## [v3.6.0] - 2026-12-05
 

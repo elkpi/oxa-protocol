@@ -293,6 +293,24 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
     return invalid_argument(path + ": content must be a string or parts array");
 }
 
+// Classifies an opaque extra_content value. Returns (signature, invalid):
+// invalid marks a non-object wrapper, non-object google, or non-string
+// thought_signature that must be reported as an unmapped-field loss. Unknown
+// sibling keys are left to the raw JSON audit (spec/10 N-CC-18).
+static std::pair<std::optional<std::string>, bool> classify_extra_content(const json::Value* ec) {
+    if (!ec) return {std::nullopt, false};
+    if (!ec->is_object()) return {std::nullopt, true};
+    const auto* g = ec->find("google");
+    if (!g) return {std::nullopt, false};
+    if (!g->is_object()) return {std::nullopt, true};
+    const auto* s = g->find("thought_signature");
+    if (!s) return {std::nullopt, false};
+    if (!s->is_string()) return {std::nullopt, true};
+    const std::string& str = s->as_string();
+    if (str.empty()) return {std::nullopt, false};
+    return {str, false};
+}
+
 std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
     const json::Value* tool_calls, const std::string& path) {
     std::vector<ir::Block> blocks;
@@ -305,6 +323,11 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
         const auto* type_val = tc.find("type");
         std::string kind = type_val && type_val->is_string() ? type_val->as_string() : "";
         if (kind == "custom") {
+            if (tc.find("extra_content") != nullptr) {
+                losses.push_back(make_cc_loss(
+                    path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                    "extra_content is not supported on custom tool calls"));
+            }
             std::string id;
             if (const auto* id_val = tc.find("id"); id_val && id_val->is_string()) id = id_val->as_string();
             std::string name;
@@ -331,12 +354,13 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
             if (const auto* av = fn->find("arguments"); av && av->is_string()) args = av->as_string();
         }
         ir::ToolUseBlock block{std::move(id), std::move(name), std::move(args)};
-        if (const auto* ec = tc.find("extra_content"); ec && ec->is_object()) {
-            if (const auto* g = ec->find("google"); g && g->is_object()) {
-                if (const auto* s = g->find("thought_signature"); s && s->is_string() && !s->as_string().empty())
-                    block.signature = s->as_string();
-            }
+        auto [signature, invalid] = classify_extra_content(tc.find("extra_content"));
+        if (invalid) {
+            losses.push_back(make_cc_loss(
+                path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                "unrecognized extra_content shape; only google.thought_signature is modeled"));
         }
+        block.signature = signature;
         blocks.push_back(std::move(block));
     }
     return {blocks, losses};
@@ -2072,10 +2096,18 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                     record.fragments.push_back(std::move(a));
                 }
             }
-            if (const auto* ec = tc.find("extra_content"); ec && ec->is_object()) {
-                if (const auto* g = ec->find("google"); g && g->is_object()) {
-                    if (const auto* s = g->find("thought_signature"); s && s->is_string() && !s->as_string().empty())
-                        record.signature = s->as_string();
+            if (const auto* ec = tc.find("extra_content"); ec != nullptr) {
+                auto [signature, invalid] = classify_extra_content(ec);
+                if (invalid || record.tool_type == "custom") {
+                    if (!record.ec_loss_seen) {
+                        record.ec_loss_seen = true;
+                        losses_.push_back(make_cc_loss(
+                            "choices[0].delta.tool_calls[" + std::to_string(idx) + "]",
+                            "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                            "unrecognized extra_content shape; only google.thought_signature is modeled"));
+                    }
+                } else if (signature) {
+                    record.signature = *signature;
                 }
             }
         }
@@ -2371,20 +2403,26 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     // A block-start signature is authoritative; a later delta is
                     // absorbed so the rendered signature never depends on chunking.
                     const bool has_start_signature = active_->signature && !active_->signature->empty();
-                    if (!has_start_signature && !sd.signature.empty() && !active_->signature_emitted) {
-                        active_->signature_emitted = true;
-                        json::Value delta = json::Value::object();
-                        json::Value tcs = json::Value::array();
-                        json::Value tc = json::Value::object();
-                        tc.set("index", json::Value::integer(active_->native_index));
-                        json::Value g = json::Value::object();
-                        g.set("thought_signature", json::Value::string(sd.signature));
-                        json::Value ec = json::Value::object();
-                        ec.set("google", std::move(g));
-                        tc.set("extra_content", std::move(ec));
-                        tcs.push_back(std::move(tc));
-                        delta.set("tool_calls", std::move(tcs));
-                        pending_tools_.push_back(make_base_chunk(std::move(delta)));
+                    if (!has_start_signature && !sd.signature.empty()) {
+                        if (!active_->tool_started) {
+                            // No declaration emitted yet: attach to the first
+                            // synthesized delta so extra_content never precedes it.
+                            active_->signature = sd.signature;
+                        } else if (!active_->signature_emitted) {
+                            active_->signature_emitted = true;
+                            json::Value delta = json::Value::object();
+                            json::Value tcs = json::Value::array();
+                            json::Value tc = json::Value::object();
+                            tc.set("index", json::Value::integer(active_->native_index));
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(sd.signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tc.set("extra_content", std::move(ec));
+                            tcs.push_back(std::move(tc));
+                            delta.set("tool_calls", std::move(tcs));
+                            pending_tools_.push_back(make_base_chunk(std::move(delta)));
+                        }
                     }
                     return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
                 }

@@ -34,10 +34,11 @@ type streamEncodeBlock struct {
 	citationLossSeen bool
 	signatureSeen    bool
 	// signature carries a tool-block thought signature to render as
-	// extra_content on the tool call delta (since 3.7.0). signatureEmitted is
-	// set once it has been written so a later SignatureDelta is absorbed.
-	signature        string
-	signatureEmitted bool
+	// extra_content on the tool call delta (since 3.7.0). A block-start signature
+	// is authoritative; signatureEmitted is set once it has been written.
+	signature          string
+	signatureEmitted   bool
+	signatureDeltaSeen bool
 }
 
 // StreamEncoder incrementally converts an IR event stream into Chat
@@ -252,8 +253,15 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			return nil, nil, nil
 		case streamToolBlock:
 			if delta, ok := event.Delta.(ir.SignatureDelta); ok {
+				if e.active.signatureDeltaSeen {
+					return nil, nil, fmt.Errorf("chatcompletions: duplicate signature_delta")
+				}
+				e.active.signatureDeltaSeen = true
 				e.queueToolSignature(e.active, delta.Signature)
 				return nil, nil, nil
+			}
+			if e.active.signatureDeltaSeen {
+				return nil, nil, fmt.Errorf("chatcompletions: content delta after signature_delta")
 			}
 			delta, ok := event.Delta.(ir.InputJSONDelta)
 			if !ok {
@@ -395,6 +403,13 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 // tool_calls delta carrying extra_content.google.thought_signature.
 func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string) {
 	if signature == "" || block == nil || block.signature != "" || block.signatureEmitted {
+		return
+	}
+	if !block.toolStarted {
+		// No tool declaration emitted yet: attach the signature to the first
+		// (possibly synthesized) arguments delta so extra_content never precedes
+		// id/type/function in the native stream.
+		block.signature = signature
 		return
 	}
 	call := ToolCallDelta{Index: block.nativeIndex, ExtraContent: signatureExtraContent(signature)}

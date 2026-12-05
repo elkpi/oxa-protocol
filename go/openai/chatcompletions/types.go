@@ -456,39 +456,41 @@ type ToolCall struct {
 	Type     string          `json:"type"`
 	Function FunctionWire    `json:"function"`
 	Custom   *CustomCallWire `json:"custom,omitempty"`
-	// ExtraContent carries the vendor extension object some OpenAI-compatible
-	// backends (e.g. Gemini) attach to a tool call. Only
-	// google.thought_signature is modeled (since 3.7.0); other shapes are
-	// reported by the raw JSON audit as unmapped-field losses.
-	ExtraContent *ExtraContentWire `json:"extra_content,omitempty"`
+	// ExtraContent is the raw vendor extension object some OpenAI-compatible
+	// backends (e.g. Gemini) attach to a tool call. It is kept opaque here and
+	// interpreted by the decoder (spec/10 N-CC-18): only
+	// extra_content.google.thought_signature maps to a signature; any other
+	// present shape is reported as an unmapped-field loss, never a structural
+	// error.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 func (c ToolCall) MarshalJSON() ([]byte, error) {
 	if c.Type == ir.ToolTypeCustom {
 		type wire struct {
-			ID           string            `json:"id"`
-			Type         string            `json:"type"`
-			Custom       *CustomCallWire   `json:"custom"`
-			ExtraContent *ExtraContentWire `json:"extra_content,omitempty"`
+			ID           string          `json:"id"`
+			Type         string          `json:"type"`
+			Custom       *CustomCallWire `json:"custom"`
+			ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 		}
 		return json.Marshal(wire{ID: c.ID, Type: c.Type, Custom: c.Custom, ExtraContent: c.ExtraContent})
 	}
 	type wire struct {
-		ID           string            `json:"id"`
-		Type         string            `json:"type"`
-		Function     FunctionWire      `json:"function"`
-		ExtraContent *ExtraContentWire `json:"extra_content,omitempty"`
+		ID           string          `json:"id"`
+		Type         string          `json:"type"`
+		Function     FunctionWire    `json:"function"`
+		ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 	}
 	return json.Marshal(wire{ID: c.ID, Type: c.Type, Function: c.Function, ExtraContent: c.ExtraContent})
 }
 
 func (c *ToolCall) UnmarshalJSON(data []byte) error {
 	type wire struct {
-		ID           string            `json:"id"`
-		Type         string            `json:"type"`
-		Function     FunctionWire      `json:"function"`
-		Custom       *CustomCallWire   `json:"custom"`
-		ExtraContent *ExtraContentWire `json:"extra_content"`
+		ID           string          `json:"id"`
+		Type         string          `json:"type"`
+		Function     FunctionWire    `json:"function"`
+		Custom       *CustomCallWire `json:"custom"`
+		ExtraContent json.RawMessage `json:"extra_content"`
 	}
 	var aux wire
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -500,22 +502,6 @@ func (c *ToolCall) UnmarshalJSON(data []byte) error {
 	c.Custom = aux.Custom
 	c.ExtraContent = aux.ExtraContent
 	return nil
-}
-
-// ExtraContentWire is the vendor extension object carried on a Chat Completions
-// tool call / tool call delta by OpenAI-compatible backends. Only the Gemini
-// thought signature is modeled.
-type ExtraContentWire struct {
-	Google *GoogleExtraContentWire `json:"google,omitempty"`
-}
-
-// GoogleExtraContentWire carries the Gemini thought signature, an opaque
-// reasoning-replay token returned on tool calls (OpenAI compatibility).
-type GoogleExtraContentWire struct {
-	// ThoughtSignature is held as raw JSON so a malformed (non-string) value is
-	// ignored rather than failing the whole decode (spec/10 N-CC-18). A valid
-	// JSON string is the opaque signature; anything else yields no signature.
-	ThoughtSignature json.RawMessage `json:"thought_signature,omitempty"`
 }
 
 type CustomCallWire struct {
@@ -614,8 +600,9 @@ type ToolCallDelta struct {
 	Type     *string              `json:"type,omitempty"`
 	Function *FunctionDelta       `json:"function,omitempty"`
 	Custom   *CustomCallDeltaWire `json:"custom,omitempty"`
-	// ExtraContent mirrors ToolCall.ExtraContent on the streaming delta.
-	ExtraContent *ExtraContentWire `json:"extra_content,omitempty"`
+	// ExtraContent mirrors ToolCall.ExtraContent on the streaming delta. It is
+	// carried opaquely and interpreted by the decoder (spec/10 N-CC-18).
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // FunctionDelta is the incremental function payload of a tool call. Arguments

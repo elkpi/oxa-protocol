@@ -477,6 +477,10 @@ class StreamEncoder:
         """
         if not signature or block.signature or block.signature_emitted:
             return
+        if not block.tool_started:
+            # No declaration emitted yet: attach to the first synthesized delta.
+            block.signature = signature
+            return
         block.signature_emitted = True
         call_delta: dict[str, Any] = {
             "index": block.native_index,

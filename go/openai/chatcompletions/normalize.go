@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -22,25 +23,58 @@ func partSignatureLoss(path string) ir.Loss {
 }
 
 // toolCallSignature extracts the Gemini thought signature carried under
-// extra_content.google.thought_signature, an OpenAI-compatibility extension.
-// A malformed (non-string) value is ignored rather than treated as an error,
-// consistent across implementations; an empty or absent value yields "".
-func toolCallSignature(ec *ExtraContentWire) string {
-	if ec == nil || ec.Google == nil || len(ec.Google.ThoughtSignature) == 0 {
-		return ""
-	}
-	var signature string
-	if err := json.Unmarshal(ec.Google.ThoughtSignature, &signature); err != nil {
-		return ""
-	}
+// extra_content.google.thought_signature. A malformed or absent value yields "".
+func toolCallSignature(raw json.RawMessage) string {
+	signature, _ := decodeExtraContent(raw)
 	return signature
+}
+
+// decodeExtraContent classifies an opaque extra_content value. It returns the
+// mapped signature (empty when none) and whether the present value is a shape
+// that must be reported as an unmapped-field loss: a non-object wrapper, a
+// non-object google, or a non-string thought_signature. Unknown sibling keys
+// are left to the raw JSON audit (spec/10 N-CC-18).
+func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", true
+	}
+	var wrapper struct {
+		Google json.RawMessage `json:"google"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapper); err != nil {
+		return "", true
+	}
+	googleRaw := bytes.TrimSpace(wrapper.Google)
+	if len(googleRaw) == 0 {
+		return "", false // no google: unknown sibling keys are audited separately
+	}
+	if googleRaw[0] != '{' {
+		return "", true
+	}
+	var google struct {
+		ThoughtSignature json.RawMessage `json:"thought_signature"`
+	}
+	if err := json.Unmarshal(googleRaw, &google); err != nil {
+		return "", true
+	}
+	if len(google.ThoughtSignature) == 0 {
+		return "", false
+	}
+	if err := json.Unmarshal(google.ThoughtSignature, &signature); err != nil {
+		return "", true
+	}
+	return signature, false
 }
 
 // signatureExtraContent wraps a tool signature in the Gemini
 // extra_content.google.thought_signature wire shape.
-func signatureExtraContent(signature string) *ExtraContentWire {
-	raw, _ := json.Marshal(signature) // a Go string always marshals to a JSON string
-	return &ExtraContentWire{Google: &GoogleExtraContentWire{ThoughtSignature: raw}}
+func signatureExtraContent(signature string) json.RawMessage {
+	quoted, _ := json.Marshal(signature) // a Go string always marshals to a JSON string
+	return json.RawMessage(`{"google":{"thought_signature":` + string(quoted) + `}}`)
 }
 
 // N-CC-1 normalizes Chat Completions string and parts-array content into IR
@@ -435,6 +469,12 @@ func decodeToolCalls(calls []ToolCall, path string) ([]ir.Block, []ir.Loss) {
 	var losses []ir.Loss
 	for i, call := range calls {
 		if call.Type == ir.ToolTypeCustom {
+			if len(call.ExtraContent) != 0 {
+				losses = append(losses, loss(
+					fmt.Sprintf("%s[%d]", path, i), "extra_content", ir.LossUnmappedField,
+					"extra_content is not supported on custom tool calls",
+				))
+			}
 			if call.Custom == nil {
 				losses = append(losses, loss(
 					fmt.Sprintf("%s[%d]", path, i), "custom", ir.LossUnsupportedSemantic,
@@ -479,11 +519,18 @@ func decodeToolCalls(calls []ToolCall, path string) ([]ir.Block, []ir.Loss) {
 			))
 			continue
 		}
+		signature, invalid := decodeExtraContent(call.ExtraContent)
+		if invalid {
+			losses = append(losses, loss(
+				fmt.Sprintf("%s[%d]", path, i), "extra_content", ir.LossUnmappedField,
+				"unrecognized extra_content shape; only google.thought_signature is modeled",
+			))
+		}
 		block := ir.ToolUseBlock{
 			ID: call.ID, Name: call.Function.Name, Input: json.RawMessage(input),
 		}
-		if sig := toolCallSignature(call.ExtraContent); sig != "" {
-			block.Signature = sig
+		if signature != "" {
+			block.Signature = signature
 		}
 		blocks = append(blocks, block)
 	}

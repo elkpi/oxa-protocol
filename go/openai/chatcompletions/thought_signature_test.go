@@ -7,27 +7,45 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+// extraSig reads the rendered signature out of an opaque extra_content value.
+func extraSig(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var wrapper struct {
+		Google struct {
+			ThoughtSignature json.RawMessage `json:"thought_signature"`
+		} `json:"google"`
+	}
+	if json.Unmarshal(raw, &wrapper) != nil {
+		return ""
+	}
+	var signature string
+	_ = json.Unmarshal(wrapper.Google.ThoughtSignature, &signature)
+	return signature
+}
+
+func decodeOneResponse(t *testing.T, toolCallJSON string) (*ir.Response, []ir.Loss, error) {
+	t.Helper()
+	raw := []byte(`{"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[` + toolCallJSON + `]},"finish_reason":"tool_calls"}]}`)
+	return DecodeResponseJSON(raw)
+}
+
 func TestToolCallThoughtSignatureDecodeResponse(t *testing.T) {
-	raw := []byte(`{"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"SIG"}}}]},"finish_reason":"tool_calls"}]}`)
-	resp, losses, err := DecodeResponseJSON(raw)
+	resp, losses, err := decodeOneResponse(t, `{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"SIG"}}}`)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if len(losses) != 0 {
 		t.Fatalf("losses = %+v, want none", losses)
 	}
-	tool, ok := resp.Content[0].(ir.ToolUseBlock)
-	if !ok {
-		t.Fatalf("block = %T, want ToolUseBlock", resp.Content[0])
-	}
-	if tool.Signature != "SIG" {
+	if tool := resp.Content[0].(ir.ToolUseBlock); tool.Signature != "SIG" {
 		t.Fatalf("signature = %q, want SIG", tool.Signature)
 	}
 }
 
 func TestToolCallThoughtSignatureEmptyIsAbsent(t *testing.T) {
-	raw := []byte(`{"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":""}}}]},"finish_reason":"tool_calls"}]}`)
-	resp, losses, err := DecodeResponseJSON(raw)
+	resp, losses, err := decodeOneResponse(t, `{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":""}}}`)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -39,17 +57,47 @@ func TestToolCallThoughtSignatureEmptyIsAbsent(t *testing.T) {
 	}
 }
 
-func TestToolCallThoughtSignatureNonStringIsIgnored(t *testing.T) {
-	raw := []byte(`{"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":123}}}]},"finish_reason":"tool_calls"}]}`)
-	resp, losses, err := DecodeResponseJSON(raw)
+func TestToolCallExtraContentUnknownSiblingReportsLossButKeepsSignature(t *testing.T) {
+	resp, losses, err := decodeOneResponse(t, `{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"SIG","other":true}}}`)
 	if err != nil {
-		t.Fatalf("decode: %v, want lenient success", err)
+		t.Fatalf("decode: %v", err)
 	}
-	if len(losses) != 0 {
-		t.Fatalf("losses = %+v, want none", losses)
+	if len(losses) != 1 || losses[0].Field != "other" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want one unmapped-field for other", losses)
 	}
-	if tool := resp.Content[0].(ir.ToolUseBlock); tool.Signature != "" {
-		t.Fatalf("signature = %q, want empty for non-string value", tool.Signature)
+	if tool := resp.Content[0].(ir.ToolUseBlock); tool.Signature != "SIG" {
+		t.Fatalf("signature = %q, want SIG", tool.Signature)
+	}
+}
+
+func TestToolCallExtraContentMalformedReportsLossNoSignature(t *testing.T) {
+	cases := map[string]string{
+		"non-string signature": `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":123}}}`,
+		"wrapper scalar":       `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":"x"}`,
+		"wrapper null":         `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":null}`,
+		"google scalar":        `{"id":"c","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":"x"}}`,
+	}
+	for name, call := range cases {
+		resp, losses, err := decodeOneResponse(t, call)
+		if err != nil {
+			t.Fatalf("%s: decode returned error, want lenient loss: %v", name, err)
+		}
+		if len(losses) != 1 || losses[0].Field != "extra_content" || losses[0].Reason != ir.LossUnmappedField {
+			t.Fatalf("%s: losses = %+v, want one unmapped-field on extra_content", name, losses)
+		}
+		if tool := resp.Content[0].(ir.ToolUseBlock); tool.Signature != "" {
+			t.Fatalf("%s: signature = %q, want empty", name, tool.Signature)
+		}
+	}
+}
+
+func TestCustomToolCallExtraContentReportsLoss(t *testing.T) {
+	_, losses, err := decodeOneResponse(t, `{"id":"c","type":"custom","custom":{"name":"f","input":"raw"},"extra_content":{"google":{"thought_signature":"SIG"}}}`)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Field != "extra_content" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want one unmapped-field on extra_content", losses)
 	}
 }
 
@@ -83,18 +131,79 @@ func TestToolSignatureBlockStartPrecedenceOverDelta(t *testing.T) {
 			}
 			for _, c := range out {
 				for _, tc := range c.Choices[0].Delta.ToolCalls {
-					if tc.ExtraContent != nil && tc.ExtraContent.Google != nil && len(tc.ExtraContent.Google.ThoughtSignature) > 0 {
-						var s string
-						_ = json.Unmarshal(tc.ExtraContent.Google.ThoughtSignature, &s)
-						if s != "" {
-							got = s
-						}
+					if s := extraSig(tc.ExtraContent); s != "" {
+						got = s
 					}
 				}
 			}
 		}
 		if got != "START" {
 			t.Fatalf("fragments=%t signature = %q, want START (block-start wins)", withFragments, got)
+		}
+	}
+}
+
+// A delta-only signature on a block with no argument fragments must ride on the
+// synthesized declaration chunk, never ahead of id/type/function.
+func TestToolSignatureDeltaOnlyFollowsDeclaration(t *testing.T) {
+	e := NewStreamEncoder()
+	events := []ir.Event{
+		ir.MessageStart{ID: "r", Model: "m"},
+		ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`)}},
+		ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "DELTA"}},
+		ir.ContentBlockStop{Index: 0},
+		ir.MessageDelta{StopReason: ir.StopToolUse},
+		ir.MessageDone{},
+	}
+	var firstTools []ToolCallDelta
+	for _, ev := range events {
+		out, _, err := e.Apply(ev)
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		for _, c := range out {
+			if len(c.Choices[0].Delta.ToolCalls) > 0 {
+				firstTools = append(firstTools, c.Choices[0].Delta.ToolCalls...)
+			}
+		}
+	}
+	if len(firstTools) == 0 {
+		t.Fatal("no tool delta emitted")
+	}
+	first := firstTools[0]
+	if first.ID == nil || first.Function == nil || first.Function.Name == nil {
+		t.Fatalf("first tool delta lacks declaration: %+v", first)
+	}
+	if extraSig(first.ExtraContent) != "DELTA" {
+		t.Fatalf("first tool delta extra_content = %q, want DELTA", extraSig(first.ExtraContent))
+	}
+}
+
+func TestToolStreamRejectsDeltaAfterSignatureAndDuplicate(t *testing.T) {
+	cases := map[string][]ir.Event{
+		"content after signature_delta": {
+			ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "S"}},
+			ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}},
+		},
+		"duplicate signature_delta": {
+			ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "S"}},
+			ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "S2"}},
+		},
+	}
+	for name, deltas := range cases {
+		e := NewStreamEncoder()
+		pre := []ir.Event{
+			ir.MessageStart{ID: "r", Model: "m"},
+			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`)}},
+		}
+		var err error
+		for _, ev := range append(pre, deltas...) {
+			if _, _, err = e.Apply(ev); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			t.Fatalf("%s: expected structural error", name)
 		}
 	}
 }
@@ -108,8 +217,7 @@ func TestToolCallThoughtSignatureRequestRoundTrip(t *testing.T) {
 	if len(losses) != 0 {
 		t.Fatalf("decode losses = %+v, want none", losses)
 	}
-	tool := req.Messages[0].Content[0].(ir.ToolUseBlock)
-	if tool.Signature != "SIG" {
+	if tool := req.Messages[0].Content[0].(ir.ToolUseBlock); tool.Signature != "SIG" {
 		t.Fatalf("decoded signature = %q, want SIG", tool.Signature)
 	}
 	out, encLosses, err := EncodeRequest(req)
@@ -119,22 +227,15 @@ func TestToolCallThoughtSignatureRequestRoundTrip(t *testing.T) {
 	if len(encLosses) != 0 {
 		t.Fatalf("encode losses = %+v, want none", encLosses)
 	}
-	tc := out.Messages[0].ToolCalls[0]
-	if tc.ExtraContent == nil || tc.ExtraContent.Google == nil || len(tc.ExtraContent.Google.ThoughtSignature) == 0 {
-		t.Fatalf("extra_content not restored: %+v", tc.ExtraContent)
-	}
-	var restored string
-	if err := json.Unmarshal(tc.ExtraContent.Google.ThoughtSignature, &restored); err != nil || restored != "SIG" {
-		t.Fatalf("restored signature = %q (err %v), want SIG", restored, err)
+	if got := extraSig(out.Messages[0].ToolCalls[0].ExtraContent); got != "SIG" {
+		t.Fatalf("restored signature = %q, want SIG", got)
 	}
 }
 
 func TestToolCallThoughtSignatureEncodeResponse(t *testing.T) {
 	resp := &ir.Response{
-		Model: "m",
-		Content: []ir.Block{
-			ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "SIG"},
-		},
+		Model:      "m",
+		Content:    []ir.Block{ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "SIG"}},
 		StopReason: ir.StopToolUse,
 	}
 	out, losses, err := EncodeResponse(resp)
@@ -144,12 +245,7 @@ func TestToolCallThoughtSignatureEncodeResponse(t *testing.T) {
 	if len(losses) != 0 {
 		t.Fatalf("losses = %+v, want none", losses)
 	}
-	tc := out.Choices[0].Message.ToolCalls[0]
-	if tc.ExtraContent == nil || tc.ExtraContent.Google == nil || len(tc.ExtraContent.Google.ThoughtSignature) == 0 {
-		t.Fatalf("extra_content not rendered: %+v", tc.ExtraContent)
-	}
-	var rendered string
-	if err := json.Unmarshal(tc.ExtraContent.Google.ThoughtSignature, &rendered); err != nil || rendered != "SIG" {
-		t.Fatalf("rendered signature = %q (err %v), want SIG", rendered, err)
+	if got := extraSig(out.Choices[0].Message.ToolCalls[0].ExtraContent); got != "SIG" {
+		t.Fatalf("rendered signature = %q, want SIG", got)
 	}
 }

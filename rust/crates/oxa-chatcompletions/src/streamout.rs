@@ -7,10 +7,9 @@ use crate::encode::{encode_finish_reason, validate_usage};
 use crate::error::Error;
 use crate::normalize::loss;
 use crate::types::{
-    ChoiceDelta, Chunk, CompletionTokensDetailsWire, CustomCallWire, DeltaPayload,
-    ExtraContentWire, FunctionDelta, GoogleExtraContentWire, OBJECT_CHAT_COMPLETION_CHUNK,
-    PromptTokensDetailsWire, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCallDelta,
-    UsageWire,
+    ChoiceDelta, Chunk, CompletionTokensDetailsWire, CustomCallWire, DeltaPayload, FunctionDelta,
+    OBJECT_CHAT_COMPLETION_CHUNK, PromptTokensDetailsWire, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM,
+    TOOL_TYPE_FUNCTION, ToolCallDelta, UsageWire,
 };
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -86,7 +85,16 @@ impl StreamEncoder {
     fn queue_tool_signature(&mut self, signature: &str) {
         // A block-start signature is authoritative; a later SignatureDelta is
         // absorbed so the rendered signature never depends on argument chunking.
-        if signature.is_empty() || self.tool_signature.is_some() || self.tool_signature_emitted {
+        if signature.is_empty() || self.tool_signature.is_some() {
+            return;
+        }
+        let tool_started = self.active.as_ref().is_some_and(|a| a.tool_started);
+        if !tool_started {
+            // No declaration emitted yet: attach to the first synthesized delta.
+            self.tool_signature = Some(signature.to_string());
+            return;
+        }
+        if self.tool_signature_emitted {
             return;
         }
         self.tool_signature_emitted = true;
@@ -676,12 +684,8 @@ impl StreamEncoder {
     }
 }
 
-fn extra_content_for(signature: &str) -> ExtraContentWire {
-    ExtraContentWire {
-        google: Some(GoogleExtraContentWire {
-            thought_signature: Some(serde_json::Value::String(signature.to_string())),
-        }),
-    }
+fn extra_content_for(signature: &str) -> serde_json::Value {
+    serde_json::json!({ "google": { "thought_signature": signature } })
 }
 
 fn make_tool_argument_chunk(

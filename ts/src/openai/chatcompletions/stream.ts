@@ -78,6 +78,7 @@ interface ToolCall {
   readonly fragments: string[];
   skipped: boolean;
   signature?: string;
+  ecLossSeen?: boolean;
 }
 
 /** Incrementally converts Chat Completions chunks to IR stream events. */
@@ -370,8 +371,47 @@ export class ChatCompletionsStreamDecoder {
         call.skipped = true;
       }
       if (call.skipped) continue;
-      const sig = delta.extra_content?.google?.thought_signature;
-      if (typeof sig === "string" && sig !== "") call.signature = sig;
+      if (delta.extra_content !== undefined) {
+        const extra = delta.extra_content as unknown;
+        let invalid = false;
+        let sig: string | undefined;
+        if (
+          extra === null ||
+          typeof extra !== "object" ||
+          Array.isArray(extra)
+        ) {
+          invalid = true;
+        } else {
+          const google = (extra as Record<string, unknown>).google;
+          if (google !== undefined) {
+            if (
+              google === null ||
+              typeof google !== "object" ||
+              Array.isArray(google)
+            ) {
+              invalid = true;
+            } else {
+              const s = (google as Record<string, unknown>).thought_signature;
+              if (s !== undefined) {
+                if (typeof s !== "string") invalid = true;
+                else if (s !== "") sig = s;
+              }
+            }
+          }
+        }
+        if (invalid || call.type === "custom") {
+          if (call.ecLossSeen !== true) {
+            call.ecLossSeen = true;
+            this.#losses.push({
+              path: `choices[0].delta.tool_calls[${delta.index}]`,
+              field: "extra_content",
+              reason: "unmapped-field",
+            });
+          }
+        } else if (sig !== undefined) {
+          call.signature = sig;
+        }
+      }
       if (call.type === "custom") {
         if (delta.custom?.name !== undefined) call.name += delta.custom.name;
         if (delta.custom?.input !== undefined)
@@ -915,6 +955,12 @@ export class ChatCompletionsStreamEncoder {
       block.signatureEmitted === true
     )
       return;
+    if (!block.started) {
+      // No declaration emitted yet: attach to the first (synthesized) argument
+      // delta so extra_content never precedes id/type/function.
+      block.signature = signature;
+      return;
+    }
     block.signatureEmitted = true;
     this.#pendingTools.push(
       this.#chunk({

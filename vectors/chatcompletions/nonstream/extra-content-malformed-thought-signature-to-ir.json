@@ -1,6 +1,6 @@
 {
   "name": "chatcompletions.nonstream.extra-content-malformed-thought-signature-to-ir",
-  "description": "A tool call whose extra_content.google.thought_signature is not a string (a malformed vendor extension) is ignored leniently: the tool_use maps without a signature and no loss is reported, consistently across implementations (spec/10 N-CC-18).",
+  "description": "A tool call whose extra_content.google.thought_signature is not a string (a malformed vendor extension) is not mapped: the tool_use has no signature, and the present but unrecognized shape is reported as one unmapped-field loss on extra_content (never a structural error), consistently across implementations (spec/10 N-CC-18).",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "to-ir",
@@ -40,6 +40,12 @@
     "stop_reason": "tool_use",
     "usage": { "input_tokens": 5, "output_tokens": 3 }
   },
-  "expected_losses": [],
+  "expected_losses": [
+    {
+      "path": "choices[0].message.tool_calls[0]",
+      "field": "extra_content",
+      "reason": "unmapped-field"
+    }
+  ],
   "tags": ["response", "tools", "signature", "gemini", "lenient"]
 }

@@ -13,13 +13,14 @@ import (
 // tool_calls[index]. Native indexes validate the CC stream only; IR indexes
 // are allocated independently when retained calls are replayed at Flush.
 type streamToolCall struct {
-	index     int
-	id        string
-	name      string
-	fragments []string
-	skipped   bool
-	isCustom  bool
-	signature string
+	index      int
+	id         string
+	name       string
+	fragments  []string
+	skipped    bool
+	isCustom   bool
+	signature  string
+	ecLossSeen bool
 }
 
 // StreamDecoder incrementally converts a Chat Completions chunk stream into IR
@@ -190,6 +191,20 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 		if record.skipped {
 			continue
 		}
+		if len(call.ExtraContent) != 0 {
+			sig, invalid := decodeExtraContent(call.ExtraContent)
+			if invalid || record.isCustom {
+				if !record.ecLossSeen {
+					record.ecLossSeen = true
+					d.losses = append(d.losses, loss(
+						fmt.Sprintf("choices[0].delta.tool_calls[%d]", record.index), "extra_content", ir.LossUnmappedField,
+						"unrecognized extra_content shape; only google.thought_signature is modeled",
+					))
+				}
+			} else if sig != "" {
+				record.signature = sig
+			}
+		}
 		if record.isCustom {
 			if call.Custom != nil {
 				if call.Custom.Name != "" {
@@ -200,9 +215,6 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 				}
 			}
 			continue
-		}
-		if sig := toolCallSignature(call.ExtraContent); sig != "" {
-			record.signature = sig
 		}
 		if call.Function == nil {
 			continue
