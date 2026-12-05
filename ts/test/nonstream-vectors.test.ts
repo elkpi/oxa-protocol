@@ -47,6 +47,14 @@ test("runs every Chat Completions non-stream vector", () => {
       `${vector.name}.tags`,
     ).includes("response");
     const conversion = vector.document.conversion;
+    // N-CC-18: tagged vectors opt the target encoder into Gemini-compatible
+    // tool-signature output.
+    const encodeOptions = strings(
+      vector.document.tags,
+      `${vector.name}.tags`,
+    ).includes("gemini-compat-encode")
+      ? { geminiCompatOutput: true }
+      : {};
 
     const result =
       conversion === "to-ir"
@@ -54,8 +62,8 @@ test("runs every Chat Completions non-stream vector", () => {
           ? decodeRequest(input)
           : decodeResponse(input)
         : isRequest
-          ? encodeRequest(decodeIrRequest(input))
-          : encodeResponse(decodeIrResponse(input));
+          ? encodeRequest(decodeIrRequest(input), encodeOptions)
+          : encodeResponse(decodeIrResponse(input), encodeOptions);
     const actual =
       conversion === "to-ir"
         ? isRequest

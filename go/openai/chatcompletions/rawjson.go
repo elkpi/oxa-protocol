@@ -355,8 +355,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 				}
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
+				// N-CC-18: extra_content on a custom tool call reports one
+				// parent-level loss; its children are not audited separately.
 				return rawObjectSchema(t, []string{"id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
-					"extra_content": extraContentRawSchema(),
+					"extra_content": nil,
 				}, seen)
 			}
 			return rawObjectSchema(t, []string{"id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
@@ -379,7 +381,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			}
 			if kind == ir.ToolTypeCustom || hasCustom {
 				return rawObjectSchema(t, []string{"index", "id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
-					"extra_content": extraContentRawSchema(),
+					"extra_content": nil,
 				}, seen)
 			}
 			return rawObjectSchema(t, []string{"index", "id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{

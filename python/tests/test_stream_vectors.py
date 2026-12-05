@@ -53,8 +53,10 @@ INTERACTIONS = {
 
 FACES = {
     "chatcompletions": (
-        lambda table: ChatCompletionsStreamDecoder(table=table),
-        lambda table: ChatCompletionsStreamEncoder(table=table),
+        lambda table, **_: ChatCompletionsStreamDecoder(table=table),
+        lambda table, gemini_compat_output=False: ChatCompletionsStreamEncoder(
+            table=table, gemini_compat_output=gemini_compat_output
+        ),
     ),
     "anthropic": (
         lambda table: AnthropicStreamDecoder(table=table),
@@ -93,7 +95,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 74, "expected 74 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 75, "expected 75 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()

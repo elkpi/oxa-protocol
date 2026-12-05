@@ -44,5 +44,5 @@
       "reason": "unmapped-field"
     }
   ],
-  "tags": ["cross", "tools", "request", "signature", "n-gm-9", "inv-1"]
+  "tags": ["cross", "tools", "request", "signature", "n-gm-9", "inv-1", "gemini-compat-encode"]
 }

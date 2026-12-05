@@ -103,50 +103,72 @@ func TestCustomToolCallExtraContentReportsLoss(t *testing.T) {
 
 // A block-start signature is authoritative; a later SignatureDelta must not
 // override it, and the result must not depend on whether argument fragments
-// were streamed (spec equivalence, N-S-9).
+// were streamed (spec equivalence, N-S-9). Default output omits the signature
+// with one unmapped-field loss; gemini-compat output renders extra_content.
 func TestToolSignatureBlockStartPrecedenceOverDelta(t *testing.T) {
-	for _, withFragments := range []bool{false, true} {
-		e := NewStreamEncoder()
-		events := []ir.Event{
-			ir.MessageStart{ID: "r", Model: "m"},
-			ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "START"}},
-		}
-		if withFragments {
-			events = append(events, ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}})
-		}
-		events = append(events,
-			ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "DELTA"}},
-			ir.ContentBlockStop{Index: 0},
-			ir.MessageDelta{StopReason: ir.StopToolUse},
-			ir.MessageDone{},
-		)
-		var got string
-		for _, ev := range events {
-			out, losses, err := e.Apply(ev)
-			if err != nil {
-				t.Fatalf("fragments=%t apply: %v", withFragments, err)
+	for _, compat := range []bool{false, true} {
+		for _, withFragments := range []bool{false, true} {
+			e := NewStreamEncoder(geminiOpts(compat)...)
+			events := []ir.Event{
+				ir.MessageStart{ID: "r", Model: "m"},
+				ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "START"}},
 			}
-			if len(losses) != 0 {
-				t.Fatalf("fragments=%t losses = %+v, want none", withFragments, losses)
+			if withFragments {
+				events = append(events, ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{PartialJSON: []byte(`"{}"`)}})
 			}
-			for _, c := range out {
-				for _, tc := range c.Choices[0].Delta.ToolCalls {
-					if s := extraSig(tc.ExtraContent); s != "" {
-						got = s
+			events = append(events,
+				ir.ContentBlockDelta{Index: 0, Delta: ir.SignatureDelta{Signature: "DELTA"}},
+				ir.ContentBlockStop{Index: 0},
+				ir.MessageDelta{StopReason: ir.StopToolUse},
+				ir.MessageDone{},
+			)
+			var got string
+			var lossCount int
+			for _, ev := range events {
+				out, losses, err := e.Apply(ev)
+				if err != nil {
+					t.Fatalf("compat=%t fragments=%t apply: %v", compat, withFragments, err)
+				}
+				lossCount += len(losses)
+				for _, c := range out {
+					for _, tc := range c.Choices[0].Delta.ToolCalls {
+						if s := extraSig(tc.ExtraContent); s != "" {
+							got = s
+						}
 					}
 				}
 			}
-		}
-		if got != "START" {
-			t.Fatalf("fragments=%t signature = %q, want START (block-start wins)", withFragments, got)
+			if compat {
+				if got != "START" {
+					t.Fatalf("compat fragments=%t signature = %q, want START (block-start wins)", withFragments, got)
+				}
+				if lossCount != 0 {
+					t.Fatalf("compat fragments=%t losses = %d, want none", withFragments, lossCount)
+				}
+			} else {
+				if got != "" {
+					t.Fatalf("default fragments=%t extra_content = %q, want none", withFragments, got)
+				}
+				if lossCount != 1 {
+					t.Fatalf("default fragments=%t losses = %d, want exactly one unmapped-field", withFragments, lossCount)
+				}
+			}
 		}
 	}
+}
+
+// geminiOpts returns the gemini-compat option when enabled.
+func geminiOpts(enabled bool) []Option {
+	if enabled {
+		return []Option{WithGeminiCompatOutput()}
+	}
+	return nil
 }
 
 // A delta-only signature on a block with no argument fragments must ride on the
 // synthesized declaration chunk, never ahead of id/type/function.
 func TestToolSignatureDeltaOnlyFollowsDeclaration(t *testing.T) {
-	e := NewStreamEncoder()
+	e := NewStreamEncoder(WithGeminiCompatOutput())
 	events := []ir.Event{
 		ir.MessageStart{ID: "r", Model: "m"},
 		ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`)}},
@@ -220,7 +242,7 @@ func TestToolCallThoughtSignatureRequestRoundTrip(t *testing.T) {
 	if tool := req.Messages[0].Content[0].(ir.ToolUseBlock); tool.Signature != "SIG" {
 		t.Fatalf("decoded signature = %q, want SIG", tool.Signature)
 	}
-	out, encLosses, err := EncodeRequest(req)
+	out, encLosses, err := EncodeRequest(req, WithGeminiCompatOutput())
 	if err != nil {
 		t.Fatalf("encode request: %v", err)
 	}
@@ -238,7 +260,7 @@ func TestToolCallThoughtSignatureEncodeResponse(t *testing.T) {
 		Content:    []ir.Block{ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "SIG"}},
 		StopReason: ir.StopToolUse,
 	}
-	out, losses, err := EncodeResponse(resp)
+	out, losses, err := EncodeResponse(resp, WithGeminiCompatOutput())
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -247,5 +269,25 @@ func TestToolCallThoughtSignatureEncodeResponse(t *testing.T) {
 	}
 	if got := extraSig(out.Choices[0].Message.ToolCalls[0].ExtraContent); got != "SIG" {
 		t.Fatalf("rendered signature = %q, want SIG", got)
+	}
+}
+
+// Default encode omits a tool signature with exactly one unmapped-field loss
+// (3.4.0 behavior restored); gemini-compat output renders it instead.
+func TestToolSignatureDefaultOmittedWithoutCompat(t *testing.T) {
+	resp := &ir.Response{
+		Model:      "m",
+		Content:    []ir.Block{ir.ToolUseBlock{ID: "call_1", Name: "f", Input: []byte(`"{}"`), Signature: "SIG"}},
+		StopReason: ir.StopToolUse,
+	}
+	out, losses, err := EncodeResponse(resp)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Field != "signature" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want one signature unmapped-field", losses)
+	}
+	if tc := out.Choices[0].Message.ToolCalls[0]; extraSig(tc.ExtraContent) != "" {
+		t.Fatalf("extra_content = %q, want absent", extraSig(tc.ExtraContent))
 	}
 }

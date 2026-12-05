@@ -321,27 +321,31 @@ Each rule has a stable ID usable as a vector tag.
     `extra_content.google.thought_signature` as a non-empty JSON string, it maps
     verbatim to the resulting `ToolUseBlock.Signature` (INV-1 opaque string,
     spec/01 §3.4). The signature is emitted on the block (nonstream) or on
-    `content_block_start` (stream). A malformed value — non-string signature,
-    non-object `extra_content`/`google`, or a custom tool call carrying
-    `extra_content` — is not mapped and is reported as one `unmapped-field`
+    `content_block_start` (stream). Only exact key names (lowercase "google",
+    "thought_signature") are recognized. A malformed value — non-string or null
+    signature, non-object `extra_content`/`google`, or a custom tool call
+    carrying `extra_content` — is not mapped and is reported as one `unmapped-field`
     loss rooted at the tool-call path on field `extra_content`; this is never a
     structural error and is uniform across implementations. Unknown sibling
     keys inside a recognized object are reported individually by the raw JSON
     audit (spec/02 §4). A known string-valued `thought_signature` that is
     present does not produce a loss even when siblings do.
-  - **Encode.** An IR `ToolUseBlock.Signature` renders as
-    `extra_content.google.thought_signature` on the corresponding tool call
+  - **Encode.** By default a `ToolUseBlock.Signature` is omitted with one
+    `unmapped-field` loss (the 3.4.0 rule), keeping standard Chat Completions
+    output free of the non-standard field. Callers that target a
+    Gemini-compatible Chat Completions backend opt in per conversion (Go
+    `WithGeminiCompatOutput`, Rust `Config::with_gemini_compat_output`,
+    TypeScript/Python `geminiCompatOutput`/`gemini_compat_output`, C++
+    `Options.gemini_compat_output`); with the option set the signature renders
+    as `extra_content.google.thought_signature` on the corresponding tool call
     (nonstream) or on the tool call's first delta, or a supplemental delta when
     the signature arrives only as a `signature_delta` (stream). A block-start
     signature is authoritative: a later `signature_delta` is absorbed, so the
-    rendered signature never depends on argument chunking (N-S-9). This replaces
-    the former `unmapped-field` loss for tool-use signatures. `TextBlock`
-    signatures and reasoning signatures remain `unmapped-field` losses: Chat
-    Completions has no text-part or `reasoning_content` signature field.
-    `extra_content` is a non-standard extension: a caller that carries
-    `ToolUseBlock` signatures MUST only route such output to a
-    Gemini-compatible Chat Completions backend, not to a standard OpenAI Chat
-    backend that would reject the unknown field.
+    rendered signature never depends on argument chunking (N-S-9), and a
+    delta-only signature rides on the first declared tool delta so
+    `extra_content` never precedes `id`/`type`/`function`. `TextBlock`
+    signatures and reasoning signatures remain `unmapped-field` losses in both
+    modes. Vectors opt in via the `gemini-compat-encode` tag.
 
 ## 8. Loss Catalog
 

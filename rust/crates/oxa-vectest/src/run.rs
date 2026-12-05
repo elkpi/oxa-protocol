@@ -24,6 +24,10 @@ pub trait Converter {
     fn decode_response_wire(&self, wire: &str) -> Result<(Response, Vec<Loss>), String>;
     fn encode_request_ir(&self, req: &Request) -> Result<(String, Vec<Loss>), String>;
     fn encode_response_ir(&self, resp: &Response) -> Result<(String, Vec<Loss>), String>;
+    /// Optional per-vector tags so adapters can toggle per-vector options
+    /// (e.g. the N-CC-18 "gemini-compat-encode" tag). Defaults to a no-op.
+    /// Takes `&mut self` via interior mutability when the adapter is shared.
+    fn set_vector_tags(&self, _tags: &[String]) {}
 }
 
 /// Per-vector failure record: the vector name and the failure message. These
@@ -63,6 +67,7 @@ pub fn run_in(dir: &Path, conv: &dyn Converter) -> Result<Outcome, String> {
     }
     let mut report = Report::default();
     for vector in &vectors {
+        conv.set_vector_tags(&vector.tags);
         match vector.conversion.as_str() {
             "to-ir" => run_to_ir(conv, vector, &mut report),
             "from-ir" => run_from_ir(conv, vector, &mut report),

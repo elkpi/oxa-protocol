@@ -2,6 +2,9 @@
 #include "oxa/google/gemini.hpp"
 #include "oxa/google/interactions.hpp"
 #include "oxa/openai/chatcompletions.hpp"
+
+#include <algorithm>
+#include <string>
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
@@ -9,9 +12,14 @@
 class ChatCompletionsStreamConverter : public oxa::vectest::StreamConverter {
 public:
     std::string_view face() const override { return "chatcompletions"; }
+    void set_vector_tags(const std::vector<std::string>& tags) override {
+        gemini_compat_ = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
+    }
     void reset_stream_vector() override {
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat_;
         decoder_ = oxa::openai::chatcompletions::StreamDecoder();
-        encoder_ = oxa::openai::chatcompletions::StreamEncoder();
+        encoder_ = oxa::openai::chatcompletions::StreamEncoder(opts);
     }
     oxa::StatusOr<std::vector<oxa::ir::Event>> decode_native_event(const oxa::json::Value& event) override {
         return decoder_.feed(event);
@@ -27,6 +35,7 @@ public:
     }
 
 private:
+    bool gemini_compat_ = false;
     oxa::openai::chatcompletions::StreamDecoder decoder_;
     oxa::openai::chatcompletions::StreamEncoder encoder_;
 };
@@ -220,7 +229,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 12);
+        CHECK(r->executed == 13);
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 

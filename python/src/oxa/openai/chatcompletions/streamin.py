@@ -203,7 +203,7 @@ class StreamDecoder:
         return events
 
     def _record_tool_calls(self, calls: list[dict[str, Any]]) -> None:
-        for call in calls:
+        for position, call in enumerate(calls):
             idx = int(call.get("index", 0))
             if idx > len(self._tool_calls):
                 raise ValueError(
@@ -226,9 +226,11 @@ class StreamDecoder:
                 record.tool_type = "custom"
 
             if kind is not None and kind != TOOL_TYPE_FUNCTION and kind != "custom" and not record.skipped:
+                # Loss paths follow the chunk's array position, not the native
+                # index (spec/02 §4 source encounter order).
                 self._losses.append(
                     loss(
-                        f"choices[0].delta.tool_calls[{idx}]",
+                        f"choices[0].delta.tool_calls[{position}]",
                         "type",
                         LOSS_UNSUPPORTED_SEMANTIC,
                         f"Chat Completions streamed tool type {kind!r} has no IR equivalent",
@@ -246,7 +248,7 @@ class StreamDecoder:
                         record.ec_loss_seen = True
                         self._losses.append(
                             loss(
-                                f"choices[0].delta.tool_calls[{record.index}]",
+                                f"choices[0].delta.tool_calls[{position}]",
                                 "extra_content",
                                 LOSS_UNMAPPED_FIELD,
                                 "unrecognized extra_content shape; only google.thought_signature is modeled",

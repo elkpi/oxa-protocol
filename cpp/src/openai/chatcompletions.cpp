@@ -1235,11 +1235,18 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     fn.set("arguments", json::Value::string(tu->input));
                     tcw.set("function", std::move(fn));
                     if (tu->signature && !tu->signature->empty()) {
-                        json::Value g = json::Value::object();
-                        g.set("thought_signature", json::Value::string(*tu->signature));
-                        json::Value ec = json::Value::object();
-                        ec.set("google", std::move(g));
-                        tcw.set("extra_content", std::move(ec));
+                        if (opts.gemini_compat_output) {
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(*tu->signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tcw.set("extra_content", std::move(ec));
+                        } else {
+                            losses.push_back(make_cc_loss(
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].signature",
+                                "signature", ir::LOSS_UNMAPPED_FIELD,
+                                "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
                     }
                     tc_arr.push_back(std::move(tcw));
                 } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
@@ -1906,11 +1913,18 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             fn.set("arguments", json::Value::string(tu->input));
             tcw.set("function", std::move(fn));
             if (tu->signature && !tu->signature->empty()) {
-                json::Value g = json::Value::object();
-                g.set("thought_signature", json::Value::string(*tu->signature));
-                json::Value ec = json::Value::object();
-                ec.set("google", std::move(g));
-                tcw.set("extra_content", std::move(ec));
+                if (opts.gemini_compat_output) {
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*tu->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tcw.set("extra_content", std::move(ec));
+                } else {
+                    losses.push_back(make_cc_loss(
+                        "content[" + std::to_string(i) + "].signature", "signature",
+                        ir::LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
             }
             tc_arr.push_back(std::move(tcw));
         } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
@@ -2337,6 +2351,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.native_index = next_native_tool_++;
             if (tu->signature && !tu->signature->empty()) {
                 act.signature = tu->signature;
+                if (!opts_.gemini_compat_output) {
+                    act.signature_loss_emitted = true;
+                    losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                                  ir::LOSS_UNMAPPED_FIELD,
+                                                  "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
             }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
@@ -2403,6 +2423,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     // A block-start signature is authoritative; a later delta is
                     // absorbed so the rendered signature never depends on chunking.
                     const bool has_start_signature = active_->signature && !active_->signature->empty();
+                    if (!opts_.gemini_compat_output) {
+                        if (!active_->signature_emitted && !has_start_signature && !sd.signature.empty()) {
+                            active_->signature_emitted = true;
+                            losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
+                                                          ir::LOSS_UNMAPPED_FIELD,
+                                                          "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
+                        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+                    }
                     if (!has_start_signature && !sd.signature.empty()) {
                         if (!active_->tool_started) {
                             // No declaration emitted yet: attach to the first

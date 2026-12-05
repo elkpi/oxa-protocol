@@ -29,6 +29,13 @@ type Converter interface {
 	EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error)
 }
 
+// vectorTagSetter is an optional test-adapter capability. Run calls it with
+// each vector's tags before executing that vector, so face adapters can turn
+// per-vector options on and off (e.g. the N-CC-18 "gemini-compat-encode" tag).
+type vectorTagSetter interface {
+	SetVectorTags(tags []string)
+}
+
 // Run executes every nonstream golden vector of the converter's face. It
 // skips (t.Skip) when the repo root cannot be located; inside the monorepo
 // it must always run and must find at least one vector.
@@ -48,6 +55,9 @@ func Run(t *testing.T, conv Converter) {
 	for _, v := range vectors {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
+			if setter, ok := conv.(vectorTagSetter); ok {
+				setter.SetVectorTags(v.Tags)
+			}
 			switch v.Conversion {
 			case "to-ir":
 				runToIR(t, conv, v)

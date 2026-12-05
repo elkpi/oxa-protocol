@@ -365,7 +365,12 @@ Status compare_losses(const std::vector<ir::Loss>& expected,
     return ok_status();
 }
 
-StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::path& start) {
+// N-CC-18: chatcompletions adapters honor the gemini-compat-encode tag.
+static bool vector_wants_gemini_compat(const Vector& vec) {
+    return std::find(vec.tags.begin(), vec.tags.end(), "gemini-compat-encode") != vec.tags.end();
+}
+
+StatusOr<Report> run_nonstream(Converter& conv, const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
         return invalid_argument("failed to find repo root from: " + start.string());
@@ -380,6 +385,7 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
     report.skipped = 0;
 
     for (const auto& vec : vectors) {
+        conv.set_vector_tags(vec.tags);
         if (vec.conversion == "to-ir") {
             if (!vec.expected_ir.has_value()) {
                 report.failures.push_back({vec.name, "to-ir vector missing expected_ir"});
@@ -476,7 +482,7 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
     return report;
 }
 
-StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
+StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
                           const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
@@ -487,8 +493,8 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
         return invalid_argument("no cross vectors found");
     }
 
-    std::map<std::string, const Converter*> conv_map;
-    for (const auto* c : converters) {
+    std::map<std::string, Converter*> conv_map;
+    for (auto* c : converters) {
         if (c) conv_map[std::string(c->face())] = c;
     }
 
@@ -496,7 +502,7 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
     report.executed = vectors.size();
     report.skipped = 0;
 
-    auto find_conv = [&](const std::string& proto) -> const Converter* {
+    auto find_conv = [&](const std::string& proto) -> Converter* {
         if (proto == "openai/chatcompletions" || proto == "chatcompletions") {
             auto it = conv_map.find("chatcompletions");
             return it != conv_map.end() ? it->second : nullptr;
@@ -521,8 +527,16 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
             continue;
         }
-        const Converter* src = find_conv(vec.source_protocol);
-        const Converter* tgt = find_conv(vec.target_protocol);
+        Converter* src = find_conv(vec.source_protocol);
+        Converter* tgt = find_conv(vec.target_protocol);
+        // N-CC-18: a chatcompletions target honors gemini-compat-encode.
+        if (tgt && tgt->face() == "chatcompletions") {
+            if (vector_wants_gemini_compat(vec)) {
+                tgt->set_vector_tags({"gemini-compat-encode"});
+            } else {
+                tgt->set_vector_tags({});
+            }
+        }
         // Gemini vectors are skipped only while the C++ converter is absent.
         // Once registered, they must be executed like every other face.
         if ((vec.source_protocol == "gemini" && !src) ||
@@ -640,6 +654,7 @@ StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& 
     report.skipped = 0;
 
     for (const auto& vec : vectors) {
+        conv.set_vector_tags(vec.tags);
         conv.reset_stream_vector();
         if (vec.conversion == "to-ir") {
             if (!vec.expected_ir.has_value()) {
@@ -742,6 +757,13 @@ StatusOr<Report> run_cross_stream(StreamConverter& source,
 
     Report report;
     for (const auto* vec : matched) {
+        if (target.face() == "chatcompletions") {
+            if (vector_wants_gemini_compat(*vec)) {
+                target.set_vector_tags({"gemini-compat-encode"});
+            } else {
+                target.set_vector_tags({});
+            }
+        }
         source.reset_stream_vector();
         target.reset_stream_vector();
         if (!vec->expected_output.has_value()) {

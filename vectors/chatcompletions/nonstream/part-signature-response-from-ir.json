@@ -80,6 +80,7 @@
   "tags": [
     "response",
     "loss",
-    "signature"
+    "signature",
+    "gemini-compat-encode"
   ]
 }

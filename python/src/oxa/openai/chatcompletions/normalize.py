@@ -725,7 +725,9 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
     return "".join(text_chunks), losses
 
 
-def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, Any], list[Loss]]:
+def encode_assistant_message(
+    blocks: list[Block], path: str, gemini_compat_output: bool = False
+) -> tuple[dict[str, Any], list[Loss]]:
     """N-CC-9 renders assistant text and tool_use blocks."""
     out: dict[str, Any] = {"role": ROLE_ASSISTANT}
     text_chunks: list[str] = []
@@ -811,7 +813,17 @@ def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, 
         elif isinstance(block, ToolUseBlock):
             call: dict[str, Any] = {"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}}
             if block.signature:
-                call["extra_content"] = {"google": {"thought_signature": block.signature}}
+                if gemini_compat_output:
+                    call["extra_content"] = {"google": {"thought_signature": block.signature}}
+                else:
+                    losses.append(
+                        loss(
+                            f"{path}[{index}].signature",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)",
+                        )
+                    )
             tool_calls.append(call)
         elif isinstance(block, CustomToolUseBlock):
             tool_calls.append({

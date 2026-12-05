@@ -45,7 +45,8 @@ int main() {
     if (request.messages.size() != 1 || request.messages[0].role != "user") return 4;
     const auto* text = std::get_if<oxa::ir::TextBlock>(&request.messages[0].content[0]);
     if (text == nullptr || text->text != "Hello" || !decoded->losses.empty()) return 5;
-    auto report = oxa::vectest::run_nonstream(InteractionsConverter{});
+    InteractionsConverter interactions_conv;
+    auto report = oxa::vectest::run_nonstream(interactions_conv);
     if (!report.ok()) {
         std::cerr << report.status().to_string() << '\n';
         return 6;

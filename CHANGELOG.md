@@ -13,17 +13,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `extra_content.google.thought_signature` (spec/10 N-CC-18) across all five
   implementations (Go, TypeScript, Rust, Python, C++): decode restores the token
   to `ToolUseBlock.Signature`, and encode renders it back on the tool call (or a
-  supplemental delta in streams). A block-start signature is authoritative over a
-  later `signature_delta`, so the rendered value does not depend on argument
-  chunking, and a delta-only signature rides on the first declared tool delta.
-  A malformed value (non-string signature, non-object `extra_content`/`google`,
-  or a custom call carrying `extra_content`) is reported as one `unmapped-field`
-  loss (never a structural error), uniformly across implementations. This lets a
-  Gemini thought signature round-trip through the Chat face instead of surfacing
-  as an `unmapped-field` loss that trips a fail-closed stream decode. `TextBlock`
-  and reasoning signatures remain `unmapped-field` losses. `extra_content` is a
-  non-standard extension, so this output MUST only target Gemini-compatible Chat
-  backends, not standard OpenAI Chat. Rust note: `ToolCall`/`ToolCallDelta` carry
+  supplemental delta in streams). Encode is opt-in: by default a tool signature
+  is omitted with one `unmapped-field` loss (standard Chat targets never receive
+  the non-standard field); callers targeting Gemini-compatible Chat backends
+  enable it per conversion (Go `WithGeminiCompatOutput`, Rust
+  `Config::with_gemini_compat_output`, TS/Python `geminiCompatOutput` /
+  `gemini_compat_output`, C++ `Options.gemini_compat_output`). A block-start
+  signature is authoritative over a later `signature_delta`, the rendered value
+  does not depend on argument chunking, and a delta-only signature rides on the
+  first declared tool delta. A malformed value (non-string or null signature,
+  non-object `extra_content`/`google`, or a custom call carrying
+  `extra_content`) is reported as one `unmapped-field` loss (never a structural
+  error), uniformly across implementations; only exact key names are recognized.
+  This lets a Gemini thought signature round-trip through the Chat face instead
+  of surfacing as an `unmapped-field` loss that trips a fail-closed stream
+  decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses in
+  both modes. Rust note: `ToolCall`/`ToolCallDelta` carry
   `extra_content: Option<serde_json::Value>`, so downstream code constructing
   them with struct literals must add the field (or use `..Default::default()`).
 

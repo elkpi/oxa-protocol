@@ -325,7 +325,7 @@ export class ChatCompletionsStreamDecoder {
   }
 
   #recordToolCalls(calls: readonly ChatCompletionsToolCallDelta[]): void {
-    for (const delta of calls) {
+    calls.forEach((delta, position) => {
       if (
         !Number.isInteger(delta.index) ||
         delta.index < 0 ||
@@ -363,14 +363,14 @@ export class ChatCompletionsStreamDecoder {
         !call.skipped
       ) {
         this.#losses.push({
-          path: `choices[0].delta.tool_calls[${delta.index}]`,
+          path: `choices[0].delta.tool_calls[${position}]`,
           field: "type",
           reason: "unsupported-semantic",
           detail: `Chat Completions streamed tool type ${JSON.stringify(delta.type)} has no IR equivalent`,
         });
         call.skipped = true;
       }
-      if (call.skipped) continue;
+      if (call.skipped) return;
       if (delta.extra_content !== undefined) {
         const extra = delta.extra_content as unknown;
         let invalid = false;
@@ -403,7 +403,7 @@ export class ChatCompletionsStreamDecoder {
           if (call.ecLossSeen !== true) {
             call.ecLossSeen = true;
             this.#losses.push({
-              path: `choices[0].delta.tool_calls[${delta.index}]`,
+              path: `choices[0].delta.tool_calls[${position}]`,
               field: "extra_content",
               reason: "unmapped-field",
             });
@@ -416,13 +416,13 @@ export class ChatCompletionsStreamDecoder {
         if (delta.custom?.name !== undefined) call.name += delta.custom.name;
         if (delta.custom?.input !== undefined)
           call.fragments.push(delta.custom.input);
-        continue;
+        return;
       }
-      if (delta.function === undefined) continue;
+      if (delta.function === undefined) return;
       if (delta.function.name !== undefined) call.name += delta.function.name;
       if (delta.function.arguments !== undefined)
         call.fragments.push(delta.function.arguments);
-    }
+    });
   }
 
   #finish(reason: string): StopReason {
@@ -452,6 +452,8 @@ export class ChatCompletionsStreamDecoder {
 
 export interface ChatCompletionsStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** N-CC-18: opts tool-call signatures into extra_content; default off. */
+  readonly geminiCompatOutput?: boolean;
 }
 
 type EncoderBlock =
@@ -494,6 +496,7 @@ type EncoderBlock =
 /** Incrementally converts IR stream events to Chat Completions chunks. */
 export class ChatCompletionsStreamEncoder {
   readonly #modelMapper: ModelMapper | undefined;
+  readonly #geminiCompatOutput: boolean;
   #id = "";
   #model = "";
   #started = false;
@@ -507,10 +510,13 @@ export class ChatCompletionsStreamEncoder {
   #pendingTools: ChatCompletionsChunk[] = [];
   #eventOrdinal = 0;
   #partSignatureLossSeen = false;
+  #toolSignatureLossOrdinal: number | undefined;
+  #toolSignatureLossEmitted = false;
   #partSignatureDeltaSeen = false;
 
   constructor(options: ChatCompletionsStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#geminiCompatOutput = options.geminiCompatOutput === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ChatCompletionsChunk[]> {
@@ -559,8 +565,11 @@ export class ChatCompletionsStreamEncoder {
               this.#lifecycle("duplicate signature_delta");
             this.#partSignatureDeltaSeen = true;
             if (this.#active.kind === "tool") {
-              this.#queueToolSignature(this.#active, event.delta.signature);
-              return this.#result([]);
+              return this.#queueToolSignature(
+                this.#active,
+                event.delta.signature,
+                ordinal,
+              );
             }
             if (this.#partSignatureLossSeen) return this.#result([]);
             this.#partSignatureLossSeen = true;
@@ -747,6 +756,24 @@ export class ChatCompletionsStreamEncoder {
         : { signature: event.block.signature }),
     };
     this.#toolSeen = true;
+    if (event.block.signature !== undefined && event.block.signature !== "") {
+      if (!this.#geminiCompatOutput) {
+        if (!this.#toolSignatureLossEmitted) {
+          this.#toolSignatureLossEmitted = true;
+          this.#toolSignatureLossOrdinal = ordinal;
+          return {
+            value: [],
+            losses: [
+              {
+                path: `events[${ordinal}].block`,
+                field: "signature",
+                reason: "unmapped-field",
+              },
+            ],
+          };
+        }
+      }
+    }
     return this.#result([]);
   }
 
@@ -918,6 +945,7 @@ export class ChatCompletionsStreamEncoder {
     arguments_: string,
   ): void {
     const emitSignature =
+      this.#geminiCompatOutput &&
       !block.started &&
       block.signature !== undefined &&
       block.signatureEmitted !== true;
@@ -948,18 +976,36 @@ export class ChatCompletionsStreamEncoder {
   #queueToolSignature(
     block: Extract<EncoderBlock, { kind: "tool" }>,
     signature: string,
-  ): void {
+    ordinal: number,
+  ): ConversionResult<readonly ChatCompletionsChunk[]> {
     if (
       signature === "" ||
       block.signature !== undefined ||
       block.signatureEmitted === true
     )
-      return;
+      return this.#result([]);
+    if (!this.#geminiCompatOutput) {
+      if (!this.#toolSignatureLossEmitted) {
+        this.#toolSignatureLossEmitted = true;
+        this.#toolSignatureLossOrdinal = ordinal;
+        return {
+          value: [],
+          losses: [
+            {
+              path: `events[${ordinal}].delta`,
+              field: "signature",
+              reason: "unmapped-field",
+            },
+          ],
+        };
+      }
+      return this.#result([]);
+    }
     if (!block.started) {
       // No declaration emitted yet: attach to the first (synthesized) argument
       // delta so extra_content never precedes id/type/function.
       block.signature = signature;
-      return;
+      return this.#result([]);
     }
     block.signatureEmitted = true;
     this.#pendingTools.push(
@@ -972,6 +1018,7 @@ export class ChatCompletionsStreamEncoder {
         ],
       }),
     );
+    return this.#result([]);
   }
 
   #queueCustomToolArguments(

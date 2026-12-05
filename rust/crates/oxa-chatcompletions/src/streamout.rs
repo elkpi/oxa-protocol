@@ -55,6 +55,10 @@ pub struct StreamEncoder {
     part_signature_delta_seen: bool,
     tool_signature: Option<String>,
     tool_signature_emitted: bool,
+    // Deferred unmapped-field losses for omitted tool signatures (default
+    // output); emitted with the next returned result.
+    deferred_losses: Vec<Loss>,
+    signature_ordinal: Option<usize>,
 }
 
 impl StreamEncoder {
@@ -79,13 +83,30 @@ impl StreamEncoder {
             part_signature_delta_seen: false,
             tool_signature: None,
             tool_signature_emitted: false,
+            deferred_losses: Vec::new(),
+            signature_ordinal: None,
         }
     }
 
     fn queue_tool_signature(&mut self, signature: &str) {
         // A block-start signature is authoritative; a later SignatureDelta is
         // absorbed so the rendered signature never depends on argument chunking.
+        // Default output omits signatures with a deferred unmapped-field loss;
+        // only gemini-compat output renders extra_content.
         if signature.is_empty() || self.tool_signature.is_some() {
+            return;
+        }
+        if !self.config.gemini_compat_output {
+            if self.tool_signature_emitted {
+                return;
+            }
+            self.tool_signature_emitted = true;
+            self.deferred_losses.push(loss(
+                format!("events[{}].delta", self.signature_ordinal.unwrap_or(0)),
+                "signature",
+                LossReason::UnmappedField,
+                "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
+            ));
             return;
         }
         let tool_started = self.active.as_ref().is_some_and(|a| a.tool_started);
@@ -126,6 +147,12 @@ impl StreamEncoder {
 
     /// Pushes one IR event and returns the chunks and losses it produces.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        let mut result = self.apply_inner(ev)?;
+        result.1.extend(std::mem::take(&mut self.deferred_losses));
+        Ok(result)
+    }
+
+    fn apply_inner(&mut self, ev: &Event) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
         if self.done || (self.finished && !matches!(ev, Event::MessageDone {})) {
             return Err(Error::new(
                 "chatcompletions: event applied after stream termination",
@@ -168,6 +195,8 @@ impl StreamEncoder {
                 self.part_signature_delta_seen = false;
                 self.tool_signature = None;
                 self.tool_signature_emitted = false;
+                self.signature_ordinal = None;
+                self.deferred_losses.clear();
                 match block {
                     Block::Text {
                         citations,
@@ -288,6 +317,15 @@ impl StreamEncoder {
                             citation_loss_seen: false,
                         });
                         self.tool_signature = signature.clone().filter(|s| !s.is_empty());
+                        self.signature_ordinal = Some(ordinal);
+                        if self.tool_signature.is_some() && !self.config.gemini_compat_output {
+                            self.deferred_losses.push(loss(
+                                format!("events[{ordinal}].block"),
+                                "signature",
+                                LossReason::UnmappedField,
+                                "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
+                            ));
+                        }
                         Ok((Vec::new(), Vec::new()))
                     }
                     Block::CustomToolUse {

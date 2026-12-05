@@ -15,25 +15,19 @@ func loss(path, field string, reason ir.LossReason, detail string) ir.Loss {
 }
 
 // partSignatureLoss reports a text-block (or reasoning) signature that Chat
-// Completions cannot carry. Tool-use signatures are instead mapped to
-// extra_content.google.thought_signature (since 3.7.0); see toolCallSignature.
+// Completions cannot carry.
 func partSignatureLoss(path string) ir.Loss {
 	return loss(path, "signature", ir.LossUnmappedField,
 		"Chat Completions carries no signature field on text content parts")
 }
 
-// toolCallSignature extracts the Gemini thought signature carried under
-// extra_content.google.thought_signature. A malformed or absent value yields "".
-func toolCallSignature(raw json.RawMessage) string {
-	signature, _ := decodeExtraContent(raw)
-	return signature
-}
-
 // decodeExtraContent classifies an opaque extra_content value. It returns the
 // mapped signature (empty when none) and whether the present value is a shape
 // that must be reported as an unmapped-field loss: a non-object wrapper, a
-// non-object google, or a non-string thought_signature. Unknown sibling keys
-// are left to the raw JSON audit (spec/10 N-CC-18).
+// non-object google, or a null / non-string thought_signature. Only exact key
+// names (lowercase "google", "thought_signature") are recognized; unknown
+// sibling keys — including different case — are left to the raw JSON audit
+// (spec/10 N-CC-18).
 func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
 	if len(raw) == 0 {
 		return "", false
@@ -50,7 +44,10 @@ func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
 	}
 	googleRaw := bytes.TrimSpace(wrapper.Google)
 	if len(googleRaw) == 0 {
-		return "", false // no google: unknown sibling keys are audited separately
+		return "", false // no google key: unknown sibling keys are audited separately
+	}
+	if bytes.Equal(googleRaw, []byte("null")) {
+		return "", true
 	}
 	if googleRaw[0] != '{' {
 		return "", true
@@ -61,10 +58,14 @@ func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
 	if err := json.Unmarshal(googleRaw, &google); err != nil {
 		return "", true
 	}
-	if len(google.ThoughtSignature) == 0 {
+	sigRaw := bytes.TrimSpace(google.ThoughtSignature)
+	if len(sigRaw) == 0 {
 		return "", false
 	}
-	if err := json.Unmarshal(google.ThoughtSignature, &signature); err != nil {
+	if bytes.Equal(sigRaw, []byte("null")) {
+		return "", true
+	}
+	if err := json.Unmarshal(sigRaw, &signature); err != nil {
 		return "", true
 	}
 	return signature, false
@@ -862,7 +863,7 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 
 // N-CC-9 renders assistant text and ToolUseBlocks, preserving the opaque
 // function.arguments text while unwrapping only the IR JSON string envelope.
-func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss, error) {
+func encodeAssistantMessage(blocks []ir.Block, path string, geminiCompatOutput bool) (Message, []ir.Loss, error) {
 	out := Message{Role: RoleAssistant}
 	text := ""
 	hasText := false
@@ -930,7 +931,11 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 				Function: FunctionWire{Name: value.Name, Arguments: arguments},
 			}
 			if value.Signature != "" {
-				call.ExtraContent = signatureExtraContent(value.Signature)
+				if geminiCompatOutput {
+					call.ExtraContent = signatureExtraContent(value.Signature)
+				} else {
+					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+				}
 			}
 			out.ToolCalls = append(out.ToolCalls, call)
 		case ir.CustomToolUseBlock:

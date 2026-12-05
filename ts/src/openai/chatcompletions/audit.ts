@@ -98,12 +98,27 @@ const EXTRA_CONTENT: WireAuditSpec = {
 };
 
 const TOOL_CALL: WireAuditSpec = {
-  fields: {
-    id: undefined,
-    type: undefined,
-    function: FUNCTION_CALL,
-    custom: CUSTOM,
-    extra_content: EXTRA_CONTENT,
+  variant: (call) => {
+    if (call.custom !== undefined || call.type === "custom") {
+      // N-CC-18: extra_content on a custom tool call reports one parent-level
+      // loss in the decoder; its children are not audited separately.
+      return {
+        fields: {
+          id: undefined,
+          type: undefined,
+          custom: CUSTOM,
+          extra_content: undefined,
+        },
+      };
+    }
+    return {
+      fields: {
+        id: undefined,
+        type: undefined,
+        function: FUNCTION_CALL,
+        extra_content: EXTRA_CONTENT,
+      },
+    };
   },
 };
 
@@ -229,13 +244,27 @@ export const CHAT_RESPONSE: WireAuditSpec = {
 };
 
 const TOOL_CALL_DELTA: WireAuditSpec = {
-  fields: {
-    index: undefined,
-    id: undefined,
-    type: undefined,
-    function: FUNCTION_CALL,
-    custom: CUSTOM,
-    extra_content: EXTRA_CONTENT,
+  variant: (call) => {
+    if (call.custom !== undefined || call.type === "custom") {
+      return {
+        fields: {
+          index: undefined,
+          id: undefined,
+          type: undefined,
+          custom: CUSTOM,
+          extra_content: undefined,
+        },
+      };
+    }
+    return {
+      fields: {
+        index: undefined,
+        id: undefined,
+        type: undefined,
+        function: FUNCTION_CALL,
+        extra_content: EXTRA_CONTENT,
+      },
+    };
   },
 };
 

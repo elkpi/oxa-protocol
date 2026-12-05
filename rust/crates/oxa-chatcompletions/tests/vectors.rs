@@ -7,11 +7,20 @@ use oxa_chatcompletions::{Config, StreamDecoder, StreamEncoder, encode_request, 
 
 struct VectorConverter {
     config: Config,
+    config_cell: std::cell::RefCell<Config>,
 }
 
 impl oxa_vectest::Converter for VectorConverter {
     fn face(&self) -> &'static str {
         "chatcompletions"
+    }
+
+    fn set_vector_tags(&self, tags: &[String]) {
+        let compat = tags.iter().any(|tag| tag == "gemini-compat-encode");
+        // Interior mutability: the harness holds &dyn Converter.
+        let mut cfg = self.config.clone();
+        cfg.gemini_compat_output = compat;
+        *self.config_cell.borrow_mut() = cfg;
     }
 
     fn decode_request_wire(
@@ -32,7 +41,8 @@ impl oxa_vectest::Converter for VectorConverter {
         &self,
         req: &oxa_ir::Request,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        let (wire, losses) = encode_request(req, &self.config).map_err(|err| err.to_string())?;
+        let (wire, losses) =
+            encode_request(req, &self.config_cell.borrow()).map_err(|err| err.to_string())?;
         let out = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((out, losses))
     }
@@ -41,7 +51,8 @@ impl oxa_vectest::Converter for VectorConverter {
         &self,
         resp: &oxa_ir::Response,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        let (wire, losses) = encode_response(resp, &self.config).map_err(|err| err.to_string())?;
+        let (wire, losses) =
+            encode_response(resp, &self.config_cell.borrow()).map_err(|err| err.to_string())?;
         let out = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((out, losses))
     }
@@ -54,6 +65,7 @@ fn vectors() {
         manifest_dir,
         &VectorConverter {
             config: Config::default(),
+            config_cell: std::cell::RefCell::new(Config::default()),
         },
     ) {
         Ok(oxa_vectest::Outcome::Skipped) => {
@@ -94,6 +106,13 @@ impl StreamVectorConverter {
 impl oxa_vectest::StreamConverter for StreamVectorConverter {
     fn face(&self) -> &'static str {
         "chatcompletions"
+    }
+
+    fn set_vector_tags(&mut self, tags: &[String]) {
+        let compat = tags.iter().any(|tag| tag == "gemini-compat-encode");
+        let mut cfg = self.config.clone();
+        cfg.gemini_compat_output = compat;
+        self.config = cfg;
     }
 
     fn decode_native_event(&mut self, event: &str) -> Result<Vec<oxa_ir::Event>, String> {

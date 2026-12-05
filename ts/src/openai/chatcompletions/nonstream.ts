@@ -52,6 +52,10 @@ import type {
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** N-CC-18: opts encode into rendering tool signatures as
+   * extra_content.google.thought_signature; default off (standard Chat
+   * targets never receive the non-standard field). */
+  readonly geminiCompatOutput?: boolean;
 }
 
 const AUDIO_LOSS_DETAIL =
@@ -723,7 +727,12 @@ export function encodeRequest(
     const message = request.messages[index]!;
     if (message.role === "assistant") {
       messages.push(
-        encodeAssistant(message.content, `messages[${index}].content`, losses),
+        encodeAssistant(
+          message.content,
+          `messages[${index}].content`,
+          losses,
+          options.geminiCompatOutput === true,
+        ),
       );
       continue;
     }
@@ -1031,7 +1040,12 @@ export function encodeResponse(
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
-  const message = encodeAssistant(response.content, "content", losses);
+  const message = encodeAssistant(
+    response.content,
+    "content",
+    losses,
+    options.geminiCompatOutput === true,
+  );
   let finishReason: string;
   switch (response.stop_reason) {
     case "end_turn":
@@ -1571,6 +1585,7 @@ function encodeAssistant(
   blocks: readonly Block[],
   path: string,
   losses: Loss[],
+  geminiCompatOutput = false,
 ): JsonObject {
   let content = "";
   let hasText = false;
@@ -1667,20 +1682,26 @@ function encodeAssistant(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
     } else if (block.type === "tool_use") {
+      if (block.signature !== undefined && block.signature !== "") {
+        if (geminiCompatOutput) {
+          toolCalls.push({
+            id: block.id,
+            type: "function",
+            function: { name: block.name, arguments: block.input },
+            extra_content: {
+              google: { thought_signature: block.signature },
+            },
+          });
+          continue;
+        }
+        losses.push(
+          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+        );
+      }
       toolCalls.push({
         id: block.id,
         type: "function",
-        function: {
-          name: block.name,
-          arguments: block.input,
-        },
-        ...(block.signature === undefined
-          ? {}
-          : {
-              extra_content: {
-                google: { thought_signature: block.signature },
-              },
-            }),
+        function: { name: block.name, arguments: block.input },
       });
     } else if (block.type === "web_search_call")
       losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));

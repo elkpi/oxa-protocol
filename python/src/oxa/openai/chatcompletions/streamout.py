@@ -68,6 +68,7 @@ class _StreamEncodeBlock:
     part_signature_delta_seen: bool = False
     signature: str | None = None
     signature_emitted: bool = False
+    signature_loss_emitted: bool = False
 
 
 _PART_SIGNATURE_DETAIL = (
@@ -92,10 +93,14 @@ class StreamEncoder:
         "_finished",
         "_done",
         "_event_ordinal",
+        "_gemini_compat_output",
     )
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(
+        self, table: Table | None = None, gemini_compat_output: bool = False
+    ) -> None:
         self._table = table
+        self._gemini_compat_output = gemini_compat_output
         self._id = ""
         self._model = ""
         self._started = False
@@ -134,8 +139,9 @@ class StreamEncoder:
                     raise ValueError("chatcompletions: duplicate signature_delta")
                 active.part_signature_delta_seen = True
                 if active.kind == "tool":
-                    self._queue_tool_signature(active, ev.delta.signature)
-                    return [], []
+                    return self._queue_tool_signature(
+                        active, ev.delta.signature, ordinal
+                    )
                 if active.part_signature_reported:
                     return [], []
                 active.part_signature_reported = True
@@ -274,6 +280,16 @@ class StreamEncoder:
                     tool_type="function",
                     signature=(ev.block.signature or None),
                 )
+                if self._active.signature and not self._gemini_compat_output:
+                    self._active.signature_loss_emitted = True
+                    return [], [
+                        loss(
+                            f"events[{ordinal}].block",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)",
+                        )
+                    ]
                 return [], []
             raise ValueError("chatcompletions: ContentBlockStart carries unsupported block")
 
@@ -443,11 +459,17 @@ class StreamEncoder:
             call_delta["id"] = block.tool_id
             call_delta["type"] = TOOL_TYPE_FUNCTION
             func["name"] = block.tool_name
-            if block.signature and not block.signature_emitted:
-                call_delta["extra_content"] = {
-                    "google": {"thought_signature": block.signature}
-                }
-                block.signature_emitted = True
+            if (
+                block.signature
+                and not block.signature_emitted
+                and not block.signature_loss_emitted
+            ):
+                block.signature_emitted = self._gemini_compat_output
+                block.signature_loss_emitted = not self._gemini_compat_output
+                if block.signature_emitted:
+                    call_delta["extra_content"] = {
+                        "google": {"thought_signature": block.signature}
+                    }
 
         call_delta["function"] = func
         block.tool_started = True
@@ -468,19 +490,34 @@ class StreamEncoder:
             ],
         }
 
-    def _queue_tool_signature(self, block: _StreamEncodeBlock, signature: str) -> None:
+    def _queue_tool_signature(
+        self, block: _StreamEncodeBlock, signature: str, ordinal: int
+    ) -> tuple[list[dict[str, Any]], list[Loss]]:
         """Carries a tool-block signature that arrives as a signature_delta.
 
         A block-start signature is authoritative, so the delta is absorbed when
         the block already carries one; the rendered signature never depends on
-        how the arguments were chunked.
+        how the arguments were chunked. Default output omits the signature with
+        one unmapped-field loss; gemini-compat output renders extra_content.
         """
         if not signature or block.signature or block.signature_emitted:
-            return
+            return [], []
+        if not self._gemini_compat_output:
+            if not block.signature_loss_emitted:
+                block.signature_loss_emitted = True
+                return [], [
+                    loss(
+                        f"events[{ordinal}].delta",
+                        "signature",
+                        LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)",
+                    )
+                ]
+            return [], []
         if not block.tool_started:
             # No declaration emitted yet: attach to the first synthesized delta.
             block.signature = signature
-            return
+            return [], []
         block.signature_emitted = True
         call_delta: dict[str, Any] = {
             "index": block.native_index,
@@ -499,6 +536,7 @@ class StreamEncoder:
                 }
             ],
         })
+        return [], []
 
     def _make_custom_tool_argument_chunk(self, block: _StreamEncodeBlock, input_delta: str) -> dict[str, Any]:
         call_delta: dict[str, Any] = {

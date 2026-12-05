@@ -198,7 +198,7 @@ impl StreamDecoder {
     }
 
     fn record_tool_calls(&mut self, calls: &[ToolCallDelta]) -> Result<(), Error> {
-        for call in calls {
+        for (position, call) in calls.iter().enumerate() {
             if call.index > self.tool_calls.len() {
                 return Err(Error::new(format!(
                     "chatcompletions: tool_calls index {} is not the next consecutive native index",
@@ -253,8 +253,10 @@ impl StreamDecoder {
                 if invalid || record.tool_type == TOOL_TYPE_CUSTOM {
                     if !record.ec_loss_seen {
                         record.ec_loss_seen = true;
+                        // Loss paths follow the chunk's array position, not the
+                        // native index (spec/02 §4 source encounter order).
                         self.losses.push(loss(
-                            format!("choices[0].delta.tool_calls[{}]", record.index),
+                            format!("choices[0].delta.tool_calls[{position}]"),
                             "extra_content",
                             LossReason::UnmappedField,
                             "unrecognized extra_content shape; only google.thought_signature is modeled",

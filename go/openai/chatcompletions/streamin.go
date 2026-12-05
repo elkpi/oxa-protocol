@@ -161,7 +161,7 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 }
 
 func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
-	for _, call := range calls {
+	for position, call := range calls {
 		if call.Index < 0 || call.Index > len(d.toolCalls) {
 			return fmt.Errorf("chatcompletions: tool_calls index %d is not the next consecutive native index", call.Index)
 		}
@@ -181,7 +181,7 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 			} else if *call.Type != ToolTypeFunction || call.Custom != nil {
 				if !record.skipped {
 					d.losses = append(d.losses, loss(
-						fmt.Sprintf("choices[0].delta.tool_calls[%d]", call.Index), "type", ir.LossUnsupportedSemantic,
+						fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "type", ir.LossUnsupportedSemantic,
 						fmt.Sprintf("Chat Completions streamed tool type %q has no IR equivalent", *call.Type),
 					))
 					record.skipped = true
@@ -196,8 +196,11 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 			if invalid || record.isCustom {
 				if !record.ecLossSeen {
 					record.ecLossSeen = true
+					// Loss paths follow the chunk's array position, not the native
+					// index: parallel streams may carry one entry at position 0
+					// with index 1 (spec/02 §4 source encounter order).
 					d.losses = append(d.losses, loss(
-						fmt.Sprintf("choices[0].delta.tool_calls[%d]", record.index), "extra_content", ir.LossUnmappedField,
+						fmt.Sprintf("choices[0].delta.tool_calls[%d]", position), "extra_content", ir.LossUnmappedField,
 						"unrecognized extra_content shape; only google.thought_signature is modeled",
 					))
 				}

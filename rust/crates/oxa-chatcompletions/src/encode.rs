@@ -258,6 +258,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 let (assistant, message_losses) = encode_assistant_message(
                     &message.content,
                     &format!("messages[{index}].content"),
+                    config.gemini_compat_output,
                 );
                 out.messages.push(assistant);
                 losses.extend(message_losses);
@@ -491,7 +492,8 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         .input_tokens
         .checked_add(resp.usage.output_tokens)
         .ok_or_else(|| Error::new("chatcompletions: derived total_tokens exceeds int64"))?;
-    let (message, mut losses) = encode_assistant_message(&resp.content, "content");
+    let (message, mut losses) =
+        encode_assistant_message(&resp.content, "content", config.gemini_compat_output);
     let has_native_call = resp
         .content
         .iter()

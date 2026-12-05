@@ -414,7 +414,9 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("id", ""),
             ("type", ""),
             ("custom", "custom_args"),
-            ("extra_content", "extra_content"),
+            // N-CC-18: extra_content on a custom tool call reports one
+            // parent-level loss; its children are not audited separately.
+            ("extra_content", ""),
         ]),
         "custom_args" => Some(&[("name", ""), ("input", "")]),
         "extra_content" => Some(&[("google", "google_extra")]),

@@ -235,6 +235,7 @@
   "tags": [
     "stream",
     "loss",
-    "signature"
+    "signature",
+    "gemini-compat-encode"
   ]
 }

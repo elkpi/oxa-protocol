@@ -34,11 +34,16 @@ type streamEncodeBlock struct {
 	citationLossSeen bool
 	signatureSeen    bool
 	// signature carries a tool-block thought signature to render as
-	// extra_content on the tool call delta (since 3.7.0). A block-start signature
-	// is authoritative; signatureEmitted is set once it has been written.
+	// extra_content on the tool call delta (since 3.7.0, gemini-compat only).
+	// A block-start signature is authoritative; signatureEmitted is set once it
+	// has been written. Without gemini-compat the signature is omitted with one
+	// unmapped-field loss (deferred to the first tool delta).
 	signature          string
 	signatureEmitted   bool
 	signatureDeltaSeen bool
+	signatureLossSeen  bool
+	startOrdinal       int
+	pendingLosses      []ir.Loss
 }
 
 // StreamEncoder incrementally converts an IR event stream into Chat
@@ -62,13 +67,15 @@ type StreamEncoder struct {
 	finished        bool // MessageDelta applied
 	done            bool // MessageDone applied
 	eventOrdinal    int
+	geminiCompat    bool
 }
 
 // NewStreamEncoder returns an event-stream encoder. The variadic Options match
-// the package conversion functions (WithModelMap applies to the chunk Model).
+// the package conversion functions (WithModelMap applies to the chunk Model;
+// WithGeminiCompatOutput opts tool-call signatures into extra_content, N-CC-18).
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models}
+	return &StreamEncoder{models: o.models, geminiCompat: o.geminiCompatOutput}
 }
 
 // Apply pushes one IR event and returns the chunks it produces (possibly none:
@@ -166,17 +173,23 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 				return nil, nil, fmt.Errorf("chatcompletions: ToolUseBlock input: %w", err)
 			}
 			e.active = &streamEncodeBlock{
-				kind:        streamToolBlock,
-				index:       event.Index,
-				toolID:      block.ID,
-				toolName:    block.Name,
-				toolInput:   input,
-				nativeIndex: e.nextNativeTool,
+				kind:         streamToolBlock,
+				index:        event.Index,
+				toolID:       block.ID,
+				toolName:     block.Name,
+				toolInput:    input,
+				nativeIndex:  e.nextNativeTool,
+				startOrdinal: ordinal,
 			}
 			e.nextNativeTool++
 			e.toolSeen = true
 			if block.Signature != "" {
 				e.active.signature = block.Signature
+				if !e.geminiCompat {
+					e.active.signatureLossSeen = true
+					e.active.pendingLosses = append(e.active.pendingLosses,
+						partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
+				}
 			}
 			return nil, nil, nil
 		case ir.CustomToolUseBlock:
@@ -306,8 +319,9 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 				return nil, nil, fmt.Errorf("chatcompletions: ToolUseBlock input does not equal concatenated InputJSONDelta fragments")
 			}
 		}
+		losses := e.active.pendingLosses
 		e.active = nil
-		return nil, nil, nil
+		return nil, losses, nil
 
 	case ir.MessageDelta:
 		if !e.started || e.active != nil {
@@ -388,8 +402,14 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 		function.Name = &name
 		block.toolStarted = true
 		if block.signature != "" && !block.signatureEmitted {
-			call.ExtraContent = signatureExtraContent(block.signature)
-			block.signatureEmitted = true
+			if e.geminiCompat {
+				call.ExtraContent = signatureExtraContent(block.signature)
+				block.signatureEmitted = true
+			} else if !block.signatureLossSeen {
+				block.signatureLossSeen = true
+				block.pendingLosses = append(block.pendingLosses,
+					partSignatureLoss(fmt.Sprintf("events[%d].block", block.startOrdinal)))
+			}
 		}
 	}
 	e.pendingTools = append(e.pendingTools, e.chunk(DeltaPayload{ToolCalls: []ToolCallDelta{call}}))
@@ -399,10 +419,19 @@ func (e *StreamEncoder) queueToolArguments(block *streamEncodeBlock, arguments s
 // SignatureDelta rather than on the block start. A block-start signature is
 // authoritative: when the block already carries one, the delta is absorbed so
 // the rendered signature never depends on how the arguments were chunked. Only
-// when the block has no start signature is the delta emitted as a supplemental
-// tool_calls delta carrying extra_content.google.thought_signature.
+// when the block has no start signature and gemini-compat output is enabled is
+// the delta emitted as a supplemental tool_calls delta carrying
+// extra_content.google.thought_signature.
 func (e *StreamEncoder) queueToolSignature(block *streamEncodeBlock, signature string) {
 	if signature == "" || block == nil || block.signature != "" || block.signatureEmitted {
+		return
+	}
+	if !e.geminiCompat {
+		if !block.signatureLossSeen {
+			block.signatureLossSeen = true
+			block.pendingLosses = append(block.pendingLosses,
+				partSignatureLoss(fmt.Sprintf("events[%d].delta", block.startOrdinal)))
+		}
 		return
 	}
 	if !block.toolStarted {
