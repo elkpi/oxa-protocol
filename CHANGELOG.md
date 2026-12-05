@@ -23,14 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not depend on argument chunking, and a delta-only signature rides on the
   first declared tool delta. A malformed value (non-string or null signature,
   non-object `extra_content`/`google`, or a custom call carrying
-  `extra_content`) is reported as one `unmapped-field` loss (never a structural
-  error), uniformly across implementations; only exact key names are recognized.
+  `extra_content`) is reported as one `unmapped-field` loss per occurrence
+  (never a structural error), uniformly across implementations; only exact key
+  names are recognized, so a case-variant sibling such as `Extra_Content` is
+  audited as unknown instead of overriding the signature.
   This lets a Gemini thought signature round-trip through the Chat face instead
   of surfacing as an `unmapped-field` loss that trips a fail-closed stream
   decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses in
-  both modes. Rust note: `ToolCall`/`ToolCallDelta` carry
-  `extra_content: Option<serde_json::Value>`, so downstream code constructing
-  them with struct literals must add the field (or use `..Default::default()`).
+  both modes. The shared golden suite is now 911 vectors; manifest regenerated.
+  Rust note: `ToolCall`/`ToolCallDelta` carry
+  `extra_content: Option<serde_json::Value>` and `Config` gains
+  `gemini_compat_output: bool`, so downstream code constructing either with
+  struct literals must add the field (or use `..Default::default()`).
 
 ## [v3.6.0] - 2026-12-05
 

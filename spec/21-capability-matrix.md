@@ -114,13 +114,13 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 | 停止原因 | D¹ | D¹ | D¹ | P | P | P | P |
 | usage | P² | P² | P² | P² | P² | P² | P |
 | 响应关联标识 | R | R | R | R | R | R | R |
-| part 级推理签名 | D³ | D³ | D³ | — | — | — | P |
+| part 级推理签名 | D³ | D³ | D³/P³ | — | — | — | P |
 | 额外候选 | U⁴ | U⁴ | U⁴ | — | — | — | — |
 | 被拦提示（无候选） | D⁵ | D⁵ | D⁵ | — | — | — | P |
 
 - **¹ G→R/A/C 停止原因**：过滤类 `finishReason` 在解码时已降级为 `refusal`，`degraded | candidates[0].finishReason | finishReason`（L11）；`OTHER` 及其余为 `unmapped-value`（L12）。
 - **² usage**：G 的 `candidatesTokenCount` 不含思考 token，解码时与 `thoughtsTokenCount` 相加，`output_tokens` 语义与其他面一致（N-GM-34）。
-- **³ 签名**：响应块上的签名在非 G 目标面省略，`unmapped-field`（L3 同源规则）。
+- **³ 签名**：响应块上的签名默认在非 G 目标面省略，`unmapped-field`（L3 同源规则）；G→C 例外：`tool_use` 块签名在启用 Gemini 兼容输出（`gemini_compat_output`）时经 `extra_content.google.thought_signature` 保留（P，N-CC-18），`text` 块签名仍省略。
 - **⁴ 额外候选**：解码即省略，`unsupported-semantic | candidates[i] | type`（L7）。
 - **⁵ 被拦提示**：`refusal` + `degraded | promptFeedback.blockReason | blockReason`（L9）。反向 R/A/C→G 的 `RefusalBlock` 渲染为文本并 `degraded`（L22）。
 
