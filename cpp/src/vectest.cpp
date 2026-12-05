@@ -34,7 +34,7 @@ StatusOr<Vector> parse_vector_file(const std::filesystem::path& file_path) {
         return invalid_argument("failed to open vector file: " + file_path.string());
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    OXA_ASSIGN_OR_RETURN(json::Value doc, json::parse(text));
+    OXA_ASSIGN_OR_RETURN(json::Value doc, json::parse_lossless(text));
     if (!doc.is_object()) {
         return invalid_argument("vector file is not a JSON object: " + file_path.string());
     }
@@ -214,12 +214,27 @@ std::optional<std::string> decimal_identity(std::string_view token) {
 
 Status compare_json_impl(const json::Value& exp, const json::Value& act, const std::string& path) {
     if (exp.is_raw() || act.is_raw()) {
-        auto pe = exp.is_raw() ? json::parse(exp.as_raw_text()) : StatusOr<json::Value>(exp);
-        auto pa = act.is_raw() ? json::parse(act.as_raw_text()) : StatusOr<json::Value>(act);
-        if (!pe.ok() || !pa.ok()) {
-            return invalid_argument(path + ": raw JSON failed to parse");
-        }
-        return compare_json_impl(*pe, *pa, path);
+        auto pe = exp.is_raw() ? json::parse_lossless(exp.as_raw_text()) : StatusOr<json::Value>(exp);
+        auto pa = act.is_raw() ? json::parse_lossless(act.as_raw_text()) : StatusOr<json::Value>(act);
+        if (!pe.ok() || !pa.ok()) return invalid_argument(path + ": raw JSON failed to parse");
+        if (!pe->is_raw() && !pa->is_raw()) return compare_json_impl(*pe, *pa, path);
+        // A lossless parse leaves out-of-range numeric scalars as raw tokens.
+        // Other values are parsed normally above, including raw containers.
+        const auto number_token = [](const json::Value& v) {
+            if (v.is_raw()) return v.as_raw_text();
+            return v.raw_slice().empty() ? json::serialize(v) : std::string(v.raw_slice());
+        };
+        if ((!pe->is_number() && !pe->is_raw()) || (!pa->is_number() && !pa->is_raw()))
+            return invalid_argument(path + ": kind mismatch");
+        const auto et = number_token(*pe);
+        const auto at = number_token(*pa);
+        const bool eint = et.find_first_of(".eE") == std::string::npos;
+        const bool aint = at.find_first_of(".eE") == std::string::npos;
+        if (eint != aint) return invalid_argument(path + ": integer/float type mismatch (INV-7)");
+        const auto ei = decimal_identity(et);
+        const auto ai = decimal_identity(at);
+        if (!ei || !ai) return invalid_argument(path + ": invalid number token");
+        return *ei == *ai ? ok_status() : invalid_argument(path + ": number differs");
     }
 
     if (exp.is_object() && act.is_object()) {
@@ -272,11 +287,11 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
             // Doubles compare by exact decimal identity of their source tokens
             // (vectors/README.md rule 2: numerically, exactly), so equivalent
             // spellings (10.0 vs 1e+01) pass but within-range rounding fails —
-            // same as the Python/Rust/Go/TS harnesses. Tokens without spans
-            // (synthesized in-memory values) fall back to the double values.
-            const std::string_view expected_token = exp.raw_slice();
-            const std::string_view actual_token = act.raw_slice();
-            if (!expected_token.empty() && !actual_token.empty()) {
+            // same as the Python/Rust/Go/TS harnesses. For synthesized values
+            // without source spans, compare their serialized decimal spelling.
+            const std::string expected_token = exp.raw_slice().empty() ? json::serialize(exp) : std::string(exp.raw_slice());
+            const std::string actual_token = act.raw_slice().empty() ? json::serialize(act) : std::string(act.raw_slice());
+            {
                 const auto expected_identity = decimal_identity(expected_token);
                 const auto actual_identity = decimal_identity(actual_token);
                 if (!expected_identity || !actual_identity) {
@@ -291,10 +306,6 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
                 }
                 return ok_status();
             }
-            if (exp.as_double() != act.as_double()) {
-                return invalid_argument(path + ": float differs");
-            }
-            return ok_status();
         }
         return invalid_argument(path + ": integer/float type mismatch (INV-7)");
     }

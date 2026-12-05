@@ -7,6 +7,10 @@
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
 class InteractionsConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "interactions"; }
@@ -435,6 +439,32 @@ int main() {
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 
+    // A cross vector with a wide schema number must load without float overflow.
+    {
+        const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = std::filesystem::temp_directory_path() /
+                          ("oxa-vectest-wide-" + std::to_string(id));
+        const auto dir = root / "vectors" / "cross" / "nonstream";
+        std::filesystem::create_directories(dir);
+        std::filesystem::create_directory(root / ".git");
+        {
+            std::ofstream file(dir / "wide.json");
+            file << R"({"name":"cross.nonstream.wide","mode":"nonstream","conversion":"protocol-to-protocol","source":{"protocol":"interactions"},"target":{"protocol":"anthropic"},"input":{"model":"m","input":"hi","generation_config":{"max_output_tokens":32},"tools":[{"type":"function","name":"f","parameters":{"type":"object","maximum":1e400}}]},"expected_output":{"model":"m","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","maximum":10e399}}]},"expected_losses":[],"tags":["cross","request","tools"]})";
+        }
+        auto loaded = oxa::vectest::load_cross_vectors(root);
+        InteractionsConverter source;
+        AnthropicConverter target;
+        auto report = oxa::vectest::run_cross({&source, &target}, root);
+        std::filesystem::remove_all(root);
+        CHECK_MSG(loaded.ok(), loaded.status().to_string());
+        CHECK(loaded->size() == 1);
+        CHECK_MSG(report.ok(), report.status().to_string());
+        if (!report->failures.empty()) {
+            std::fprintf(stderr, "wide vector: %s\n", report->failures.front().message.c_str());
+        }
+        CHECK(report->executed == 1 && report->failures.empty());
+    }
+
     // The shared comparator compares decimal tokens exactly: within-range
     // precision loss fails while equivalent spellings of the same exact value
     // (10.0 vs 1e+01) pass, for every float literal — not just ones spelling
@@ -452,8 +482,16 @@ int main() {
         CHECK(!oxa::vectest::compare_json(*tenths, *tenths_expanded).ok());
         CHECK(oxa::vectest::compare_json(*expected, *expected).ok());
         CHECK(oxa::vectest::compare_json(*ten_a, *ten_b).ok());
-        // Synthesized values without source spans still compare by value.
+        // Synthesized values compare using their serialized value, without
+        // hiding a difference that rounded to the same double.
         CHECK(oxa::vectest::compare_json(*tenths, oxa::json::Value::real(0.1)).ok());
+        CHECK(!oxa::vectest::compare_json(*expected, oxa::json::Value::real(0.12345678901234568)).ok());
+        auto wide_a = oxa::json::parse_lossless("1e400");
+        auto wide_b = oxa::json::parse_lossless("10e399");
+        auto wide_c = oxa::json::parse_lossless("11e399");
+        CHECK(wide_a.ok() && wide_b.ok() && wide_c.ok());
+        CHECK(oxa::vectest::compare_json(*wide_a, *wide_b).ok());
+        CHECK(!oxa::vectest::compare_json(*wide_a, *wide_c).ok());
     }
 
     // An exponent a double cannot hold arrives as a raw token and must be
