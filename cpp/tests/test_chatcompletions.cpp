@@ -12,11 +12,11 @@ public:
         return "chatcompletions";
     }
 
-    void set_vector_tags(const std::vector<std::string>& tags) override {
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
         gemini_compat = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
     }
 private:
-    bool gemini_compat = false;
+    mutable bool gemini_compat = false;
 
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(
         const oxa::json::Value& wire) const override {

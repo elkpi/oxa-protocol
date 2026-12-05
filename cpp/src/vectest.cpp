@@ -370,7 +370,7 @@ static bool vector_wants_gemini_compat(const Vector& vec) {
     return std::find(vec.tags.begin(), vec.tags.end(), "gemini-compat-encode") != vec.tags.end();
 }
 
-StatusOr<Report> run_nonstream(Converter& conv, const std::filesystem::path& start) {
+StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
         return invalid_argument("failed to find repo root from: " + start.string());
@@ -482,7 +482,7 @@ StatusOr<Report> run_nonstream(Converter& conv, const std::filesystem::path& sta
     return report;
 }
 
-StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
+StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
                           const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
@@ -493,8 +493,8 @@ StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
         return invalid_argument("no cross vectors found");
     }
 
-    std::map<std::string, Converter*> conv_map;
-    for (auto* c : converters) {
+    std::map<std::string, const Converter*> conv_map;
+    for (const auto* c : converters) {
         if (c) conv_map[std::string(c->face())] = c;
     }
 
@@ -502,7 +502,7 @@ StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
     report.executed = vectors.size();
     report.skipped = 0;
 
-    auto find_conv = [&](const std::string& proto) -> Converter* {
+    auto find_conv = [&](const std::string& proto) -> const Converter* {
         if (proto == "openai/chatcompletions" || proto == "chatcompletions") {
             auto it = conv_map.find("chatcompletions");
             return it != conv_map.end() ? it->second : nullptr;
@@ -527,8 +527,8 @@ StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
             continue;
         }
-        Converter* src = find_conv(vec.source_protocol);
-        Converter* tgt = find_conv(vec.target_protocol);
+        const Converter* src = find_conv(vec.source_protocol);
+        const Converter* tgt = find_conv(vec.target_protocol);
         // N-CC-18: a chatcompletions target honors gemini-compat-encode.
         if (tgt && tgt->face() == "chatcompletions") {
             if (vector_wants_gemini_compat(vec)) {

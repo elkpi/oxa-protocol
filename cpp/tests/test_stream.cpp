@@ -12,7 +12,7 @@
 class ChatCompletionsStreamConverter : public oxa::vectest::StreamConverter {
 public:
     std::string_view face() const override { return "chatcompletions"; }
-    void set_vector_tags(const std::vector<std::string>& tags) override {
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
         gemini_compat_ = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
     }
     void reset_stream_vector() override {
@@ -35,7 +35,7 @@ public:
     }
 
 private:
-    bool gemini_compat_ = false;
+    mutable bool gemini_compat_ = false;
     oxa::openai::chatcompletions::StreamDecoder decoder_;
     oxa::openai::chatcompletions::StreamEncoder encoder_;
 };
@@ -229,7 +229,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 17);
+        CHECK(r->executed == 18);
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 

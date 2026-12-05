@@ -62,9 +62,10 @@ public:
     virtual StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req) const = 0;
     virtual StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp) const = 0;
     // Optional per-vector tags so adapters can toggle per-vector options
-    // (e.g. the N-CC-18 "gemini-compat-encode" tag). Adapters are not const
-    // for this call; the harness invokes it via a mutable reference.
-    virtual void set_vector_tags(const std::vector<std::string>& tags) {
+    // (e.g. the N-CC-18 "gemini-compat-encode" tag). Const so the runners keep
+    // their source-compatible const signatures; adapters hold the selected tag
+    // in mutable state.
+    virtual void set_vector_tags(const std::vector<std::string>& tags) const {
         (void)tags;
     }
 };
@@ -78,7 +79,7 @@ public:
     virtual std::vector<ir::Loss> decoder_losses() const = 0;
     virtual StatusOr<Conversion<std::vector<json::Value>>> apply_ir_event(const ir::Event& event) = 0;
     virtual void reset_stream_vector() {}
-    virtual void set_vector_tags(const std::vector<std::string>& tags) {
+    virtual void set_vector_tags(const std::vector<std::string>& tags) const {
         (void)tags;
     }
 };
@@ -99,11 +100,11 @@ struct Report {
     bool ok() const noexcept { return failures.empty() && executed > 0; }
 };
 
-StatusOr<Report> run_nonstream(Converter& conv,
-                              const std::filesystem::path& start = std::filesystem::current_path());
+StatusOr<Report> run_nonstream(const Converter& conv,
+                               const std::filesystem::path& start = std::filesystem::current_path());
 
-StatusOr<Report> run_cross(const std::vector<Converter*>& converters,
-                          const std::filesystem::path& start = std::filesystem::current_path());
+StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
+                           const std::filesystem::path& start = std::filesystem::current_path());
 
 StatusOr<Report> run_stream(StreamConverter& conv,
                             const std::filesystem::path& start = std::filesystem::current_path());

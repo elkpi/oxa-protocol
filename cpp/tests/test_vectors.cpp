@@ -33,7 +33,7 @@ public:
 class ChatCompletionsConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "chatcompletions"; }
-    void set_vector_tags(const std::vector<std::string>& tags) override {
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
         gemini_compat_ = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
     }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
@@ -53,7 +53,7 @@ public:
         return oxa::openai::chatcompletions::encode_response(resp, opts);
     }
 private:
-    bool gemini_compat_ = false;
+    mutable bool gemini_compat_ = false;
 };
 
 // A registered Gemini converter must be invoked even before its real C++
@@ -437,7 +437,7 @@ int main() {
     {
         GeminiConverter gemini;
         InteractionsConverter interactions;
-        std::vector<oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini, &interactions};
+        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini, &interactions};
         auto r = oxa::vectest::run_cross(convs);
         CHECK_MSG(r.ok(), r.status().to_string());
         if (!r->failures.empty()) {
