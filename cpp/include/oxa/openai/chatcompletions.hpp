@@ -91,6 +91,7 @@ private:
         std::string arguments;
         std::vector<std::string> fragments;
         std::string tool_type = "function";
+        std::optional<std::string> signature;
     };
     std::map<std::int64_t, ToolAccum> tools_;
     std::int64_t next_block_index_ = 0;
@@ -124,6 +125,8 @@ private:
         bool citation_loss_seen = false;
         bool part_signature_reported = false;
         bool part_signature_delta_seen = false;
+        std::optional<std::string> signature;
+        bool signature_emitted = false;
     };
     std::optional<ActiveBlock> active_;
     std::vector<json::Value> pending_tools_;

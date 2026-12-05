@@ -220,7 +220,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 10);
+        CHECK(r->executed == 11);
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 
