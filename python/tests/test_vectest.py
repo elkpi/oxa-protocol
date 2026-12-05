@@ -161,6 +161,31 @@ class VectestHarnessTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     compare_json(expected, actual)
 
+    def test_compare_json_applies_zero_and_exponent_rule(self) -> None:
+        # Zero matches any spelling of zero, however large the exponent (rule 2).
+        for a, b in [
+            ("0.0e-99999999999999999999", "0e-99999999999999999999"),
+            ("0.0e9999999999999999999999", "0.0"),
+            ("10e999999999999999999", "10e999999999999999999"),
+        ]:
+            with self.subTest(a=a, b=b):
+                compare_json(FloatToken(a), FloatToken(b))
+
+        # An integer zero does not match a float zero (INV-7).
+        with self.assertRaises(AssertionError):
+            compare_json(FloatToken("0"), FloatToken("0.0e-99999999999999999999"))
+
+        # A non-zero token beyond the exponent bound is rejected at construction,
+        # like the other harnesses, rather than compared through a rounded float.
+        with self.assertRaises(ValueError):
+            FloatToken("1e1000000000000000000")
+
+        # Inside a raw carrier such a token fails the comparison as a path-bearing
+        # AssertionError, not a bare ValueError from the decoder.
+        carrier = RawJSONObject('{"n":1e-1000000000000000000}')
+        with self.assertRaisesRegex(AssertionError, r"^n: invalid JSON number token"):
+            compare_json({"n": 0.0}, {"n": carrier})
+
     def test_compare_json_compares_carriers_by_their_source_text(self) -> None:
         long_decimal = "0.12345678901234567890123456789"
         raw = '{"maximum":%s}' % long_decimal
