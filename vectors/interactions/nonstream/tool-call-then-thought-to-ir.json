@@ -1,0 +1,31 @@
+{
+  "name": "interactions.nonstream.tool-call-then-thought-to-ir",
+  "description": "A thought step after a function_call joins the assistant message, keeping call, thought, and result pairing valid.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"Weather?"}]},
+      {"type":"function_call","id":"fc_1","name":"weather","arguments":{"city":"Paris"}},
+      {"type":"thought","summary":[{"type":"text","text":"Hmm"}]},
+      {"type":"function_result","call_id":"fc_1","result":"18 C"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Weather?"}]},
+      {"role":"assistant","content":[
+        {"type":"tool_use","id":"fc_1","name":"weather","input":"{\"city\":\"Paris\"}"},
+        {"type":"thinking","thinking":"Hmm"}
+      ]},
+      {"role":"user","content":[{"type":"tool_result","tool_use_id":"fc_1","content":[{"type":"text","text":"18 C"}]}]}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["request", "tools", "n-ix-3", "n-ix-6", "n-ix-7"]
+}

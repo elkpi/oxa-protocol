@@ -267,7 +267,7 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	}
 	resp, losses, err := DecodeResponse(&wire, opts...)
 	if err == nil {
-		orderJSONLosses(raw, losses)
+		ir.OrderJSONLosses(raw, losses)
 	}
 	return resp, losses, err
 }
@@ -398,7 +398,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	}
 	req, losses, err := DecodeRequest(&wire, opts...)
 	if err == nil {
-		orderJSONLosses(raw, losses)
+		ir.OrderJSONLosses(raw, losses)
 	}
 	return req, losses, err
 }

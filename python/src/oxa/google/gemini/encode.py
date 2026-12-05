@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa._wire import RawJSONObject
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, _function_response_text
 from oxa.ir import (
     LOSS_DEGRADED,
@@ -58,36 +59,36 @@ def _unmapped(path: str, field: str) -> Any:
     return _loss(path, field, LOSS_UNMAPPED_FIELD, f"Gemini {field} has no IR equivalent")
 
 
-class _RawObject(dict[str, Any]):
+class _RawObject(RawJSONObject):
     """An ordinary object that carries its original JSON token for the JSON encoder."""
 
     def __init__(self, value: dict[str, Any], raw: str) -> None:
-        super().__init__(value)
-        self.raw = raw
+        from oxa._wire import RawJSONObject
+
+        try:
+            RawJSONObject.__init__(self, raw)
+        except ValueError as exc:
+            _fail(str(exc))
+        self.clear()
+        self.update(value)
 
 
 def _dump_wire(value: Any) -> str:
-    if isinstance(value, _RawObject):
-        if json.loads(value.raw) != value:
-            _fail("raw JSON object no longer matches its value")
-        return value.raw
-    if isinstance(value, dict):
-        return (
-            "{"
-            + ",".join(
-                json.dumps(k, ensure_ascii=False) + ":" + _dump_wire(v) for k, v in value.items()
-            )
-            + "}"
-        )
-    if isinstance(value, list):
-        return "[" + ",".join(_dump_wire(v) for v in value) + "]"
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    """Serialize the wire document via the shared raw-preserving serializer."""
+    from oxa._wire import dump_json
+
+    try:
+        return dump_json(value)
+    except ValueError as exc:
+        _fail(str(exc))
 
 
 def _parse_object(text: str, what: str) -> dict[str, Any]:
+    from oxa._wire import _reject_constant
+
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
+        value = json.loads(text, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise GeminiEncodeError(f"{what}: {exc}") from exc
     if not isinstance(value, dict):
         raise GeminiEncodeError(f"{what} must be a JSON object")

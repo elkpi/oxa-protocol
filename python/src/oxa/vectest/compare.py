@@ -8,34 +8,152 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from decimal import Decimal
 from typing import Any
 
+from oxa._wire import RawJSONObject
 from oxa.ir import Loss
 
+# Largest exponent magnitude a comparison accepts for non-zero numbers
+# (vectors/README.md rule 2). Also the bound every other harness uses.
+MAX_EXPONENT_MAGNITUDE = 999_999_999_999_999_999
 
-def _token_number(value: Any) -> Decimal | None:
-    """Unwraps token-preserving number wrappers (e.g. the Jev face's
-    NumberToken) to their exact decimal; builtin numbers and everything
-    else return None."""
-    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
-        return None
+# JSON number grammar (RFC 8259): -?int(.frac)?([eE][+-]?exp)?
+_DECIMAL_TOKEN = re.compile(r"(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?")
+
+
+class FloatToken:
+    """A parsed JSON number that remembers its exact source token.
+
+    Vector documents are read with ``parse_float=FloatToken`` so expected
+    decimals keep their full precision; a plain ``float`` would round them to
+    binary and hide within-range precision loss (vectors/README.md rule 2).
+
+    Duck-typed like the Jev face's ``NumberToken`` (exposes ``token``) so one
+    comparison path serves both, but owned by the harness: a face must not
+    become a dependency of the vector runner. The exact value rides in
+    ``identity`` — a canonical decimal-identity string — never a binary float,
+    so numbers outside a float's range still compare exactly.
+
+    A non-zero token whose exponent magnitude exceeds
+    ``MAX_EXPONENT_MAGNITUDE`` raises ValueError at construction, like the
+    Rust/TypeScript/C++ harnesses; zero is accepted at any exponent.
+    """
+
+    __slots__ = ("token", "_identity_cache")
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self._identity_cache = (token, _decimal_identity(token))
+
+    def _identity_for(self, token: str) -> str:
+        cached_token, cached_identity = self._identity_cache
+        if token == cached_token:
+            return cached_identity
+        identity = _decimal_identity(token)
+        self._identity_cache = (token, identity)
+        return identity
+
+    @property
+    def identity(self) -> str:
+        """Return the identity for a snapshot of the current token."""
+        return self._identity_for(self.token)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"FloatToken({self.token!r})"
+
+
+def _decimal_identity(token: str) -> str:
+    """Canonical identity of a JSON number token (vectors/README.md rule 2).
+
+    Mirrors the Rust/TypeScript/C++ decimal-identity functions: sign,
+    significant digits with leading/trailing zeros stripped, and a decimal
+    exponent. Two tokens with the same identity are the same exact value
+    regardless of spelling (``10.0`` == ``1e+01``; ``1.50`` == ``1.5``).
+
+    Zero is exact at any exponent (checked before the bound). A non-zero token
+    whose exponent magnitude exceeds ``MAX_EXPONENT_MAGNITUDE`` raises
+    ValueError, and a malformed token raises ValueError — the caller reports a
+    comparison failure rather than falling back to a float.
+    """
+    match = _DECIMAL_TOKEN.fullmatch(token)
+    if match is None:
+        raise ValueError(f"invalid JSON number token {token}")
+    sign_char, int_part, fraction, exp_text = match.groups()
+    fraction = fraction or ""
+    digits = int_part + fraction
+    if not digits.strip("0"):
+        return "+0e0"
+    exponent_text = exp_text or "0"
+    exponent_digits = exponent_text.lstrip("+-").lstrip("0") or "0"
+    if len(exponent_digits) > len(str(MAX_EXPONENT_MAGNITUDE)):
+        raise ValueError(f"invalid JSON number token {token}")
+    exponent = int(exponent_digits)
+    if exponent > MAX_EXPONENT_MAGNITUDE:
+        raise ValueError(f"invalid JSON number token {token}")
+    if exponent_text.startswith("-"):
+        exponent = -exponent
+    significant = digits.lstrip("0")
+    scale = len(fraction) - exponent - (len(significant) - len(significant.rstrip("0")))
+    sign = "-" if sign_char else "+"
+    return f"{sign}{significant.rstrip('0')}e{scale}"
+
+
+def _is_token_number(value: Any) -> bool:
+    """True for a token-preserving number wrapper (FloatToken, Jev NumberToken)
+    or a bare Decimal produced by a face."""
     if isinstance(value, Decimal):
-        return value
-    token = getattr(value, "token", None)
-    raw = getattr(value, "value", None)
-    if isinstance(token, str) and isinstance(raw, Decimal):
-        return raw
-    return None
+        return True
+    if isinstance(value, (bool, int, float)) or value is None:
+        return False
+    return isinstance(getattr(value, "token", None), str)
 
 
-def _number_or_none(value: Any, is_token: bool) -> Decimal | None:
+def _literal_text(value: Any, is_token: bool) -> str | None:
+    """The source spelling of a JSON number, or None when value is not one."""
+    if isinstance(value, bool) or value is None:
+        return None
     if is_token:
-        return _token_number(value)
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return Decimal(str(value))
+        token = getattr(value, "token", None)
+        if isinstance(token, str):
+            return token
+        if isinstance(value, Decimal):
+            return str(value)
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
     return None
+
+
+def _is_integer_number(text: str) -> bool:
+    """Whether a validated number spelling has no fraction or exponent."""
+    return not any(ch in text for ch in ".eE")
+
+
+def _carrier_source(carrier: RawJSONObject) -> Any:
+    """Parses a raw carrier's source text, mirroring what dump_json emits.
+
+    A carrier whose materialized dict no longer matches its retained raw text
+    would fail real encoding with "raw JSON no longer matches its value"; the
+    comparison must fail the same way instead of silently comparing the stale
+    source text. The staleness check reuses dump_json's exact comparison
+    (plain-float parse), then re-parses with exact tokens for the actual
+    comparison.
+    """
+    from oxa._raw_schema import _same_value
+    from oxa._wire import _reject_constant
+
+    if not _same_value(json.loads(carrier.raw, parse_constant=_reject_constant), dict(carrier)):
+        raise AssertionError(
+            "raw JSON no longer matches its value: the carrier dict was edited "
+            "after construction and would fail encoding"
+        )
+    return json.loads(carrier.raw, parse_float=FloatToken)
 
 
 def compare_json(expected: Any, actual: Any, path: str = "") -> None:
@@ -43,23 +161,54 @@ def compare_json(expected: Any, actual: Any, path: str = "") -> None:
 
     Raises AssertionError describing the first mismatch path.
     """
-    expected_is_token = _token_number(expected) is not None
-    actual_is_token = _token_number(actual) is not None
+    # A raw carrier keeps its source text; compare what it will emit, so opaque
+    # schema numbers are compared by their exact decimal token, not the rounded
+    # Python floats materialized from them. A token the harness cannot represent
+    # exactly fails the comparison here with its path, not as a bare ValueError.
+    if isinstance(expected, RawJSONObject) or isinstance(actual, RawJSONObject):
+        loc = path or "<root>"
+        try:
+            if isinstance(expected, RawJSONObject):
+                expected = _carrier_source(expected)
+            if isinstance(actual, RawJSONObject):
+                actual = _carrier_source(actual)
+        except ValueError as exc:
+            raise AssertionError(f"{loc}: {exc}") from exc
+
+    expected_is_token = _is_token_number(expected)
+    actual_is_token = _is_token_number(actual)
     if expected_is_token or actual_is_token:
-        # A token-preserving wrapper compares by exact value against builtin
-        # numbers (Jev carries raw number literals, INV-1); builtin-vs-
+        # A token-preserving wrapper compares by exact decimal identity against
+        # builtin numbers (Jev carries raw number literals, INV-1); builtin-vs-
         # builtin comparisons below keep the INV-7 int/float distinction.
         loc = path or "<root>"
-        expected_number = _number_or_none(expected, expected_is_token)
-        actual_number = _number_or_none(actual, actual_is_token)
-        if expected_number is None or actual_number is None:
+        # Use the same spelling snapshots for type checks and normalization,
+        # even if a caller changes a token while this comparison is running.
+        expected_text = _literal_text(expected, expected_is_token)
+        actual_text = _literal_text(actual, actual_is_token)
+        if expected_text is None or actual_text is None:
             raise AssertionError(
                 f"type mismatch at {loc}: a token-preserving number cannot "
                 "match a non-number"
             )
-        if expected_number != actual_number:
+        if _is_integer_number(expected_text) != _is_integer_number(actual_text):
             raise AssertionError(
-                f"number differs at {loc}: expected {expected_number}, got {actual_number}"
+                f"type mismatch at {loc}: integer does not match float (INV-7)"
+            )
+        try:
+            expected_identity = (
+                expected._identity_for(expected_text) if isinstance(expected, FloatToken)
+                else _decimal_identity(expected_text)
+            )
+            actual_identity = (
+                actual._identity_for(actual_text) if isinstance(actual, FloatToken)
+                else _decimal_identity(actual_text)
+            )
+        except ValueError as exc:
+            raise AssertionError(f"{loc}: {exc}") from exc
+        if expected_identity != actual_identity:
+            raise AssertionError(
+                f"number differs at {loc}: expected {expected_text}, got {actual_text}"
             )
         return
 

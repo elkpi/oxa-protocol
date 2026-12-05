@@ -1,6 +1,7 @@
 #include "oxa/anthropic/messages.hpp"
 #include "messages_audit.hpp"
 #include "messages_native.hpp"
+#include "../json_source.hpp"
 
 namespace oxa::anthropic::messages {
 namespace {
@@ -1180,7 +1181,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
                                                  const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_schema(wire_json, {"output_config", "format", "schema"}));
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_number_paths(
+        wire_json, {{"output_config", "format", "schema"}, {"tools", "input_schema"}}));
     return decode_request(v, opts);
 }
 
@@ -1967,6 +1969,26 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 
 StatusOr<Conversion<std::string>> encode_request_json(const ir::Request& req, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(req, opts));
+    // Only alter the temporary JSON text representation. The object-returning
+    // encoder continues to expose ordinary objects to in-process consumers.
+    if (req.tools) {
+        auto* tools = encoded.value.find("tools");
+        std::size_t emitted = 0;
+        for (const auto& tool : *req.tools) {
+            if (tool.type == ir::TOOL_TYPE_APPLY_PATCH ||
+                (tool.type == "native" && tool.source.value_or("") != ir::NATIVE_SOURCE_ANTHROPIC)) continue;
+            if (!tools || !tools->is_array() || emitted >= tools->as_array().size()) break;
+            auto& target = tools->as_array()[emitted++];
+            if ((tool.type.empty() || tool.type == "function") && tool.input_schema.is_object()) {
+                if (auto* schema = target.find("input_schema")) {
+                    auto preserved = json::preserve_source(tool.input_schema);
+                    *schema = preserved.ok() && preserved->is_raw()
+                                  ? std::move(*preserved)
+                                  : json::detail::preserve_schema_numbers(tool.input_schema);
+                }
+            }
+        }
+    }
     if (req.params && req.params->response_format && req.params->response_format->type == "json_schema" && req.params->response_format->schema) {
         OXA_ASSIGN_OR_RETURN(json::Value schema, json::preserve_source(*req.params->response_format->schema));
         auto* config = encoded.value.find("output_config");

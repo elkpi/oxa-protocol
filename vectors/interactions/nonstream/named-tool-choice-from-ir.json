@@ -1,0 +1,23 @@
+{
+  "name": "interactions.nonstream.named-tool-choice-from-ir",
+  "description": "A named tool choice is omitted with an unmapped-field loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }],
+    "tools": [{ "name": "f", "input_schema": { "type": "object" } }],
+    "tool_choice": { "mode": "tool", "name": "f" }
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [{ "type": "user_input", "content": [{ "type": "text", "text": "hi" }] }],
+    "tools": [{ "type": "function", "name": "f", "parameters": { "type": "object" } }]
+  },
+  "expected_losses": [{ "path": "tool_choice", "field": "tool_choice", "reason": "unmapped-field" }],
+  "tags": ["request", "tools", "n-ix-15"]
+}

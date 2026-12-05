@@ -1,0 +1,152 @@
+{
+  "name": "cross.stream.anthropic-to-interactions-tool-arguments",
+  "description": "anthropic to interactions streaming tool-arguments through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "id": "msg_1",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-5",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "tool_use",
+          "id": "toolu_1",
+          "name": "weather",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"city\":"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": " \"P\\u0041ris\", \"days\": 1e+01}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 12,
+          "output_tokens": 7
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_1",
+          "model": "claude-sonnet-4-5",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "function_call",
+          "id": "toolu_1",
+          "name": "weather",
+          "arguments": {}
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": "{\"city\":"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": ""
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": " \"P\\u0041ris\", \"days\": 1e+01}"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_1",
+          "status": "requires_action",
+          "usage": {
+            "total_input_tokens": 12,
+            "total_output_tokens": 7
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "tool-arguments"
+  ]
+}

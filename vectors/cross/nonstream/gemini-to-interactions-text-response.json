@@ -1,0 +1,62 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Gemini text response crosses to an Interactions model_output step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "r1",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "responseId": "r1",
+    "modelVersion": "m",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Hello"
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 3,
+      "candidatesTokenCount": 4,
+      "totalTokenCount": 7
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.gemini-to-interactions-text-response",
+  "source": {
+    "protocol": "gemini"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "text"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

@@ -4,6 +4,7 @@ import test from "node:test";
 import * as anthropic from "../src/anthropic/messages/index.js";
 import * as chatcompletions from "../src/openai/chatcompletions/index.js";
 import * as responses from "../src/openai/responses/index.js";
+import * as interactions from "../src/google/interactions/convert.js";
 import * as jev from "../src/systemone/jev/index.js";
 import {
   runCrossRequestVectors,
@@ -27,9 +28,10 @@ test("preserves Responses instructions and composed losses across faces", () => 
     runCrossRequestVectors("responses", responses, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    41,
+    43,
   );
 });
 
@@ -37,9 +39,10 @@ test("runs Chat Completions cross request vectors across faces", () => {
   assert.equal(
     runCrossRequestVectors("chatcompletions", chatcompletions, {
       anthropic,
+      interactions,
       responses,
     }),
-    23,
+    25,
   );
 });
 
@@ -48,9 +51,10 @@ test("runs Anthropic cross request vectors across faces including native roundtr
     runCrossRequestVectors("anthropic", anthropic, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    42,
+    44,
   );
 });
 
@@ -59,9 +63,10 @@ test("runs Responses cross response vectors across faces", () => {
     runCrossResponseVectors("responses", responses, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    12,
+    14,
   );
 });
 
@@ -69,10 +74,11 @@ test("runs Chat Completions cross response vectors across faces including jev", 
   assert.equal(
     runCrossResponseVectors("chatcompletions", chatcompletions, {
       anthropic,
+      interactions,
       responses,
       jev,
     }),
-    5,
+    7,
   );
 });
 
@@ -87,13 +93,36 @@ test("runs Jev cross request vectors across all three faces", () => {
   );
 });
 
+test("runs Interactions requests across the other conversational faces", () => {
+  assert.equal(
+    runCrossRequestVectors("interactions", interactions, {
+      anthropic,
+      chatcompletions,
+      responses,
+    }),
+    9,
+  );
+});
+
+test("runs Interactions responses across the other conversational faces", () => {
+  assert.equal(
+    runCrossResponseVectors("interactions", interactions, {
+      anthropic,
+      chatcompletions,
+      responses,
+    }),
+    9,
+  );
+});
+
 test("runs Anthropic cross response vectors across faces", () => {
   assert.equal(
     runCrossResponseVectors("anthropic", anthropic, {
       anthropic,
       chatcompletions,
+      interactions,
       responses,
     }),
-    8,
+    11,
   );
 });

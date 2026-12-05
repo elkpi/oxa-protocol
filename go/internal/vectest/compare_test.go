@@ -19,6 +19,11 @@ func TestCompareJSON(t *testing.T) {
 		{"float vs int unequal", `{"n":1.5}`, `{"n":2}`, false},
 		{"missing key", `{"a":1}`, `{"a":1,"b":2}`, false},
 		{"extra key", `{"a":1,"b":2}`, `{"a":1}`, false},
+		{"zero equals any exponent", `{"n":0.0e-99999999999999999999}`, `{"n":0e-99999999999999999999}`, true},
+		{"zero float spellings", `{"n":0.0e9999999999999999999999}`, `{"n":0.0}`, true},
+		{"int zero vs float zero", `{"n":0}`, `{"n":0.0e-99999999999999999999}`, false},
+		{"wide decimals exact", `{"n":1e400}`, `{"n":10e399}`, true},
+		{"beyond bound rejected", `{"n":1e1000000000000000000}`, `{"n":1e1000000000000000000}`, false},
 	}
 	for _, c := range cases {
 		err := CompareJSON([]byte(c.expected), []byte(c.actual))

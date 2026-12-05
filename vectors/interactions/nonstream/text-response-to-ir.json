@@ -1,0 +1,27 @@
+{
+  "name": "interactions.nonstream.text-response-to-ir",
+  "description": "A completed Interactions response maps its model_output text and token totals.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "status": "completed",
+    "steps": [
+      { "type": "model_output", "content": [{ "type": "text", "text": "Hello" }] }
+    ],
+    "usage": { "total_input_tokens": 3, "total_output_tokens": 4 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "content": [{ "type": "text", "text": "Hello" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 3, "output_tokens": 4 }
+  },
+  "expected_losses": [],
+  "tags": ["text", "response", "n-ix-12", "n-ix-13", "n-ix-14"]
+}

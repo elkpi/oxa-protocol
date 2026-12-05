@@ -1,6 +1,6 @@
 """Shared vector testing harness."""
 
-from oxa.vectest.compare import compare_json, compare_losses
+from oxa.vectest.compare import FloatToken, compare_json, compare_losses
 from oxa.vectest.load import (
     Endpoint,
     Vector,
@@ -16,6 +16,7 @@ from oxa.vectest.runner import (
 )
 
 __all__ = [
+    "FloatToken",
     "compare_json",
     "compare_losses",
     "Endpoint",

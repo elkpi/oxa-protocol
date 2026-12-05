@@ -1,0 +1,38 @@
+{
+  "name": "interactions.nonstream.text-request-from-ir",
+  "description": "The IR text request renders as an Interactions request with a user_input step.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "system": [{ "type": "text", "text": "Be brief." }],
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Hello" }] }
+    ],
+    "params": {
+      "temperature": 0.5,
+      "top_p": 0.25,
+      "max_tokens": 64,
+      "stop_sequences": ["END"]
+    }
+  },
+  "expected_output": {
+    "model": "gemini-3.5-flash",
+    "system_instruction": "Be brief.",
+    "input": [
+      { "type": "user_input", "content": [{ "type": "text", "text": "Hello" }] }
+    ],
+    "generation_config": {
+      "temperature": 0.5,
+      "top_p": 0.25,
+      "max_output_tokens": 64,
+      "stop_sequences": ["END"]
+    }
+  },
+  "expected_losses": [],
+  "tags": ["text", "request", "n-ix-15"]
+}

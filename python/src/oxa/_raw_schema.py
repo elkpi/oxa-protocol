@@ -7,23 +7,31 @@ from typing import Any
 
 
 def _same_value(left: Any, right: Any) -> bool:
-    if type(left) is not type(right):
+    from oxa._wire import RawJSONObject
+
+    if isinstance(left, RawJSONObject):
+        left = dict(left)
+    if isinstance(right, RawJSONObject):
+        right = dict(right)
+    if isinstance(left, dict) != isinstance(right, dict):
+        return False
+    if isinstance(left, list) != isinstance(right, list):
         return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(_same_value(left[key], right[key]) for key in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(_same_value(a, b) for a, b in zip(left, right))
+    if type(left) is not type(right):
+        return False
     return left == right
 
 
-def _reject_constant(_: str) -> None:
-    raise ValueError("invalid JSON constant")
-
-
 def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], schema: dict[str, Any], raw: str | None) -> str:
+    from oxa._wire import dump_json
+
     if raw is None:
-        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    from oxa._wire import RawDocument
+        return dump_json(value)
+    from oxa._wire import RawDocument, _reject_constant
 
     try:
         parsed = json.loads(raw, parse_constant=_reject_constant)
@@ -42,7 +50,7 @@ def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], sch
     if path[-1] not in current:
         raise ValueError("response format schema not found in encoded JSON")
     current[path[-1]] = {}
-    text = json.dumps(root, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    text = dump_json(root)
     token = RawDocument(text).tokens.get(path)
     if token is None:
         raise ValueError("response format schema not found in encoded JSON")

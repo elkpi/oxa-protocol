@@ -1,0 +1,40 @@
+{
+  "name": "interactions.nonstream.usage-details-from-ir",
+  "description": "Granular IR usage fields the Interactions envelope cannot carry are dropped with one unmapped-field loss each.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [{ "type": "text", "text": "hi" }],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 1,
+      "output_tokens": 2,
+      "cache_read_input_tokens": 3,
+      "cache_creation_input_tokens": 4,
+      "input_tokens_details": { "cached_tokens": 5 },
+      "output_tokens_details": { "reasoning_tokens": 6 }
+    }
+  },
+  "expected_output": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      { "type": "model_output", "content": [{ "type": "text", "text": "hi" }] }
+    ],
+    "usage": { "total_input_tokens": 1, "total_output_tokens": 2 }
+  },
+  "expected_losses": [
+    { "path": "usage.cache_read_input_tokens", "field": "cache_read_input_tokens", "reason": "unmapped-field" },
+    { "path": "usage.cache_creation_input_tokens", "field": "cache_creation_input_tokens", "reason": "unmapped-field" },
+    { "path": "usage.cached_tokens", "field": "cached_tokens", "reason": "unmapped-field" },
+    { "path": "usage.reasoning_tokens", "field": "reasoning_tokens", "reason": "unmapped-field" }
+  ],
+  "tags": ["response", "loss", "n-ix-17"]
+}

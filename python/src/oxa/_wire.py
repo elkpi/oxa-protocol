@@ -97,6 +97,60 @@ class RawDocument:
         return None if token is None else self.text[token[0]:token[1]]
 
 
+class RawJSONObject(dict):
+    """A parsed JSON object that remembers its source text so opaque members
+    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
+
+    def __init__(self, raw: str, label: str = "JSON object") -> None:
+        try:
+            value = json.loads(raw, parse_constant=_reject_constant)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"{label} must be a JSON object") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{label} must be a JSON object")
+        super().__init__(value)
+        self.raw = raw.strip()
+
+
+def dump_json(value: Any) -> str:
+    """Serialize JSON, emitting raw-JSON carrier objects verbatim.
+
+    A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
+    _RawObject) is emitted as its source text after a type-sensitive
+    re-validation, so an IR edit invalidates the retained text instead of
+    emitting a stale value. A plain dict or an unrelated dict subclass is
+    serialized as an ordinary value.
+    """
+    replacements: list[tuple[tuple, str]] = []
+
+    def prepare(item: Any, path: tuple) -> Any:
+        if isinstance(item, RawJSONObject):
+            from oxa._raw_schema import _same_value
+
+            if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
+                raise ValueError("raw JSON no longer matches its value")
+            replacements.append((path, item.raw))
+            return {}
+        if isinstance(item, dict):
+            return {key: prepare(child, path + (key,)) for key, child in item.items()}
+        if isinstance(item, list):
+            return [prepare(child, path + (index,)) for index, child in enumerate(item)]
+        return item
+
+    clone = prepare(value, ())
+    text = json.dumps(clone, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if not replacements:
+        return text
+    document = RawDocument(text)
+    for path, raw in sorted(replacements, key=lambda pair: document.tokens.get(pair[0], (-1, -1))[0], reverse=True):
+        token = document.tokens.get(path)
+        if token is None:
+            raise ValueError("raw JSON path not found in serialized document")
+        start, end = token
+        text = text[:start] + raw + text[end:]
+    return text
+
+
 def compact_json(raw: str) -> str:
     """Remove JSON whitespace outside strings while preserving the source tokens."""
     out: list[str] = []
@@ -265,8 +319,14 @@ def audit_decode(face: str, kind: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: {kind} must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and document.data != wire:
-                raise ValueError(f"{face}: raw text does not match the input object")
+            if document is not None and wire is not document.data:
+                # Type-sensitive compare: JSON `true` must not validate against
+                # a wire `1` (Python treats True == 1). Imported lazily to keep
+                # _wire free of a module-level cycle with _raw_schema.
+                from oxa._raw_schema import _same_value
+
+                if not _same_value(document.data, wire):
+                    raise ValueError(f"{face}: raw text does not match the input object")
             value, losses = function(wire, document or "", table)
             audited, positions = _audit(wire, face, kind, document, losses)
             return value, _merge(losses, audited, positions)
@@ -281,8 +341,11 @@ def audit_feed(face: str):
             if not isinstance(wire, dict):
                 raise ValueError(f"{face}: stream event must be an object")
             document = raw_text if isinstance(raw_text, RawDocument) else RawDocument(raw_text) if raw_text else None
-            if document is not None and document.data != wire:
-                raise ValueError(f"{face}: raw text does not match the input object")
+            if document is not None and wire is not document.data:
+                from oxa._raw_schema import _same_value
+
+                if not _same_value(document.data, wire):
+                    raise ValueError(f"{face}: raw text does not match the input object")
             skipped_indexes = getattr(self, "_skipped", ())
             idx = wire.get("index")
             is_skipped = idx in skipped_indexes if idx is not None else False

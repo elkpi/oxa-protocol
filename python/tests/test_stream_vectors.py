@@ -4,6 +4,8 @@ import unittest
 
 from dataclasses import replace
 
+from oxa.google.interactions import StreamDecoder as InteractionsStreamDecoder
+from oxa.google.interactions import StreamEncoder as InteractionsStreamEncoder
 from oxa.google.gemini import (
     StreamDecoder as GeminiStreamDecoder,
 )
@@ -42,6 +44,13 @@ from oxa.vectest import (
     run_stream_vector,
 )
 
+INTERACTIONS = {
+    "interactions": (
+        lambda table: InteractionsStreamDecoder(table=table),
+        lambda table: InteractionsStreamEncoder(table=table),
+    ),
+}
+
 FACES = {
     "chatcompletions": (
         lambda table: ChatCompletionsStreamDecoder(table=table),
@@ -59,6 +68,7 @@ FACES = {
         lambda table: GeminiStreamDecoder(table=table),
         lambda table: GeminiStreamEncoder(table=table),
     ),
+    **INTERACTIONS,
 }
 
 
@@ -83,7 +93,7 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 62, "expected 62 total stream vectors across all faces")
+        self.assertEqual(total_vectors, 72, "expected 72 total stream vectors across all faces")
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()
@@ -92,7 +102,7 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 30, "expected 30 cross stream vectors")
+        self.assertEqual(len(vectors), 44, "expected 44 cross stream vectors")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:
@@ -112,7 +122,8 @@ class StreamVectorsTest(unittest.TestCase):
                 seen_pairs.add((vector.source.protocol, vector.target.protocol))
 
         expected_pairs = {
-            (s, t) for s in FACES for t in FACES if (s, t) != ("gemini", "gemini")
+            (s, t) for s in FACES for t in FACES
+            if (s, t) not in {("gemini", "gemini"), ("interactions", "interactions")}
         }
         self.assertEqual(
             seen_pairs,

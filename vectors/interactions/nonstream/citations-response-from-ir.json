@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.citations-response-from-ir",
+  "description": "A response text block carrying citations keeps its text and reports one unsupported-semantic loss, because Interactions text has no citation representation.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [
+      {"type":"text","text":"hi","citations":[{"source":"anthropic","value":"{\"type\":\"char_location\",\"cited_text\":\"hi\",\"document_index\":0,\"document_title\":null,\"start_char_index\":0,\"end_char_index\":2}"}]}
+    ],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 2}
+  },
+  "expected_output": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      { "type": "model_output", "content": [{ "type": "text", "text": "hi" }] }
+    ],
+    "usage": { "total_input_tokens": 1, "total_output_tokens": 2 }
+  },
+  "expected_losses": [
+    { "path": "content[0]", "field": "citations", "reason": "unsupported-semantic" }
+  ],
+  "tags": ["response", "citation", "loss", "n-ix-17"]
+}

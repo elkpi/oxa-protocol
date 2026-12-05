@@ -1,10 +1,32 @@
 #include "oxa/anthropic/messages.hpp"
 #include "oxa/google/gemini.hpp"
+#include "oxa/google/interactions.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/systemone/jev.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+class InteractionsConverter : public oxa::vectest::Converter {
+public:
+    std::string_view face() const override { return "interactions"; }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
+        return oxa::google::interactions::decode_request(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
+        return oxa::google::interactions::decode_response(wire);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
+        return oxa::google::interactions::encode_request(req);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
+        return oxa::google::interactions::encode_response(resp);
+    }
+};
 
 class ChatCompletionsConverter : public oxa::vectest::Converter {
 public:
@@ -403,7 +425,8 @@ int main() {
     // 5. Cross-protocol nonstream
     {
         GeminiConverter gemini;
-        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini};
+        InteractionsConverter interactions;
+        std::vector<const oxa::vectest::Converter*> convs{&cc, &ant, &resp, &jev, &gemini, &interactions};
         auto r = oxa::vectest::run_cross(convs);
         CHECK_MSG(r.ok(), r.status().to_string());
         if (!r->failures.empty()) {
@@ -412,8 +435,112 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 154); // includes the 18 loaded Gemini cross vectors
+        CHECK(r->executed == 196); // includes Gemini and Interactions cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
+    }
+
+    // A cross vector with a wide schema number must load without float overflow.
+    {
+        const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = std::filesystem::temp_directory_path() /
+                          ("oxa-vectest-wide-" + std::to_string(id));
+        const auto dir = root / "vectors" / "cross" / "nonstream";
+        std::filesystem::create_directories(dir);
+        std::filesystem::create_directory(root / ".git");
+        {
+            std::ofstream file(dir / "wide.json");
+            file << R"({"name":"cross.nonstream.wide","mode":"nonstream","conversion":"protocol-to-protocol","source":{"protocol":"interactions"},"target":{"protocol":"anthropic"},"input":{"model":"m","input":"hi","generation_config":{"max_output_tokens":32},"tools":[{"type":"function","name":"f","parameters":{"type":"object","maximum":1e400}}]},"expected_output":{"model":"m","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","maximum":10e399}}]},"expected_losses":[],"tags":["cross","request","tools"]})";
+        }
+        auto loaded = oxa::vectest::load_cross_vectors(root);
+        InteractionsConverter source;
+        AnthropicConverter target;
+        auto report = oxa::vectest::run_cross({&source, &target}, root);
+        std::filesystem::remove_all(root);
+        CHECK_MSG(loaded.ok(), loaded.status().to_string());
+        CHECK(loaded->size() == 1);
+        CHECK_MSG(report.ok(), report.status().to_string());
+        if (!report->failures.empty()) {
+            std::fprintf(stderr, "wide vector: %s\n", report->failures.front().message.c_str());
+        }
+        CHECK(report->executed == 1 && report->failures.empty());
+    }
+
+    // The shared comparator compares decimal tokens exactly: within-range
+    // precision loss fails while equivalent spellings of the same exact value
+    // (10.0 vs 1e+01) pass, for every float literal — not just ones spelling
+    // more digits than a double can round-trip.
+    {
+        auto expected = oxa::json::parse("0.12345678901234567890123456789");
+        auto rounded = oxa::json::parse("0.12345678901234568");
+        auto ten_a = oxa::json::parse("10.0");
+        auto ten_b = oxa::json::parse("1e+01");
+        auto tenths = oxa::json::parse("0.1");
+        auto tenths_expanded = oxa::json::parse("0.1000000000000000055511151231257827");
+        CHECK(expected.ok() && rounded.ok() && ten_a.ok() && ten_b.ok() && tenths.ok() &&
+              tenths_expanded.ok());
+        CHECK(!oxa::vectest::compare_json(*expected, *rounded).ok());
+        CHECK(!oxa::vectest::compare_json(*tenths, *tenths_expanded).ok());
+        CHECK(oxa::vectest::compare_json(*expected, *expected).ok());
+        CHECK(oxa::vectest::compare_json(*ten_a, *ten_b).ok());
+        // Synthesized values compare using their serialized value, without
+        // hiding a difference that rounded to the same double.
+        CHECK(oxa::vectest::compare_json(*tenths, oxa::json::Value::real(0.1)).ok());
+        CHECK(!oxa::vectest::compare_json(*expected, oxa::json::Value::real(0.12345678901234568)).ok());
+        auto wide_a = oxa::json::parse_lossless("1e400");
+        auto wide_b = oxa::json::parse_lossless("10e399");
+        auto wide_c = oxa::json::parse_lossless("11e399");
+        CHECK(wide_a.ok() && wide_b.ok() && wide_c.ok());
+        CHECK(oxa::vectest::compare_json(*wide_a, *wide_b).ok());
+        auto wide_diff = oxa::vectest::compare_json(*wide_a, *wide_c);
+        CHECK(!wide_diff.ok());
+        CHECK(wide_diff.message().find("1e400") != std::string::npos);
+        CHECK(wide_diff.message().find("11e399") != std::string::npos);
+    }
+
+    // Native integers keep exact int64 comparison and remain distinct from
+    // floating-point numbers and out-of-range raw integers.
+    {
+        auto max = oxa::json::parse("9223372036854775807");
+        auto min = oxa::json::parse("-9223372036854775808");
+        auto wide = oxa::json::parse_lossless("9223372036854775808");
+        auto floating = oxa::json::parse("1.0");
+        CHECK(max.ok() && min.ok() && wide.ok() && floating.ok());
+        CHECK(oxa::vectest::compare_json(*max, *max).ok());
+        CHECK(oxa::vectest::compare_json(*min, *min).ok());
+        CHECK(!oxa::vectest::compare_json(*max, *min).ok());
+        CHECK(!oxa::vectest::compare_json(*max, *wide).ok());
+        CHECK(!oxa::vectest::compare_json(oxa::json::Value::integer(1), *floating).ok());
+    }
+
+    // An exponent a double cannot hold arrives as a raw token and must be
+    // reported as an error, never crash — the same rejection Rust and
+    // TypeScript make explicit for the same inputs.
+    {
+        for (const char* token : {"1.5e-9223372036854775807", "1e1000000000000000000"}) {
+            auto raw = oxa::json::parse_lossless(token);
+            CHECK(raw.ok());
+            if (raw.ok()) {
+                CHECK(!oxa::vectest::compare_json(*raw, *raw).ok());
+            }
+        }
+    }
+
+    // Zero equals any spelling of zero, however large the exponent (rule 2):
+    // the exponent bound must not reject a zero mantissa, and an integer zero
+    // is still a different spelling from a float zero (INV-7).
+    {
+        auto zero_a = oxa::json::parse("0.0e-99999999999999999999");
+        auto zero_b = oxa::json::parse("0e-99999999999999999999");
+        auto zero_c = oxa::json::parse("0.0e9999999999999999999999");
+        auto int_zero = oxa::json::parse("0");
+        CHECK(zero_a.ok() && zero_b.ok() && zero_c.ok() && int_zero.ok());
+        if (zero_a.ok() && zero_b.ok() && zero_c.ok()) {
+            CHECK(oxa::vectest::compare_json(*zero_a, *zero_b).ok());
+            CHECK(oxa::vectest::compare_json(*zero_c, *zero_a).ok());
+        }
+        if (int_zero.ok() && zero_a.ok()) {
+            CHECK(!oxa::vectest::compare_json(*int_zero, *zero_a).ok());
+        }
     }
 
     // Custom tools are supported in Chat Completions and Anthropic without loss.

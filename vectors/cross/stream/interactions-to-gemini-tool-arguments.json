@@ -1,0 +1,125 @@
+{
+  "name": "cross.stream.interactions-to-gemini-tool-arguments",
+  "description": "interactions to gemini streaming tool-arguments through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_1",
+          "model": "claude-sonnet-4-5",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "function_call",
+          "id": "toolu_1",
+          "name": "weather",
+          "arguments": {}
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": "{\"city\":"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": ""
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "arguments_delta",
+          "arguments": " \"P\\u0041ris\", \"days\": 1e+01}"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_1",
+          "status": "requires_action",
+          "usage": {
+            "total_input_tokens": 12,
+            "total_output_tokens": 7
+          }
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "responseId": "msg_1",
+        "modelVersion": "claude-sonnet-4-5",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {
+                    "id": "toolu_1",
+                    "name": "weather",
+                    "args": {
+                      "city": "PAris",
+                      "days": 10.0
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_1",
+        "modelVersion": "claude-sonnet-4-5",
+        "candidates": [
+          {
+            "index": 0,
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 12,
+          "candidatesTokenCount": 7,
+          "totalTokenCount": 19
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "tool-arguments"
+  ]
+}

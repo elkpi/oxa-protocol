@@ -1,0 +1,87 @@
+#pragma once
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "oxa/ir.hpp"
+#include "oxa/json.hpp"
+#include "oxa/modelmap.hpp"
+#include "oxa/status.hpp"
+
+namespace oxa::google::interactions {
+
+// Face configuration. The only setting is the caller-supplied model table
+// (spec/03 §2), applied on both directions.
+struct Options {
+    modelmap::Table model_map;
+};
+
+StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
+StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts = {});
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts = {});
+
+// Streaming converters (spec/22 §6).
+class StreamDecoder {
+public:
+    explicit StreamDecoder(Options opts = {}) : opts_(std::move(opts)) {}
+
+    StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> flush();
+    const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+
+private:
+    StatusOr<std::vector<ir::Event>> feed_event(const json::Value& event, const std::string& kind);
+    void audit_event(const json::Value& event, const std::string& kind, bool was_dropped, std::vector<ir::Loss>& losses) const;
+    StatusOr<std::vector<ir::Event>> created(const json::Value& raw);
+    StatusOr<std::vector<ir::Event>> start(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> delta(const json::Value& event);
+    StatusOr<std::vector<ir::Event>> stop();
+    StatusOr<std::vector<ir::Event>> complete(const json::Value& raw);
+
+    std::string id_;
+    std::string model_;
+    bool started_ = false;
+    bool completed_ = false;
+    bool flushed_ = false;
+    std::int64_t next_ = 0;
+    std::int64_t native_index_ = 0;
+    std::string open_;
+    std::string tool_id_;
+    std::string tool_name_;
+    std::vector<std::string> args_;
+    std::vector<ir::Event> pending_;
+    int calls_ = 0;
+    bool signature_seen_ = false;
+    std::vector<ir::Loss> losses_;
+    Options opts_;
+};
+
+class StreamEncoder {
+public:
+    explicit StreamEncoder(Options opts = {}) : opts_(std::move(opts)) {}
+
+    StatusOr<Conversion<std::vector<json::Value>>> apply(const ir::Event& event);
+
+private:
+    std::string id_;
+    std::string model_;
+    std::int64_t next_ = 0;
+    std::string open_;
+    std::string block_kind_;
+    bool citation_lossed_ = false;
+    std::string signature_;
+    std::string signature_pending_;
+    std::string tool_input_;
+    std::string custom_input_;
+    std::vector<std::string> fragments_;
+    int calls_ = 0;
+    bool signature_seen_ = false;
+    bool started_ = false;
+    bool finished_ = false;
+    bool done_ = false;
+    Options opts_;
+};
+
+}  // namespace oxa::google::interactions

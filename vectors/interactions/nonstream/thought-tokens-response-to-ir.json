@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.thought-tokens-response-to-ir",
+  "description": "total_thought_tokens is reported and is not added to the output total.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "int_3",
+    "model": "gemini-3.5-flash",
+    "status": "completed",
+    "steps": [
+      {"type":"model_output","content":[{"type":"text","text":"Answer"}]}
+    ],
+    "usage": {"total_input_tokens": 2, "total_output_tokens": 3, "total_thought_tokens": 9}
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "int_3",
+    "model": "gemini-3.5-flash",
+    "content": [{"type":"text","text":"Answer"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 2, "output_tokens": 3}
+  },
+  "expected_losses": [{
+    "path": "usage.total_thought_tokens",
+    "field": "total_thought_tokens",
+    "reason": "unmapped-field",
+    "detail": "Interactions total_thought_tokens has no confirmed IR equivalent"
+  }],
+  "tags": ["response", "usage", "n-ix-14"]
+}

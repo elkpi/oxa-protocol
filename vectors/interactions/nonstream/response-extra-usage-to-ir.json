@@ -1,0 +1,31 @@
+{
+  "name": "interactions.nonstream.response-extra-usage-to-ir",
+  "description": "Usage fields other than the two totals report one unmapped-field loss each.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [],
+    "usage": {
+      "total_input_tokens": 1,
+      "total_output_tokens": 2,
+      "total_cached_tokens": 3
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 1, "output_tokens": 2 }
+  },
+  "expected_losses": [
+    {"path":"usage.total_cached_tokens","field":"total_cached_tokens","reason":"unmapped-field"}
+  ],
+  "tags": ["response", "usage", "n-ix-14"]
+}

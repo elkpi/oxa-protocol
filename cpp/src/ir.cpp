@@ -1,4 +1,5 @@
 #include "oxa/ir.hpp"
+#include "json_source.hpp"
 
 #include <unordered_set>
 
@@ -1192,6 +1193,25 @@ StatusOr<std::string> dump_request_json(const Request& r) {
         auto* target = format ? format->find("schema") : nullptr;
         if (!target) return invalid_argument("IR response schema missing from encoded request");
         *target = std::move(schema);
+    }
+    // Tool input schemas keep their source spelling (spec/01 §3.5 INV-1): a
+    // long decimal must not round through the double the IR object holds.
+    if (r.tools) {
+        auto* tools = out.find("tools");
+        if (tools && tools->is_array() && tools->as_array().size() == r.tools->size()) {
+            for (std::size_t i = 0; i < r.tools->size(); ++i) {
+                const auto& tool = (*r.tools)[i];
+                if (tool.type != "function" || !tool.input_schema.is_object()) continue;
+                auto* node = tools->as_array()[i].find("input_schema");
+                if (!node) continue;
+                // Replay the whole-object source only when it is actually raw;
+                // otherwise keep per-number tokens (a caller edit drops the span).
+                auto preserved = json::preserve_source(tool.input_schema);
+                *node = preserved.ok() && preserved->is_raw()
+                             ? std::move(*preserved)
+                             : json::detail::preserve_schema_numbers(tool.input_schema);
+            }
+        }
     }
     return json::serialize(out);
 }

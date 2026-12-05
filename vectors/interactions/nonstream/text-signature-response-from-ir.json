@@ -1,0 +1,28 @@
+{
+  "name": "interactions.nonstream.text-signature-response-from-ir",
+  "description": "A response text block carrying a signature drops the signature with an unmapped-field loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [{ "type": "text", "text": "hi", "signature": "SIG" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 0, "output_tokens": 0 }
+  },
+  "expected_output": {
+    "id": "r",
+    "model": "m",
+    "status": "completed",
+    "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": "hi" }] }],
+    "usage": { "total_input_tokens": 0, "total_output_tokens": 0 }
+  },
+  "expected_losses": [
+    { "path": "content[0]", "field": "signature", "reason": "unmapped-field" }
+  ],
+  "tags": ["response", "loss", "n-ix-17"]
+}

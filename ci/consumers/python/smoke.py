@@ -133,4 +133,11 @@ jev_resp, _ = decode_response_json(
 jev_resp_wire, _ = encode_response(jev_resp)
 assert jev_resp_wire["answers"]["q"]["noul"] == 1
 
+from oxa.google.interactions import decode_request as interactions_decode, encode_request_json as interactions_encode
+
+interactions_req, interactions_losses = interactions_decode({"model": "m", "input": "hello"})
+assert interactions_losses == []
+interactions_wire, _ = interactions_encode(interactions_req)
+assert interactions_wire
+
 print("python consumer: OK")

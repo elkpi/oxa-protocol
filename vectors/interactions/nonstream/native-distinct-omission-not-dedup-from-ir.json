@@ -1,0 +1,31 @@
+{
+  "name": "interactions.nonstream.native-distinct-omission-not-dedup-from-ir",
+  "description": "A different Anthropic annotation whose omission names disable_parallel_tool_use is still reported; only the matching kind is deduped.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{"role":"user","content":[{"type":"text","text":"hi"}]}],
+    "tool_choice": {"mode":"auto","disable_parallel":true},
+    "native": [{
+      "source": "anthropic",
+      "kind": "top_k",
+      "value": "5",
+      "omission": {"field":"disable_parallel_tool_use","reason":"unmapped-field"}
+    }]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [{"type":"user_input","content":[{"type":"text","text":"hi"}]}],
+    "generation_config": {"tool_choice":"auto"}
+  },
+  "expected_losses": [
+    {"path":"tool_choice","field":"disable_parallel","reason":"unmapped-field"},
+    {"path":"native[0]","field":"disable_parallel_tool_use","reason":"unmapped-field"}
+  ],
+  "tags": ["request", "tool-choice", "native", "loss", "n-ix-16"]
+}

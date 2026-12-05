@@ -1,8 +1,13 @@
 #include "oxa/vectest.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <tuple>
 
 namespace oxa::vectest {
@@ -29,7 +34,7 @@ StatusOr<Vector> parse_vector_file(const std::filesystem::path& file_path) {
         return invalid_argument("failed to open vector file: " + file_path.string());
     }
     std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    OXA_ASSIGN_OR_RETURN(json::Value doc, json::parse(text));
+    OXA_ASSIGN_OR_RETURN(json::Value doc, json::parse_lossless(text));
     if (!doc.is_object()) {
         return invalid_argument("vector file is not a JSON object: " + file_path.string());
     }
@@ -135,14 +140,123 @@ StatusOr<std::vector<Vector>> load_cross_vectors(const std::filesystem::path& re
 
 namespace {
 
+// Largest exponent magnitude a non-zero token may carry (vectors/README.md
+// rule 2), shared with the Rust/TypeScript/Python harnesses. Kept below
+// LLONG_MAX so the `scale` arithmetic cannot overflow.
+constexpr long long kMaxExponentMagnitude = 999999999999999999LL;
+
+// Normalized decimal identity of a JSON number token: sign, significant digits
+// with leading/trailing zeros stripped, and a decimal exponent. Two tokens with
+// the same identity denote the same exact value regardless of spelling
+// (10.0 == 1e+01 == 1E1; 1.50 == 1.5). std::nullopt signals a malformed token,
+// which the caller reports as an error rather than degrading the comparison —
+// the same rule the TypeScript harness enforces.
+std::optional<std::string> decimal_identity(std::string_view token) {
+    std::size_t i = 0;
+    bool negative = i < token.size() && token[i] == '-';
+    if (negative) ++i;
+    const std::size_t int_start = i;
+    while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+    if (i == int_start) return std::nullopt;
+    const std::string int_part(token.substr(int_start, i - int_start));
+    std::string fraction;
+    if (i < token.size() && token[i] == '.') {
+        ++i;
+        const std::size_t frac_start = i;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        fraction.assign(token.substr(frac_start, i - frac_start));
+    }
+    // Validate the exponent grammar separately from its value so a zero mantissa
+    // is accepted at any exponent and a malformed exponent is never read as zero.
+    bool has_exponent = false;
+    bool exp_negative = false;
+    std::size_t exp_start = 0;
+    std::size_t exp_end = 0;
+    if (i < token.size() && (token[i] == 'e' || token[i] == 'E')) {
+        ++i;
+        if (i < token.size() && token[i] == '+') {
+            ++i;
+        } else if (i < token.size() && token[i] == '-') {
+            exp_negative = true;
+            ++i;
+        }
+        exp_start = i;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        if (i == exp_start) return std::nullopt;
+        exp_end = i;
+        has_exponent = true;
+    }
+    if (i != token.size()) return std::nullopt;
+    std::string digits = int_part + fraction;
+    const std::size_t first_nonzero = digits.find_first_not_of('0');
+    digits = first_nonzero == std::string::npos ? std::string() : digits.substr(first_nonzero);
+    // Zero equals any spelling of zero, however large the exponent (rule 2),
+    // checked after the grammar is validated and before the exponent is parsed.
+    if (digits.empty()) return std::string("+0e0");
+    long long exponent = 0;
+    if (has_exponent) {
+        // from_chars keeps the exception-free error-handling contract
+        // (cpp/README.md); stoll would throw on absurdly long exponents.
+        const char* exp_ptr_begin = token.data() + exp_start;
+        const char* exp_ptr_end = token.data() + exp_end;
+        const auto [ptr, ec] = std::from_chars(exp_ptr_begin, exp_ptr_end, exponent);
+        if (ec != std::errc{} || ptr != exp_ptr_end) return std::nullopt;
+        if (exponent > kMaxExponentMagnitude) return std::nullopt;
+        if (exp_negative) exponent = -exponent;
+    }
+    long long scale = static_cast<long long>(fraction.size()) - exponent;
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        --scale;
+    }
+    return std::string(negative ? "-" : "+") + digits + "e" + std::to_string(scale);
+}
+
+// Raw values reaching this helper have already been validated by parse_lossless
+// and are numeric scalars too wide for the JSON value's native number types.
+std::string number_token(const json::Value& value) {
+    if (value.is_raw()) return value.as_raw_text();
+    return value.raw_slice().empty() ? json::serialize(value) : std::string(value.raw_slice());
+}
+
+Status compare_numbers(const json::Value& exp, const json::Value& act, const std::string& path) {
+    // Native integers already carry exact int64 values; avoid constructing and
+    // normalizing decimal strings for this common case.
+    if (exp.is_int() && act.is_int()) {
+        if (exp.as_int() != act.as_int())
+            return invalid_argument(path + ": number differs, expected \"" +
+                                    std::to_string(exp.as_int()) + "\", got \"" +
+                                    std::to_string(act.as_int()) + "\"");
+        return ok_status();
+    }
+    const auto expected = number_token(exp);
+    const auto actual = number_token(act);
+    const bool expected_int = expected.find_first_of(".eE") == std::string::npos;
+    const bool actual_int = actual.find_first_of(".eE") == std::string::npos;
+    if (expected_int != actual_int)
+        return invalid_argument(path + ": integer/float type mismatch (INV-7)");
+    const auto expected_identity = decimal_identity(expected);
+    const auto actual_identity = decimal_identity(actual);
+    if (!expected_identity || !actual_identity)
+        return invalid_argument(path + ": invalid number token, expected \"" + expected +
+                                "\", got \"" + actual + "\"");
+    if (*expected_identity != *actual_identity)
+        return invalid_argument(path + ": number differs, expected \"" + expected +
+                                "\", got \"" + actual + "\"");
+    return ok_status();
+}
+
 Status compare_json_impl(const json::Value& exp, const json::Value& act, const std::string& path) {
     if (exp.is_raw() || act.is_raw()) {
-        auto pe = exp.is_raw() ? json::parse(exp.as_raw_text()) : StatusOr<json::Value>(exp);
-        auto pa = act.is_raw() ? json::parse(act.as_raw_text()) : StatusOr<json::Value>(act);
-        if (!pe.ok() || !pa.ok()) {
-            return invalid_argument(path + ": raw JSON failed to parse");
-        }
-        return compare_json_impl(*pe, *pa, path);
+        auto pe = exp.is_raw() ? json::parse_lossless(exp.as_raw_text()) : StatusOr<json::Value>(exp);
+        auto pa = act.is_raw() ? json::parse_lossless(act.as_raw_text()) : StatusOr<json::Value>(act);
+        if (!pe.ok() || !pa.ok()) return invalid_argument(path + ": raw JSON failed to parse");
+        if (!pe->is_raw() && !pa->is_raw()) return compare_json_impl(*pe, *pa, path);
+        // A lossless parse leaves out-of-range numeric scalars as raw tokens.
+        // Other values are parsed normally above, including raw containers.
+        if ((!pe->is_number() && !pe->is_raw()) || (!pa->is_number() && !pa->is_raw()))
+            return invalid_argument(path + ": kind mismatch");
+        return compare_numbers(*pe, *pa, path);
     }
 
     if (exp.is_object() && act.is_object()) {
@@ -184,20 +298,7 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
     }
 
     if (exp.is_number() && act.is_number()) {
-        if (exp.is_int() && act.is_int()) {
-            if (exp.as_int() != act.as_int()) {
-                return invalid_argument(path + ": expected int " + std::to_string(exp.as_int()) +
-                                        ", got " + std::to_string(act.as_int()));
-            }
-            return ok_status();
-        }
-        if (exp.is_double() && act.is_double()) {
-            if (exp.as_double() != act.as_double()) {
-                return invalid_argument(path + ": float differs");
-            }
-            return ok_status();
-        }
-        return invalid_argument(path + ": integer/float type mismatch (INV-7)");
+        return compare_numbers(exp, act, path);
     }
 
     if (exp.is_string() && act.is_string()) {
@@ -408,7 +509,7 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             auto it = conv_map.find("anthropic");
             return it != conv_map.end() ? it->second : nullptr;
         }
-        if (proto == "jev" || proto == "gemini") {
+        if (proto == "jev" || proto == "gemini" || proto == "interactions") {
             auto it = conv_map.find(proto);
             return it != conv_map.end() ? it->second : nullptr;
         }

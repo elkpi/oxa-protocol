@@ -1,0 +1,124 @@
+{
+  "name": "cross.stream.gemini-to-interactions-text",
+  "description": "gemini to interactions streaming text through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "events": [
+      {
+        "responseId": "msg_stream_text",
+        "modelVersion": "claude-sonnet-4-5",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Verdict: "
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_stream_text",
+        "modelVersion": "claude-sonnet-4-5",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "allow"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_stream_text",
+        "modelVersion": "claude-sonnet-4-5",
+        "candidates": [
+          {
+            "index": 0,
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 15,
+          "candidatesTokenCount": 10,
+          "totalTokenCount": 25
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_stream_text",
+          "model": "claude-sonnet-4-5",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "model_output"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "Verdict: "
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "allow"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_stream_text",
+          "status": "completed",
+          "usage": {
+            "total_input_tokens": 15,
+            "total_output_tokens": 10
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "text"
+  ]
+}

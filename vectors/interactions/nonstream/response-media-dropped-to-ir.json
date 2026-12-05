@@ -1,0 +1,33 @@
+{
+  "name": "interactions.nonstream.response-media-dropped-to-ir",
+  "description": "Response-side media items report one unsupported-semantic loss each and are dropped while surrounding text is kept.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "int_1",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {"type":"model_output","content":[
+        {"type":"text","text":"Here is the chart."},
+        {"type":"image","mime_type":"image/png","data":"AA=="},
+        {"type":"document","mime_type":"application/pdf","data":"AA=="}
+      ]}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "int_1",
+    "model": "m",
+    "content": [{"type":"text","text":"Here is the chart."}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 0, "output_tokens": 0}
+  },
+  "expected_losses": [
+    {"path":"steps[0].content[1]","field":"type","reason":"unsupported-semantic"},
+    {"path":"steps[0].content[2]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["response", "media", "n-ix-12"]
+}

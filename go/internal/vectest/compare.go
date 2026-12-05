@@ -123,38 +123,125 @@ func equalJSON(a, b any) string {
 }
 
 // equalNumber compares two JSON numbers numerically but with type fidelity
-// (rule 2): an integer representation (no fraction or exponent part yielding
-// an integral value in integer form) does not equal a floating-point
-// representation of the same value. 1 != 1.0, while 0.5 == 0.50.
+// (rule 2): an integer representation (no fraction or exponent part) does not
+// equal a floating-point representation of the same value. 1 != 1.0, while
+// 0.5 == 0.50. Decimals compare by exact value, never through a binary float.
 func equalNumber(a, b json.Number) string {
-	ai, aInt := new(big.Int).SetString(a.String(), 10)
-	bi, bInt := new(big.Int).SetString(b.String(), 10)
-	if aInt && bInt {
-		if ai.Cmp(bi) != 0 {
-			return fmt.Sprintf(": integer differs: expected %s, got %s", a, b)
-		}
-		return ""
+	aText := a.String()
+	bText := b.String()
+	if isIntegerLiteral(aText) != isIntegerLiteral(bText) {
+		return fmt.Sprintf(": number type fidelity: expected %s, got %s", a, b)
 	}
-	if aInt != bInt {
-		// One side is an integer literal, the other carries a fraction or
-		// exponent: type fidelity fails when the values are numerically
-		// equal; when they are not, they differ anyway.
-		af, _ := new(big.Rat).SetString(a.String())
-		bf, _ := new(big.Rat).SetString(b.String())
-		if af.Cmp(bf) == 0 {
-			return fmt.Sprintf(": number type fidelity: expected %s, got %s", a, b)
-		}
-		return fmt.Sprintf(": number differs: expected %s, got %s", a, b)
-	}
-	af, okA := new(big.Rat).SetString(a.String())
-	bf, okB := new(big.Rat).SetString(b.String())
-	if !okA || !okB {
+	aIdentity, aOK := decimalIdentity(aText)
+	bIdentity, bOK := decimalIdentity(bText)
+	if !aOK || !bOK {
 		return fmt.Sprintf(": unparseable number: expected %s, got %s", a, b)
 	}
-	if af.Cmp(bf) != 0 {
+	if aIdentity != bIdentity {
 		return fmt.Sprintf(": number differs: expected %s, got %s", a, b)
 	}
 	return ""
+}
+
+// maxExponentMagnitude bounds a non-zero token's exponent magnitude
+// (vectors/README.md rule 2), shared with the other harnesses.
+var maxExponentMagnitude = new(big.Int).SetUint64(999999999999999999)
+
+// decimalIdentity returns the canonical identity of a JSON number token: sign,
+// significant digits with leading/trailing zeros stripped, and a decimal
+// exponent. Tokens with equal identity are the same exact value (10.0 == 1e+01,
+// 1.50 == 1.5). ok is false for a malformed token or a non-zero token whose
+// exponent magnitude exceeds maxExponentMagnitude. Zero is exact at any
+// exponent, checked before the bound so its exponent is never converted.
+func decimalIdentity(token string) (string, bool) {
+	i := 0
+	negative := i < len(token) && token[i] == '-'
+	if negative {
+		i++
+	}
+	intStart := i
+	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+		i++
+	}
+	if i == intStart {
+		return "", false
+	}
+	intPart := token[intStart:i]
+	fraction := ""
+	if i < len(token) && token[i] == '.' {
+		i++
+		fracStart := i
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+		fraction = token[fracStart:i]
+	}
+	// Parse the exponent grammar separately from its value so a zero mantissa is
+	// accepted at any exponent and the conversion below only runs for non-zero.
+	expText := ""
+	expNegative := false
+	if i < len(token) && (token[i] == 'e' || token[i] == 'E') {
+		i++
+		if i < len(token) && (token[i] == '+' || token[i] == '-') {
+			expNegative = token[i] == '-'
+			i++
+		}
+		expStart := i
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+		if i == expStart {
+			return "", false
+		}
+		expText = token[expStart:i]
+	}
+	if i != len(token) {
+		return "", false
+	}
+	digits := intPart + fraction
+	if strings.Trim(digits, "0") == "" {
+		return "+0e0", true
+	}
+	exp := new(big.Int)
+	if expText != "" {
+		if _, ok := exp.SetString(expText, 10); !ok {
+			return "", false
+		}
+		if expNegative {
+			exp.Neg(exp)
+		}
+	}
+	if new(big.Int).Abs(exp).Cmp(maxExponentMagnitude) > 0 {
+		return "", false
+	}
+	significant := strings.TrimLeft(digits, "0")
+	trimmed := strings.TrimRight(significant, "0")
+	scale := new(big.Int).SetInt64(int64(len(fraction)))
+	scale.Sub(scale, exp)
+	scale.Sub(scale, big.NewInt(int64(len(significant)-len(trimmed))))
+	sign := "+"
+	if negative {
+		sign = "-"
+	}
+	return sign + trimmed + "e" + scale.String(), true
+}
+
+// isIntegerLiteral reports whether a token is spelled as an integer (no
+// fraction or exponent), the INV-7 distinction between 1 and 1.0.
+func isIntegerLiteral(token string) bool {
+	i := 0
+	if i < len(token) && token[i] == '-' {
+		i++
+	}
+	if i == len(token) {
+		return false
+	}
+	for ; i < len(token); i++ {
+		if token[i] < '0' || token[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // CompareLosses implements comparison rule 4: expected and reported losses

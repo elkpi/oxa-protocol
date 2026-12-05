@@ -11,9 +11,9 @@ namespace {
 class Parser {
 public:
     explicit Parser(std::string_view text, bool allow_raw_numbers = false,
-                    std::vector<std::string_view> raw_number_path = {})
+                    std::vector<std::vector<std::string_view>> raw_number_paths = {})
         : source_(std::make_shared<std::string>(text)), text_(*source_),
-          allow_raw_numbers_(allow_raw_numbers), raw_number_path_(std::move(raw_number_path)) {}
+          allow_raw_numbers_(allow_raw_numbers), raw_number_paths_(std::move(raw_number_paths)) {}
 
     StatusOr<Value> parse_document() {
         skip_ws();
@@ -31,16 +31,25 @@ private:
     std::shared_ptr<const std::string> source_;
     std::string_view text_;
     bool allow_raw_numbers_ = false;
-    std::vector<std::string_view> raw_number_path_;
+    std::vector<std::vector<std::string_view>> raw_number_paths_;
     std::vector<std::string> path_;
     std::size_t pos_ = 0;
 
     bool raw_number_allowed() const noexcept {
-        if (!allow_raw_numbers_ || path_.size() < raw_number_path_.size()) return false;
-        for (std::size_t i = 0; i < raw_number_path_.size(); ++i) {
-            if (path_[i] != raw_number_path_[i]) return false;
+        if (!allow_raw_numbers_) return false;
+        // No path filter means every number may stay raw (parse_lossless).
+        if (raw_number_paths_.empty()) return true;
+        const auto matches = [this](const std::vector<std::string_view>& prefix) {
+            if (path_.size() < prefix.size()) return false;
+            for (std::size_t i = 0; i < prefix.size(); ++i) {
+                if (path_[i] != prefix[i]) return false;
+            }
+            return true;
+        };
+        for (const auto& prefix : raw_number_paths_) {
+            if (matches(prefix)) return true;
         }
-        return true;
+        return false;
     }
 
     char peek() const noexcept { return pos_ < text_.size() ? text_[pos_] : '\0'; }
@@ -411,6 +420,41 @@ void serialize_to(std::string& out, const Value& v) {
 
 bool equal_values(const Value& a, const Value& b);
 
+// A rounded double may compare equal after a caller replaces it with a
+// different source number. Keep the source-token check separate from ordinary
+// structural equality: this check decides whether source text is safe to replay.
+bool source_numbers_match(const Value& original, const Value& current) {
+    // A caller may swap a whole subtree for a raw span (for example a new tool
+    // schema). Two raw tokens guard the replay by their text; a raw side that
+    // parses to a value is compared against the other side. A token that stays
+    // raw after parsing (outside the native numeric range) cannot be checked
+    // against a plain number and does not block the replay.
+    if (original.is_raw() && current.is_raw()) return original.as_raw_text() == current.as_raw_text();
+    if (original.is_raw() || current.is_raw()) {
+        const Value& raw_side = original.is_raw() ? original : current;
+        const Value& other_side = original.is_raw() ? current : original;
+        auto parsed = parse_lossless(raw_side.as_raw_text());
+        if (!parsed.ok() || parsed->is_raw()) return true;
+        return source_numbers_match(other_side, *parsed);
+    }
+    if (original.is_object() && current.is_object()) {
+        for (const auto& [key, child] : original.as_object()) {
+            const auto* other = current.find(key);
+            if (!other || !source_numbers_match(child, *other)) return false;
+        }
+    } else if (original.is_array() && current.is_array()) {
+        if (original.as_array().size() != current.as_array().size()) return false;
+        for (std::size_t i = 0; i < original.as_array().size(); ++i) {
+            if (!source_numbers_match(original.as_array()[i], current.as_array()[i])) return false;
+        }
+    } else if (original.is_number() && (current.is_number() || current.is_raw())) {
+        const auto left = original.raw_slice();
+        const auto right = current.raw_slice();
+        if (!left.empty() && (right.empty() || left != right)) return false;
+    }
+    return true;
+}
+
 bool equal_numbers(const Value& a, const Value& b) {
     if (a.is_int() && b.is_int()) return a.as_int() == b.as_int();
     if (a.is_double() && b.is_double()) return a.as_double() == b.as_double();
@@ -467,7 +511,13 @@ StatusOr<Value> parse_lossless(std::string_view text) {
 }
 
 StatusOr<Value> parse_preserving_schema(std::string_view text, std::vector<std::string_view> path) {
-    return Parser(text, true, std::move(path)).parse_document();
+    // Single-path convenience wrapper over the multi-path entry.
+    return Parser(text, true, {std::move(path)}).parse_document();
+}
+
+StatusOr<Value> parse_preserving_number_paths(
+    std::string_view text, std::vector<std::vector<std::string_view>> paths) {
+    return Parser(text, true, std::move(paths)).parse_document();
 }
 
 std::string serialize(const Value& v) {
@@ -483,7 +533,7 @@ StatusOr<Value> preserve_source(const Value& v) {
         return v;
     }
     auto parsed = parse_lossless(raw);
-    if (!parsed.ok() || !equal_values(*parsed, v)) {
+    if (!parsed.ok() || !equal_values(*parsed, v) || !source_numbers_match(*parsed, v)) {
         return invalid_argument("JSON source no longer matches value");
     }
     return Value::raw(std::string(raw));

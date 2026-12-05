@@ -1,4 +1,5 @@
 #include "oxa/openai/responses.hpp"
+#include "../json_source.hpp"
 #include "responses_audit.hpp"
 
 #include <algorithm>
@@ -1777,7 +1778,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
                                                  const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_schema(wire_json, {"text", "format", "schema"}));
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse_preserving_number_paths(
+        wire_json, {{"text", "format", "schema"}, {"tools", "parameters"}, {"tools", "tools", "parameters"}}));
     return decode_request(v, opts);
 }
 
@@ -1972,7 +1974,8 @@ static json::Value encode_responses_grouped_tools(
             if (tool.has_description && !tool.description.empty()) {
                 tw.set("description", json::Value::string(tool.description));
             }
-            tw.set("parameters", tool.input_schema.is_null() ? json::Value::object() : tool.input_schema);
+            // Keep each schema number's source token for JSON text output.
+            tw.set("parameters", !tool.input_schema.is_null() && tool.input_schema.is_object() ? json::detail::preserve_schema_numbers(tool.input_schema) : (tool.input_schema.is_null() ? json::Value::object() : tool.input_schema));
             if (tool.strict.has_value()) tw.set("strict", json::Value::boolean(*tool.strict));
             if (has_defer) tw.set("defer_loading", json::Value::boolean(true));
         }

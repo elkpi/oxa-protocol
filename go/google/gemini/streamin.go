@@ -74,7 +74,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	before := len(d.losses)
 	events, err := d.Feed(&chunk)
 	if err == nil {
-		orderJSONLosses(raw, d.losses[before:])
+		ir.OrderJSONLosses(raw, d.losses[before:])
 	}
 	return events, err
 }

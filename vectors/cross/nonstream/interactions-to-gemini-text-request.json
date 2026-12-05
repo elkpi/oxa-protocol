@@ -1,0 +1,49 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Interactions text request crosses to a Gemini generateContent request.",
+  "expected_losses": [],
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "Be brief."
+        }
+      ]
+    },
+    "generationConfig": {
+      "maxOutputTokens": 64
+    }
+  },
+  "input": {
+    "model": "m",
+    "system_instruction": "Be brief.",
+    "input": "Hello",
+    "generation_config": {
+      "max_output_tokens": 64
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.interactions-to-gemini-text-request",
+  "source": {
+    "protocol": "interactions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "text"
+  ],
+  "target": {
+    "protocol": "gemini"
+  }
+}

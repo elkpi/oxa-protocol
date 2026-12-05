@@ -1,3 +1,4 @@
+#include "../json_source.hpp"
 #include "oxa/google/gemini.hpp"
 #include "gemini_json.hpp"
 
@@ -387,7 +388,9 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
             if (tool.has_description) {
                 declaration.set("description", json::Value::string(tool.description));
             }
-            declaration.set(schema_key, tool.input_schema);
+            // Keep each schema number's source token so JSON text output
+            // preserves its spelling (spec/01 §3.5 INV-1).
+            declaration.set(schema_key, tool.input_schema.is_object() ? json::detail::preserve_schema_numbers(tool.input_schema) : tool.input_schema);
             bool has_response = false;
             bool has_response_json = false;
             for (const auto& ann : tool.native) {

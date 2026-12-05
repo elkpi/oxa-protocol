@@ -1,0 +1,29 @@
+{
+  "name": "interactions.nonstream.image-request-to-ir",
+  "description": "Base64 image data and a PDF document map to request-side IR blocks.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {"type":"image","mime_type":"image/png","data":"AAA"},
+      {"type":"document","mime_type":"application/pdf","data":"BBB"},
+      {"type":"text","text":"Describe"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[
+        {"type":"image","media_type":"image/png","data":"AAA"},
+        {"type":"document","media_type":"application/pdf","data":"BBB"},
+        {"type":"text","text":"Describe"}
+      ]}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["request", "image", "document", "n-ix-4"]
+}

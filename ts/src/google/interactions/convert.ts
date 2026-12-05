@@ -1,0 +1,1462 @@
+import { OxaError } from "../../error.js";
+import type {
+  Block,
+  Message,
+  Request,
+  Response,
+  Tool,
+  Usage,
+} from "../../ir/types.js";
+import {
+  canonicalJson,
+  fromValue,
+  integer,
+  isJsonArray,
+  isJsonNumber,
+  jsonText,
+  parseJson,
+  sourceTextOf,
+  type JsonObject,
+  type JsonValue,
+} from "../../json/index.js";
+import type { ConversionResult, Loss } from "../../loss.js";
+import { orderJsonLosses } from "../../json/loss-order.js";
+import { mapModel, type ModelMapper } from "../../modelmap.js";
+
+export interface InteractionsOptions {
+  readonly modelMapper?: ModelMapper;
+}
+
+const servers = new Set([
+  "google_search_call",
+  "google_search_result",
+  "code_execution_call",
+  "code_execution_result",
+  "file_search_call",
+  "file_search_result",
+  "url_context_call",
+  "url_context_result",
+  "google_maps_call",
+  "google_maps_result",
+  "mcp_server_tool_call",
+  "mcp_server_tool_result",
+  "retrieval_call",
+  "retrieval_result",
+  "processing_call",
+  "processing_result",
+]);
+const steps = new Set([
+  ...servers,
+  "user_input",
+  "model_output",
+  "thought",
+  "function_call",
+  "function_result",
+]);
+
+function fail(message: string): never {
+  throw new OxaError("type-violation", message);
+}
+
+function citationLossAt(path: string): Loss {
+  return loss(
+    path,
+    "citations",
+    "unsupported-semantic",
+    "Interactions has no text citation representation",
+  );
+}
+function obj(value: JsonValue | undefined, path: string): JsonObject {
+  if (
+    value == null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  )
+    fail(`interactions: ${path} must be an object`);
+  return value;
+}
+function list(
+  value: JsonValue | undefined,
+  path: string,
+): readonly JsonValue[] {
+  if (!isJsonArray(value)) fail(`interactions: ${path} must be an array`);
+  return value;
+}
+function text(value: JsonValue | undefined, path: string): string {
+  if (typeof value !== "string") fail(`interactions: ${path} must be a string`);
+  return value;
+}
+function loss(
+  path: string,
+  field: string,
+  reason: Loss["reason"],
+  detail: string,
+): Loss {
+  return { path, field, reason, detail };
+}
+
+export function auditUnknown(
+  obj: JsonObject,
+  known: readonly string[],
+  path: string,
+  losses: Loss[],
+): void {
+  for (const key of Object.keys(obj)) {
+    if (known.includes(key)) continue;
+    const target = path === "" ? key : `${path}.${key}`;
+    losses.push(
+      loss(
+        target,
+        key,
+        "unmapped-field",
+        `Interactions ${key} has no IR equivalent`,
+      ),
+    );
+  }
+}
+function num(value: JsonValue, path: string): number {
+  if (!isJsonNumber(value)) fail(`interactions: ${path} must be a number`);
+  return Number(value.token);
+}
+function int(value: JsonValue, path: string): bigint {
+  if (!isJsonNumber(value) || !value.isInteger)
+    fail(`interactions: ${path} must be an integer`);
+  return BigInt(value.token);
+}
+const contentKinds = new Set(["text", "image", "document", "audio", "video"]);
+
+// The message side a step keeps open: assistant steps are model_output,
+// thought, and function_call; user steps are user_input and function_result.
+// A step of that side joins the currently open message instead of starting a
+// new one.
+// A step array is recognized by a non-content string `type` at its head, so an
+// unknown step reports one loss instead of rejecting the whole input as an
+// unknown content type.
+function stepLike(value: JsonValue): boolean {
+  if (
+    value == null ||
+    typeof value !== "object" ||
+    isJsonArray(value) ||
+    isJsonNumber(value)
+  )
+    return false;
+  const kind = value.type;
+  return (
+    typeof kind === "string" &&
+    kind !== "" &&
+    (steps.has(kind) || !contentKinds.has(kind))
+  );
+}
+
+export function decodeRequest(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResult<Request> {
+  const losses: Loss[] = [];
+  if (typeof wire.model !== "string" || !wire.model)
+    fail("interactions: request model is required");
+  if (wire.input === undefined) fail("interactions: input is required");
+  const messages = decodeInput(wire.input, losses);
+  // INV-2: the projection must start with a user message. Interactions has no
+  // web-search history exception, so an assistant-first projection is invalid.
+  if (!messages.length || messages[0]!.role !== "user")
+    fail("interactions: input must begin with a user message (INV-2)");
+  validate(messages);
+  const generated =
+    wire.generation_config === undefined
+      ? undefined
+      : generation(obj(wire.generation_config, "generation_config"), losses);
+  const format =
+    wire.response_format === undefined
+      ? undefined
+      : responseFormat(wire.response_format, losses);
+  const params = {
+    ...generated?.params,
+    ...(format ? { response_format: format } : {}),
+  };
+  const native = [];
+  if (wire.previous_interaction_id !== undefined) {
+    const previous = text(
+      wire.previous_interaction_id,
+      "previous_interaction_id",
+    );
+    if (!previous)
+      fail("interactions: previous_interaction_id must be a non-empty string");
+    native.push({
+      source: "google",
+      kind: "previous_interaction_id",
+      value: JSON.stringify(previous),
+      omission: {
+        field: "previous_interaction_id",
+        reason: "unsupported-semantic" as const,
+        detail: "Interactions previous_interaction_id has no target equivalent",
+      },
+    });
+    losses.push(
+      loss(
+        "previous_interaction_id",
+        "previous_interaction_id",
+        "unsupported-semantic",
+        "Interactions previous_interaction_id does not include conversation history",
+      ),
+    );
+  }
+  for (const [key, detail] of [
+    ["store", "Interactions store has no IR equivalent"],
+    [
+      "response_mime_type",
+      "Interactions response_mime_type is deprecated and has no IR equivalent",
+    ],
+    [
+      "response_modalities",
+      "Interactions response_modalities is deprecated and has no IR equivalent",
+    ],
+  ] as const) {
+    if (wire[key] !== undefined)
+      losses.push(loss(key, key, "unmapped-field", detail));
+  }
+  for (const key of Object.keys(wire)) {
+    if (
+      ![
+        "model",
+        "system_instruction",
+        "input",
+        "tools",
+        "generation_config",
+        "response_format",
+        "previous_interaction_id",
+        "store",
+        "response_mime_type",
+        "response_modalities",
+      ].includes(key)
+    )
+      losses.push(
+        loss(
+          key,
+          key,
+          "unmapped-field",
+          `Interactions ${key} has no IR equivalent`,
+        ),
+      );
+  }
+  return {
+    value: {
+      model: mapModel(options.modelMapper, wire.model),
+      ...(wire.system_instruction === undefined
+        ? {}
+        : {
+            system: [
+              {
+                type: "text",
+                text: text(wire.system_instruction, "system_instruction"),
+              },
+            ],
+          }),
+      messages,
+      ...(wire.tools === undefined ? {} : { tools: tools(wire.tools, losses) }),
+      ...(generated?.tool_choice ? { tool_choice: generated.tool_choice } : {}),
+      ...(Object.keys(params).length ? { params } : {}),
+      ...(native.length ? { native } : {}),
+    },
+    losses: orderJsonLosses(wire, losses),
+  };
+}
+
+export function decodeResponse(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResult<Response> {
+  const losses: Loss[] = [];
+  if (
+    typeof wire.id !== "string" ||
+    !wire.id ||
+    typeof wire.model !== "string" ||
+    !wire.model ||
+    typeof wire.status !== "string" ||
+    !wire.status
+  )
+    fail("interactions: response id, model, and status are required");
+  const content: Block[] = [];
+  let calls = 0;
+  for (const [index, step] of (wire.steps === undefined
+    ? []
+    : list(wire.steps, "steps")
+  ).entries()) {
+    const decoded = responseStep(
+      obj(step, `steps[${index}]`),
+      `steps[${index}]`,
+      losses,
+    );
+    // Push one at a time: spreading a raw content array can exceed the
+    // call-stack argument limit and drop a valid large response.
+    for (const block of decoded.blocks) content.push(block);
+    calls += decoded.calls;
+  }
+  for (const key of Object.keys(wire))
+    if (
+      ![
+        "id",
+        "model",
+        "status",
+        "steps",
+        "usage",
+        "output_text",
+        "output_image",
+        "output_audio",
+        "output_video",
+      ].includes(key)
+    )
+      losses.push(
+        loss(
+          key,
+          key,
+          "unmapped-field",
+          `Interactions ${key} has no IR equivalent`,
+        ),
+      );
+  return {
+    value: {
+      id: wire.id,
+      model: mapModel(options.modelMapper, wire.model),
+      content,
+      stop_reason: statusOf(wire.status, calls, losses),
+      usage: usageOf(wire.usage, losses),
+    },
+    losses: orderJsonLosses(wire, losses),
+  };
+}
+
+export function encodeRequest(
+  request: Request,
+  options: InteractionsOptions = {},
+): ConversionResult<JsonObject> {
+  const losses: Loss[] = [];
+  const out: Record<string, JsonValue> = {
+    model: mapModel(options.modelMapper, request.model),
+  };
+  if (request.system?.length)
+    out.system_instruction = request.system
+      .map((block, index) => {
+        if (block.role === "developer")
+          losses.push(
+            loss(
+              `system[${index}]`,
+              "role",
+              "degraded",
+              "Interactions has no developer system tier",
+            ),
+          );
+        return block.text;
+      })
+      .join("\n\n");
+  const requestStepValues = requestSteps(request.messages, losses);
+  if (!requestStepValues.length)
+    fail("interactions: request has no encodable input");
+  if ((requestStepValues[0] as JsonObject).type !== "user_input")
+    fail("interactions: request must begin with a user message (INV-2)");
+  out.input = requestStepValues;
+  if (request.tools?.length) {
+    const encoded = encodeTools(request.tools, losses);
+    if (encoded.length) out.tools = encoded;
+  }
+  const gen = encodeGeneration(request, losses);
+  if (Object.keys(gen).length) out.generation_config = gen;
+  if (request.params?.response_format) {
+    const rf = request.params.response_format;
+    if (rf.type === "json_schema" && rf.name !== undefined && rf.name !== "")
+      losses.push(
+        loss(
+          "params.response_format.name",
+          "name",
+          "unmapped-field",
+          "Interactions response format has no name field",
+        ),
+      );
+    if (
+      rf.type === "json_schema" &&
+      rf.description !== undefined &&
+      rf.description !== ""
+    )
+      losses.push(
+        loss(
+          "params.response_format.description",
+          "description",
+          "unmapped-field",
+          "Interactions response format has no description field",
+        ),
+      );
+    if (rf.type === "json_schema" && rf.strict !== undefined)
+      losses.push(
+        loss(
+          "params.response_format.strict",
+          "strict",
+          "unmapped-field",
+          "Interactions has no strict field",
+        ),
+      );
+    out.response_format = encodeFormat(rf);
+  }
+  for (const [index, annotation] of (request.native ?? []).entries()) {
+    if (
+      annotation.source === "google" &&
+      annotation.kind === "previous_interaction_id"
+    ) {
+      const previous = parseJson(annotation.value);
+      if (typeof previous !== "string" || !previous)
+        fail("interactions: previous_interaction_id annotation is invalid");
+      out.previous_interaction_id = previous;
+    } else if (
+      request.tool_choice?.disable_parallel !== undefined &&
+      annotation.source === "anthropic" &&
+      annotation.kind === "disable_parallel_tool_use"
+    ) {
+      continue;
+    } else
+      losses.push(
+        annotation.omission
+          ? loss(
+              `native[${index}]`,
+              annotation.omission.field,
+              annotation.omission.reason,
+              annotation.omission.detail ?? "",
+            )
+          : loss(
+              `native[${index}]`,
+              annotation.kind,
+              "unsupported-semantic",
+              `Interactions has no destination for native annotation ${annotation.kind}`,
+            ),
+      );
+  }
+  return { value: out as JsonObject, losses };
+}
+
+// Usage details the Interactions wire envelope cannot carry, shared by the
+// non-streaming response encoder and the streaming encoder.
+export function usageLosses(usage: Usage): Loss[] {
+  const losses: Loss[] = [];
+  if (usage.output_tokens_details?.reasoning_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.reasoning_tokens",
+        "reasoning_tokens",
+        "unmapped-field",
+        "Interactions reasoning token detail has no confirmed wire field",
+      ),
+    );
+  if (usage.cache_read_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_read_input_tokens",
+        "cache_read_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache read token field",
+      ),
+    );
+  if (usage.cache_creation_input_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cache_creation_input_tokens",
+        "cache_creation_input_tokens",
+        "unmapped-field",
+        "Interactions has no cache creation token field",
+      ),
+    );
+  if (usage.input_tokens_details?.cached_tokens !== undefined)
+    losses.push(
+      loss(
+        "usage.cached_tokens",
+        "cached_tokens",
+        "unmapped-field",
+        "Interactions has no cached token detail field",
+      ),
+    );
+  return losses;
+}
+
+export function encodeResponse(
+  response: Response,
+  options: InteractionsOptions = {},
+): ConversionResult<JsonObject> {
+  const losses: Loss[] = [];
+  losses.push(...usageLosses(response.usage));
+  const steps = responseSteps(response.content, losses);
+  const calls = steps.filter(
+    (step) => (step as JsonObject).type === "function_call",
+  ).length;
+  if (response.stop_reason === "tool_use" && calls === 0)
+    fail("interactions: tool_use response has no retained function call");
+  if (response.stop_reason === "end_turn" && calls > 0)
+    fail("interactions: end_turn response contains a function call");
+  return {
+    value: {
+      id: response.id,
+      model: mapModel(options.modelMapper, response.model),
+      status: encodeStatus(response.stop_reason),
+      steps,
+      usage: {
+        total_input_tokens: integer(response.usage.input_tokens),
+        total_output_tokens: integer(response.usage.output_tokens),
+      },
+    },
+    losses,
+  };
+}
+
+function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
+  if (typeof value === "string")
+    return [{ role: "user", content: [{ type: "text", text: value }] }];
+  if (isJsonArray(value)) {
+    if (!value.length) fail("interactions: input is empty");
+    if (stepLike(value[0]!)) {
+      const messages: Message[] = [];
+      let prevKind = "";
+      value.forEach((step, index) => {
+        const projected = requestStep(
+          obj(step, `input[${index}]`),
+          `input[${index}]`,
+          messages,
+          losses,
+          prevKind,
+        );
+        // Only a step that projected IR content advances the joining history.
+        if (projected) prevKind = (step as JsonObject).type as string;
+      });
+      if (!messages.length)
+        fail("interactions: input has no representable content");
+      return messages;
+    }
+    const content = value.flatMap((item, index) => {
+      const block = contentBlock(item, `input[${index}]`, losses);
+      return block ? [block] : [];
+    });
+    if (!content.length)
+      fail("interactions: input has no representable content");
+    return [{ role: "user", content }];
+  }
+  const single = obj(value, "input");
+  if (stepLike(single)) {
+    const messages: Message[] = [];
+    requestStep(single, "input", messages, losses, "");
+    if (!messages.length)
+      fail("interactions: input has no representable content");
+    return messages;
+  }
+  const block = contentBlock(single, "input", losses);
+  if (!block) fail("interactions: input has no representable content");
+  return [{ role: "user", content: [block] }];
+}
+function requestStep(
+  step: JsonObject,
+  path: string,
+  messages: Message[],
+  losses: Loss[],
+  prevKind: string,
+): boolean {
+  const kind = text(step.type, `${path}.type`);
+  // The message content arrays we build here are mutable even though the
+  // Message type exposes them as readonly; append in place to avoid copying the
+  // accumulated blocks on every step (quadratic for long histories).
+  const appendToOpen = (
+    role: "user" | "assistant",
+    blocks: readonly Block[],
+  ) => {
+    const last = messages.at(-1);
+    if (last?.role === role) {
+      // Push one at a time: a spread call has a maximum-argument limit that a
+      // single huge content array can exceed (RangeError); both forms stay
+      // linear.
+      const target = last.content as Block[];
+      for (const block of blocks) target.push(block);
+    } else messages.push({ role, content: [...blocks] });
+  };
+  if (kind === "model_output") {
+    const content = contentList(step.content, `${path}.content`, losses);
+    if (content.length) {
+      auditUnknown(step, ["type", "content"], path, losses);
+      appendToOpen("assistant", content);
+      return true;
+    }
+    return false;
+  }
+  if (kind === "user_input") {
+    const content = contentList(step.content, `${path}.content`, losses);
+    if (content.length) {
+      auditUnknown(step, ["type", "content"], path, losses);
+      // Join the open user message only inside a tool turn (previous step was
+      // function_result); two plain user messages stay separate.
+      if (prevKind === "function_result" && messages.at(-1)?.role === "user")
+        appendToOpen("user", content);
+      else messages.push({ role: "user", content: [...content] });
+      return true;
+    }
+    return false;
+  }
+  if (kind === "thought") {
+    const block = thought(step, path, losses);
+    if (block) appendToOpen("assistant", [block]);
+    return block !== undefined;
+  }
+  if (kind === "function_call") {
+    appendToOpen("assistant", [call(step, path, losses)]);
+    return true;
+  }
+  if (kind === "function_result") {
+    const block = result(step, path, losses);
+    if (block) appendToOpen("user", [block]);
+    return block !== undefined;
+  }
+  losses.push(
+    loss(
+      path,
+      "type",
+      "unsupported-semantic",
+      servers.has(kind)
+        ? "Interactions server tool step has no IR equivalent"
+        : "Interactions step has no supported IR representation",
+    ),
+  );
+  return false;
+}
+function responseStep(
+  step: JsonObject,
+  path: string,
+  losses: Loss[],
+): { blocks: Block[]; calls: number } {
+  const kind = text(step.type, `${path}.type`);
+  if (kind === "user_input" || kind === "function_result")
+    fail(`interactions: ${path} ${kind} is not response content`);
+  if (kind === "model_output") {
+    const blocks = contentList(step.content, `${path}.content`, losses, true);
+    auditUnknown(step, ["type", "content"], path, losses);
+    return { blocks, calls: 0 };
+  }
+  if (kind === "thought") {
+    const block = thought(step, path, losses);
+    return { blocks: block ? [block] : [], calls: 0 };
+  }
+  if (kind === "function_call")
+    return { blocks: [call(step, path, losses)], calls: 1 };
+  losses.push(
+    loss(
+      path,
+      "type",
+      "unsupported-semantic",
+      servers.has(kind)
+        ? "Interactions server tool step has no IR equivalent"
+        : "Interactions step has no supported IR representation",
+    ),
+  );
+  return { blocks: [], calls: 0 };
+}
+function contentList(
+  value: JsonValue | undefined,
+  path: string,
+  losses: Loss[],
+  response = false,
+): Block[] {
+  return value === undefined
+    ? []
+    : list(value, path).flatMap((item, index) => {
+        const block = contentBlock(item, `${path}[${index}]`, losses, response);
+        return block ? [block] : [];
+      });
+}
+function contentBlock(
+  value: JsonValue,
+  path: string,
+  losses: Loss[],
+  response = false,
+): Block | undefined {
+  const item = obj(value, path);
+  const kind = text(item.type, `${path}.type`);
+  if (
+    response &&
+    (kind === "image" ||
+      kind === "document" ||
+      kind === "audio" ||
+      kind === "video")
+  ) {
+    // Interactions media is request-side only in this face.
+    losses.push(
+      loss(
+        path,
+        "type",
+        "unsupported-semantic",
+        "Interactions media is request-side only and has no response representation",
+      ),
+    );
+    return undefined;
+  }
+  if (kind === "text") {
+    if (item.annotations !== undefined)
+      losses.push(
+        loss(
+          `${path}.annotations`,
+          "annotations",
+          "unmapped-field",
+          "Interactions text annotations have no IR equivalent",
+        ),
+      );
+    const textBlock = {
+      type: "text" as const,
+      text: text(item.text, `${path}.text`),
+    };
+    auditUnknown(item, ["type", "text", "annotations"], path, losses);
+    return textBlock;
+  }
+  if (kind === "image") {
+    if (item.uri !== undefined) {
+      losses.push(
+        loss(
+          path,
+          "type",
+          "unsupported-semantic",
+          "Interactions image URI has no supported IR representation",
+        ),
+      );
+      return undefined;
+    }
+    const image = {
+      type: "image" as const,
+      media_type: text(item.mime_type, `${path}.mime_type`),
+      data: text(item.data, `${path}.data`),
+    };
+    auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
+    return image;
+  }
+  if (kind === "document") {
+    if (
+      item.uri !== undefined ||
+      item.mime_type !== "application/pdf" ||
+      typeof item.data !== "string"
+    ) {
+      losses.push(
+        loss(
+          path,
+          "type",
+          "unsupported-semantic",
+          "Interactions document has no supported IR representation",
+        ),
+      );
+      return undefined;
+    }
+    auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
+    return { type: "document", media_type: "application/pdf", data: item.data };
+  }
+  losses.push(
+    loss(
+      path,
+      "type",
+      "unsupported-semantic",
+      kind === "audio" || kind === "video"
+        ? "Interactions media has no supported IR representation"
+        : "Interactions content has no supported IR representation",
+    ),
+  );
+  return undefined;
+}
+function thought(
+  step: JsonObject,
+  path: string,
+  losses: Loss[],
+): Block | undefined {
+  let thinking = "";
+  const summary =
+    step.summary === undefined ? [] : list(step.summary, `${path}.summary`);
+  summary.forEach((item, index) => {
+    const entry = obj(item, `${path}.summary[${index}]`);
+    if (entry.type !== "text")
+      losses.push(
+        loss(
+          `${path}.summary[${index}]`,
+          "type",
+          "unsupported-semantic",
+          "Interactions thought summary has no supported IR representation",
+        ),
+      );
+    else {
+      auditUnknown(
+        entry,
+        ["type", "text"],
+        `${path}.summary[${index}]`,
+        losses,
+      );
+      thinking += text(entry.text, `${path}.summary[${index}].text`);
+    }
+  });
+  const signature =
+    step.signature === undefined
+      ? undefined
+      : text(step.signature, `${path}.signature`);
+  if (!thinking && !signature)
+    fail(`interactions: ${path} thought requires summary text or a signature`);
+  auditUnknown(step, ["type", "summary", "signature"], path, losses);
+  return { type: "thinking", thinking, ...(signature ? { signature } : {}) };
+}
+function call(step: JsonObject, path: string, losses: Loss[]): Block {
+  const id = text(step.id, `${path}.id`),
+    name = text(step.name, `${path}.name`);
+  if (!id || !name)
+    fail(`interactions: ${path} function_call requires id and name`);
+  const args = obj(step.arguments, `${path}.arguments`);
+  const source = sourceTextOf(args);
+  if (source === undefined)
+    losses.push(
+      loss(
+        path,
+        "arguments",
+        "degraded",
+        "Interactions function_call arguments have no source JSON text",
+      ),
+    );
+  auditUnknown(step, ["type", "id", "name", "arguments"], path, losses);
+  return {
+    type: "tool_use",
+    id,
+    name,
+    input: source ?? jsonText(canonicalJson(args)),
+  };
+}
+function result(
+  step: JsonObject,
+  path: string,
+  losses: Loss[],
+): Block | undefined {
+  const callId = text(step.call_id, `${path}.call_id`);
+  if (!callId) fail(`interactions: ${path} function_result requires call_id`);
+  if (step.is_error !== undefined && typeof step.is_error !== "boolean")
+    fail(`interactions: ${path}.is_error must be a boolean`);
+  if (typeof step.result !== "string") {
+    losses.push(
+      loss(
+        `${path}.result`,
+        "result",
+        "unsupported-semantic",
+        "Interactions function result value has no supported IR representation",
+      ),
+    );
+    return undefined;
+  }
+  auditUnknown(step, ["type", "call_id", "result", "is_error"], path, losses);
+  return {
+    type: "tool_result",
+    tool_use_id: callId,
+    content: [{ type: "text", text: step.result }],
+    ...(step.is_error === true ? { is_error: true } : {}),
+  };
+}
+function tools(value: JsonValue, losses: Loss[]): Tool[] {
+  return list(value, "tools").flatMap((item, index) => {
+    const tool = obj(item, `tools[${index}]`);
+    if (tool.type !== "function") {
+      losses.push(
+        loss(
+          `tools[${index}]`,
+          "type",
+          "unsupported-semantic",
+          "Interactions tool has no supported IR representation",
+        ),
+      );
+      return [];
+    }
+    auditUnknown(
+      tool,
+      ["type", "name", "description", "parameters"],
+      `tools[${index}]`,
+      losses,
+    );
+    return [
+      {
+        name: toolName(text(tool.name, `tools[${index}].name`), index),
+        input_schema: obj(tool.parameters, `tools[${index}].parameters`),
+        ...(typeof tool.description === "string"
+          ? { description: tool.description }
+          : {}),
+      },
+    ];
+  });
+}
+function toolName(name: string, index: number): string {
+  if (!name) fail(`interactions: tools[${index}].name must be non-empty`);
+  return name;
+}
+function generation(value: JsonObject, losses: Loss[]) {
+  const params: NonNullable<Request["params"]> = {};
+  if (value.temperature !== undefined)
+    Object.assign(params, {
+      temperature: num(value.temperature, "temperature"),
+    });
+  if (value.top_p !== undefined)
+    Object.assign(params, { top_p: num(value.top_p, "top_p") });
+  if (value.max_output_tokens !== undefined)
+    Object.assign(params, {
+      max_tokens: int(value.max_output_tokens, "max_output_tokens"),
+    });
+  if (value.stop_sequences !== undefined) {
+    const stops = list(value.stop_sequences, "stop_sequences");
+    if (stops.some((item) => typeof item !== "string"))
+      fail("interactions: stop_sequences must be strings");
+    Object.assign(params, { stop_sequences: stops });
+  }
+  let toolChoice: Request["tool_choice"];
+  if (typeof value.tool_choice === "string") {
+    if (value.tool_choice === "validated") {
+      losses.push(
+        loss(
+          "generation_config.tool_choice",
+          "tool_choice",
+          "degraded",
+          "validated tool choice degrades to auto",
+        ),
+      );
+      toolChoice = { mode: "auto" };
+    } else if (
+      value.tool_choice === "auto" ||
+      value.tool_choice === "any" ||
+      value.tool_choice === "none"
+    )
+      toolChoice = { mode: value.tool_choice };
+    else
+      fail(`interactions: tool_choice ${value.tool_choice} is not supported`);
+  } else if (value.tool_choice !== undefined) {
+    const choiceObj = obj(value.tool_choice, "generation_config.tool_choice");
+    if (!("allowed_tools" in choiceObj))
+      fail("interactions: tool_choice object requires allowed_tools");
+    for (const key of Object.keys(choiceObj))
+      if (key !== "allowed_tools")
+        losses.push(
+          loss(
+            `generation_config.tool_choice.${key}`,
+            key,
+            "unmapped-field",
+            `Interactions ${key} has no IR equivalent`,
+          ),
+        );
+    losses.push(
+      loss(
+        "generation_config.tool_choice",
+        "tool_choice",
+        "degraded",
+        "allowed tools degrade to auto",
+      ),
+    );
+    toolChoice = { mode: "auto" };
+  }
+  for (const key of Object.keys(value))
+    if (
+      ![
+        "temperature",
+        "top_p",
+        "max_output_tokens",
+        "stop_sequences",
+        "tool_choice",
+      ].includes(key)
+    )
+      losses.push(
+        loss(
+          `generation_config.${key}`,
+          key,
+          "unmapped-field",
+          `Interactions ${key} has no IR equivalent`,
+        ),
+      );
+  return {
+    ...(Object.keys(params).length ? { params } : {}),
+    ...(toolChoice ? { tool_choice: toolChoice } : {}),
+  };
+}
+function responseFormat(value: JsonValue, losses: Loss[]) {
+  if (isJsonArray(value)) {
+    losses.push(
+      loss(
+        "response_format",
+        "type",
+        "unsupported-semantic",
+        "Interactions response format has no supported IR representation",
+      ),
+    );
+    return undefined;
+  }
+  const format = obj(value, "response_format");
+  if (format.type !== "text") {
+    losses.push(
+      loss(
+        "response_format",
+        "type",
+        "unsupported-semantic",
+        "Interactions response format has no supported IR representation",
+      ),
+    );
+    return undefined;
+  }
+  if (format.mime_type === "application/json") {
+    auditUnknown(
+      format,
+      ["type", "mime_type", "schema"],
+      "response_format",
+      losses,
+    );
+    return format.schema === undefined
+      ? { type: "json_object" as const }
+      : {
+          type: "json_schema" as const,
+          schema: obj(format.schema, "response_format.schema"),
+        };
+  }
+  if (format.mime_type === undefined || format.mime_type === "text/plain") {
+    auditUnknown(
+      format,
+      ["type", "mime_type", "schema"],
+      "response_format",
+      losses,
+    );
+    return { type: "text" as const };
+  }
+  losses.push(
+    loss(
+      "response_format.mime_type",
+      "mime_type",
+      "unmapped-value",
+      "Interactions response MIME type has no IR equivalent",
+    ),
+  );
+  return undefined;
+}
+function statusOf(
+  status: string,
+  calls: number,
+  losses: Loss[],
+): Response["stop_reason"] {
+  if (status === "completed") {
+    if (calls)
+      fail("interactions: completed response contains a function call");
+    return "end_turn";
+  }
+  if (status === "requires_action") {
+    if (!calls)
+      fail("interactions: requires_action response has no function call");
+    return "tool_use";
+  }
+  if (status === "in_progress" || status === "queued")
+    fail(`interactions: status ${status} is not a completed response`);
+  losses.push(
+    loss(
+      "status",
+      "status",
+      "unmapped-value",
+      `unmapped interaction status ${status}`,
+    ),
+  );
+  return "other";
+}
+function usageOf(
+  value: JsonValue | undefined,
+  losses: Loss[],
+): Response["usage"] {
+  if (value === undefined) return { input_tokens: 0n, output_tokens: 0n };
+  const usage = obj(value, "usage");
+  for (const key of Object.keys(usage)) {
+    if (key === "total_thought_tokens")
+      losses.push(
+        loss(
+          "usage.total_thought_tokens",
+          key,
+          "unmapped-field",
+          "Interactions total_thought_tokens has no confirmed IR equivalent",
+        ),
+      );
+    else if (key !== "total_input_tokens" && key !== "total_output_tokens")
+      losses.push(
+        loss(
+          `usage.${key}`,
+          key,
+          "unmapped-field",
+          `Interactions usage field ${key} has no IR equivalent`,
+        ),
+      );
+  }
+  return {
+    input_tokens:
+      usage.total_input_tokens === undefined
+        ? 0n
+        : int(usage.total_input_tokens, "total_input_tokens"),
+    output_tokens:
+      usage.total_output_tokens === undefined
+        ? 0n
+        : int(usage.total_output_tokens, "total_output_tokens"),
+  };
+}
+function validate(messages: readonly Message[]): void {
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
+    const calls = message.content.flatMap((block) =>
+      block.type === "tool_use" ? [block.id] : [],
+    );
+    if (!calls.length) {
+      if (message.content.some((block) => block.type === "tool_result"))
+        fail(
+          "interactions: tool result does not answer the immediately preceding assistant message",
+        );
+      index += 1;
+      continue;
+    }
+    if (new Set(calls).size !== calls.length || calls.some((id) => id === ""))
+      fail("interactions: duplicate or empty function call id");
+    const next = messages[index + 1];
+    const results =
+      next?.role === "user"
+        ? next.content.flatMap((block) =>
+            block.type === "tool_result" ? [block.tool_use_id] : [],
+          )
+        : [];
+    if (
+      results.length !== calls.length ||
+      calls.some((id, i) => id !== results[i])
+    )
+      fail("interactions: function results do not match the preceding calls");
+    index += 2;
+  }
+}
+function requestSteps(
+  messages: readonly Message[],
+  losses: Loss[],
+): JsonValue[] {
+  const stepsOut: JsonValue[] = [];
+  messages.forEach((message, i) => {
+    if (message.role === "user") {
+      let content: JsonValue[] = [];
+      message.content.forEach((block, j) => {
+        if (block.type === "tool_result") {
+          if (content.length) stepsOut.push({ type: "user_input", content });
+          content = [];
+          if (!block.content.length)
+            fail("interactions: function result content must be text");
+          let resultText = "";
+          block.content.forEach((part, k) => {
+            if (part.type !== "text")
+              fail("interactions: function result content must be text");
+            if (part.citations?.length)
+              losses.push(
+                citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
+              );
+            resultText += part.text;
+          });
+          stepsOut.push({
+            type: "function_result",
+            call_id: block.tool_use_id,
+            result: resultText,
+            ...(block.is_error ? { is_error: true } : {}),
+          });
+        } else {
+          const item = encodeContent(
+            block,
+            losses,
+            `messages[${i}].content[${j}]`,
+          );
+          if (item) content.push(item);
+        }
+      });
+      if (content.length) stepsOut.push({ type: "user_input", content });
+    } else
+      message.content.forEach((block, j) => {
+        if (block.type === "text") {
+          if (block.signature)
+            losses.push(
+              loss(
+                `messages[${i}].content[${j}]`,
+                "signature",
+                "unmapped-field",
+                "Interactions model_output steps have no signature field",
+              ),
+            );
+          if (block.citations?.length)
+            losses.push(citationLossAt(`messages[${i}].content[${j}]`));
+          stepsOut.push({
+            type: "model_output",
+            content: [{ type: "text", text: block.text }],
+          });
+        } else if (block.type === "thinking")
+          stepsOut.push(encodeThought(block));
+        else if (block.type === "tool_use") {
+          if (!block.id || !block.name)
+            fail("interactions: tool_use requires id and name");
+          if (block.signature)
+            losses.push(
+              loss(
+                `messages[${i}].content[${j}]`,
+                "signature",
+                "unmapped-field",
+                "Interactions function_call steps have no signature field",
+              ),
+            );
+          stepsOut.push({
+            type: "function_call",
+            id: block.id,
+            name: block.name,
+            arguments: parsedObject(block.input),
+          });
+        } else
+          losses.push(
+            loss(
+              `messages[${i}]`,
+              "type",
+              "unsupported-semantic",
+              "Interactions has no representation for this block",
+            ),
+          );
+      });
+  });
+  return stepsOut;
+}
+function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
+  const stepsOut: JsonValue[] = [];
+  let content: JsonValue[] = [];
+  const flush = () => {
+    if (content.length) stepsOut.push({ type: "model_output", content });
+    content = [];
+  };
+  blocks.forEach((block, index) => {
+    if (block.type === "text") {
+      if (block.signature)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "signature",
+            "unmapped-field",
+            "Interactions model_output steps have no signature field",
+          ),
+        );
+      if (block.citations?.length)
+        losses.push(citationLossAt(`content[${index}]`));
+      if (block.logprobs)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "logprobs",
+            "unmapped-field",
+            "Interactions has no logprobs field",
+          ),
+        );
+      content.push({ type: "text", text: block.text });
+    } else if (block.type === "thinking") {
+      flush();
+      stepsOut.push(encodeThought(block));
+    } else if (block.type === "tool_use") {
+      flush();
+      if (!block.id || !block.name)
+        fail("interactions: tool_use requires id and name");
+      if (block.signature)
+        losses.push(
+          loss(
+            `content[${index}]`,
+            "signature",
+            "unmapped-field",
+            "Interactions function_call steps have no signature field",
+          ),
+        );
+      stepsOut.push({
+        type: "function_call",
+        id: block.id,
+        name: block.name,
+        arguments: parsedObject(block.input),
+      });
+    } else
+      losses.push(
+        loss(
+          `content[${index}]`,
+          "type",
+          "unsupported-semantic",
+          "Interactions has no representation for this block",
+        ),
+      );
+  });
+  flush();
+  return stepsOut;
+}
+function encodeContent(
+  block: Block,
+  losses: Loss[],
+  path: string,
+): JsonObject | undefined {
+  if (block.type === "text") {
+    if (block.signature)
+      losses.push(
+        loss(
+          path,
+          "signature",
+          "unmapped-field",
+          "Interactions text content has no signature field",
+        ),
+      );
+    if (block.citations?.length) losses.push(citationLossAt(path));
+    return { type: "text", text: block.text };
+  }
+  if (block.type === "image" && block.data && block.media_type)
+    return { type: "image", mime_type: block.media_type, data: block.data };
+  if (
+    block.type === "document" &&
+    block.data &&
+    block.media_type === "application/pdf"
+  )
+    return { type: "document", mime_type: block.media_type, data: block.data };
+  losses.push(
+    loss(
+      path,
+      "type",
+      "unsupported-semantic",
+      "Interactions has no representation for this block",
+    ),
+  );
+  return undefined;
+}
+function encodeThought(
+  block: Extract<Block, { type: "thinking" }>,
+): JsonObject {
+  if (!block.thinking && !block.signature)
+    fail("interactions: thought is empty");
+  return {
+    type: "thought",
+    ...(block.thinking
+      ? { summary: [{ type: "text", text: block.thinking }] }
+      : {}),
+    ...(block.signature ? { signature: block.signature } : {}),
+  };
+}
+function encodeTools(toolsIn: readonly Tool[], losses: Loss[]): JsonObject[] {
+  return toolsIn.flatMap((tool, index) => {
+    if (tool.type && tool.type !== "function") {
+      losses.push(
+        loss(
+          `tools[${index}]`,
+          "type",
+          "unsupported-semantic",
+          "Interactions has no representation for this tool",
+        ),
+      );
+      return [];
+    }
+    if (!("name" in tool) || !tool.name)
+      fail("interactions: tool requires a name");
+    if (!("input_schema" in tool) || !tool.input_schema)
+      fail(`interactions: tools[${index}] requires an object input_schema`);
+    obj(tool.input_schema, `tools[${index}].input_schema`);
+    if ("strict" in tool && tool.strict !== undefined)
+      losses.push(
+        loss(
+          `tools[${index}].strict`,
+          "strict",
+          "unmapped-field",
+          "Interactions has no strict field",
+        ),
+      );
+    return [
+      {
+        type: "function",
+        name: tool.name,
+        ...("description" in tool && tool.description
+          ? { description: tool.description }
+          : {}),
+        parameters: tool.input_schema,
+      },
+    ];
+  });
+}
+function encodeGeneration(request: Request, losses: Loss[]): JsonObject {
+  const out: Record<string, JsonValue> = {};
+  const params = request.params;
+  if (params?.temperature !== undefined)
+    out.temperature = fromValue(params.temperature);
+  if (params?.top_p !== undefined) out.top_p = fromValue(params.top_p);
+  if (params?.max_tokens !== undefined)
+    out.max_output_tokens = integer(params.max_tokens);
+  if (params?.stop_sequences?.length)
+    out.stop_sequences = [...params.stop_sequences];
+  const paramLosses: ReadonlyArray<readonly [boolean, string, string, string]> =
+    [
+      [
+        Boolean(params?.reasoning_effort),
+        "params.reasoning_effort",
+        "reasoning_effort",
+        "Interactions has no reasoning_effort field",
+      ],
+      [
+        Boolean(params?.verbosity),
+        "params.verbosity",
+        "verbosity",
+        "Interactions has no verbosity field",
+      ],
+      [
+        params?.logprobs !== undefined,
+        "params.logprobs",
+        "logprobs",
+        "Interactions has no logprobs field",
+      ],
+      [
+        params?.top_logprobs !== undefined,
+        "params.top_logprobs",
+        "top_logprobs",
+        "Interactions has no top_logprobs field",
+      ],
+    ];
+  for (const [present, path, field, detail] of paramLosses)
+    if (present) losses.push(loss(path, field, "unmapped-field", detail));
+  if (request.tool_choice) {
+    if (
+      request.tool_choice.mode === "auto" ||
+      request.tool_choice.mode === "any" ||
+      request.tool_choice.mode === "none"
+    )
+      out.tool_choice = request.tool_choice.mode;
+    else
+      losses.push(
+        loss(
+          "tool_choice",
+          "tool_choice",
+          "unmapped-field",
+          "Interactions has no equivalent tool choice",
+        ),
+      );
+    if (request.tool_choice.disable_parallel !== undefined)
+      losses.push(
+        loss(
+          "tool_choice",
+          "disable_parallel",
+          "unmapped-field",
+          "Interactions has no parallel tool control",
+        ),
+      );
+  }
+  return out as JsonObject;
+}
+function encodeFormat(
+  format: NonNullable<NonNullable<Request["params"]>["response_format"]>,
+): JsonObject {
+  if (format.type === "json_schema")
+    return {
+      type: "text",
+      mime_type: "application/json",
+      schema: format.schema,
+    };
+  if (format.type === "json_object")
+    return { type: "text", mime_type: "application/json" };
+  return { type: "text", mime_type: "text/plain" };
+}
+function parsedObject(raw: string): JsonValue {
+  const parsed = parseJson(raw);
+  if (
+    parsed == null ||
+    typeof parsed !== "object" ||
+    isJsonArray(parsed) ||
+    isJsonNumber(parsed)
+  )
+    fail("interactions: tool arguments must be a JSON object");
+  return parsed;
+}
+function encodeStatus(stop: Response["stop_reason"]): string {
+  if (stop === "end_turn") return "completed";
+  if (stop === "tool_use") return "requires_action";
+  fail(`interactions: stop reason ${stop} cannot be encoded`);
+}

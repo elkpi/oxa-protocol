@@ -1,0 +1,184 @@
+{
+  "name": "cross.stream.interactions-to-responses-text",
+  "description": "interactions to responses streaming text through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_stream_text",
+          "model": "claude-sonnet-4-5",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "model_output"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "Verdict: "
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "allow"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_stream_text",
+          "status": "completed",
+          "usage": {
+            "total_input_tokens": 15,
+            "total_output_tokens": 10
+          }
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "type": "response.created",
+        "response": {
+          "id": "msg_stream_text",
+          "object": "response",
+          "status": "in_progress",
+          "model": "claude-sonnet-4-5",
+          "output": []
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_abc123",
+          "status": "in_progress",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_text.delta",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "Verdict: "
+      },
+      {
+        "type": "response.output_text.delta",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "allow"
+      },
+      {
+        "type": "response.output_text.done",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "text": "Verdict: allow"
+      },
+      {
+        "type": "response.content_part.done",
+        "item_id": "msg_abc123",
+        "output_index": 0,
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "Verdict: allow",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg_abc123",
+          "status": "completed",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Verdict: allow",
+              "annotations": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.completed",
+        "response": {
+          "id": "msg_stream_text",
+          "object": "response",
+          "status": "completed",
+          "model": "claude-sonnet-4-5",
+          "output": [
+            {
+              "type": "message",
+              "id": "msg_abc123",
+              "status": "completed",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "Verdict: allow",
+                  "annotations": []
+                }
+              ]
+            }
+          ],
+          "usage": {
+            "input_tokens": 15,
+            "output_tokens": 10,
+            "total_tokens": 25
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "text"
+  ]
+}

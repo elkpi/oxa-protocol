@@ -1,0 +1,32 @@
+{
+  "name": "interactions.nonstream.search-step-response-to-ir",
+  "description": "A server-side search step is dropped with a loss while the model output remains.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "id": "int_4",
+    "model": "gemini-3.5-flash",
+    "status": "completed",
+    "steps": [
+      {"type":"google_search_call","id":"gs_1"},
+      {"type":"model_output","content":[{"type":"text","text":"Answer"}]}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "int_4",
+    "model": "gemini-3.5-flash",
+    "content": [{"type":"text","text":"Answer"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 0, "output_tokens": 0}
+  },
+  "expected_losses": [{
+    "path": "steps[0]",
+    "field": "type",
+    "reason": "unsupported-semantic",
+    "detail": "Interactions server tool step has no IR equivalent"
+  }],
+  "tags": ["response", "tools", "n-ix-5"]
+}

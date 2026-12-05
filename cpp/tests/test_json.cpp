@@ -50,6 +50,19 @@ int main() {
         CHECK(!overflow_res.ok());
     }
 
+    // Both designated schema paths accept large numbers, while other fields
+    // retain the normal numeric-range checks.
+    {
+        auto parsed = oxa::json::parse_preserving_number_paths(
+            R"({"tools":[{"input_schema":{"maximum":1e400}}],"output_config":{"format":{"schema":{"maximum":1e400}}}})",
+            {{"output_config", "format", "schema"}, {"tools", "input_schema"}});
+        CHECK(parsed.ok());
+        auto outside = oxa::json::parse_preserving_number_paths(
+            R"({"tools":[{"input_schema":{},"unknown":1e400}]})",
+            {{"output_config", "format", "schema"}, {"tools", "input_schema"}});
+        CHECK(!outside.ok());
+    }
+
     // --- duplicate keys rejected (Q15) -----------------------------------
     {
         auto dup_res = oxa::json::parse(R"({"x": 1, "x": 2})");
@@ -74,6 +87,21 @@ int main() {
         CHECK(oxa::json::structurally_equal(Value::raw("1e400"), Value::raw("1e400")));
         auto b_true = oxa::json::parse("true");
         CHECK(!oxa::json::structurally_equal(*b_true, *i_val));
+    }
+
+    // Replacing a number with another token that rounds to the same double must
+    // invalidate a container's raw source without changing structural equality.
+    {
+        auto schema = oxa::json::parse_lossless(R"({"maximum":0.12345678901234567890123456789})");
+        auto replacement = oxa::json::parse_lossless("0.12345678901234567890123456788");
+        CHECK(schema.ok() && replacement.ok());
+        CHECK(oxa::json::preserve_source(*schema).ok());
+        *schema->find("maximum") = *replacement;
+        CHECK(!oxa::json::preserve_source(*schema).ok());
+        *schema->find("maximum") = Value::real(replacement->as_double());
+        CHECK(!oxa::json::preserve_source(*schema).ok());
+        *schema->find("maximum") = Value::raw("0.12345678901234567890123456788");
+        CHECK(!oxa::json::preserve_source(*schema).ok());
     }
 
     // --- structural equality ---------------------------------------------

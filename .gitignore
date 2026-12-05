@@ -27,7 +27,7 @@ coverage.html
 go/veccheck
 
 # TypeScript artifacts (per-language, under ts/)
-ts/node_modules/
+ts/node_modules
 ts/dist/
 ts/dist-test/
 ts/dist-web/

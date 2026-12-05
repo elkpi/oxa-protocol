@@ -1,0 +1,27 @@
+{
+  "name": "interactions.nonstream.store-request-to-ir",
+  "description": "store is reported as an unmapped request field.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "store": false,
+    "input": "Hello"
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Hello"}]}
+    ]
+  },
+  "expected_losses": [{
+    "path": "store",
+    "field": "store",
+    "reason": "unmapped-field",
+    "detail": "Interactions store has no IR equivalent"
+  }],
+  "tags": ["request", "n-ix-11"]
+}

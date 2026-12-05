@@ -1,0 +1,23 @@
+{
+  "name": "interactions.nonstream.raw-schema-request-to-ir",
+  "description": "Tool parameters and response_format schema are carried structurally verbatim: whitespace and escape spelling are not preserved, only the JSON value.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": "hi",
+    "tools": [{"type":"function","name":"f","parameters":{"type":"object","title": "Test"}}],
+    "response_format": {"type":"text","mime_type":"application/json","schema":{"type":"object"}}
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{"role":"user","content":[{"type":"text","text":"hi"}]}],
+    "tools": [{"name":"f","input_schema":{"type":"object","title": "Test"}}],
+    "params": {"response_format":{"type":"json_schema","schema":{"type":"object"}}}
+  },
+  "expected_losses": [],
+  "tags": ["request", "tools", "schema", "n-ix-8", "n-ix-10"]
+}

@@ -6,7 +6,9 @@ from typing import Any
 import json
 
 from oxa._metadata import anthropic_metadata
-from oxa._wire import RawDocument, audit_decode, raw_field
+from dataclasses import replace
+
+from oxa._wire import RawDocument, RawJSONObject, audit_decode, compact_json, raw_field
 from oxa.anthropic.messages.constants import (
     ROLE_ASSISTANT as AN_ROLE_ASSISTANT,
     ROLE_SYSTEM as AN_ROLE_SYSTEM,
@@ -372,6 +374,19 @@ def decode_request(
 
     req, native_losses = decode_request_native(wire, req)
     losses.extend(native_losses)
+
+    # Bind each function tool's input_schema to its source text so the raw
+    # serializer re-emits the original number spelling (spec/12 §3, INV-1).
+    document = raw_text if isinstance(raw_text, RawDocument) else None
+    if document is not None and req.tools:
+        tools = []
+        for index, tool in enumerate(req.tools):
+            if tool.type == "function" and isinstance(tool.input_schema, dict):
+                source = document.field(("tools", index, "input_schema"))
+                if source is not None:
+                    tool = replace(tool, input_schema=RawJSONObject(compact_json(source), "input_schema"))
+            tools.append(tool)
+        req = replace(req, tools=tools)
 
     return req, losses
 

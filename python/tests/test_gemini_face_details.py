@@ -368,6 +368,43 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         )
         self.assertEqual(len(decoder.losses()), 2)
 
+    def test_function_call_args_reject_invalid_json_constants(self) -> None:
+        """NaN/Infinity in tool arguments are structural errors on both encoders."""
+        from oxa.ir import (
+            ContentBlockStart,
+            ContentBlockStop,
+            MessageStart,
+            ToolUseBlock,
+        )
+        from oxa.google.gemini import StreamEncoder, encode_request, encode_request_json
+        from oxa.google.gemini.encode import GeminiEncodeError
+        from oxa.google.gemini.streamout import GeminiStreamEncodeError
+
+        from oxa.ir import ToolResultBlock, TextBlock
+
+        call = ToolUseBlock(id="c", name="f", input='{"n":NaN}')
+        request = Request(
+            model="m",
+            messages=[
+                Message("user", [TextBlock(text="x")]),
+                Message("assistant", [call]),
+                Message("user", [ToolResultBlock(tool_use_id="c", content=[TextBlock(text="ok")])]),
+            ],
+        )
+        for encode in (encode_request, encode_request_json):
+            with self.assertRaises(ValueError):
+                encode(request)
+        for method in ("apply", "apply_json"):
+            encoder = StreamEncoder()
+            apply = getattr(encoder, method)
+            apply(MessageStart(id="r", model="m"))
+            apply(ContentBlockStart(index=0, block=call))
+            for _ in range(2):
+                with self.assertRaises(GeminiStreamEncodeError) as caught:
+                    apply(ContentBlockStop(index=0))
+                self.assertIn("functionCall args", str(caught.exception))
+
+
     def test_function_call_argument_bytes_survive_json_output(self) -> None:
         from oxa.google.gemini import decode_request_json, encode_request_json
 

@@ -1,0 +1,43 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "A Responses text request crosses to an Interactions user step.",
+  "expected_losses": [],
+  "expected_output": {
+    "generation_config": {
+      "max_output_tokens": 64
+    },
+    "input": [
+      {
+        "content": [
+          {
+            "text": "Hello",
+            "type": "text"
+          }
+        ],
+        "type": "user_input"
+      }
+    ],
+    "model": "m",
+    "system_instruction": "Be brief."
+  },
+  "input": {
+    "model": "m",
+    "instructions": "Be brief.",
+    "input": "Hello",
+    "max_output_tokens": 64
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.responses-to-interactions-text-request",
+  "source": {
+    "protocol": "responses"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "request",
+    "text"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

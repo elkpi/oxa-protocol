@@ -1,0 +1,30 @@
+{
+  "name": "interactions.nonstream.tool-result-citations-from-ir",
+  "description": "A text block inside a tool result carrying citations still contributes its text and reports one unsupported-semantic loss at the nested content path.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"q"}]},
+      {"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":"{}"}]},
+      {"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"x","citations":[{"source":"anthropic","value":"{\"type\":\"char_location\",\"cited_text\":\"x\",\"document_index\":0,\"document_title\":null,\"file_id\":null,\"start_char_index\":0,\"end_char_index\":1}"}]}]}]}
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"q"}]},
+      {"type":"function_call","id":"c","name":"f","arguments":{}},
+      {"type":"function_result","call_id":"c","result":"x"}
+    ]
+  },
+  "expected_losses": [
+    {"path":"messages[2].content[0].content[0]","field":"citations","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "tools", "citation", "loss", "n-ix-15"]
+}

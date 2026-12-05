@@ -1,0 +1,29 @@
+{
+  "name": "interactions.nonstream.uri-image-request-to-ir",
+  "description": "An image URI is not treated as a supported image source and is dropped.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {"type":"text","text":"Describe"},
+      {"type":"image","uri":"https://example.com/a.png","mime_type":"image/png"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Describe"}]}
+    ]
+  },
+  "expected_losses": [{
+    "path": "input[1]",
+    "field": "type",
+    "reason": "unsupported-semantic",
+    "detail": "Interactions image URI has no supported IR representation"
+  }],
+  "tags": ["request", "image", "n-ix-4"]
+}

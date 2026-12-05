@@ -1,0 +1,303 @@
+"""Interactions request and response encoding."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from oxa.ir.loss import Loss
+from oxa.ir.types import (
+    DocumentBlock,
+    ImageBlock,
+    Request,
+    Response,
+    ResponseFormatJsonObject,
+    ResponseFormatJsonSchema,
+    ResponseFormatText,
+    TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    Usage,
+)
+from oxa.modelmap import Table
+
+from oxa._raw_schema import _same_value
+from oxa._wire import _reject_constant, dump_json
+from oxa.google.interactions.decode import InteractionsError, _RawObject
+
+
+def _dump_wire(value: Any) -> str:
+    try:
+        return dump_json(value)
+    except ValueError as exc:
+        raise InteractionsError(str(exc)) from exc
+
+
+def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
+    wire, losses = encode_request(req, table)
+    return _dump_wire(wire), losses
+
+
+def encode_response_json(resp: Response, table: Table | None = None) -> tuple[str, list[Loss]]:
+    wire, losses = encode_response(resp, table)
+    return _dump_wire(wire), losses
+
+
+def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    losses: list[Loss] = []
+    out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
+    if req.system:
+        parts = []
+        for index, block in enumerate(req.system):
+            if block.role == "developer":
+                losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
+            parts.append(block.text)
+        out["system_instruction"] = "\n\n".join(parts)
+    steps = _request_steps(req.messages, losses)
+    if not steps:
+        raise InteractionsError("interactions: request has no encodable input")
+    if steps[0]["type"] != "user_input":
+        raise InteractionsError("interactions: request must begin with a user message (INV-2)")
+    out["input"] = steps
+    if req.tools:
+        tools = []
+        for index, tool in enumerate(req.tools):
+            if tool.type not in ("", "function"):
+                losses.append(Loss(f"tools[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this tool"))
+                continue
+            if not tool.name or not isinstance(tool.input_schema, dict):
+                raise InteractionsError(f"interactions: tools[{index}] requires a name and an object input_schema")
+            item = {"type": "function", "name": tool.name}
+            if tool.description:
+                item["description"] = tool.description
+            if tool.strict is not None:
+                losses.append(Loss(f"tools[{index}].strict", "strict", "unmapped-field", "Interactions has no strict field"))
+            item["parameters"] = tool.input_schema
+            tools.append(item)
+        if tools:
+            out["tools"] = tools
+    generation: dict[str, Any] = {}
+    if req.params is not None:
+        if req.params.temperature is not None:
+            generation["temperature"] = req.params.temperature
+        if req.params.top_p is not None:
+            generation["top_p"] = req.params.top_p
+        if req.params.max_tokens is not None:
+            generation["max_output_tokens"] = req.params.max_tokens
+        if req.params.stop_sequences:
+            generation["stop_sequences"] = req.params.stop_sequences
+        if req.params.response_format is not None:
+            fmt = req.params.response_format
+            if getattr(fmt, "name", ""):
+                losses.append(Loss("params.response_format.name", "name", "unmapped-field", "Interactions response format has no name field"))
+            if getattr(fmt, "description", None):
+                losses.append(Loss("params.response_format.description", "description", "unmapped-field", "Interactions response format has no description field"))
+            if getattr(fmt, "strict", None) is not None:
+                losses.append(Loss("params.response_format.strict", "strict", "unmapped-field", "Interactions has no strict field"))
+            out["response_format"] = _format(fmt)
+    if req.tool_choice is not None:
+        if req.tool_choice.mode in ("auto", "any", "none"):
+            generation["tool_choice"] = req.tool_choice.mode
+        else:
+            losses.append(Loss("tool_choice", "tool_choice", "unmapped-field", "Interactions has no equivalent tool choice"))
+        if req.tool_choice.disable_parallel is not None:
+            losses.append(Loss("tool_choice", "disable_parallel", "unmapped-field", "Interactions has no parallel tool control"))
+    if req.params is not None:
+        for present, path, field, detail in (
+            (bool(req.params.reasoning_effort), "params.reasoning_effort", "reasoning_effort", "Interactions has no reasoning_effort field"),
+            (bool(req.params.verbosity), "params.verbosity", "verbosity", "Interactions has no verbosity field"),
+            (req.params.logprobs is not None, "params.logprobs", "logprobs", "Interactions has no logprobs field"),
+            (req.params.top_logprobs is not None, "params.top_logprobs", "top_logprobs", "Interactions has no top_logprobs field"),
+        ):
+            if present:
+                losses.append(Loss(path, field, "unmapped-field", detail))
+    if generation:
+        out["generation_config"] = generation
+    for index, annotation in enumerate(req.native):
+        if annotation.source == "google" and annotation.kind == "previous_interaction_id":
+            previous = json.loads(annotation.value)
+            if not isinstance(previous, str) or not previous:
+                raise InteractionsError("interactions: previous_interaction_id annotation is invalid")
+            out["previous_interaction_id"] = previous
+        elif (
+            req.tool_choice is not None
+            and req.tool_choice.disable_parallel is not None
+            and annotation.source == "anthropic"
+            and annotation.kind == "disable_parallel_tool_use"
+        ):
+            continue
+        elif annotation.omission is not None:
+            losses.append(Loss(f"native[{index}]", annotation.omission.field, annotation.omission.reason, annotation.omission.detail or ""))
+        else:
+            losses.append(Loss(f"native[{index}]", annotation.kind, "unsupported-semantic", f"Interactions has no destination for native annotation {annotation.kind}"))
+    return out, losses
+
+
+def _citation_loss(path: str) -> Loss:
+    return Loss(path, "citations", "unsupported-semantic", "Interactions has no text citation representation")
+
+
+def _usage_losses(usage: Usage) -> list[Loss]:
+    """Usage details the Interactions wire envelope cannot carry."""
+    losses: list[Loss] = []
+    for present, path, field, detail in (
+        (usage.output_tokens_details is not None and usage.output_tokens_details.reasoning_tokens is not None, "usage.reasoning_tokens", "reasoning_tokens", "Interactions reasoning token detail has no confirmed wire field"),
+        (usage.cache_read_input_tokens is not None, "usage.cache_read_input_tokens", "cache_read_input_tokens", "Interactions has no cache read token field"),
+        (usage.cache_creation_input_tokens is not None, "usage.cache_creation_input_tokens", "cache_creation_input_tokens", "Interactions has no cache creation token field"),
+        (usage.input_tokens_details is not None and usage.input_tokens_details.cached_tokens is not None, "usage.cached_tokens", "cached_tokens", "Interactions has no cached token detail field"),
+    ):
+        if present:
+            losses.append(Loss(path, field, "unmapped-field", detail))
+    return losses
+
+
+def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    losses: list[Loss] = _usage_losses(resp.usage)
+    steps = _response_steps(resp.content, losses)
+    calls = sum(1 for step in steps if step.get("type") == "function_call")
+    if resp.stop_reason == "tool_use" and calls == 0:
+        raise InteractionsError("interactions: tool_use response has no retained function call")
+    if resp.stop_reason == "end_turn" and calls > 0:
+        raise InteractionsError("interactions: end_turn response contains a function call")
+    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+
+
+def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for i, message in enumerate(messages):
+        if message.role == "user":
+            content: list[dict[str, Any]] = []
+            for j, block in enumerate(message.content):
+                if isinstance(block, ToolResultBlock):
+                    if content:
+                        steps.append({"type": "user_input", "content": content})
+                        content = []
+                    if not block.content or not all(isinstance(part, TextBlock) for part in block.content):
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    for k, part in enumerate(block.content):
+                        if part.citations:
+                            losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
+                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": "".join(part.text for part in block.content)}
+                    if block.is_error:
+                        item["is_error"] = True
+                    steps.append(item)
+                else:
+                    encoded = _content(block, f"messages[{i}].content[{j}]", losses)
+                    if encoded:
+                        content.append(encoded)
+            if content:
+                steps.append({"type": "user_input", "content": content})
+        else:
+            for j, block in enumerate(message.content):
+                if isinstance(block, TextBlock):
+                    if block.signature:
+                        losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+                    if block.citations:
+                        losses.append(_citation_loss(f"messages[{i}].content[{j}]"))
+                    steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
+                elif isinstance(block, ThinkingBlock):
+                    steps.append(_thought(block))
+                elif isinstance(block, ToolUseBlock):
+                    if not block.id or not block.name:
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] tool_use requires id and name")
+                    if block.signature:
+                        losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
+                    steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
+                else:
+                    losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    return steps
+
+
+def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    content: list[dict[str, Any]] = []
+    def flush() -> None:
+        nonlocal content
+        if content:
+            steps.append({"type": "model_output", "content": content})
+            content = []
+    for index, block in enumerate(blocks):
+        if isinstance(block, TextBlock):
+            if block.signature:
+                losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+            if block.citations:
+                losses.append(_citation_loss(f"content[{index}]"))
+            if block.logprobs:
+                losses.append(Loss(f"content[{index}]", "logprobs", "unmapped-field", "Interactions has no logprobs field"))
+            content.append({"type": "text", "text": block.text})
+        elif isinstance(block, ThinkingBlock):
+            flush()
+            steps.append(_thought(block))
+        elif isinstance(block, ToolUseBlock):
+            flush()
+            if not block.id or not block.name:
+                raise InteractionsError(f"interactions: content[{index}] tool_use requires id and name")
+            if block.signature:
+                losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
+            steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
+        else:
+            losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    flush()
+    return steps
+
+
+def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None:
+    if isinstance(block, TextBlock):
+        if block.signature:
+            losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
+        if block.citations:
+            losses.append(_citation_loss(path))
+        return {"type": "text", "text": block.text}
+    if isinstance(block, ImageBlock):
+        if block.url or not block.data or not block.media_type:
+            losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image has no supported representation"))
+            return None
+        return {"type": "image", "mime_type": block.media_type, "data": block.data}
+    if isinstance(block, DocumentBlock):
+        if block.url or block.file_id or block.media_type != "application/pdf" or not block.data:
+            losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported representation"))
+            return None
+        return {"type": "document", "mime_type": block.media_type, "data": block.data}
+    losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    return None
+
+
+def _thought(block: ThinkingBlock) -> dict[str, Any]:
+    if not block.thinking and not block.signature:
+        raise InteractionsError("interactions: thought is empty")
+    step: dict[str, Any] = {"type": "thought"}
+    if block.thinking:
+        step["summary"] = [{"type": "text", "text": block.thinking}]
+    if block.signature:
+        step["signature"] = block.signature
+    return step
+
+
+def _format(fmt: Any) -> dict[str, Any]:
+    if isinstance(fmt, ResponseFormatJsonSchema):
+        raw = fmt.schema_raw
+        if raw is not None:
+            # The source must be strict JSON (reject NaN/Infinity) and match the
+            # schema value with type-sensitive equality (spec/01 §3.7.1, INV-7).
+            try:
+                parsed = json.loads(raw, parse_constant=_reject_constant)
+            except (ValueError, TypeError) as exc:
+                raise InteractionsError("interactions: response format schema source is not valid JSON") from exc
+            if not _same_value(parsed, fmt.schema):
+                raise InteractionsError("interactions: response format schema source no longer matches its value")
+            return {"type": "text", "mime_type": "application/json", "schema": _RawObject(raw)}
+        return {"type": "text", "mime_type": "application/json", "schema": fmt.schema}
+    if isinstance(fmt, ResponseFormatJsonObject):
+        return {"type": "text", "mime_type": "application/json"}
+    if isinstance(fmt, ResponseFormatText):
+        return {"type": "text", "mime_type": "text/plain"}
+    raise InteractionsError("interactions: response format is not supported")
+
+
+def _status(stop: str) -> str:
+    if stop == "end_turn":
+        return "completed"
+    if stop == "tool_use":
+        return "requires_action"
+    raise InteractionsError(f"interactions: stop reason {stop} cannot be encoded")

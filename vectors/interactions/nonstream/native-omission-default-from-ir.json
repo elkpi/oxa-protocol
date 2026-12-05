@@ -1,0 +1,23 @@
+{
+  "name": "interactions.nonstream.native-omission-default-from-ir",
+  "description": "An Anthropic native annotation with a distinct kind and no omission still reports one unsupported-semantic loss at its native path.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{"role":"user","content":[{"type":"text","text":"hi"}]}],
+    "native": [{"source":"anthropic","kind":"top_k","value":"5"}]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [{"type":"user_input","content":[{"type":"text","text":"hi"}]}]
+  },
+  "expected_losses": [
+    {"path":"native[0]","field":"top_k","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "native", "loss", "n-ix-16"]
+}

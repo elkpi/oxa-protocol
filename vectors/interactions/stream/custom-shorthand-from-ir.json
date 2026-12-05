@@ -1,0 +1,29 @@
+{
+  "name": "interactions.stream.custom-shorthand-from-ir",
+  "description": "A custom tool block with no fragments is dropped with one unsupported-semantic loss but closes cleanly instead of failing fragment validation.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {"type":"message_start","id":"int_custom","model":"gemini-3.5-flash"},
+      {"type":"content_block_start","index":0,"block":{"type":"custom_tool_use","id":"c","name":"f","input":"abc"}},
+      {"type":"content_block_stop","index":0},
+      {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+      {"type":"message_done"}
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {"event_type":"interaction.created","interaction":{"id":"int_custom","model":"gemini-3.5-flash","status":"in_progress","object":"interaction"}},
+      {"event_type":"interaction.completed","interaction":{"id":"int_custom","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":2}}}
+    ]
+  },
+  "expected_losses": [
+    {"path":"block","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["custom-tool", "stream", "n-ix-21"]
+}

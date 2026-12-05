@@ -1,0 +1,38 @@
+{
+  "name": "interactions.nonstream.text-between-results-from-ir",
+  "description": "A user message interleaving text between tool results encodes to function_result, user_input, function_result steps.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Run both"}]},
+      {"role":"assistant","content":[
+        {"type":"tool_use","id":"a","name":"f","input":"{}"},
+        {"type":"tool_use","id":"b","name":"g","input":"{}"}
+      ]},
+      {"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"1"}]},
+        {"type":"text","text":"combined"},
+        {"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"2"}]}
+      ]}
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"Run both"}]},
+      {"type":"function_call","id":"a","name":"f","arguments":{}},
+      {"type":"function_call","id":"b","name":"g","arguments":{}},
+      {"type":"function_result","call_id":"a","result":"1"},
+      {"type":"user_input","content":[{"type":"text","text":"combined"}]},
+      {"type":"function_result","call_id":"b","result":"2"}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["request", "tools", "n-ix-3", "n-ix-15"]
+}

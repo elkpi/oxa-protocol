@@ -17,6 +17,71 @@ test("distinguishes integers while normalizing decimal spelling", () => {
   assert.equal(compareJson(parseJson("1e+01"), parseJson("10.0")), undefined);
 });
 
+test("compares decimals exactly, including beyond-precision exponents", () => {
+  // vectors/README.md rule 2: numbers compare numerically and exactly.
+  // A long decimal is not equal to its double-rounded spelling.
+  assert.notEqual(
+    compareJson(
+      parseJson("0.12345678901234567890123456789"),
+      parseJson("0.12345678901234568"),
+    ),
+    undefined,
+  );
+  // Exponents beyond 2^53 stay distinct instead of rounding to one number.
+  assert.notEqual(
+    compareJson(
+      parseJson("1e9007199254740993"),
+      parseJson("1e9007199254740992"),
+    ),
+    undefined,
+  );
+  // An exponent sign and leading zeros are spelling, not value.
+  assert.equal(compareJson(parseJson("1e+007"), parseJson("1e7")), undefined);
+  assert.equal(
+    compareJson(
+      parseJson("1e9007199254740993"),
+      parseJson("1e9007199254740993"),
+    ),
+    undefined,
+  );
+});
+
+test("rejects exponents a double cannot hold, like Rust and C++", () => {
+  // Beyond 10^18 - 1 the token is rejected rather than compared through a
+  // rounded double — the same inputs Rust and C++ reject.
+  for (const token of [
+    "1e1000000000000000000",
+    "1e-1000000000000000000",
+    "1.5e-9223372036854775807",
+  ]) {
+    assert.throws(
+      () => compareJson(parseJson(token), parseJson(token)),
+      /invalid JSON number token/,
+    );
+  }
+  // At the bound the value still compares exactly.
+  assert.equal(
+    compareJson(
+      parseJson("1e999999999999999999"),
+      parseJson("1e999999999999999999"),
+    ),
+    undefined,
+  );
+});
+
+test("accepts zero at any exponent, like Rust and C++", () => {
+  // Zero equals any spelling of zero, however large the exponent (rule 2) —
+  // checked before the exponent bound.
+  const cases: [string, string][] = [
+    ["0.0e-9223372036854775807", "0.0e-9223372036854775806"],
+    ["0e9999999999999999999999", "0.0"],
+    ["0.0e-9223372036854775807", "0e9999999999999999999999"],
+  ];
+  for (const [a, b] of cases) {
+    assert.equal(compareJson(parseJson(a), parseJson(b)), undefined);
+  }
+});
+
 test("compares losses as unordered semantic sets", () => {
   const left = [
     {
@@ -142,7 +207,7 @@ test("finds and loads repository vectors without native JSON coercion", () => {
   const vectors = loadVectors(root);
   // SystemOne Jev vectors are Go-only until that face joins the TypeScript
   // wave (spec/17); the loader walks the whole vectors/ tree.
-  assert.equal(vectors.length, 780);
+  assert.equal(vectors.length, 898);
   assert.equal(
     vectors.filter((vector) => vector.document.spec_version === "0.2.0").length,
     420,

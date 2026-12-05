@@ -971,6 +971,7 @@ function encodeBlockBase(
         ...(block.signature === undefined
           ? {}
           : { signature: block.signature }),
+        ...(block.logprobs === undefined ? {} : { logprobs: block.logprobs }),
         ...(block.citations && block.citations.length > 0
           ? {
               citations: block.citations.map((c) => ({
@@ -1208,6 +1209,9 @@ function decodeBlockBase(
         ...(block.signature === undefined
           ? {}
           : { signature: nonEmptyString(block.signature, "block.signature") }),
+        ...(block.logprobs === undefined
+          ? {}
+          : { logprobs: string(block.logprobs, "block.logprobs") }),
         ...(cites && cites.length > 0 ? { citations: cites } : {}),
       };
     }

@@ -1,0 +1,195 @@
+{
+  "name": "cross.stream.interactions-to-gemini-thinking",
+  "description": "interactions to gemini streaming thinking through IR.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "msg_think_stream",
+          "model": "claude-3-7-sonnet-20250219",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "thought"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "thought_summary",
+          "content": {
+            "type": "text",
+            "text": "Let me "
+          }
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "thought_summary",
+          "content": {
+            "type": "text",
+            "text": "think."
+          }
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "thought_signature",
+          "signature": "sig_opaque_token"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "step.start",
+        "index": 1,
+        "step": {
+          "type": "model_output"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 1,
+        "delta": {
+          "type": "text",
+          "text": "Result."
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 1
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "msg_think_stream",
+          "status": "completed",
+          "usage": {
+            "total_input_tokens": 10,
+            "total_output_tokens": 15
+          }
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "responseId": "msg_think_stream",
+        "modelVersion": "claude-3-7-sonnet-20250219",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Let me ",
+                  "thought": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_think_stream",
+        "modelVersion": "claude-3-7-sonnet-20250219",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "think.",
+                  "thought": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_think_stream",
+        "modelVersion": "claude-3-7-sonnet-20250219",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "",
+                  "thought": true,
+                  "thoughtSignature": "sig_opaque_token"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_think_stream",
+        "modelVersion": "claude-3-7-sonnet-20250219",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Result."
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "msg_think_stream",
+        "modelVersion": "claude-3-7-sonnet-20250219",
+        "candidates": [
+          {
+            "index": 0,
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 10,
+          "candidatesTokenCount": 15,
+          "totalTokenCount": 25
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "stream",
+    "response",
+    "thinking"
+  ]
+}

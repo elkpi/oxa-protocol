@@ -1,0 +1,31 @@
+{
+  "name": "interactions.stream.text-from-ir",
+  "description": "An IR text stream renders Interactions step events and a completed interaction.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": { "protocol": "interactions" },
+  "target": { "protocol": "interactions" },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {"type":"message_start","id":"int_stream","model":"gemini-3.5-flash"},
+      {"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+      {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}},
+      {"type":"content_block_stop","index":0},
+      {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":4}},
+      {"type":"message_done"}
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {"event_type":"interaction.created","interaction":{"id":"int_stream","model":"gemini-3.5-flash","status":"in_progress","object":"interaction"}},
+      {"event_type":"step.start","index":0,"step":{"type":"model_output"}},
+      {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Hello"}},
+      {"event_type":"step.stop","index":0},
+      {"event_type":"interaction.completed","interaction":{"id":"int_stream","status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":4}}}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["text", "stream", "n-ix-stream"]
+}

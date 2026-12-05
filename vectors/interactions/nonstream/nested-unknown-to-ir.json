@@ -1,0 +1,21 @@
+{
+  "name": "interactions.nonstream.nested-unknown-to-ir",
+  "description": "An unknown member inside a recognized content item reports one unmapped-field loss at its exact path.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "m",
+    "input": [{ "type": "text", "text": "hi", "future": 1 }]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }]
+  },
+  "expected_losses": [
+    { "path": "input[0].future", "field": "future", "reason": "unmapped-field" }
+  ],
+  "tags": ["request", "loss", "n-ix-4"]
+}

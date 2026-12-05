@@ -1,0 +1,38 @@
+{
+  "name": "interactions.nonstream.tool-loop-request-to-ir",
+  "description": "A stateless function call and string result preserve argument bytes and pair by call_id.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "interactions" },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "tools": [{
+      "type": "function",
+      "name": "weather",
+      "description": "Weather",
+      "parameters": {"type":"object","properties":{"city":{"type":"string"}}}
+    }],
+    "input": [
+      {"type":"user_input","content":[{"type":"text","text":"Weather?"}]},
+      {"type":"function_call","id":"fc_1","name":"weather","arguments":{"city":"Paris"}},
+      {"type":"function_result","call_id":"fc_1","result":"18 C"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"Weather?"}]},
+      {"role":"assistant","content":[{"type":"tool_use","id":"fc_1","name":"weather","input":"{\"city\":\"Paris\"}"}]},
+      {"role":"user","content":[{"type":"tool_result","tool_use_id":"fc_1","content":[{"type":"text","text":"18 C"}]}]}
+    ],
+    "tools": [{
+      "name": "weather",
+      "description": "Weather",
+      "input_schema": {"type":"object","properties":{"city":{"type":"string"}}}
+    }]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "n-ix-7", "n-ix-8"]
+}

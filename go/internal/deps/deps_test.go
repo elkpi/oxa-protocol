@@ -24,6 +24,7 @@ var spokePackages = []string{
 	"./anthropic/messages",
 	"./systemone/jev",
 	"./google/gemini",
+	"./google/interactions",
 }
 
 // TestSpokesImportOnlyIRAndStdlib runs `go list -deps` over the spoke

@@ -1,0 +1,72 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Anthropic tool-use response crosses to an Interactions function_call step.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "msg_tool",
+    "model": "m",
+    "status": "requires_action",
+    "steps": [
+      {
+        "content": [
+          {
+            "text": "Checking.",
+            "type": "text"
+          }
+        ],
+        "type": "model_output"
+      },
+      {
+        "arguments": {
+          "city": "Paris"
+        },
+        "id": "toolu_1",
+        "name": "weather",
+        "type": "function_call"
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 7,
+      "total_output_tokens": 4
+    }
+  },
+  "input": {
+    "id": "msg_tool",
+    "type": "message",
+    "role": "assistant",
+    "model": "m",
+    "content": [
+      {
+        "type": "text",
+        "text": "Checking."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "weather",
+        "input": {
+          "city": "Paris"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "usage": {
+      "input_tokens": 7,
+      "output_tokens": 4
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.anthropic-to-interactions-tool-response",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "tools"
+  ],
+  "target": {
+    "protocol": "interactions"
+  }
+}

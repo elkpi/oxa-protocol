@@ -1,5 +1,6 @@
 #include "oxa/anthropic/messages.hpp"
 #include "oxa/google/gemini.hpp"
+#include "oxa/google/interactions.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
@@ -53,6 +54,27 @@ public:
 private:
     oxa::anthropic::messages::StreamDecoder decoder_;
     oxa::anthropic::messages::StreamEncoder encoder_;
+};
+
+class InteractionsStreamConverter : public oxa::vectest::StreamConverter {
+public:
+    std::string_view face() const override { return "interactions"; }
+    void reset_stream_vector() override {
+        decoder_ = oxa::google::interactions::StreamDecoder();
+        encoder_ = oxa::google::interactions::StreamEncoder();
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> decode_native_event(const oxa::json::Value& event) override {
+        return decoder_.feed(event);
+    }
+    oxa::StatusOr<std::vector<oxa::ir::Event>> flush_decoder() override { return decoder_.flush(); }
+    std::vector<oxa::ir::Loss> decoder_losses() const override { return decoder_.losses(); }
+    oxa::StatusOr<oxa::Conversion<std::vector<oxa::json::Value>>> apply_ir_event(const oxa::ir::Event& event) override {
+        return encoder_.apply(event);
+    }
+
+private:
+    oxa::google::interactions::StreamDecoder decoder_;
+    oxa::google::interactions::StreamEncoder encoder_;
 };
 
 class GeminiStreamConverter : public oxa::vectest::StreamConverter {
@@ -246,6 +268,19 @@ int main() {
         CHECK(r->executed == 6);
     }
 
+    {
+        InteractionsStreamConverter interactions;
+        auto r = oxa::vectest::run_stream(interactions);
+        CHECK_MSG(r.ok(), r.status().to_string());
+        if (!r->failures.empty()) {
+            for (const auto& f : r->failures) {
+                std::fprintf(stderr, "STREAM FAIL (Interactions): %s: %s\n", f.vector_name.c_str(), f.message.c_str());
+            }
+        }
+        CHECK(r->failures.empty());
+        CHECK(r->executed == 10);
+    }
+
     // 4. Cross stream lane: source native events -> IR -> target native events
     {
         auto run_pair = [&](oxa::vectest::StreamConverter& s,
@@ -286,6 +321,18 @@ int main() {
             run_pair(gemini_b, resp, 3);
             run_pair(ant, gemini_a, 3);
             run_pair(gemini_b, ant, 3);
+        }
+        {
+            GeminiStreamConverter gemini;
+            InteractionsStreamConverter interactions;
+            run_pair(cc, interactions, 1);
+            run_pair(interactions, cc, 1);
+            run_pair(ant, interactions, 3);
+            run_pair(interactions, ant, 1);
+            run_pair(resp, interactions, 1);
+            run_pair(interactions, resp, 1);
+            run_pair(gemini, interactions, 2);
+            run_pair(interactions, gemini, 4);
         }
         std::printf("test_stream (cross): all cross stream vectors passed\n");
     }

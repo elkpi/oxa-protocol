@@ -1,0 +1,65 @@
+{
+  "conversion": "protocol-to-protocol",
+  "description": "An Interactions text response crosses to a Responses output message.",
+  "expected_losses": [],
+  "expected_output": {
+    "id": "int_1",
+    "object": "response",
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_abc123",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hello",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4,
+      "total_tokens": 7
+    }
+  },
+  "input": {
+    "id": "int_1",
+    "model": "m",
+    "status": "completed",
+    "steps": [
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "mode": "nonstream",
+  "name": "cross.nonstream.interactions-to-responses-text-response",
+  "source": {
+    "protocol": "interactions"
+  },
+  "spec_version": "0.3.0",
+  "tags": [
+    "cross",
+    "response",
+    "text"
+  ],
+  "target": {
+    "protocol": "responses"
+  }
+}

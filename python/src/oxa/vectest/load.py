@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from oxa._wire import RawDocument
 from oxa.ir import Loss
+from oxa.vectest.compare import FloatToken
 
 
 def find_repo_root(start_dir: Path | str | None = None) -> Path | None:
@@ -51,21 +53,7 @@ class Vector:
 
 
 def _extract_field_raw(text: str, field_name: str) -> str:
-    marker = f'"{field_name}"'
-    idx = text.find(marker)
-    if idx == -1:
-        return ""
-    colon = text.find(":", idx + len(marker))
-    if colon == -1:
-        return ""
-    start = colon + 1
-    while start < len(text) and text[start].isspace():
-        start += 1
-    try:
-        _, end = json.JSONDecoder().raw_decode(text, start)
-        return text[start:end]
-    except Exception:
-        return ""
+    return RawDocument(text).field((field_name,)) or ""
 
 
 def load_vectors(root: Path | str, face: str, mode: str) -> list[Vector]:
@@ -84,6 +72,9 @@ def load_vectors(root: Path | str, face: str, mode: str) -> list[Vector]:
         with open(path, encoding="utf-8") as f:
             text = f.read()
         data = json.loads(text)
+        # Expected numbers keep their exact decimal token; a plain float parse
+        # would round long decimals and hide precision loss during comparison.
+        exact = json.loads(text, parse_float=FloatToken)
         if data.get("spec_version") not in (None, "", "0.1.0", "0.2.0", "0.3.0"):
             raise ValueError(
                 f"unsupported vector spec_version {data.get('spec_version')!r}: {path}"
@@ -107,8 +98,8 @@ def load_vectors(root: Path | str, face: str, mode: str) -> list[Vector]:
                 target=Endpoint(protocol=target_proto),
                 input=data.get("input"),
                 input_raw=input_raw,
-                expected_ir=data.get("expected_ir"),
-                expected_output=data.get("expected_output"),
+                expected_ir=exact.get("expected_ir"),
+                expected_output=exact.get("expected_output"),
                 expected_losses=expected_losses,
                 tags=data.get("tags", []),
                 spec_version=data.get("spec_version", ""),

@@ -56,13 +56,19 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             let actual_text = actual.to_string();
             let expected_float = expected_text.contains(['.', 'e', 'E']);
             let actual_float = actual_text.contains(['.', 'e', 'E']);
-            let equal = expected_float == actual_float
-                && (expected_text == actual_text
-                    || (expected_float
-                        && expected
-                            .as_f64()
-                            .zip(actual.as_f64())
-                            .is_some_and(|(a, b)| a == b && a.is_finite())));
+            if expected_float != actual_float {
+                return Err(format!("{path}: integer/float type mismatch (INV-7)"));
+            }
+            // Decimals compare by exact value (rule 2, "numerically"), not by
+            // binary float. `arbitrary_precision` keeps each token verbatim, so
+            // normalized decimal identity both accepts equivalent spellings
+            // (10.0 == 1e+01) and catches within-range rounding. A malformed
+            // token fails outright instead of degrading the comparison. The
+            // path is attached here so the message matches every other branch.
+            let expected_id =
+                decimal_identity(&expected_text).map_err(|e| format!("{path}: {e}"))?;
+            let actual_id = decimal_identity(&actual_text).map_err(|e| format!("{path}: {e}"))?;
+            let equal = expected_id == actual_id;
             if equal {
                 Ok(())
             } else {
@@ -96,6 +102,104 @@ fn equal_json(expected: &Value, actual: &Value, path: String) -> Result<(), Stri
             type_name(actual)
         )),
     }
+}
+
+/// Largest exponent magnitude the decimal-identity normalization accepts. It
+/// is `10^18 - 1`, the range of a default Python `decimal` context, and small
+/// enough that `fraction.len() - exponent` cannot overflow `i64`. Tokens beyond
+/// it are rejected rather than compared through a rounded double.
+const MAX_EXPONENT_MAGNITUDE: i64 = 999_999_999_999_999_999;
+
+/// Normalized decimal identity of a JSON number token: sign, significant
+/// digits with leading/trailing zeros removed, and a decimal exponent. Two
+/// tokens with the same identity denote the same exact value regardless of
+/// spelling (`10.0`, `1e+01`, `1.50` vs `1.5`). Malformed tokens fail the
+/// comparison rather than silently degrading to verbatim equality — the same
+/// rule the TypeScript harness enforces.
+fn decimal_identity(token: &str) -> Result<String, String> {
+    let bytes = token.as_bytes();
+    let mut i = 0usize;
+    let negative = bytes.get(i) == Some(&b'-');
+    if negative {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == int_start || (i - int_start > 1 && bytes[int_start] == b'0') {
+        return Err(format!("invalid JSON number token {token}"));
+    }
+    let int_part = &token[int_start..i];
+    let mut fraction = "";
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac_start {
+            return Err(format!("invalid JSON number token {token}"));
+        }
+        fraction = &token[frac_start..i];
+    }
+    let mut digits = format!("{int_part}{fraction}");
+    digits = digits.trim_start_matches('0').to_string();
+    // Validate the exponent grammar separately from its value so the whole token
+    // is known well-formed before the zero shortcut runs: a malformed exponent
+    // (0e, 0.0e+, 0.0.5) must be rejected, not read as zero.
+    let mut exp_text: Option<&str> = None;
+    let mut exp_negative = false;
+    if matches!(bytes.get(i), Some(&b'e') | Some(&b'E')) {
+        i += 1;
+        match bytes.get(i) {
+            Some(&b'+') => i += 1,
+            Some(&b'-') => {
+                exp_negative = true;
+                i += 1;
+            }
+            _ => {}
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return Err(format!("invalid JSON number token {token}"));
+        }
+        exp_text = Some(&token[exp_start..i]);
+    }
+    if i != bytes.len() {
+        return Err(format!("invalid JSON number token {token}"));
+    }
+    // Zero equals any spelling of zero, however large the exponent (rule 2),
+    // checked after the grammar is validated and before the exponent is
+    // converted to i64, so an absurd exponent on a zero mantissa is fine.
+    if digits.is_empty() {
+        return Ok("+0e0".to_string());
+    }
+    let mut exponent: i64 = 0;
+    if let Some(text) = exp_text {
+        exponent = text
+            .parse::<i64>()
+            .map_err(|_| format!("invalid JSON number token {token}"))?;
+        // Reject exponents a double-scoped harness cannot hold exactly. This
+        // also keeps `scale = fraction.len() - exponent` inside i64 (a token
+        // like `1.5e-9223372036854775807` used to overflow and panic).
+        if exponent > MAX_EXPONENT_MAGNITUDE {
+            return Err(format!("invalid JSON number token {token}"));
+        }
+        if exp_negative {
+            exponent = -exponent;
+        }
+    }
+    let mut scale = fraction.len() as i64 - exponent;
+    while digits.ends_with('0') {
+        digits.pop();
+        scale -= 1;
+    }
+    let sign = if negative { "-" } else { "+" };
+    Ok(format!("{sign}{digits}e{scale}"))
 }
 
 fn is_compatible_spec_version(expected: &Value, actual: &Value) -> bool {
