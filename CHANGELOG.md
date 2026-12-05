@@ -36,6 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gemini_compat_output: bool`, so downstream code constructing either with
   struct literals must add the field (or use `..Default::default()`).
 
+### Fixed
+
+- Chat Completions thought-signature follow-ups: a reused streaming
+  `ToolCallDelta` keeps fields the next chunk omits (default `encoding/json`
+  semantics) while still mapping only the exact lowercase `extra_content` key;
+  a malformed `extra_content` and an unknown sibling loss report in raw source
+  order (Go and TypeScript); default stream encode reports a signature omission
+  on the event that carries it and uses source event ordinals even across
+  filtered blocks; C++ `vectest` runners keep their const-compatible signatures
+  with per-vector tags as a const adapter hook. N-CC-18 now spells out the two
+  legal stream positions for a delta-only signature and a vector locks the
+  arguments-then-signature case; the shared suite is 912 vectors.
+
 ## [v3.6.0] - 2026-12-05
 
 ### Added

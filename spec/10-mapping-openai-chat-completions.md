@@ -341,14 +341,22 @@ Each rule has a stable ID usable as a vector tag.
     TypeScript/Python `geminiCompatOutput`/`gemini_compat_output`, C++
     `Options.gemini_compat_output`); with the option set the signature renders
     as `extra_content.google.thought_signature` on the corresponding tool call
-    (nonstream) or on the tool call's first delta, or a supplemental delta when
-    the signature arrives only as a `signature_delta` (stream). A block-start
-    signature is authoritative: a later `signature_delta` is absorbed, so the
-    rendered signature never depends on argument chunking (N-S-9), and a
-    delta-only signature rides on the first declared tool delta so
-    `extra_content` never precedes `id`/`type`/`function`. `TextBlock`
-    signatures and reasoning signatures remain `unmapped-field` losses in both
-    modes. Vectors opt in via the `gemini-compat-encode` tag.
+    (nonstream) or in the tool-call stream at exactly one of two positions,
+    matched by native `index`:
+    - a block-start signature is written on the call's first delta (the
+      declaration), so it is independent of argument chunking (N-S-9);
+    - a signature that arrives only as a `signature_delta` is written on the
+      first declared delta when no argument delta has declared the call yet;
+      if an argument delta already declared it, the signature is written as a
+      supplemental `tool_calls` delta after the declaration. IR places
+      `SignatureDelta` after `InputJSONDelta`, so holding the arguments back to
+      merge the signature would break live streaming; `extra_content` never
+      precedes `id`/`type`/`function` in either form.
+
+    A block-start signature is authoritative: a later `signature_delta` is
+    absorbed, so the rendered signature never depends on argument chunking.
+    `TextBlock` signatures and reasoning signatures remain `unmapped-field`
+    losses in both modes. Vectors opt in via the `gemini-compat-encode` tag.
 
 ## 8. Loss Catalog
 

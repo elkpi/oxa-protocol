@@ -2975,6 +2975,19 @@
       "sha256": "ff1dc91ffa36ade1ea0620c43c560f234f387b55d4d4ab0dd4111a93632ae58a"
     },
     {
+      "name": "chatcompletions.stream.tool-signature-delta-after-arguments-from-ir",
+      "file": "chatcompletions/stream/tool-signature-delta-after-arguments-from-ir.json",
+      "tags": [
+        "stream",
+        "tools",
+        "signature",
+        "gemini",
+        "n-s-9",
+        "gemini-compat-encode"
+      ],
+      "sha256": "d0397bfaa89c468dec3c90de114c5c47d9366caafcaa328652458c2fd0438e08"
+    },
+    {
       "name": "chatcompletions.stream.tool-signature-delta-only-from-ir",
       "file": "chatcompletions/stream/tool-signature-delta-only-from-ir.json",
       "tags": [
