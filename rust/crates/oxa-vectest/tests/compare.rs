@@ -121,7 +121,7 @@ fn compare_json_rejects_malformed_zero_tokens() {
     fn number(token: &str) -> Value {
         Value::Number(serde_json::Number::from_string_unchecked(token.into()))
     }
-    for token in ["0e", "0.0e+", "0.0.5", "0e-"] {
+    for token in ["0e", "0.0e+", "0.0.5", "0e-", "0.", "0.e1", "00.0", "-01.0"] {
         let err = compare_json(&number(token), &number("0.0")).unwrap_err();
         assert!(err.contains("invalid JSON number token"), "{token}: {err}");
     }

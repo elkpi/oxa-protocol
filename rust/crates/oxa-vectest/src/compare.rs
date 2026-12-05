@@ -132,7 +132,7 @@ fn decimal_identity(token: &str) -> Result<String, String> {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    if i == int_start {
+    if i == int_start || (i - int_start > 1 && bytes[int_start] == b'0') {
         return Err(format!("invalid JSON number token {token}"));
     }
     let int_part = &token[int_start..i];
@@ -142,6 +142,9 @@ fn decimal_identity(token: &str) -> Result<String, String> {
         let frac_start = i;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
+        }
+        if i == frac_start {
+            return Err(format!("invalid JSON number token {token}"));
         }
         fraction = &token[frac_start..i];
     }
