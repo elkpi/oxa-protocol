@@ -15,7 +15,9 @@ from oxa.ir import (
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions import (
     decode_request,
+    decode_request_json,
     decode_response,
+    decode_response_json,
     encode_request,
     encode_response,
 )
@@ -158,6 +160,23 @@ class ChatCompletionsNonstreamTest(unittest.TestCase):
         _, losses = decode_request(wire)
         self.assertTrue(any(l.field == "tool_choice" for l in losses))
 
+    def test_raw_json_rejects_duplicate_object_keys(self) -> None:
+        request = (
+            '{"model":"m","model":"other","messages":[{"role":"user","content":"hi"}]}'
+        )
+        response = (
+            '{"id":"r","id":"dup","object":"chat.completion","created":0,"model":"m",'
+            '"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},'
+            '"finish_reason":"stop"}]}'
+        )
+        for decode, raw in (
+            (decode_request_json, request),
+            (decode_response_json, response),
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(
+                ValueError, "duplicate object key"
+            ):
+                decode(raw)
 
 def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
         from oxa.openai.chatcompletions import decode_request_json

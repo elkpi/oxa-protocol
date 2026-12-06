@@ -1,4 +1,6 @@
 #include "oxa/openai/chatcompletions.hpp"
+
+#include <algorithm>
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
 
@@ -9,6 +11,12 @@ public:
     std::string_view face() const override {
         return "chatcompletions";
     }
+
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        gemini_compat = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
+    }
+private:
+    mutable bool gemini_compat = false;
 
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(
         const oxa::json::Value& wire) const override {
@@ -22,12 +30,16 @@ public:
 
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(
         const oxa::ir::Request& req) const override {
-        return oxa::openai::chatcompletions::encode_request(req);
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat;
+        return oxa::openai::chatcompletions::encode_request(req, opts);
     }
 
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(
         const oxa::ir::Response& resp) const override {
-        return oxa::openai::chatcompletions::encode_response(resp);
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat;
+        return oxa::openai::chatcompletions::encode_response(resp, opts);
     }
 };
 
@@ -41,7 +53,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 89);
+    CHECK(rep_res->executed == 95);
 
     // The result is hoisted on output; its signature loss still refers to
     // its original position in the IR message.
@@ -141,6 +153,29 @@ int main() {
             if (img_enc.ok()) CHECK(oxa::json::structurally_equal(*img, img_enc->value));
         }
     }
+    // A conflicting explicit type must not reinterpret accumulated arguments.
+    {
+        oxa::openai::chatcompletions::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]})json")).ok());
+        const auto conflict = decoder.feed(std::string_view(R"json({"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"custom","custom":{"name":"other","input":"raw"}}]},"finish_reason":null}]})json"));
+        CHECK(!conflict.ok());
+        CHECK(conflict.status().message().find("conflicting tool types") != std::string_view::npos);
+    }
+
+    // Malformed native indexes must not select an existing tool slot.
+    {
+        oxa::openai::chatcompletions::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]})json")).ok());
+        for (const std::string_view index : {"\"0\"", "-1", "false", "2"}) {
+            const auto raw = std::string(R"json({"choices":[{"delta":{"tool_calls":[{"index":)json") +
+                std::string(index) + R"json(,"type":"vendor_tool"}]}}]})json";
+            const auto result = decoder.feed(std::string_view(raw));
+            CHECK(!result.ok());
+            CHECK(result.status().message().find("tool_calls index") != std::string_view::npos);
+        }
+        CHECK(decoder.losses().empty());
+    }
+
     // A conflicting delta.role after stream start is a structural error.
     {
         oxa::openai::chatcompletions::StreamDecoder decoder;

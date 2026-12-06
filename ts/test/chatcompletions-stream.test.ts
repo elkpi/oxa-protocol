@@ -924,6 +924,35 @@ test("Chat Completions stream usage rejects invalid values", () => {
   );
 });
 
+test("rejects a conflicting type on an established tool call", () => {
+  const decoder = new ChatCompletionsStreamDecoder();
+  const feed = (tool_call: object) =>
+    decoder.feedJSON(
+      JSON.stringify({
+        id: "m",
+        model: "model",
+        choices: [
+          { index: 0, delta: { tool_calls: [tool_call] }, finish_reason: null },
+        ],
+      }),
+    );
+  feed({
+    index: 0,
+    id: "c",
+    type: "function",
+    function: { name: "f", arguments: "{}" },
+  });
+  assert.throws(
+    () =>
+      feed({
+        index: 0,
+        type: "custom",
+        custom: { name: "other", input: "raw" },
+      }),
+    /conflicting tool types/,
+  );
+});
+
 test("rejects a conflicting delta.role after start", () => {
   const decoder = new ChatCompletionsStreamDecoder();
   decoder.Feed({
@@ -977,4 +1006,40 @@ test("tolerates a repeated identical delta.role", () => {
     ],
   });
   decoder.Flush();
+});
+
+test("Losses returns a stable snapshot across later feeds", () => {
+  const decoder = new ChatCompletionsStreamDecoder();
+  decoder.feedJSON(
+    JSON.stringify({
+      id: "r",
+      model: "m",
+      choices: [{ index: 0, delta: { content: "a" }, finish_reason: null }],
+      alpha: 1,
+    }),
+  );
+  const snapshot = decoder.Losses();
+  assert.equal(snapshot.length, 1);
+  assert.equal(snapshot[0]?.field, "alpha");
+  decoder.feedJSON(
+    JSON.stringify({
+      id: "r",
+      model: "m",
+      choices: [{ index: 0, delta: { content: "b" }, finish_reason: null }],
+      beta: 1,
+    }),
+  );
+  assert.equal(snapshot.length, 1);
+  assert.equal(snapshot[0]?.field, "alpha");
+  assert.deepEqual(
+    decoder.LossesSince().map((loss) => loss.field),
+    ["beta"],
+  );
+  const current = decoder.Losses();
+  assert.equal(decoder.Losses(), current);
+  assert.notEqual(current, snapshot);
+  assert.deepEqual(
+    current.map((loss) => loss.field),
+    ["alpha", "beta"],
+  );
 });

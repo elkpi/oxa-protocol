@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 /// Decode an Interactions request containing a single text input.
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Value = serde_json::from_str(raw)?;
     let object = wire
         .as_object()
@@ -345,6 +346,7 @@ pub(super) fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Value = serde_json::from_str(raw)?;
     let object = wire
         .as_object()

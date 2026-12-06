@@ -50,6 +50,7 @@ export function auditWire(
   root: unknown,
   spec: WireAuditSpec,
   droppedUnits: readonly string[] = [],
+  overrides?: WeakMap<object, WireAuditSpec>,
 ): WireAudit {
   const losses: Loss[] = [];
   const keyOrder = new Map<string, number>();
@@ -63,6 +64,7 @@ export function auditWire(
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
     if (path !== "" && droppedUnits.includes(path)) return;
+    shape = overrides?.get(node) ?? shape;
     if (Array.isArray(node)) {
       if (shape.items === undefined) return;
       node.forEach((item, index) =>
@@ -110,9 +112,15 @@ function recordOrder(keyOrder: Map<string, number>, key: string): void {
 
 /** Paths of whole units a converter reported as unsupported (spec/02 §4). */
 export function droppedUnits(losses: readonly Loss[]): string[] {
-  return losses
+  const dropped = losses
     .filter((loss) => loss.reason === "unsupported-semantic")
     .map((loss) => loss.path);
+  // A parent-level extra_content loss covers the whole extension unit; do not
+  // additionally audit its child keys (spec/10 N-CC-18).
+  for (const loss of losses)
+    if (loss.field === "extra_content")
+      dropped.push(`${loss.path}.extra_content`);
+  return dropped;
 }
 
 const lossKey = (loss: Loss): string =>
@@ -172,6 +180,12 @@ function lossKeyOrder(
   if (parent !== undefined) {
     const order = keyOrder.get(fieldKey(parent, loss.field));
     if (order !== undefined) return order;
+  } else {
+    // A loss rooted at its parent object (e.g. a malformed extra_content at the
+    // tool-call path, field extra_content) orders by that member's key, not by
+    // the parent object's.
+    const direct = keyOrder.get(fieldKey(parsePath(loss.path), loss.field));
+    if (direct !== undefined) return direct;
   }
   return keyOrder.get(nodeKey(parsePath(loss.path))) ?? maxOrder;
 }

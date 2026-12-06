@@ -88,6 +88,7 @@ function hydratePositions(value: unknown): unknown {
 }
 
 interface StreamFaceHarness {
+  setVectorTags?(tags: readonly string[]): void;
   decodeFeed(event: unknown): readonly Event[];
   decodeFlush(): readonly Event[];
   decodeLosses(): readonly Loss[];
@@ -110,12 +111,22 @@ const harnesses: Record<string, () => StreamFaceHarness> = {
   },
   chatcompletions: () => {
     const decoder = new ChatCompletionsStreamDecoder();
-    const encoder = new ChatCompletionsStreamEncoder();
+    let geminiCompat = false;
+    const encoder = () =>
+      new ChatCompletionsStreamEncoder({ geminiCompatOutput: geminiCompat });
+    let active: ChatCompletionsStreamEncoder | undefined;
     return {
+      setVectorTags: (tags) => {
+        geminiCompat = tags.includes("gemini-compat-encode");
+        active = undefined;
+      },
       decodeFeed: (event) => decoder.Feed(event as never),
       decodeFlush: () => decoder.Flush(),
       decodeLosses: () => decoder.Losses(),
-      encodeApply: (event) => encoder.Apply(event),
+      encodeApply: (event) => {
+        active ??= encoder();
+        return active.Apply(event);
+      },
     };
   },
   responses: () => {
@@ -258,6 +269,14 @@ test("runs every stream golden vector through the public converters", () => {
         assert.ok(targetFace in streamHarnesses, vector.name);
         const source = streamHarnesses[sourceFace]!();
         const target = streamHarnesses[targetFace]!();
+        const vectorTags = vector.document.tags as readonly string[];
+        // N-CC-18: a chatcompletions target honors gemini-compat-encode.
+        target.setVectorTags?.(
+          targetFace === "chatcompletions" &&
+            vectorTags.includes("gemini-compat-encode")
+            ? ["gemini-compat-encode"]
+            : [],
+        );
 
         const nativeEvents = (input.events as readonly unknown[]).map(
           hydratePositions,
@@ -311,6 +330,13 @@ test("runs every stream golden vector through the public converters", () => {
         );
       } else if (conversion === "from-ir") {
         const harness = streamHarnesses[faceOf(vector.name)]!();
+        harness.setVectorTags?.(
+          ((vector.document.tags as readonly string[]) ?? []).includes(
+            "gemini-compat-encode",
+          )
+            ? ["gemini-compat-encode"]
+            : [],
+        );
         const events = decodeEventStream(input).events;
         const actual: unknown[] = [];
         const losses: Loss[] = [];

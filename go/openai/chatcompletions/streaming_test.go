@@ -628,9 +628,55 @@ func TestStreamDecoderToolCallLifecycleErrors(t *testing.T) {
 	}
 }
 
+func TestStreamDecoderDeferredExtensionUsesSourceOrder(t *testing.T) {
+	for _, tt := range []struct{ variant, payload, field string }{
+		{"custom", `"custom":{"name":"f","input":"raw"}`, "extra_content"},
+		{"function", `"function":{"name":"f","arguments":"{}"}`, "vendor_note"},
+	} {
+		t.Run(tt.variant, func(t *testing.T) {
+			d := NewStreamDecoder()
+			if _, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","before":0,"extra_content":{"google":{"thought_signature":"SIG","vendor_note":true}},"after":0}]}}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			if got := d.Losses(); len(got) != 2 || got[0].Field != "before" || got[1].Field != "after" {
+				t.Fatalf("losses before binding: %+v", got)
+			}
+			if _, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"type":"` + tt.variant + `",` + tt.payload + `}]},"finish_reason":"tool_calls"}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			got := d.Losses()
+			if len(got) != 3 || got[0].Field != "before" || got[1].Field != tt.field || got[2].Field != "after" {
+				t.Fatalf("losses after binding: %+v", got)
+			}
+		})
+	}
+}
+
+func TestStreamDecoderToolCallRejectsConflictingMetadata(t *testing.T) {
+	for _, tt := range []struct{ name, continuation, wantError string }{
+		{"variant change", `{"index":0,"type":"custom","custom":{"name":"other","input":"raw"}}`, "conflicting tool types"},
+		{"discarded ID conflict", `{"index":0,"id":"other","type":"vendor_tool","function":{"arguments":42}}`, "conflicting IDs"},
+		{"discarded invalid index", `{"index":"1","type":17}`, "index must be an integer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := NewStreamDecoder()
+			if _, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[` + tt.continuation + `]}}]}`))
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("error = %v, want %q", err, tt.wantError)
+			}
+		})
+	}
+}
+
 func TestStreamDecoderToolCallUnsupportedUnitAbsorbsDescendants(t *testing.T) {
 	d := NewStreamDecoder()
-	start, err := d.Feed(chunkToolCalls(t, `[{"index":0,"id":"custom_0","type":"custom","function":{"name":"x","arguments":"first"}}]`))
+	start, err := d.Feed(chunkToolCalls(t, `[{"index":0,"id":"unsupported_0","type":"vendor_tool","function":{"name":"x","arguments":"first"}}]`))
 	if err != nil {
 		t.Fatalf("Feed unsupported start: %v", err)
 	}
@@ -704,7 +750,7 @@ func TestStreamDecoderToolCallSkipsNonfunctionAndCompactsIRIndex(t *testing.T) {
 		t.Fatalf("message start: %v", err)
 	}
 	if _, err := d.Feed(chunkToolCalls(t, `[{
-		"index":0,"id":"custom_0","type":"custom","function":{"name":"ignored","arguments":"{}"}
+		"index":0,"id":"unsupported_0","type":"vendor_tool","function":{"name":"ignored","arguments":"{}"}
 	},{
 		"index":1,"id":"call_1","type":"function","function":{"name":"search","arguments":"{}"}
 	}]`)); err != nil {
@@ -1034,5 +1080,143 @@ func TestStreamEncoderPreservesUsageDetails(t *testing.T) {
 	}
 	if got := chunks[0].Usage.PromptTokensDetails.CachedTokens; got != 9 {
 		t.Fatalf("cached_tokens = %d, want 9", got)
+	}
+}
+
+// A slot dropped later in the same chunk absorbs extension and unknown-member
+// losses already recorded for its earlier entries (spec/20 N-S-10).
+func TestStreamDecoderSameChunkDropAbsorbsEarlierLosses(t *testing.T) {
+	for _, extension := range []string{
+		`"extra_content":{"google":{"thought_signature":"SIG","vendor_note":true}},"unknown":0`,
+		`"extra_content":17,"unknown":0`,
+	} {
+		t.Run(extension, func(t *testing.T) {
+			d := NewStreamDecoder()
+			chunk := `{"choices":[{"delta":{"tool_calls":[` +
+				`{"index":0,"id":"c0","type":"function","function":{"name":"f","arguments":"{}"},` + extension + `},` +
+				`{"index":0,"type":"vendor_tool"},` +
+				`{"index":1,"id":"c1","type":"function","function":{"name":"g","arguments":"{}"}}` +
+				`]},"finish_reason":"tool_calls"}]}`
+			if _, err := d.FeedJSON([]byte(chunk)); err != nil {
+				t.Fatalf("FeedJSON: %v", err)
+			}
+			if _, err := d.Flush(); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			got := d.Losses()
+			if len(got) != 1 || got[0].Field != "type" || got[0].Reason != ir.LossUnsupportedSemantic {
+				t.Fatalf("losses = %+v, want one unsupported-semantic type loss", got)
+			}
+		})
+	}
+}
+
+// Envelope members are recognized only by their exact lowercase names: a
+// case-variant member is audited as unknown and never reaches typed decoding,
+// so a malformed payload inside it cannot fail the conversion (spec/20 N-S-5).
+func TestStreamDecoderIgnoresCaseVariantEnvelopeMembers(t *testing.T) {
+	d := NewStreamDecoder()
+	raw := `{"id":"r","model":"m","choices":[{"index":0,"delta":{"content":"ok"},` +
+		`"Delta":{"tool_calls":[{"id":"x","type":"function","function":{"name":"f","arguments":"{}"}}]},` +
+		`"finish_reason":"stop"}],` +
+		`"Choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":42}}]}}]}`
+	if _, err := d.FeedJSON([]byte(raw)); err != nil {
+		t.Fatalf("FeedJSON: %v", err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	got := d.Losses()
+	if len(got) != 2 || got[0].Path != "choices[0].Delta" || got[1].Path != "Choices" {
+		t.Fatalf("losses = %+v, want the two case-variant members audited", got)
+	}
+	for _, item := range got {
+		if item.Reason != ir.LossUnmappedField {
+			t.Fatalf("loss %+v, want unmapped-field", item)
+		}
+	}
+}
+
+// A chunk that repeats any object member name is a structural error
+// (spec/20 N-S-5).
+func TestStreamDecoderRejectsDuplicateObjectKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"choices":[{"delta":{"content":"a"},"delta":{"role":null},"finish_reason":"stop"}]}`,
+		`{"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}],"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","id":"d","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+	} {
+		_, err := NewStreamDecoder().FeedJSON([]byte(raw))
+		if err == nil || !strings.Contains(err.Error(), "duplicate object key") {
+			t.Fatalf("error = %v, want duplicate object key", err)
+		}
+	}
+}
+
+// Case-variant chunk members stay unknown: the exact lowercase usage is not
+// overridden by a sibling.
+func TestStreamDecoderIgnoresCaseVariantChunkMembers(t *testing.T) {
+	d := NewStreamDecoder()
+	raw := `{"id":"r","model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],` +
+		`"Usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12},"ID":"other"}`
+	if _, err := d.FeedJSON([]byte(raw)); err != nil {
+		t.Fatalf("FeedJSON: %v", err)
+	}
+	events, err := d.Flush()
+	if err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	for _, event := range events {
+		if delta, ok := event.(ir.MessageDelta); ok && delta.Usage.InputTokens != 0 {
+			t.Fatalf("usage = %+v, want zero", delta.Usage)
+		}
+	}
+	got := d.Losses()
+	if len(got) != 2 || got[0].Path != "Usage" || got[1].Path != "ID" {
+		t.Fatalf("losses = %+v, want Usage and ID audited", got)
+	}
+}
+
+// A case-variant tool-call member is unknown as well and does not override the
+// exact member.
+func TestStreamDecoderIgnoresCaseVariantToolMembers(t *testing.T) {
+	d := NewStreamDecoder()
+	raw := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","type":"function",` +
+		`"function":{"name":"f","arguments":"{}"},"ID":"other"}]},"finish_reason":"tool_calls"}]}`
+	if _, err := d.FeedJSON([]byte(raw)); err != nil {
+		t.Fatalf("FeedJSON: %v", err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	got := d.Losses()
+	if len(got) != 1 || got[0].Path != "choices[0].delta.tool_calls[0].ID" || got[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want the case-variant ID audited", got)
+	}
+}
+
+// LossesSince delivers every loss that became visible since the previous read
+// exactly once, including a deferred extension that binds in a later chunk.
+func TestLossesSinceDeliversBackfilledLossesOnce(t *testing.T) {
+	d := NewStreamDecoder()
+	if _, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","extra_content":{"google":{"thought_signature":"sig","vendor_note":true}}}]},"alpha":1}]}`)); err != nil {
+		t.Fatalf("FeedJSON: %v", err)
+	}
+	if got := d.Losses(); len(got) != 1 || got[0].Field != "alpha" {
+		t.Fatalf("initial losses = %+v", got)
+	}
+	if _, err := d.FeedJSON([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)); err != nil {
+		t.Fatalf("binding FeedJSON: %v", err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if got := d.LossesSince(); len(got) != 1 || got[0].Field != "vendor_note" {
+		t.Fatalf("LossesSince = %+v, want the backfilled vendor_note", got)
+	}
+	if got := d.LossesSince(); len(got) != 0 {
+		t.Fatalf("second LossesSince = %+v, want none", got)
+	}
+	if got := d.Losses(); len(got) != 2 || got[0].Field != "vendor_note" || got[1].Field != "alpha" {
+		t.Fatalf("final losses = %+v", got)
 	}
 }

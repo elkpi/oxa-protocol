@@ -158,6 +158,37 @@ class StreamUnitTests(unittest.TestCase):
             dec.flush()
         self.assertIn("flushed twice", str(cm.exception))
 
+    def test_chatcompletions_rejects_duplicate_object_keys(self) -> None:
+        for raw in (
+            '{"choices":[{"delta":{"content":"a"},"delta":{"role":null},"finish_reason":"stop"}]}',
+            '{"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}],'
+            '"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}',
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "duplicate object key"):
+                ChatCompletionsStreamDecoder().feed_json(raw)
+
+    def test_chatcompletions_rejects_conflicting_tool_type(self) -> None:
+        dec = ChatCompletionsStreamDecoder()
+        dec.feed({"id": "m", "model": "model", "choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+        ]}}]})
+        with self.assertRaisesRegex(ValueError, "conflicting tool types"):
+            dec.feed({"id": "m", "model": "model", "choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "type": "custom", "custom": {"name": "other", "input": "raw"}},
+            ]}}]})
+
+    def test_chatcompletions_rejects_invalid_tool_indexes_before_lookup(self) -> None:
+        dec = ChatCompletionsStreamDecoder()
+        dec.feed({"id": "m", "model": "m", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+        ]}}]})
+        for invalid in ("0", -1, False, 2):
+            with self.subTest(index=invalid), self.assertRaisesRegex(ValueError, "tool_calls index"):
+                dec.feed({"id": "m", "model": "m", "choices": [{"delta": {"tool_calls": [
+                    {"index": invalid, "type": "vendor_tool"},
+                ]}}]})
+        self.assertEqual(dec.losses(), [])
+
     def test_chatcompletions_conflicting_role_is_rejected(self) -> None:
         dec = ChatCompletionsStreamDecoder()
         dec.feed(

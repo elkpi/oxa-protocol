@@ -7,6 +7,187 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Chat Completions now maps the Gemini OpenAI-compatibility tool-call extension
+  `extra_content.google.thought_signature` (spec/10 N-CC-18) across all five
+  implementations (Go, TypeScript, Rust, Python, C++): decode restores the token
+  to `ToolUseBlock.Signature`, and encode renders it back on the tool call (or a
+  supplemental delta in streams). Encode is opt-in: by default a tool signature
+  is omitted with one `unmapped-field` loss (standard Chat targets never receive
+  the non-standard field); callers targeting Gemini-compatible Chat backends
+  enable it per conversion (Go `WithGeminiCompatOutput`, Rust
+  `Config::with_gemini_compat_output`, TS/Python `geminiCompatOutput` /
+  `gemini_compat_output`, C++ `Options.gemini_compat_output`). A block-start
+  signature is authoritative over a later `signature_delta`, the rendered value
+  does not depend on argument chunking; a delta-only signature rides on the
+  first declared tool delta when no arguments preceded it, otherwise it is a
+  supplemental delta after the declaration. A malformed value (non-string or null signature,
+  non-object `extra_content`/`google`, or a custom call carrying
+  `extra_content`) is reported as one `unmapped-field` loss per occurrence
+  (never a structural error), uniformly across implementations; only exact key
+  names are recognized, so a case-variant sibling such as `Extra_Content` is
+  audited as unknown instead of overriding the signature.
+  This lets a Gemini thought signature round-trip through the Chat face instead
+  of surfacing as an `unmapped-field` loss that trips a fail-closed stream
+  decode. `TextBlock` and reasoning signatures remain `unmapped-field` losses in
+  both modes. The shared golden suite is now 911 vectors; manifest regenerated.
+  Rust note: `ToolCall`/`ToolCallDelta` carry
+  `extra_content: Option<serde_json::Value>` and `Config` gains
+  `gemini_compat_output: bool`, so downstream code constructing either with a
+  struct literal must add `gemini_compat_output: false` to `Config` and
+  `extra_content: None` to `ToolCall`/`ToolCallDelta`.
+  Go's `ToolCallDelta` stores `ExtraContent` as `*json.RawMessage`, preserving
+  its comparability.
+
+### Fixed
+
+- Chat Completions thought-signature follow-ups: a reused streaming
+  `ToolCallDelta` keeps fields the next chunk omits (default `encoding/json`
+  semantics) while still mapping only the exact lowercase `extra_content` key;
+  a malformed `extra_content` and an unknown sibling loss report in raw source
+  order (Go and TypeScript); default stream encode reports a signature omission
+  on the event that carries it and uses source event ordinals even across
+  filtered blocks; C++ `vectest` runners keep their const-compatible signatures
+  with per-vector tags as a const adapter hook. N-CC-18 now spells out the two
+  legal stream positions for a delta-only signature and a vector locks the
+  arguments-then-signature case; the shared suite is 922 vectors.
+- Twelfth follow-ups: typed Chat Completions stream decoding selects the first
+  delta choice before parsing, so a malformed payload in another choice cannot
+  abort the conversion (Go previously decoded the whole array; a vector locks a
+  malformed sibling); Go's raw-JSON scrub matches member names
+  case-insensitively, so a case-variant sibling such as `CUSTOM` can no longer
+  defeat neutralization of a dropped slot; TypeScript, Python, and C++ reject a
+  present tool-call `id` that is neither a string nor null as a structural
+  error (spec/20 N-S-10) instead of coercing or ignoring it; deferred
+  signature losses resolve in one pass per feed rather than rescanning every
+  staged extension, keeping decode time linear on large streams. The shared
+  golden suite is now 924 vectors; manifest regenerated.
+- Thirteenth follow-ups: absorption is governed by the slot's final state in a
+  chunk, so a slot dropped later in the same chunk also absorbs losses already
+  recorded for its earlier entries, including a deferred signature and unknown
+  members; deferred resolution now anchors each occurrence by identity/index
+  instead of re-scanning a global queue, making per-slot binding linear
+  (12,000 signed slots bind in roughly Go 14 ms and Rust 30 ms); Go's typed
+  stream feed matches the outer `choices`/`delta`/`tool_calls` members
+  case-insensitively like `encoding/json` before selecting `choices[0]`. The
+  shared suite is now 925 vectors; manifest regenerated.
+- Fourteenth follow-ups: the reported loss view is maintained as a stable
+  slice/vector instead of rebuilt lazily, so a reference from
+  `Losses()`/`losses()` stays valid across feeds and the Rust
+  `StreamDecoder`/`StreamEncoder` remain `Send + Sync`; polling losses after
+  every chunk no longer re-scans the full list (12,000 chunks: Go ≈1.1 s,
+  Rust ≈0.64 s, TypeScript ≈0.31 s, matching the end-only cost). The
+  unreachable unbound-slot branch is removed in all five decoders. The
+  feature stays targeted at 3.7.0.
+- Fifteenth follow-ups: building the reported loss view is deferred until it
+  is read, so binding n deferred extensions no longer rebuilds the history per
+  slot (12,000 staged-reportable slots: TypeScript ≈3.4 s → ≈0.14 s, Go
+  ≈0.53 s → ≈18 ms, Rust linear); a loss snapshot returned by Go or
+  TypeScript stays stable while later feeds add or rebuild history; Go
+  resolves coexisting case-variant envelope aliases with `encoding/json`'s
+  last-match rule; C++ restores the `losses() const noexcept` contract with a
+  lazily built, mutex-guarded view.
+- Sixteenth follow-ups: Chat Completions now canonicalizes the chunk's
+  `choices` and merged `delta` members before typed decoding, so case-variant
+  aliases follow `encoding/json` (slices replace, objects merge) instead of the
+  preprocessing choosing a different winner; C++ `StreamDecoder` is copyable
+  and movable again (a shared mutex guard) and a moved-from decoder no longer
+  dereferences a null guard; TypeScript reuses one loss snapshot per revision
+  and adds `LossesSince()` for incremental reads.
+- Seventeenth follow-ups: C++ no longer rebuilds the loss view on every
+  cross-chunk binding merely because losses were read early, so deferred
+  binding stays linear after an early read (8,000 slots ≈87 ms rather than
+  ≈4.6 s); TypeScript `LossesSince()` tracks delivered losses by identity, so a
+  deferred backfill is reported once in source order instead of repeating old
+  entries or hiding new ones; Go's alias merge follows `encoding/json`'s null
+  semantics before first-choice selection (null `role` is a no-op, null
+  `choices` clears the slice, null optional fields clear their pointers).
+- Eighteenth follow-ups: stream envelope members are recognized only by their
+  exact lowercase names (spec/20 N-S-5), a case-variant member is audited as
+  unknown and never reaches typed decoding, and a shared vector locks this in
+  all five implementations; every decoder gains an incremental loss accessor
+  (`LossesSince` / `losses_since`) that delivers each newly visible loss once
+  in cumulative source order, so polling during deferred binding is linear
+  (12,000 slots: Go ≈32 ms, TypeScript ≈156 ms) while a full `Losses()` read
+  stays a snapshot of that call.
+- Nineteenth follow-ups: N-S-5 now covers the chunk's own `id` / `object` /
+  `created` / `model` / `usage` members and the usage detail members, and
+  declares a chunk that repeats any object member name a structural error; Go
+  and Python reject duplicate keys (Rust, TypeScript and C++ already did), Go
+  keeps case-variant chunk members out of typed decoding, and a shared vector
+  locks the chunk-member behavior in all five implementations (927 vectors).
+- Twentieth follow-ups: Rust now rejects a stream chunk that repeats any
+  object member name before typed decoding; previously only known struct
+  fields were checked, so duplicate keys inside unknown members such as
+  `extra_content` silently kept the last value, unlike the other four
+  implementations.
+- Twenty-first follow-ups: the non-streaming raw-JSON entrypoints for requests
+  and responses now reject a document that repeats an object member name,
+  matching the streaming rule and the TypeScript/C++ parsers. Go and Rust
+  previously accepted duplicates inside unknown members, and Python silently
+  kept the last value; a shared raw-JSON rule now covers both modes.
+- Twenty-second follow-ups: the duplicate-member rule from spec/02 is now
+  enforced by every face's raw-JSON entrypoints in Go, Python and Rust (a
+  shared IR helper, Python `RawDocument`, and a shared `oxa-ir` helper), so
+  Anthropic, Responses, Gemini and Jev no longer accept repeated keys that
+  their Chat Completions face rejects; TypeScript and C++ parsers already
+  rejected them globally.
+- Twenty-third follow-ups: the duplicate-member rule now also covers the IR
+  layer's raw JSON entrypoints in Go, Rust and Python, and Chat Completions no
+  longer keeps a second scanner in either language: Go and Rust faces and IR
+  all call one shared helper.
+- Eighth follow-ups: decoding a reused streaming `ToolCallDelta` survives a
+  failed decode untouched and replays `encoding/json`'s member-by-member merge
+  (nulls bind nothing, case-variant keys apply in document order); a
+  non-string streamed tool `type` binds no variant and is one
+  `unsupported-semantic` unit whose later deltas are absorbed (spec/20 N-S-10),
+  instead of a structural decode error in Go and Rust or a silent function
+  call in C++; C++ rejects a tool-call slot whose wire `id` changes mid-stream
+  as an identity disagreement, matching the other four implementations; Rust
+  cross-stream runners clear both adapters' per-vector tags on return.
+- Tenth follow-ups: an omitted streamed tool `type` is no longer a loss — the
+  slot binds when later data or a string type arrives (Go/Rust/C++ dropped such
+  calls before) — while a present invalid `type` on an established slot now
+  drops that unit with one `unsupported-semantic` loss instead of converting
+  silently; same-chunk continuations of a dropped slot are absorbed in Rust and
+  Python too; Go's type scrub touches only real `choices[].delta.tool_calls[]`
+  entries, so unrelated unknown metadata cannot corrupt a chunk; C++ ignores a
+  custom object on an explicit function call and an empty `id` no longer opens
+  an identity. Reused `ToolCallDelta` decoding now matches `encoding/json`
+  exactly (nulls clear pointers, nested case-variant members apply) while a
+  failed decode leaves the receiver untouched.
+- Eleventh follow-ups: a bound streamed tool slot never changes variant on an
+  omitted `type` (function data keeps its signature; custom data belongs to
+  another variant and is ignored), only an unbound slot infers the variant
+  from an object-valued custom member (Go now finishes implicit custom calls
+  instead of failing), raw-JSON auditing picks the tool-call variant from the
+  explicit `type` so `custom: null` no longer hides a function call or its
+  extension siblings, `type: null` is a present invalid value in Python too,
+  a dropped entry's malformed members are neutralized before the typed decode
+  (Go and Rust no longer fail the chunk), and C++ rejects a tool slot that
+  reaches closure without id or name.
+- Chat Completions streams reject conflicting tool variants and audit
+  unrelated fields against the bound variant. Custom tool declarations can
+  precede their payload in Go. Go and Rust validate the original index and ID
+  of unsupported entries, and Rust accepts JSON-escaped tool type strings.
+- Streaming decoders preserve valid sibling calls when an ignored payload is
+  malformed. C++ and Python reject invalid native indexes, and TypeScript
+  accepts null tool placeholders. Extensions that arrive before type binding
+  are reported at their original position if the slot binds as custom.
+- Further follow-ups: a copy of a streaming `ToolCallDelta` no longer shares
+  opaque `extra_content` storage with the original; C++ and Rust vector runners
+  clear per-vector tags when a run ends; C++ records an unknown `finish_reason`
+  loss with its chunk so it orders against the chunk's other members; a signed
+  Chat response crosses to Gemini as the Part-level `thoughtSignature`
+  (a sibling of `functionCall`) with no loss. A reused `ToolCallDelta`
+  preserves `encoding/json`'s merge semantics for standard members, including
+  nulls and case-variant sibling keys, while isolating the extension. C++ no
+  longer maps an explicit unsupported tool type to a function call (the unit is
+  dropped with its loss), treats `custom: null` as non-custom, and Rust roots
+  that loss at the chunk's array position so ancestor absorption cannot hide a
+  sibling call's loss.
+
 ## [v3.6.0] - 2026-12-05
 
 ### Added

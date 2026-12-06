@@ -1,0 +1,46 @@
+{
+  "name": "chatcompletions.stream.implicit-custom-tool-without-type-to-ir",
+  "description": "A tool-call slot opens without a type but with custom name and input data. Only an unbound slot infers its variant from data, so an object-valued custom member binds the custom variant and the call converts as custom_tool_use (spec/20 N-S-10).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "events": [
+      {
+        "id": "m",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                { "index": 0, "id": "c", "custom": { "name": "f", "input": "raw" } }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "m", "model": "m" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "custom_tool_use", "id": "c", "name": "f", "input": "raw" }
+      },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "custom_tool_input_delta", "text": "raw" } },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "message_delta", "stop_reason": "tool_use", "usage": { "input_tokens": 0, "output_tokens": 0 } },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["stream", "tools", "custom", "position", "raw-json"]
+}

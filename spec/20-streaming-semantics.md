@@ -50,7 +50,12 @@ losses. The public API names in the Go reference are illustrative; every
 implementation MUST expose equivalent incremental behavior.
 
 A decoder's `Losses()` result is cumulative in source encounter order. It
-MUST NOT inject loss records into the IR event sequence (N-S-4). Model
+MUST NOT inject loss records into the IR event sequence (N-S-4). A result may
+be a snapshot or a lazily refreshed view: it reflects the history as of that
+call and is refreshed by the next call. An incremental accessor
+(`LossesSince()`, Go naming; every implementation exposes an equivalent) MUST
+deliver every loss that became visible since the previous `Losses()` or
+`LossesSince()` call exactly once, in cumulative source encounter order. Model
 mapping at native message/response start and on emitted wire envelopes follows
 [03](03-model-handling.md).
 
@@ -163,6 +168,20 @@ block lifecycles. M6 therefore has a single-text-block profile:
 
 Only the first choice element participates in M6; additional choice elements,
 repeated chunk metadata, and chunk log-probability data are envelope data.
+Typed payload decoding MUST select `choices[0]` before decoding, so a
+malformed payload in another choice element cannot fail the conversion.
+Envelope members are recognized only by their exact lowercase names: the
+chunk's `id` / `object` / `created` / `model` / `choices` / `usage`, a choice's
+`index` / `delta` / `finish_reason`, a delta's `role` / `content` /
+`reasoning_content` / `tool_calls`, a tool call's `index` / `id` / `type` /
+`function` / `custom` / `extra_content`, and the usage members
+`prompt_tokens` / `completion_tokens` / `total_tokens` /
+`prompt_tokens_details.cached_tokens` /
+`completion_tokens_details.reasoning_tokens`. A case-variant member is an
+unrecognized member: it records one `unmapped-field` loss and never
+participates in typed decoding, so a malformed payload inside it cannot fail
+the conversion. A chunk that repeats any object member name is a structural
+error.
 `delta.role` is envelope metadata as well: the opening choice-bearing chunk
 establishes the stream role (empty when it omits `role`). A later non-empty
 `delta.role` equal to that established role is redundant and MUST be tolerated
@@ -387,8 +406,8 @@ Each rule has a stable ID usable as a streaming vector tag.
 | unknown native stop value | face → IR | mapping-document `unmapped-value` loss and IR `other`, where the face status policy permits it |
 | IR `stop_sequence` for CC or RE | IR → face | native completed/stop form plus `unmapped-value` loss for matched-sequence identity |
 | malformed lifecycle or IR grammar | both | structural error, never a loss |
-| IR `text`, `tool_use`, or `thinking` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal |
-| `signature_delta` on an open `text`, `tool_use`, or `thinking` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail |
+| IR `text`, `tool_use`, or `thinking` block carrying `signature` on `content_block_start` | IR → CC, RE, or AN | since 3.4.0, render the block normally and record one `unmapped-field` loss at `events[e].block`, field `signature`; `e` is the 0-based event ordinal. Since 3.7.0 the CC exception: with Gemini-compatible output enabled (spec/10 N-CC-18) a `tool_use` signature is rendered as `extra_content.google.thought_signature` with NO loss; by default (option off) it is omitted with the loss, and text and thinking signatures always keep the loss |
+| `signature_delta` on an open `text`, `tool_use`, or `thinking` block | IR → CC, RE, or AN | since 3.4.0, consume the delta, emit no native event, and record one `unmapped-field` loss at `events[e].delta`, field `signature`, unless the block's start already reported one; a block reports at most once; the signature MUST NOT appear in the loss detail. Since 3.7.0 the CC exception: with Gemini-compatible output enabled, on a `tool_use` block the delta is absorbed when the block start carried a signature, otherwise rendered as `extra_content.google.thought_signature` with no loss; by default it is omitted with one loss (spec/10 N-CC-18) |
 
 ## 10. M7 tool-argument profile — N-S-10
 
@@ -407,6 +426,40 @@ concatenation of its fragments. A decoder MUST preserve empty fragments
 and MUST NOT parse the payload as JSON. A native lifecycle or identity
 disagreement is a structural error; an unsupported native unit is one
 `unsupported-semantic` loss plus descendant absorption.
+
+Descendant absorption persists across the chunks of one native unit: once a
+tool-call slot has been reported as unsupported (non-streaming and streaming
+alike), the raw JSON audit MUST NOT report additional unmapped-field losses for
+properties inside that slot's other entries in the same chunk or in later
+deltas of the same native index. Unknown members on other tool-call entries
+still report their own losses, and the dropped unit keeps its single loss at
+its first-reported path. Within the chunk that reports the drop, absorption
+also covers losses already recorded for earlier entries of that same slot; the
+unit's single loss is the one reported at the dropping entry.
+
+A supported `type` binds the slot to its function or custom variant even when
+its payload has not arrived. An omitted `type` is not itself a loss. Only an
+unbound slot infers the variant from data: an object-valued `custom` selects
+custom, otherwise `function` data selects function. A subsequent explicit
+supported `type` that disagrees with the bound variant is a structural error.
+The decoder and raw JSON audit both use the bound variant on later deltas. The
+decoder ignores data for the other variant, and the audit reports that data as
+an unrecognized member. Closure requires a non-empty `id` and name.
+
+An entry with a present `type` whose decoded value is neither `function` nor
+`custom` drops the tool unit and reports one `unsupported-semantic` loss.
+Before validating payload fields, the decoder selects the bound variant or
+drops the unit. It skips malformed payload members on discarded slots, including
+continuations, and audits fields belonging to the other variant without
+validating their values. An explicit `type: null` is invalid. Each entry must
+carry a non-negative integer native index that refers to an existing tool or
+the next consecutive slot. The decoder validates the original index and `id`
+before dropping the unit. A slot whose wire `id` changes
+between two non-empty values is a structural error. An empty or null `id`
+never establishes an identity. Null `function` and `custom` payload placeholders
+do not bind a variant or contribute fragments.
+A wire `id` that is present and neither a string nor null is a structural
+error; null and the empty string remain placeholders.
 
 Face-specific closure boundaries:
 

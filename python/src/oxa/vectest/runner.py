@@ -47,12 +47,22 @@ def run_nonstream_vector(
         compare_losses(vector.expected_losses, losses)
 
     elif vector.conversion == "from-ir":
+        # N-CC-18: tagged vectors opt into Gemini-compatible signature output.
+        compat = "gemini-compat-encode" in vector.tags
         if vector.is_request():
             ir_req = load_request(vector.input)
-            actual_wire, losses = encode_request(ir_req, table)
+            actual_wire, losses = (
+                encode_request(ir_req, table, gemini_compat_output=True)
+                if compat
+                else encode_request(ir_req, table)
+            )
         else:
             ir_resp = load_response(vector.input)
-            actual_wire, losses = encode_response(ir_resp, table)
+            actual_wire, losses = (
+                encode_response(ir_resp, table, gemini_compat_output=True)
+                if compat
+                else encode_response(ir_resp, table)
+            )
 
         assert vector.expected_output is not None, (
             f"vector {vector.name}: expected_output is missing"
@@ -68,17 +78,24 @@ def run_cross_vector(
     vector: Vector,
     source_decode_request: Callable[[Any, str, Table | None], tuple[Request, list[Loss]]],
     source_decode_response: Callable[[Any, str, Table | None], tuple[Response, list[Loss]]],
-    target_encode_request: Callable[[Request, Table | None], tuple[Any, list[Loss]]],
-    target_encode_response: Callable[[Response, Table | None], tuple[Any, list[Loss]]],
+    target_encode_request: Callable[..., tuple[Any, list[Loss]]],
+    target_encode_response: Callable[..., tuple[Any, list[Loss]]],
     table: Table | None = None,
 ) -> None:
     """Executes a cross-protocol vector: source decode -> IR -> target encode."""
+    # N-CC-18: a chatcompletions target honors gemini-compat-encode.
+    target_kwargs: dict[str, Any] = {}
+    if (
+        vector.target.protocol == "chatcompletions"
+        and "gemini-compat-encode" in vector.tags
+    ):
+        target_kwargs["gemini_compat_output"] = True
     if vector.is_request():
         ir_req, dec_losses = source_decode_request(vector.input, vector.input_raw, table)
-        actual_wire, enc_losses = target_encode_request(ir_req, table)
+        actual_wire, enc_losses = target_encode_request(ir_req, table, **target_kwargs)
     else:
         ir_resp, dec_losses = source_decode_response(vector.input, vector.input_raw, table)
-        actual_wire, enc_losses = target_encode_response(ir_resp, table)
+        actual_wire, enc_losses = target_encode_response(ir_resp, table, **target_kwargs)
 
     all_losses = dec_losses + enc_losses
     assert vector.expected_output is not None, f"vector {vector.name}: expected_output is missing"
@@ -116,8 +133,8 @@ def _extract_events_raw(input_raw: str) -> list[str]:
 
 def run_stream_vector(
     vector: Vector,
-    decoder_factory: Callable[[Table | None], Any],
-    encoder_factory: Callable[[Table | None], Any],
+    decoder_factory: Callable[..., Any],
+    encoder_factory: Callable[..., Any],
     table: Table | None = None,
 ) -> None:
     """Executes a streaming vector in either direction."""
@@ -143,7 +160,15 @@ def run_stream_vector(
         compare_losses(vector.expected_losses, losses)
 
     elif vector.conversion == "from-ir":
-        encoder = encoder_factory(table)
+        # N-CC-18: tagged vectors opt into Gemini-compatible signature output.
+        # Only pass the keyword when enabled so faces without the option (only
+        # chatcompletions has it) keep working with their two-arg factories.
+        compat = "gemini-compat-encode" in vector.tags
+        encoder = (
+            encoder_factory(table, gemini_compat_output=True)
+            if compat
+            else encoder_factory(table)
+        )
         ir_stream = load_event_stream(vector.input)
         wire_events: list[dict[str, Any]] = []
         all_losses: list[Loss] = []
@@ -191,7 +216,17 @@ def run_cross_stream_vector(
     # stream self-consistency assertions).
     validate_event_stream(EventStream(events=ir_events))
 
-    target = target_encoder_factory(table)
+    target_kwargs: dict[str, Any] = {}
+    if (
+        vector.target.protocol == "chatcompletions"
+        and "gemini-compat-encode" in vector.tags
+    ):
+        target_kwargs["gemini_compat_output"] = True
+    target = (
+        target_encoder_factory(table, gemini_compat_output=True)
+        if target_kwargs
+        else target_encoder_factory(table)
+    )
     wire_events: list[dict[str, Any]] = []
     all_losses: list[Loss] = list(source.losses())
     for ev in ir_events:

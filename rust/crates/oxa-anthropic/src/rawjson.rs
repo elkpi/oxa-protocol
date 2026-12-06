@@ -38,6 +38,7 @@ struct RawMessage<'a> {
 }
 
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     if let Some(output_config) = oxa_ir::raw_json_at(raw, &["output_config"])
@@ -135,6 +136,7 @@ pub fn encode_request_json(req: &IrRequest, config: &Config) -> Result<(String, 
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let cleaned = crate::audit::clean_json(root, "response")?;

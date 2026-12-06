@@ -61,7 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     name: Some("lookup".to_string()),
                     arguments: Some("{\"q\"".to_string()),
                 }),
-                ..Default::default()
+                custom: None,
+                extra_content: None,
             }]),
             ..Default::default()
         },
@@ -71,11 +72,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         DeltaPayload {
             tool_calls: Some(vec![ToolCallDelta {
                 index: 0,
+                id: None,
+                kind: None,
                 function: Some(FunctionDelta {
                     arguments: Some(":1}".to_string()),
                     ..Default::default()
                 }),
-                ..Default::default()
+                custom: None,
+                extra_content: None,
             }]),
             ..Default::default()
         },

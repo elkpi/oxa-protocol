@@ -1856,6 +1856,10 @@ def dump_response(resp: Response) -> dict[str, Any]:
 
 
 def load_response(data: dict[str, Any] | str) -> Response:
+    if isinstance(data, str):
+        from oxa._wire import reject_duplicate_keys
+
+        reject_duplicate_keys(data)
     raw: dict[str, Any] = json.loads(data) if isinstance(data, str) else data
     version = raw.get("specVersion")
     if version not in SUPPORTED_SPEC_VERSIONS:
@@ -1887,6 +1891,10 @@ def dump_event_stream(stream: EventStream) -> dict[str, Any]:
 
 
 def load_event_stream(data: dict[str, Any] | list[dict[str, Any]] | str) -> EventStream:
+    if isinstance(data, str):
+        from oxa._wire import reject_duplicate_keys
+
+        reject_duplicate_keys(data)
     parsed: Any = json.loads(data) if isinstance(data, str) else data
     if isinstance(parsed, list):
         # Bare array of events without document envelope

@@ -19,6 +19,7 @@ use crate::question::JevQuestion;
 /// Converts a raw Jev request document to the IR with losses in source
 /// encounter order (spec/17 §3, spec/02 §4).
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root = parse_source_object(raw, "request JSON")?;
     let mut losses: Vec<Loss> = Vec::new();
     let mut model: Option<String> = None;
@@ -186,6 +187,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
 /// Converts a raw Jev response document to the IR with losses in source
 /// encounter order (spec/17 §4, spec/02 §4).
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root = parse_source_object(raw, "response JSON")?;
     let mut losses: Vec<Loss> = Vec::new();
     let mut model: Option<String> = None;

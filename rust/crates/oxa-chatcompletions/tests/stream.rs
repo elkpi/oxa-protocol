@@ -496,6 +496,7 @@ fn stream_decoder_errors() {
                     kind: Some("function".to_string()),
                     function: None,
                     custom: None,
+                    extra_content: None,
                 }]),
                 ..Default::default()
             },
@@ -621,4 +622,46 @@ fn stream_encoder_ordering_degrade_loss() {
         .unwrap();
     assert_eq!(losses.len(), 1);
     assert_eq!(losses[0].reason, LossReason::Degraded);
+}
+
+#[test]
+fn tool_call_rejects_conflicting_metadata() {
+    for (continuation, expected) in [
+        (
+            r#"{"index":0,"type":"custom","custom":{"name":"other","input":"raw"}}"#,
+            "conflicting tool types",
+        ),
+        (
+            r#"{"index":0,"id":"other","type":"vendor_tool","function":{"arguments":42}}"#,
+            "conflicting IDs",
+        ),
+        (r#"{"index":"1","type":17}"#, "expected usize"),
+    ] {
+        let mut decoder = StreamDecoder::new(&Config::default());
+        decoder.feed_json(r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]}"#).unwrap();
+        let raw = format!(
+            r#"{{"id":"m","model":"m","choices":[{{"index":0,"delta":{{"tool_calls":[{continuation}]}},"finish_reason":null}}]}}"#
+        );
+        let error = decoder.feed_json(&raw).unwrap_err().to_string();
+        assert!(
+            error.contains(expected),
+            "expected {expected:?}, got {error}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_object_keys_are_structural_errors() {
+    for raw in [
+        r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"vendor_meta":{"k":1,"k":2}}"#,
+        r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig"},"google":{"thought_signature":"other"}}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"prompt_tokens":2,"completion_tokens":0,"total_tokens":0}}"#,
+    ] {
+        let mut decoder = StreamDecoder::new(&Config::default());
+        let error = decoder.feed_json(raw).unwrap_err().to_string();
+        assert!(
+            error.contains("duplicate object key"),
+            "expected duplicate object key, got {error}"
+        );
+    }
 }

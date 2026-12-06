@@ -42,7 +42,9 @@ pub use native::{
     fingerprint_losses, omitted_native_request_losses, openai_breakpoint_wire,
     validate_native_request,
 };
-pub use raw_schema::{insert_schema_raw, raw_json_at, request_from_json, request_to_json};
+pub use raw_schema::{
+    insert_schema_raw, raw_json_at, reject_duplicate_keys, request_from_json, request_to_json,
+};
 pub use request::{
     ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
     COMPACTION_ITEM_LOSS_DETAIL, CompactionItem, CustomToolFormat, CustomToolOutput,

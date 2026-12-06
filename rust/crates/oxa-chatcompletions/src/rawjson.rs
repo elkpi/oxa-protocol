@@ -5,6 +5,8 @@ use serde_json::value::RawValue;
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec<Loss>), Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
+    oxa_ir::reject_duplicate_keys(raw)
+        .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
     let cleaned = crate::audit::clean_json(root, "request")?;
     let wire: Request =
         serde_json::from_str(&cleaned).map_err(|error| Error::new(error.to_string()))?;
@@ -24,6 +26,8 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
+    oxa_ir::reject_duplicate_keys(raw)
+        .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
     let cleaned = crate::audit::clean_json(root, "response")?;
     let wire: Response =
         serde_json::from_str(&cleaned).map_err(|error| Error::new(error.to_string()))?;

@@ -1,0 +1,133 @@
+{
+  "name": "chatcompletions.stream.tool-signature-start-precedence-from-ir",
+  "description": "An IR tool_use block with a block-start signature and a later signature_delta, with no argument fragments, encodes to one synthesized full-arguments tool delta carrying the block-start signature (block-start is authoritative), independent of argument chunking (spec/10 N-CC-18, N-S-9).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "resp_sig",
+        "model": "gpt-4o-mini"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "call_9",
+          "name": "weather",
+          "input": "{}",
+          "signature": "START"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "DELTA"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 3,
+          "output_tokens": 2
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "call_9",
+                  "type": "function",
+                  "function": {
+                    "name": "weather",
+                    "arguments": "{}"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "START"
+                    }
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "resp_sig",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 3,
+          "completion_tokens": 2,
+          "total_tokens": 5
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "stream",
+    "tools",
+    "signature",
+    "gemini",
+    "n-s-9",
+    "gemini-compat-encode"
+  ]
+}

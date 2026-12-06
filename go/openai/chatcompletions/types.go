@@ -456,31 +456,41 @@ type ToolCall struct {
 	Type     string          `json:"type"`
 	Function FunctionWire    `json:"function"`
 	Custom   *CustomCallWire `json:"custom,omitempty"`
+	// ExtraContent is the raw vendor extension object some OpenAI-compatible
+	// backends (e.g. Gemini) attach to a tool call. It is kept opaque here and
+	// interpreted by the decoder (spec/10 N-CC-18): only
+	// extra_content.google.thought_signature maps to a signature; any other
+	// present shape is reported as an unmapped-field loss, never a structural
+	// error.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 func (c ToolCall) MarshalJSON() ([]byte, error) {
 	if c.Type == ir.ToolTypeCustom {
 		type wire struct {
-			ID     string          `json:"id"`
-			Type   string          `json:"type"`
-			Custom *CustomCallWire `json:"custom"`
+			ID           string          `json:"id"`
+			Type         string          `json:"type"`
+			Custom       *CustomCallWire `json:"custom"`
+			ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 		}
-		return json.Marshal(wire{ID: c.ID, Type: c.Type, Custom: c.Custom})
+		return json.Marshal(wire{ID: c.ID, Type: c.Type, Custom: c.Custom, ExtraContent: c.ExtraContent})
 	}
 	type wire struct {
-		ID       string       `json:"id"`
-		Type     string       `json:"type"`
-		Function FunctionWire `json:"function"`
+		ID           string          `json:"id"`
+		Type         string          `json:"type"`
+		Function     FunctionWire    `json:"function"`
+		ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 	}
-	return json.Marshal(wire{ID: c.ID, Type: c.Type, Function: c.Function})
+	return json.Marshal(wire{ID: c.ID, Type: c.Type, Function: c.Function, ExtraContent: c.ExtraContent})
 }
 
 func (c *ToolCall) UnmarshalJSON(data []byte) error {
 	type wire struct {
-		ID       string          `json:"id"`
-		Type     string          `json:"type"`
-		Function FunctionWire    `json:"function"`
-		Custom   *CustomCallWire `json:"custom"`
+		ID           string          `json:"id"`
+		Type         string          `json:"type"`
+		Function     FunctionWire    `json:"function"`
+		Custom       *CustomCallWire `json:"custom"`
+		ExtraContent json.RawMessage `json:"extra_content"`
 	}
 	var aux wire
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -490,6 +500,18 @@ func (c *ToolCall) UnmarshalJSON(data []byte) error {
 	c.Type = aux.Type
 	c.Function = aux.Function
 	c.Custom = aux.Custom
+	// Go's struct unmarshaller matches json tags case-insensitively, so a
+	// non-standard sibling key such as "Extra_Content" would also populate the
+	// field. Only the exact lowercase key is the modeled extension (spec/10
+	// N-CC-18); drop anything else so the audit reports it as unknown.
+	c.ExtraContent = nil
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields["extra_content"]; ok {
+		c.ExtraContent = raw
+	}
 	return nil
 }
 
@@ -589,6 +611,72 @@ type ToolCallDelta struct {
 	Type     *string              `json:"type,omitempty"`
 	Function *FunctionDelta       `json:"function,omitempty"`
 	Custom   *CustomCallDeltaWire `json:"custom,omitempty"`
+	// ExtraContent mirrors ToolCall.ExtraContent on the streaming delta. It is
+	// carried opaquely and interpreted by the decoder (spec/10 N-CC-18). A
+	// pointer keeps ToolCallDelta comparable, as it was before 3.7.0.
+	ExtraContent *json.RawMessage `json:"extra_content,omitempty"`
+}
+
+// toolCallDeltaPlain is ToolCallDelta without its JSON methods. Decoding into
+// a deep-copied value reproduces encoding/json's merge semantics for a reused
+// receiver without sharing mutable storage.
+type toolCallDeltaPlain ToolCallDelta
+
+func (c *ToolCallDelta) UnmarshalJSON(data []byte) error {
+	if strings.TrimSpace(string(data)) == "null" {
+		// encoding/json treats null as a no-op on a struct; keep that.
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	// Decode into a deep copy of the receiver: encoding/json then produces its
+	// usual reused-value merge (document order, case-insensitive members,
+	// explicit nulls clearing pointers) while a failed decode cannot write
+	// through storage the receiver still owns.
+	next := *c
+	next.ExtraContent = nil
+	if c.ID != nil {
+		id := *c.ID
+		next.ID = &id
+	}
+	if c.Type != nil {
+		kind := *c.Type
+		next.Type = &kind
+	}
+	if c.Function != nil {
+		function := *c.Function
+		if function.Name != nil {
+			name := *function.Name
+			function.Name = &name
+		}
+		if function.Arguments != nil {
+			arguments := *function.Arguments
+			function.Arguments = &arguments
+		}
+		next.Function = &function
+	}
+	if c.Custom != nil {
+		custom := *c.Custom
+		if custom.Input != nil {
+			input := *custom.Input
+			custom.Input = &input
+		}
+		next.Custom = &custom
+	}
+	if err := json.Unmarshal(data, (*toolCallDeltaPlain)(&next)); err != nil {
+		return err
+	}
+	// Only the exact lowercase key is the modeled extension (spec/10 N-CC-18);
+	// the plain decode also binds case-variant siblings, so clear them. A
+	// present `null` value stays present so the decoder reports it malformed.
+	next.ExtraContent = nil
+	if raw, ok := fields["extra_content"]; ok {
+		next.ExtraContent = &raw
+	}
+	*c = next
+	return nil
 }
 
 // FunctionDelta is the incremental function payload of a tool call. Arguments

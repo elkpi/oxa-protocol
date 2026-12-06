@@ -165,7 +165,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	for i, message := range req.Messages {
 		switch message.Role {
 		case ir.RoleAssistant:
-			assistant, messageLosses, err := encodeAssistantMessage(message.Content, fmt.Sprintf("messages[%d].content", i))
+			assistant, messageLosses, err := encodeAssistantMessage(message.Content, fmt.Sprintf("messages[%d].content", i), o.geminiCompatOutput)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -375,7 +375,8 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	if resp == nil {
 		return nil, nil, fmt.Errorf("chatcompletions: nil response")
 	}
-	message, losses, err := encodeAssistantMessage(resp.Content, "content")
+	o := newOptions(opts...)
+	message, losses, err := encodeAssistantMessage(resp.Content, "content", o.geminiCompatOutput)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -430,7 +431,6 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		}
 	}
 
-	o := newOptions(opts...)
 	return &Response{
 		ID:      resp.ID,
 		Object:  ObjectChatCompletion,

@@ -1,0 +1,147 @@
+{
+  "name": "chatcompletions.stream.invalid-type-on-established-tool-to-ir",
+  "description": "A function tool call is established, then a later delta of the same native index carries a non-string type whose sibling function.arguments is also malformed. The entry binds no variant and is neutralized to its index and type, so the slot is dropped with a single unsupported-semantic loss instead of failing the chunk decode, while the sibling call continues normally (spec/20 N-S-10).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "a",
+                  "type": "function",
+                  "function": {
+                    "name": "g",
+                    "arguments": "{"
+                  }
+                },
+                {
+                  "index": 1,
+                  "id": "c",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "SIG"
+                    }
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "type": 17,
+                  "function": {
+                    "arguments": 42
+                  }
+                },
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "a",
+          "name": "g",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[0]",
+      "field": "type",
+      "reason": "unsupported-semantic"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "loss",
+    "position",
+    "raw-json"
+  ]
+}

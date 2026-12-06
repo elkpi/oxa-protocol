@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-signed-tool-response",
+  "description": "A signed Chat Completions tool-call response crosses to Gemini: the Chat tool signature restored from extra_content.google.thought_signature is written verbatim as the functionCall thoughtSignature with no loss (spec/10 N-CC-18, spec/18 N-GM-8).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"id": "chatcmpl_sig", "object": "chat.completion", "created": 0, "model": "gemini-3-pro-preview", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Paris\"}"}, "extra_content": {"google": {"thought_signature": "SIG_A"}}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}},
+  "expected_output": {"responseId":"chatcmpl_sig","modelVersion":"gemini-3-pro-preview","candidates":[{"index":0,"content":{"role":"model","parts":[{"thoughtSignature":"SIG_A","functionCall":{"id":"call_1","name":"weather","args":{"city":"Paris"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":10}},
+  "expected_losses": [],
+  "tags": ["cross", "tools", "response", "signature", "n-gm-8", "n-cc-18"]
+}

@@ -34,6 +34,7 @@ fn original_array<'a>(raw: &'a str, key: &str) -> Result<Option<Vec<&'a RawValue
 }
 
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let cleaned = crate::audit::clean_json(root, "request")?;
@@ -62,6 +63,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let cleaned = crate::audit::clean_json(root, "response")?;

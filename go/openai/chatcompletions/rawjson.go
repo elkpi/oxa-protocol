@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -54,6 +55,9 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
 	}
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
+	}
 	schema := schemaForRawType(reflect.TypeOf(Request{}))
 	cleanJSON := filterKnownJSON(raw, root, schema)
 	cleanRoot, err := parseRawJSON(cleanJSON)
@@ -72,13 +76,16 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses), nil)
 	return req, orderRawLosses(losses, audited, locations), nil
 }
 
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
 	root, err := parseRawJSON(raw)
 	if err != nil {
+		return nil, nil, fmt.Errorf("chatcompletions: response JSON: %w", err)
+	}
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: response JSON: %w", err)
 	}
 	schema := schemaForRawType(reflect.TypeOf(Response{}))
@@ -91,8 +98,369 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
+	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses), nil)
 	return resp, orderRawLosses(losses, audited, locations), nil
+}
+
+// streamToolAudit maps native tool slots to positions in the current chunk.
+func (d *StreamDecoder) streamToolAudit(losses []ir.Loss, chunk *Chunk) (map[string]bool, map[string]*rawJSONSchema) {
+	dropped := droppedUnits(losses)
+	overrides := make(map[string]*rawJSONSchema)
+	if len(chunk.Choices) == 0 {
+		return dropped, overrides
+	}
+	seen := make(map[reflect.Type]*rawJSONSchema)
+	for position, call := range chunk.Choices[0].Delta.ToolCalls {
+		if call.Index < 0 || call.Index >= len(d.toolCalls) {
+			continue
+		}
+		record := d.toolCalls[call.Index]
+		path := fmt.Sprintf("choices[0].delta.tool_calls[%d]", position)
+		if record.skipped {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[path] = true
+		} else if record.bound {
+			overrides[path] = toolCallDeltaRawSchema(record.isCustom, seen)
+		}
+	}
+	return dropped, overrides
+}
+
+// invalidStreamToolType is the marker a non-string streamed tool `type` is
+// rewritten to, so the typed decode succeeds and the decoder reports one
+// unsupported-semantic unit instead of a structural error (spec/20 N-S-10).
+const invalidStreamToolType = "__oxa_invalid_tool_type__"
+
+// scrubStreamTypes selects the payload before typed decoding. A temporary
+// copy of each touched slot tracks binding and absorption within the chunk;
+// Feed still validates and updates the real slot, including its wire ID.
+func (d *StreamDecoder) scrubStreamTypes(root *rawJSONNode, raw []byte) ([]byte, error) {
+	choices := rawNodeLastChildren(root, "choices")
+	if len(choices) == 0 {
+		return raw, nil
+	}
+	calls := streamToolCalls(choices[0])
+	slots := make(map[int]streamToolCall)
+	var clean []byte
+	last := 0
+	for _, call := range calls {
+		indexField := rawNodeFieldFold(call, "index")
+		if indexField == nil {
+			return nil, fmt.Errorf("streamed tool call is missing its native index")
+		}
+		index, err := strconv.Atoi(string(raw[indexField.start:indexField.end]))
+		if err != nil {
+			return nil, fmt.Errorf("streamed tool call index must be an integer")
+		}
+		if index < 0 {
+			return nil, fmt.Errorf("streamed tool call index must be non-negative")
+		}
+		slot, exists := slots[index]
+		if !exists {
+			if index < len(d.toolCalls) {
+				slot = *d.toolCalls[index]
+			} else {
+				slot.index = index
+			}
+		}
+		// Identity is independent of the payload, including on a dropped slot.
+		if id := rawNodeFieldFold(call, "id"); id != nil && id.kind == '"' && id.text != "" {
+			if slot.id != "" && slot.id != id.text {
+				return nil, fmt.Errorf("tool_calls[%d] has conflicting IDs %q and %q", index, slot.id, id.text)
+			}
+			slot.id = id.text
+		}
+		var kind *string
+		invalidType := false
+		if field := rawNodeFieldFold(call, "type"); field != nil {
+			value := field.text
+			if field.kind != '"' {
+				value = invalidStreamToolType
+				invalidType = true
+			}
+			kind = &value
+		}
+		custom := rawNodeFieldFold(call, "custom")
+		function := rawNodeFieldFold(call, "function")
+		_, err = slot.bindVariant(kind, custom != nil && custom.kind == '{', function != nil && function.kind == '{')
+		if err != nil {
+			return nil, err
+		}
+		slots[index] = slot
+		omittedField := ""
+		if slot.bound {
+			if slot.isCustom {
+				omittedField = "function"
+			} else {
+				omittedField = "custom"
+			}
+		}
+		if !slot.skipped && (omittedField == "" || rawNodeFieldFold(call, omittedField) == nil) {
+			continue
+		}
+		if clean == nil {
+			clean = make([]byte, 0, len(raw))
+		}
+		clean = append(clean, raw[last:call.start]...)
+		clean = append(clean, '{')
+		first := true
+		for _, field := range call.fields {
+			if slot.skipped && !strings.EqualFold(field.name, "id") && !strings.EqualFold(field.name, "index") && !strings.EqualFold(field.name, "type") {
+				continue
+			}
+			if omittedField != "" && strings.EqualFold(field.name, omittedField) {
+				continue
+			}
+			if !first {
+				clean = append(clean, ',')
+			}
+			first = false
+			if strings.EqualFold(field.name, "type") && invalidType {
+				clean = append(clean, `"type":`...)
+				clean = strconv.AppendQuote(clean, invalidStreamToolType)
+			} else {
+				clean = append(clean, raw[field.keyOffset:field.value.end]...)
+			}
+		}
+		clean = append(clean, '}')
+		last = call.end
+	}
+	if clean == nil {
+		return raw, nil
+	}
+	return append(clean, raw[last:]...), nil
+}
+
+// Envelope members are recognized only by their exact lowercase names. A
+// case-variant member is unknown: the raw audit reports it and typed decoding
+// never sees it, so preprocessing and the typed decode cannot disagree
+// (spec/20 N-S-5). Unknown members are dropped from the canonical document;
+// the audit still runs against the original.
+var (
+	topLevelMembers   = map[string]bool{"id": true, "object": true, "created": true, "model": true, "choices": true, "usage": true}
+	usageMembers      = map[string]bool{"prompt_tokens": true, "completion_tokens": true, "total_tokens": true, "prompt_tokens_details": true, "completion_tokens_details": true}
+	promptDetails     = map[string]bool{"cached_tokens": true}
+	completionDetails = map[string]bool{"reasoning_tokens": true}
+	choiceMembers     = map[string]bool{"index": true, "delta": true, "finish_reason": true}
+	deltaMembers      = map[string]bool{"role": true, "content": true, "reasoning_content": true, "tool_calls": true}
+	toolCallMembers   = map[string]bool{"index": true, "id": true, "type": true, "function": true, "custom": true, "extra_content": true}
+	functionMembers   = map[string]bool{"name": true, "arguments": true}
+	customMembers     = map[string]bool{"name": true, "input": true}
+)
+
+// canonicalizeChoicesRaw keeps only exact-name envelope members and retains the
+// first element of the last exact "choices" array, matching what the typed
+// decoder would build from those members.
+func canonicalizeChoicesRaw(root *rawJSONNode, raw []byte) []byte {
+	if root == nil || root.kind != '{' {
+		return raw
+	}
+	last := -1
+	for index := range root.fields {
+		if root.fields[index].name == "choices" {
+			last = index
+		}
+	}
+	out := make([]byte, 0, len(raw))
+	out = append(out, '{')
+	first := true
+	for index := range root.fields {
+		field := &root.fields[index]
+		if strings.EqualFold(field.name, "choices") {
+			if field.name != "choices" || index != last {
+				continue
+			}
+			if !first {
+				out = append(out, ',')
+			}
+			first = false
+			out = append(out, `"choices":`...)
+			out = append(out, canonicalValue("choices", field.value, raw)...)
+			continue
+		}
+		if !topLevelMembers[field.name] {
+			for known := range topLevelMembers {
+				if strings.EqualFold(field.name, known) {
+					// A case-variant chunk member stays unknown (spec/20 N-S-5).
+					goto nextField
+				}
+			}
+		}
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '"')
+		out = append(out, field.name...)
+		out = append(out, `":`...)
+		out = append(out, canonicalValue(field.name, field.value, raw)...)
+	nextField:
+	}
+	out = append(out, '}')
+	return out
+}
+
+func canonicalValue(key string, node *rawJSONNode, raw []byte) []byte {
+	if node == nil {
+		return []byte("null")
+	}
+	switch key {
+	case "choices":
+		if node.kind != '[' {
+			return raw[node.start:node.end]
+		}
+		if len(node.items) == 0 {
+			return []byte("[]")
+		}
+		out := append([]byte{'['}, canonicalObject(node.items[0], raw, choiceMembers)...)
+		return append(out, ']')
+	case "delta":
+		return canonicalObject(node, raw, deltaMembers)
+	case "tool_calls":
+		if node.kind != '[' {
+			return raw[node.start:node.end]
+		}
+		out := []byte{'['}
+		for index, item := range node.items {
+			if index > 0 {
+				out = append(out, ',')
+			}
+			out = append(out, canonicalObject(item, raw, toolCallMembers)...)
+		}
+		return append(out, ']')
+	case "usage":
+		return canonicalObject(node, raw, usageMembers)
+	case "prompt_tokens_details":
+		return canonicalObject(node, raw, promptDetails)
+	case "completion_tokens_details":
+		return canonicalObject(node, raw, completionDetails)
+	case "function":
+		return canonicalObject(node, raw, functionMembers)
+	case "custom":
+		return canonicalObject(node, raw, customMembers)
+	default:
+		return raw[node.start:node.end]
+	}
+}
+
+func canonicalObject(node *rawJSONNode, raw []byte, known map[string]bool) []byte {
+	if node == nil || node.kind != '{' {
+		if node == nil {
+			return []byte("null")
+		}
+		return raw[node.start:node.end]
+	}
+	out := make([]byte, 0, node.end-node.start+16)
+	out = append(out, '{')
+	first := true
+	for index := range node.fields {
+		field := &node.fields[index]
+		if !known[field.name] {
+			continue
+		}
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '"')
+		out = append(out, field.name...)
+		out = append(out, `":`...)
+		out = append(out, canonicalValue(field.name, field.value, raw)...)
+	}
+	out = append(out, '}')
+	return out
+}
+
+// rawNodeLastChildren returns the items of the last exact array member.
+func rawNodeLastChildren(node *rawJSONNode, name string) []*rawJSONNode {
+	if node == nil || node.kind != '{' {
+		return nil
+	}
+	var array *rawJSONNode
+	for index := range node.fields {
+		if node.fields[index].name == name {
+			array = node.fields[index].value
+		}
+	}
+	if array == nil || array.kind != '[' {
+		return nil
+	}
+	return array.items
+}
+
+// streamToolCalls returns the tool calls the typed decode will observe: the
+// last exact "tool_calls" array across the choice's exact "delta" members.
+func streamToolCalls(choice *rawJSONNode) []*rawJSONNode {
+	if choice == nil || choice.kind != '{' {
+		return nil
+	}
+	var calls []*rawJSONNode
+	for index := range choice.fields {
+		field := &choice.fields[index]
+		if field.name != "delta" || field.value == nil || field.value.kind != '{' {
+			continue
+		}
+		if found := rawNodeLastChildren(field.value, "tool_calls"); found != nil {
+			calls = found
+		}
+	}
+	return calls
+}
+
+// rawNodeField returns the value of an object member by exact name.
+func rawNodeField(node *rawJSONNode, name string) *rawJSONNode {
+	if node == nil || node.kind != '{' {
+		return nil
+	}
+	for _, field := range node.fields {
+		if field.name == name {
+			return field.value
+		}
+	}
+	return nil
+}
+
+// rawNodeFieldFold returns an object member by case-insensitive name, matching
+// the field binding encoding/json applies (spec/02 §4 presence rule).
+func rawNodeFieldFold(node *rawJSONNode, name string) *rawJSONNode {
+	if node == nil || node.kind != '{' {
+		return nil
+	}
+	var found *rawJSONNode
+	for _, field := range node.fields {
+		if strings.EqualFold(field.name, name) {
+			found = field.value
+		}
+	}
+	return found
+}
+
+// toolCallVariant selects the audit shape: an explicit `type` decides it, and
+// only an absent type defers to an object-valued `custom` member
+// (spec/20 N-S-10).
+func toolCallVariant(node *rawJSONNode) bool {
+	if kind, ok := rawJSONStringField(node, "type"); ok && kind == ir.ToolTypeCustom {
+		return true
+	}
+	if _, ok := rawJSONStringField(node, "type"); ok {
+		return false
+	}
+	custom := rawNodeField(node, "custom")
+	return custom != nil && custom.kind == '{'
+}
+
+func toolCallDeltaRawSchema(custom bool, seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
+	t := reflect.TypeOf(ToolCallDelta{})
+	if custom {
+		return rawObjectSchema(t, []string{"index", "id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
+			"extra_content": nil,
+		}, seen)
+	}
+	return rawObjectSchema(t, []string{"index", "id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
+		"extra_content": extraContentRawSchema(),
+	}, seen)
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
@@ -100,17 +468,33 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+	}
+	// Typed decoding sees only exact-name envelope members of choices[0]; a
+	// case-variant member stays unknown and is reported by the raw audit
+	// against the original document (spec/20 N-S-5).
+	reduced := canonicalizeChoicesRaw(root, raw)
+	reducedRoot, err := parseRawJSON(reduced)
+	if err != nil {
+		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+	}
+	cleaned, err := d.scrubStreamTypes(reducedRoot, reduced)
+	if err != nil {
+		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+	}
 	var chunk Chunk
-	if err := json.Unmarshal(raw, &chunk); err != nil {
+	if err := json.Unmarshal(cleaned, &chunk); err != nil {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
 	before := len(d.losses)
-	events, err := d.Feed(&chunk)
+	defer d.finishToolExtensions(before)
+	events, err := d.feed(&chunk)
 	if err != nil {
 		return nil, err
 	}
-	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "",
-		droppedUnits(d.losses[before:]))
+	dropped, overrides := d.streamToolAudit(d.losses[before:], &chunk)
+	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "", dropped, overrides)
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
 	d.losses = append(d.losses[:before], ordered...)
 	return events, nil
@@ -260,6 +644,16 @@ func skipRawJSONSpace(raw []byte, position *int) {
 	}
 }
 
+// extraContentRawSchema is the audit schema for the only recognized
+// extra_content shape. The wire field itself is opaque (json.RawMessage), so
+// this override keeps nested auditing (unknown sibling keys still report a
+// loss) while the decoder classifies the value (spec/10 N-CC-18).
+func extraContentRawSchema() *rawJSONSchema {
+	return &rawJSONSchema{fields: map[string]*rawJSONSchema{
+		"google": {fields: map[string]*rawJSONSchema{"thought_signature": nil}},
+	}}
+}
+
 func schemaForRawType(t reflect.Type) *rawJSONSchema {
 	return schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
 }
@@ -336,19 +730,16 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema := &rawJSONSchema{}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
-			kind, _ := rawJSONStringField(node, "type")
-			hasCustom := false
-			for _, f := range node.fields {
-				if f.name == "custom" {
-					hasCustom = true
-					break
-				}
+			if toolCallVariant(node) {
+				// N-CC-18: extra_content on a custom tool call reports one
+				// parent-level loss; its children are not audited separately.
+				return rawObjectSchema(t, []string{"id", "type", "custom", "extra_content"}, map[string]*rawJSONSchema{
+					"extra_content": nil,
+				}, seen)
 			}
-			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"id", "type", "custom"}, nil, seen)
-			}
-			return rawObjectSchema(t, []string{"id", "type", "function"}, map[string]*rawJSONSchema{
-				"function": rawObjectSchema(reflect.TypeOf(FunctionWire{}), []string{"name", "description", "parameters", "arguments"}, nil, seen),
+			return rawObjectSchema(t, []string{"id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
+				"function":      rawObjectSchema(reflect.TypeOf(FunctionWire{}), []string{"name", "description", "parameters", "arguments"}, nil, seen),
+				"extra_content": extraContentRawSchema(),
 			}, seen)
 		}
 		return schema
@@ -356,18 +747,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema := &rawJSONSchema{}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
-			kind, _ := rawJSONStringField(node, "type")
-			hasCustom := false
-			for _, f := range node.fields {
-				if f.name == "custom" {
-					hasCustom = true
-					break
-				}
-			}
-			if kind == ir.ToolTypeCustom || hasCustom {
-				return rawObjectSchema(t, []string{"index", "id", "type", "custom"}, nil, seen)
-			}
-			return rawObjectSchema(t, []string{"index", "id", "type", "function"}, nil, seen)
+			return toolCallDeltaRawSchema(toolCallVariant(node), seen)
 		}
 		return schema
 	case reflect.TypeOf(Choice{}):
@@ -510,11 +890,20 @@ func droppedUnits(losses []ir.Loss) map[string]bool {
 			}
 			dropped[loss.Path] = true
 		}
+		// A parent-level extra_content loss (malformed shape or a custom call
+		// carrying the extension) already covers the whole extension unit; the
+		// audit must not additionally report its child keys (spec/10 N-CC-18).
+		if loss.Field == "extra_content" {
+			if dropped == nil {
+				dropped = make(map[string]bool)
+			}
+			dropped[loss.Path+".extra_content"] = true
+		}
 	}
 	return dropped
 }
 
-func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
+func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool, overrides map[string]*rawJSONSchema) ([]rawJSONLoss, rawJSONLocations) {
 	locations := rawJSONLocations{keys: make(map[rawJSONKey]int), values: make(map[rawJSONKey]int)}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
@@ -527,6 +916,9 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 		}
 		if shape == nil {
 			return
+		}
+		if selected := overrides[currentPath]; selected != nil {
+			shape = selected
 		}
 		if shape.variant != nil {
 			for _, field := range current.fields {
@@ -591,6 +983,11 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
 					return offset
 				}
+			} else if offset, ok := locations.keys[rawJSONKey{loss.Path, loss.Field}]; ok {
+				// A loss rooted at its parent object (e.g. a malformed
+				// extra_content at the tool-call path, field extra_content)
+				// orders by that member's key, not by the parent object's.
+				return offset
 			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
 				parent := loss.Path[:len(loss.Path)-len(suffix)]
 				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {

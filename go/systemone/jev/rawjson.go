@@ -10,6 +10,9 @@ import (
 // DecodeRequestJSON parses raw request JSON, audits unknown properties
 // (spec/02 §4) in source encounter order, and decodes into the IR.
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	root, err := decodeRawObject(raw, "request JSON")
 	if err != nil {
 		return nil, nil, err
@@ -112,6 +115,9 @@ func parseQuestions(raw json.RawMessage) (map[string]Question, []ir.Loss, error)
 // DecodeResponseJSON parses raw response JSON, audits unknown properties in
 // source encounter order, and decodes into the IR.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	root, err := decodeRawObject(raw, "response JSON")
 	if err != nil {
 		return nil, nil, err

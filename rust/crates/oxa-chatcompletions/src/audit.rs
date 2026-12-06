@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::types::INVALID_STREAM_TOOL_TYPE;
 use oxa_ir::{Loss, LossReason};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -58,6 +59,7 @@ fn walk(
     base: usize,
     audit: &mut Audit,
     dropped: &BTreeSet<String>,
+    overrides: &BTreeMap<String, &str>,
 ) -> Result<(), Error> {
     audit
         .positions
@@ -80,6 +82,7 @@ fn walk(
                     base,
                     audit,
                     dropped,
+                    overrides,
                 )?;
             }
         }
@@ -90,6 +93,7 @@ fn walk(
     }
     let object: RawObject<'_> =
         serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
+    let name = overrides.get(path).copied().unwrap_or(name);
     let Some(fields) = shape(name, &object) else {
         return Ok(());
     };
@@ -98,7 +102,7 @@ fn walk(
         let position = value.get().as_ptr() as usize - base;
         audit.positions.insert(field_path.clone(), position);
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit, dropped)?;
+            walk(value, child, &field_path, base, audit, dropped, overrides)?;
         } else {
             audit.losses.push((
                 Loss {
@@ -153,7 +157,39 @@ fn source_path(path: &str, positions: &BTreeMap<String, usize>) -> String {
     path.to_owned()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ToolPayload {
+    Unbound,
+    Function,
+    Custom,
+    Dropped,
+}
+
+struct ToolPayloads<'a> {
+    previous: &'a dyn Fn(usize) -> ToolPayload,
+    touched: BTreeMap<usize, ToolPayload>,
+}
+
+pub(crate) fn clean_stream_json(
+    raw: &RawValue,
+    previous: &dyn Fn(usize) -> ToolPayload,
+) -> Result<String, Error> {
+    let mut slots = ToolPayloads {
+        previous,
+        touched: BTreeMap::new(),
+    };
+    clean_json_with_slots(raw, "event", Some(&mut slots))
+}
+
 pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
+    clean_json_with_slots(raw, name, None)
+}
+
+fn clean_json_with_slots(
+    raw: &RawValue,
+    name: &str,
+    mut slots: Option<&mut ToolPayloads<'_>>,
+) -> Result<String, Error> {
     if name.is_empty() {
         return Ok(raw.get().to_string());
     }
@@ -163,10 +199,20 @@ pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
                 serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
             let mut out = String::from("[");
             for (i, item) in items.iter().enumerate() {
+                // Only choices[0] is decoded (spec/20 N-S-5).
+                if item_kind == "choice_delta" && i != 0 {
+                    continue;
+                }
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&clean_json(item, item_kind)?);
+                // Only the retained choice participates in slot aggregation.
+                let item_slots = if item_kind == "choice_delta" && i != 0 {
+                    None
+                } else {
+                    slots.as_deref_mut()
+                };
+                out.push_str(&clean_json_with_slots(item, item_kind, item_slots)?);
             }
             out.push(']');
             return Ok(out);
@@ -210,9 +256,68 @@ pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
         out.push('}');
         return Ok(out);
     };
+    let mut payload = ToolPayload::Unbound;
+    let mut invalid_type = false;
+    if name == "tool_delta" {
+        let kind = tag(&object, "type");
+        invalid_type = kind.is_none() && object.0.iter().any(|(key, _)| key == "type");
+        let declared = match kind.as_deref() {
+            Some("function") => ToolPayload::Function,
+            Some("custom") => ToolPayload::Custom,
+            Some(_) => ToolPayload::Dropped,
+            None if invalid_type => ToolPayload::Dropped,
+            None => ToolPayload::Unbound,
+        };
+        payload = declared;
+        if let Some(slots) = &mut slots {
+            // Leave invalid or missing identity fields intact for typed decoding.
+            let index: Option<usize> = object
+                .0
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "index")
+                .and_then(|(_, raw)| serde_json::from_str(raw.get()).ok());
+            if let Some(index) = index {
+                let prior = *slots
+                    .touched
+                    .entry(index)
+                    .or_insert_with(|| (slots.previous)(index));
+                if prior == ToolPayload::Dropped || declared == ToolPayload::Dropped {
+                    payload = ToolPayload::Dropped;
+                } else if prior != ToolPayload::Unbound {
+                    // The decoder checks conflicts against the retained type.
+                    payload = prior;
+                } else if declared == ToolPayload::Unbound {
+                    for (key, candidate) in [
+                        ("custom", ToolPayload::Custom),
+                        ("function", ToolPayload::Function),
+                    ] {
+                        if object
+                            .0
+                            .iter()
+                            .rev()
+                            .find(|(name, _)| name == key)
+                            .is_some_and(|(_, value)| value.get().starts_with('{'))
+                        {
+                            payload = candidate;
+                            break;
+                        }
+                    }
+                }
+                slots.touched.insert(index, payload);
+            }
+        }
+    }
     let mut out = String::from("{");
     let mut first = true;
     for (key, value) in &object.0 {
+        match (payload, key.as_str()) {
+            (ToolPayload::Dropped, "index" | "id" | "type") => (),
+            (ToolPayload::Dropped, _)
+            | (ToolPayload::Function, "custom")
+            | (ToolPayload::Custom, "function") => continue,
+            _ => (),
+        }
         if let Some((_, child_kind)) = fields.iter().find(|(f, _)| f == key) {
             if !first {
                 out.push(',');
@@ -222,22 +327,53 @@ pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
                 serde_json::to_string(key).map_err(|error| Error::new(error.to_string()))?;
             out.push_str(&key_json);
             out.push(':');
-            out.push_str(&clean_json(value, child_kind)?);
+            if key == "type" && invalid_type {
+                out.push_str(
+                    &serde_json::to_string(INVALID_STREAM_TOOL_TYPE)
+                        .map_err(|error| Error::new(error.to_string()))?,
+                );
+            } else {
+                out.push_str(&clean_json_with_slots(
+                    value,
+                    child_kind,
+                    slots.as_deref_mut(),
+                )?);
+            }
         }
     }
     out.push('}');
     Ok(out)
 }
 
-pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<Vec<Loss>, Error> {
+pub(crate) fn audit_losses_with_dropped(
+    raw: &str,
+    name: &str,
+    losses: Vec<Loss>,
+    extra_dropped: &[String],
+    overrides: &BTreeMap<String, &str>,
+) -> Result<Vec<Loss>, Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    let dropped: BTreeSet<String> = losses
+    let mut dropped: BTreeSet<String> = losses
         .iter()
         .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
         .map(|loss| loss.path.clone())
         .collect();
+    // A parent-level extra_content loss already covers the whole extension
+    // unit; do not additionally audit its child keys (spec/10 N-CC-18).
+    for loss in &losses {
+        if loss.field == "extra_content" {
+            dropped.insert(format!("{}.extra_content", loss.path));
+        }
+    }
+    // Positions of tool-call slots already reported as unsupported are
+    // absorbed too, so a later delta of that native index adds no losses
+    // (spec/20 N-S-10).
+    for path in extra_dropped {
+        dropped.insert(path.clone());
+        dropped.insert(format!("{path}.extra_content"));
+    }
     walk(
         root,
         name,
@@ -245,6 +381,7 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
         root.get().as_ptr() as usize,
         &mut audit,
         &dropped,
+        overrides,
     )?;
     let existing: BTreeSet<_> = losses
         .iter()
@@ -284,6 +421,10 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     }
     entries.sort_by_key(|(_, position)| *position);
     Ok(entries.into_iter().map(|(loss, _)| loss).collect())
+}
+
+pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<Vec<Loss>, Error> {
+    audit_losses_with_dropped(raw, name, losses, &[], &BTreeMap::new())
 }
 
 fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, &'static str)]> {
@@ -404,9 +545,23 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             },
             None => shape("function_call", object),
         },
-        "function_call" => Some(&[("id", ""), ("type", ""), ("function", "function")]),
-        "custom_call" => Some(&[("id", ""), ("type", ""), ("custom", "custom_args")]),
+        "function_call" => Some(&[
+            ("id", ""),
+            ("type", ""),
+            ("function", "function"),
+            ("extra_content", "extra_content"),
+        ]),
+        "custom_call" => Some(&[
+            ("id", ""),
+            ("type", ""),
+            ("custom", "custom_args"),
+            // N-CC-18: extra_content on a custom tool call reports one
+            // parent-level loss; its children are not audited separately.
+            ("extra_content", ""),
+        ]),
         "custom_args" => Some(&[("name", ""), ("input", "")]),
+        "extra_content" => Some(&[("google", "google_extra")]),
+        "google_extra" => Some(&[("thought_signature", "")]),
         "tool_choice" => match tag(object, "type") {
             Some(value) => match value.as_str() {
                 "function" => shape("named_choice", object),
@@ -443,12 +598,27 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("reasoning_content", ""),
             ("tool_calls", "tool_delta[]"),
         ]),
+        "function_tool_delta" => Some(&[
+            ("index", ""),
+            ("id", ""),
+            ("type", ""),
+            ("function", "function_delta"),
+            ("extra_content", "extra_content"),
+        ]),
+        "custom_tool_delta" => Some(&[
+            ("index", ""),
+            ("id", ""),
+            ("type", ""),
+            ("custom", "custom_args"),
+            ("extra_content", "extra_content"),
+        ]),
         "tool_delta" => Some(&[
             ("index", ""),
             ("id", ""),
             ("type", ""),
             ("function", "function_delta"),
             ("custom", "custom_args"),
+            ("extra_content", "extra_content"),
         ]),
         "function_delta" => Some(&[("name", ""), ("arguments", "")]),
         "usage" => Some(&[

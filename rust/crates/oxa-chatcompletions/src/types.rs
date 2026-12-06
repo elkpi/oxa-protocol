@@ -13,6 +13,10 @@ pub const ROLE_TOOL: &str = "tool";
 
 pub const TOOL_TYPE_FUNCTION: &str = "function";
 pub const TOOL_TYPE_CUSTOM: &str = "custom";
+/// Marker a non-string streamed tool `type` is rewritten to so the typed
+/// decode succeeds and the decoder reports one unsupported unit
+/// (spec/20 N-S-10).
+pub const INVALID_STREAM_TOOL_TYPE: &str = "__oxa_invalid_tool_type__";
 
 pub const CONTENT_PART_TYPE_TEXT: &str = "text";
 pub const CONTENT_PART_TYPE_IMAGE_URL: &str = "image_url";
@@ -210,6 +214,17 @@ pub struct ToolCall {
     pub function: Option<FunctionWire>,
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
+    // Opaque vendor extension kept as a Value so any malformed shape decodes
+    // without error; the decoder interprets only google.thought_signature
+    // (spec/10 N-CC-18). deserialize_with distinguishes a present null from an
+    // absent field so a null extra_content is reported, not silently dropped.
+    #[serde(
+        rename = "extra_content",
+        default,
+        deserialize_with = "deserialize_optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extra_content: Option<Value>,
 }
 
 /// One element of a parts-array message content.
@@ -401,6 +416,13 @@ pub struct ToolCallDelta {
     pub function: Option<FunctionDelta>,
     #[serde(rename = "custom", skip_serializing_if = "Option::is_none")]
     pub custom: Option<CustomCallWire>,
+    #[serde(
+        rename = "extra_content",
+        default,
+        deserialize_with = "deserialize_optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extra_content: Option<Value>,
 }
 
 /// The incremental function payload of a tool call.

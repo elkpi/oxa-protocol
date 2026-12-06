@@ -136,6 +136,9 @@ func (f *customStreamFilter) filter(ev ir.Event) (ir.Event, []ir.Loss, error) {
 }
 
 func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
+	// Loss paths use the source event ordinal: the filter may drop whole
+	// events, so the encoder's own counter cannot stand in for it.
+	ordinal := e.customFilter.eventNumber
 	filtered, losses, err := e.customFilter.filter(ev)
 	if err != nil {
 		return nil, nil, err
@@ -143,7 +146,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 	if filtered == nil {
 		return nil, losses, nil
 	}
-	out, other, err := e.apply(filtered)
+	out, other, err := e.apply(filtered, ordinal)
 	if err != nil {
 		return nil, nil, err
 	}

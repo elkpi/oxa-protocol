@@ -1,0 +1,90 @@
+{
+  "name": "chatcompletions.stream.parallel-unsupported-position-to-ir",
+  "description": "A parallel chunk carries an unsupported tool at array position 0 whose native index is 1, and a supported continuation at position 1 whose native index is 0. The unsupported type loss is rooted at the chunk's array position so the audit does not absorb the supported call's unknown extra_content sibling; both losses report in source order (spec/02 §4, spec/10 N-CC-18).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "a",
+                  "type": "function",
+                  "function": { "name": "f", "arguments": "{" }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "id": "v",
+                  "type": "vendor_tool",
+                  "extra_content": { "vendor_unsupported": {} }
+                },
+                {
+                  "index": 0,
+                  "function": { "arguments": "}" },
+                  "extra_content": { "vendor_supported": {} }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "r", "model": "m" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "tool_use", "id": "a", "name": "f", "input": "{}" }
+      },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{" } },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "}" } },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "message_delta", "stop_reason": "tool_use", "usage": { "input_tokens": 0, "output_tokens": 0 } },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[0]",
+      "field": "type",
+      "reason": "unsupported-semantic"
+    },
+    {
+      "path": "choices[0].delta.tool_calls[1].extra_content.vendor_supported",
+      "field": "vendor_supported",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": ["stream", "tools", "loss", "parallel", "position", "raw-json"]
+}

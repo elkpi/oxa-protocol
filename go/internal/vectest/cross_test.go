@@ -132,9 +132,20 @@ func TestCrossVectorsForFiltersByPair(t *testing.T) {
 }
 
 // crossChatCompletions binds the Chat Completions face to the cross runner.
-type crossChatCompletions struct{}
+type crossChatCompletions struct {
+	geminiCompat bool
+}
 
 func (crossChatCompletions) Face() string { return "chatcompletions" }
+
+func (c *crossChatCompletions) SetVectorTags(tags []string) {
+	c.geminiCompat = false
+	for _, tag := range tags {
+		if tag == "gemini-compat-encode" {
+			c.geminiCompat = true
+		}
+	}
+}
 
 func (crossChatCompletions) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
 	return chatcompletions.DecodeRequestJSON(w)
@@ -144,8 +155,12 @@ func (crossChatCompletions) DecodeResponseWire(w json.RawMessage) (*ir.Response,
 	return chatcompletions.DecodeResponseJSON(w)
 }
 
-func (crossChatCompletions) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
-	out, losses, err := chatcompletions.EncodeRequest(req)
+func (c *crossChatCompletions) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	var opts []chatcompletions.Option
+	if c.geminiCompat {
+		opts = append(opts, chatcompletions.WithGeminiCompatOutput())
+	}
+	out, losses, err := chatcompletions.EncodeRequest(req, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,8 +168,12 @@ func (crossChatCompletions) EncodeRequestIR(req *ir.Request) (json.RawMessage, [
 	return raw, losses, err
 }
 
-func (crossChatCompletions) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
-	out, losses, err := chatcompletions.EncodeResponse(resp)
+func (c *crossChatCompletions) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+	var opts []chatcompletions.Option
+	if c.geminiCompat {
+		opts = append(opts, chatcompletions.WithGeminiCompatOutput())
+	}
+	out, losses, err := chatcompletions.EncodeResponse(resp, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -361,8 +380,9 @@ func TestRunCrossStreamComposesMatchedVectors(t *testing.T) {
 // TestCrossVectors runs the six ordered face pairs over the
 // cross/nonstream vectors through the real implementations.
 func TestCrossVectors(t *testing.T) {
+	ccConv := &crossChatCompletions{}
 	faces := map[string]Converter{
-		"chatcompletions": crossChatCompletions{},
+		"chatcompletions": ccConv,
 		"responses":       crossResponses{},
 		"anthropic":       crossAnthropic{},
 		"jev":             crossJev{},
@@ -409,16 +429,22 @@ func TestCrossVectors(t *testing.T) {
 // StreamConverter surface through closures, since the three faces' encoder
 // Apply methods return different concrete types.
 type crossStreamAdapter struct {
-	face   string
-	reset  func()
-	decode func(json.RawMessage) ([]ir.Event, error)
-	flush  func() ([]ir.Event, error)
-	losses func() []ir.Loss
-	apply  func(ir.Event) ([]json.RawMessage, []ir.Loss, error)
+	face    string
+	setTags func([]string)
+	reset   func()
+	decode  func(json.RawMessage) ([]ir.Event, error)
+	flush   func() ([]ir.Event, error)
+	losses  func() []ir.Loss
+	apply   func(ir.Event) ([]json.RawMessage, []ir.Loss, error)
 }
 
 func (a *crossStreamAdapter) Face() string       { return a.face }
 func (a *crossStreamAdapter) ResetStreamVector() { a.reset() }
+func (a *crossStreamAdapter) SetVectorTags(tags []string) {
+	if a.setTags != nil {
+		a.setTags(tags)
+	}
+}
 func (a *crossStreamAdapter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, error) {
 	return a.decode(raw)
 }
@@ -443,14 +469,29 @@ func marshalNativeEvents[T any](events []T) ([]json.RawMessage, error) {
 }
 
 func newCrossStreamAdapterCC() *crossStreamAdapter {
+	geminiCompat := false
+	mkEnc := func() *chatcompletions.StreamEncoder {
+		var opts []chatcompletions.Option
+		if geminiCompat {
+			opts = append(opts, chatcompletions.WithGeminiCompatOutput())
+		}
+		return chatcompletions.NewStreamEncoder(opts...)
+	}
 	dec := chatcompletions.NewStreamDecoder()
-	enc := chatcompletions.NewStreamEncoder()
+	enc := mkEnc()
 	return &crossStreamAdapter{
 		face: "chatcompletions",
+		setTags: func(tags []string) {
+			geminiCompat = false
+			for _, tag := range tags {
+				if tag == "gemini-compat-encode" {
+					geminiCompat = true
+				}
+			}
+		},
 		reset: func() {
 			dec = chatcompletions.NewStreamDecoder()
-			enc = chatcompletions.NewStreamEncoder()
-
+			enc = mkEnc()
 		},
 		decode: func(raw json.RawMessage) ([]ir.Event, error) { return dec.FeedJSON(raw) },
 		flush:  func() ([]ir.Event, error) { return dec.Flush() },

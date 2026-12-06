@@ -1,0 +1,111 @@
+{
+  "name": "chatcompletions.stream.dropped-slot-absorbs-earlier-entry-losses-to-ir",
+  "description": "One chunk first records a deferred signature and an unknown member for a still-unbound tool slot, then a later entry of the same native index carries an unsupported type. The dropped unit absorbs the earlier entry's extension and unknown-member losses, keeping one unsupported-semantic loss at the dropping entry; a sibling call still converts (spec/20 N-S-10).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "c0",
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "SIG",
+                      "vendor_note": true
+                    }
+                  },
+                  "unknown": 0
+                },
+                {
+                  "index": 0,
+                  "type": "vendor_tool"
+                },
+                {
+                  "index": 1,
+                  "id": "c1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "c1",
+          "name": "f",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Chat Completions streamed tool type \"vendor_tool\" has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "loss",
+    "position"
+  ]
+}

@@ -149,3 +149,26 @@ test("raw Responses stream indexes maintain the native lifecycle", () => {
   );
   assert.equal(decoder.Flush().length, 0);
 });
+
+test("chat losses preserve source order for a malformed extra_content", () => {
+  const call =
+    '{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"other_field":0,"extra_content":null}';
+  const response = chat.decodeResponseJSON(
+    `{"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[${call}]},"finish_reason":"tool_calls"}]}`,
+  );
+  assert.deepEqual(
+    response.losses.map((loss) => loss.field),
+    ["other_field", "extra_content"],
+  );
+  const streamCall =
+    '{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"other_field":0,"extra_content":null}';
+  const decoder = new chat.ChatCompletionsStreamDecoder();
+  decoder.feedJSON(
+    `{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[${streamCall}]},"finish_reason":"tool_calls"}]}`,
+  );
+  decoder.Flush();
+  assert.deepEqual(
+    decoder.Losses().map((loss) => loss.field),
+    ["other_field", "extra_content"],
+  );
+});

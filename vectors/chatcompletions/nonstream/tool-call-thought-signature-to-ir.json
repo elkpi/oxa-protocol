@@ -1,0 +1,51 @@
+{
+  "name": "chatcompletions.nonstream.tool-call-thought-signature-to-ir",
+  "description": "A Chat Completions response whose first tool call carries the Gemini OpenAI-compatibility extension extra_content.google.thought_signature maps that token verbatim to the IR tool_use signature; a second tool call without the extension maps without a signature (since 3.7.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "chatcompletions" },
+  "input": {
+    "id": "chatcmpl-sig",
+    "object": "chat.completion",
+    "created": 1720000000,
+    "model": "gemini-3-pro-preview",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" },
+              "extra_content": { "google": { "thought_signature": "SIG_A" } }
+            },
+            {
+              "id": "call_2",
+              "type": "function",
+              "function": { "name": "get_weather", "arguments": "{\"city\":\"London\"}" }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": { "prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20 }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "chatcmpl-sig",
+    "model": "gemini-3-pro-preview",
+    "content": [
+      { "type": "tool_use", "id": "call_1", "name": "get_weather", "input": "{\"city\":\"Paris\"}", "signature": "SIG_A" },
+      { "type": "tool_use", "id": "call_2", "name": "get_weather", "input": "{\"city\":\"London\"}" }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 12, "output_tokens": 8 }
+  },
+  "expected_losses": [],
+  "tags": ["response", "tools", "signature", "gemini"]
+}

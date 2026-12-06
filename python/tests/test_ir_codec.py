@@ -118,6 +118,22 @@ class CodecTest(unittest.TestCase):
         self.assertEqual(len(stream.events), 7)
         self.assertIsInstance(stream.events[0], MessageStart)
 
+    def test_raw_ir_documents_reject_duplicate_object_keys(self) -> None:
+        known = (
+            '{"specVersion":"0.3.0","model":"m","model":"other",'
+            '"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}'
+        )
+        unknown = (
+            '{"specVersion":"0.3.0","model":"m",'
+            '"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],'
+            '"vendor":{"k":1,"k":2}}'
+        )
+        for raw in (known, unknown):
+            with self.subTest(raw=raw), self.assertRaisesRegex(
+                ValueError, "duplicate object key"
+            ):
+                load_request(raw)
+
     def test_rejects_wrong_spec_version(self) -> None:
         bad = SPEC_RESPONSE.replace('"0.1.0"', '"9.9.9"')
         with self.assertRaises(CodecError):

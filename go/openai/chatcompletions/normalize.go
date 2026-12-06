@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -13,11 +14,79 @@ func loss(path, field string, reason ir.LossReason, detail string) ir.Loss {
 	return ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail}
 }
 
-// partSignatureLoss reports a text or tool_use block signature. Chat
-// Completions has no host field for it (spec/01 §3.4).
+// partSignatureLoss reports a text-block (or reasoning) signature that Chat
+// Completions cannot carry.
 func partSignatureLoss(path string) ir.Loss {
 	return loss(path, "signature", ir.LossUnmappedField,
-		"Chat Completions carries no signature field on content parts or tool_calls")
+		"Chat Completions carries no signature field on text content parts")
+}
+
+// decodeExtraContent classifies an opaque extra_content value. It returns the
+// mapped signature (empty when none) and whether the present value is a shape
+// that must be reported as an unmapped-field loss: a non-object wrapper, a
+// non-object google, or a null / non-string thought_signature. Only exact key
+// names (lowercase "google", "thought_signature") are recognized; unknown
+// sibling keys — including different case — are left to the raw JSON audit
+// (spec/10 N-CC-18).
+func decodeExtraContent(raw json.RawMessage) (signature string, invalid bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", true
+	}
+	// Decode into maps so only the exact lowercase keys are recognized: Go's
+	// struct unmarshaller matches field tags case-insensitively, which would
+	// let a "Google" sibling override the exact "google" value (spec/10 N-CC-18).
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &wrapper); err != nil {
+		return "", true
+	}
+	googleRaw, ok := wrapper["google"]
+	if !ok {
+		return "", false // no exact google key: unknown sibling keys are audited separately
+	}
+	googleRaw = bytes.TrimSpace(googleRaw)
+	if bytes.Equal(googleRaw, []byte("null")) {
+		return "", true
+	}
+	if len(googleRaw) == 0 || googleRaw[0] != '{' {
+		return "", true
+	}
+	var google map[string]json.RawMessage
+	if err := json.Unmarshal(googleRaw, &google); err != nil {
+		return "", true
+	}
+	sigRaw, ok := google["thought_signature"]
+	if !ok {
+		return "", false
+	}
+	sigRaw = bytes.TrimSpace(sigRaw)
+	if len(sigRaw) == 0 {
+		return "", false
+	}
+	if bytes.Equal(sigRaw, []byte("null")) {
+		return "", true
+	}
+	if err := json.Unmarshal(sigRaw, &signature); err != nil {
+		return "", true
+	}
+	return signature, false
+}
+
+// signatureExtraContent wraps a tool signature in the Gemini
+// extra_content.google.thought_signature wire shape.
+func signatureExtraContent(signature string) json.RawMessage {
+	quoted, _ := json.Marshal(signature) // a Go string always marshals to a JSON string
+	return json.RawMessage(`{"google":{"thought_signature":` + string(quoted) + `}}`)
+}
+
+// signatureExtraContentPtr is the streaming-delta form; the pointer keeps
+// ToolCallDelta comparable (see the field comment).
+func signatureExtraContentPtr(signature string) *json.RawMessage {
+	raw := signatureExtraContent(signature)
+	return &raw
 }
 
 // N-CC-1 normalizes Chat Completions string and parts-array content into IR
@@ -412,6 +481,12 @@ func decodeToolCalls(calls []ToolCall, path string) ([]ir.Block, []ir.Loss) {
 	var losses []ir.Loss
 	for i, call := range calls {
 		if call.Type == ir.ToolTypeCustom {
+			if len(call.ExtraContent) != 0 {
+				losses = append(losses, loss(
+					fmt.Sprintf("%s[%d]", path, i), "extra_content", ir.LossUnmappedField,
+					"extra_content is not supported on custom tool calls",
+				))
+			}
 			if call.Custom == nil {
 				losses = append(losses, loss(
 					fmt.Sprintf("%s[%d]", path, i), "custom", ir.LossUnsupportedSemantic,
@@ -456,9 +531,20 @@ func decodeToolCalls(calls []ToolCall, path string) ([]ir.Block, []ir.Loss) {
 			))
 			continue
 		}
-		blocks = append(blocks, ir.ToolUseBlock{
+		signature, invalid := decodeExtraContent(call.ExtraContent)
+		if invalid {
+			losses = append(losses, loss(
+				fmt.Sprintf("%s[%d]", path, i), "extra_content", ir.LossUnmappedField,
+				"unrecognized extra_content shape; only google.thought_signature is modeled",
+			))
+		}
+		block := ir.ToolUseBlock{
 			ID: call.ID, Name: call.Function.Name, Input: json.RawMessage(input),
-		})
+		}
+		if signature != "" {
+			block.Signature = signature
+		}
+		blocks = append(blocks, block)
 	}
 	return blocks, losses
 }
@@ -788,7 +874,7 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 
 // N-CC-9 renders assistant text and ToolUseBlocks, preserving the opaque
 // function.arguments text while unwrapping only the IR JSON string envelope.
-func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss, error) {
+func encodeAssistantMessage(blocks []ir.Block, path string, geminiCompatOutput bool) (Message, []ir.Loss, error) {
 	out := Message{Role: RoleAssistant}
 	text := ""
 	hasText := false
@@ -851,13 +937,18 @@ func encodeAssistantMessage(blocks []ir.Block, path string) (Message, []ir.Loss,
 			if err := json.Unmarshal(value.Input, &arguments); err != nil {
 				return Message{}, nil, fmt.Errorf("chatcompletions: %s[%d].input: tool input is not a JSON string: %w", path, i, err)
 			}
-			out.ToolCalls = append(out.ToolCalls, ToolCall{
+			call := ToolCall{
 				ID: value.ID, Type: ToolTypeFunction,
 				Function: FunctionWire{Name: value.Name, Arguments: arguments},
-			})
-			if value.Signature != "" {
-				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
 			}
+			if value.Signature != "" {
+				if geminiCompatOutput {
+					call.ExtraContent = signatureExtraContent(value.Signature)
+				} else {
+					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
+				}
+			}
+			out.ToolCalls = append(out.ToolCalls, call)
 		case ir.CustomToolUseBlock:
 			var inputStr string
 			if err := json.Unmarshal(value.Input, &inputStr); err != nil {

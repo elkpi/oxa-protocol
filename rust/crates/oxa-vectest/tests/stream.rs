@@ -256,7 +256,7 @@ fn run_stream_resets_optional_vector_state() {
 
     assert_clean(run_stream_in(&root, &mut conv));
 
-    assert_eq!(conv.reset_count, 2);
+    assert_eq!(conv.reset_count, 3);
     assert!(
         conv.second_started_clean,
         "second vector began with dirty state from the first vector"

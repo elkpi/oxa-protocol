@@ -60,18 +60,28 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     let decoded:
       | ReturnType<typeof decodeRequest>
       | ReturnType<typeof decodeResponse>;
-    let encoded: ReturnType<typeof encodeRequest>;
+    let encoded: { value: JsonObject; losses: readonly Loss[] };
+    // N-CC-18: a chatcompletions target honors gemini-compat-encode.
+    const encodeOptions =
+      (vector.document.target as JsonObject).protocol === "chatcompletions" &&
+      tags.includes("gemini-compat-encode")
+        ? { geminiCompatOutput: true }
+        : {};
     try {
       decoded = isResponse
         ? source.decodeResponse(vector.document.input as JsonObject)
         : source.decodeRequest(vector.document.input as JsonObject);
-      encoded = isResponse
-        ? target.encodeResponse(
-            decoded.value as Parameters<typeof encodeResponse>[0],
-          )
-        : target.encodeRequest(
-            decoded.value as Parameters<typeof encodeRequest>[0],
-          );
+      encoded = (
+        isResponse
+          ? (target.encodeResponse as unknown as (
+              value: JsonObject,
+              options?: Record<string, unknown>,
+            ) => { value: JsonObject; losses: readonly Loss[] })
+          : (target.encodeRequest as unknown as (
+              value: JsonObject,
+              options?: Record<string, unknown>,
+            ) => { value: JsonObject; losses: readonly Loss[] })
+      )(decoded.value as unknown as JsonObject, encodeOptions);
     } catch (error) {
       assert.fail(`${vector.name}: ${String(error)}`);
     }

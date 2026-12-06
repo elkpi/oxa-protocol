@@ -395,10 +395,55 @@ fn is_valid_https_url(raw: &str) -> bool {
 /// N-CC-3 appends function tool calls after the assistant's normal content.
 /// The opaque arguments text becomes the IR raw input text directly (INV-1;
 /// the Rust IR carries the text without its JSON string envelope).
+/// Classifies an opaque extra_content value. Returns the mapped signature
+/// (empty when none) and whether the present value is an unrecognized shape
+/// that must be reported as an unmapped-field loss: a non-object wrapper, a
+/// non-object google, a null wrapper/signature, or a non-string
+/// thought_signature. Only exact key names (lowercase "google",
+/// "thought_signature") are recognized; unknown sibling keys — including
+/// different case — are left to the raw JSON audit (spec/10 N-CC-18).
+pub(crate) fn classify_extra_content(extra: Option<&serde_json::Value>) -> (Option<String>, bool) {
+    let Some(ec) = extra else {
+        return (None, false);
+    };
+    if ec.is_null() {
+        return (None, true);
+    }
+    let Some(obj) = ec.as_object() else {
+        return (None, true);
+    };
+    let Some(google) = obj.get("google") else {
+        return (None, false);
+    };
+    if google.is_null() {
+        return (None, true);
+    }
+    let Some(go) = google.as_object() else {
+        return (None, true);
+    };
+    match go.get("thought_signature") {
+        None => (None, false),
+        Some(v) if v.is_null() => (None, true),
+        Some(v) => match v.as_str() {
+            Some(s) if !s.is_empty() => (Some(s.to_string()), false),
+            Some(_) => (None, false),
+            None => (None, true),
+        },
+    }
+}
+
 pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, Vec<Loss>) {
     let mut blocks = Vec::with_capacity(calls.len());
     let mut losses = Vec::new();
     for (index, call) in calls.iter().enumerate() {
+        if call.kind == TOOL_TYPE_CUSTOM && call.extra_content.is_some() {
+            losses.push(loss(
+                format!("{path}[{index}]"),
+                "extra_content",
+                LossReason::UnmappedField,
+                "extra_content is not supported on custom tool calls",
+            ));
+        }
         if call.kind == TOOL_TYPE_CUSTOM
             && let Some(custom) = &call.custom
         {
@@ -423,12 +468,21 @@ pub(crate) fn decode_tool_calls(calls: &[ToolCall], path: &str) -> (Vec<Block>, 
             continue;
         }
         let func = call.function.clone().unwrap_or_default();
+        let (signature, invalid) = classify_extra_content(call.extra_content.as_ref());
+        if invalid {
+            losses.push(loss(
+                format!("{path}[{index}]"),
+                "extra_content",
+                LossReason::UnmappedField,
+                "unrecognized extra_content shape; only google.thought_signature is modeled",
+            ));
+        }
         blocks.push(Block::ToolUse {
             id: call.id.clone(),
             name: func.name,
             input: func.arguments,
             native: Vec::new(),
-            signature: None,
+            signature,
         });
     }
     (blocks, losses)
@@ -929,7 +983,11 @@ pub(crate) fn encode_user_content(
 /// N-CC-9 renders assistant text and tool_use blocks, preserving the opaque
 /// function.arguments text (INV-1; the Rust IR input already carries the raw
 /// text without its JSON string envelope).
-pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message, Vec<Loss>) {
+pub(crate) fn encode_assistant_message(
+    blocks: &[Block],
+    path: &str,
+    gemini_compat_output: bool,
+) -> (Message, Vec<Loss>) {
     let mut out = Message {
         role: ROLE_ASSISTANT.to_string(),
         ..Message::default()
@@ -1008,8 +1066,20 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                 }
             }
             Block::ToolUse { id, name, input, signature, .. } => {
-                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
-                    losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
+                let extra_content = signature
+                    .as_ref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        serde_json::json!({ "google": { "thought_signature": s } })
+                    })
+                    .filter(|_| gemini_compat_output);
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) && !gemini_compat_output {
+                    losses.push(loss(
+                        format!("{path}[{index}].signature"),
+                        "signature",
+                        LossReason::UnmappedField,
+                        "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
+                    ));
                 }
                 out.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                     id: id.clone(),
@@ -1022,6 +1092,7 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                         arguments: input.clone(),
                     }),
                     custom: None,
+                    extra_content,
                 });
             }
             Block::CustomToolUse { id, name, input, .. } => {
@@ -1033,6 +1104,7 @@ pub(crate) fn encode_assistant_message(blocks: &[Block], path: &str) -> (Message
                         name: Some(name.clone()),
                         input: Some(input.clone()),
                     }),
+                    extra_content: None,
                 });
             }
             Block::Document { .. } => losses.push(loss(

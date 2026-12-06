@@ -32,6 +32,9 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder { return &StreamDecoder{o: 
 
 // FeedJSON accepts one parsed SSE data object.
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, err
+	}
 	if d.flushed {
 		return nil, fmt.Errorf("interactions: event after Flush")
 	}

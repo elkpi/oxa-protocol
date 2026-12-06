@@ -1,0 +1,114 @@
+{
+  "name": "chatcompletions.stream.case-variant-envelope-members-to-ir",
+  "description": "A chunk carries exact lowercase envelope members alongside case-variant siblings: a `Delta` object with a tool call whose native index is missing, and a top-level `Choices` array whose second choice has a malformed function payload. Only exact-name members participate in typed decoding, so the lowercase first choice converts and both case-variant members are audited as unmapped-field (spec/20 N-S-5).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "ok"
+            },
+            "Delta": {
+              "tool_calls": [
+                {
+                  "id": "x",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "Choices": [
+          {
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "type": "function",
+                  "function": {
+                    "arguments": 42
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "ok"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].Delta",
+      "field": "Delta",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "Choices",
+      "field": "Choices",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "raw-json",
+    "loss"
+  ]
+}
