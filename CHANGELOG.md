@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.7.0] - 2026-12-07
+
+### Added
+
+- Chat Completions maps the Gemini OpenAI-compatibility tool-call extension
+  `extra_content.google.thought_signature` to `ToolUseBlock.Signature` across
+  all five implementations (spec/10 N-CC-18), with opt-in Gemini-compatible
+  encoding (`gemini_compat_output`). Malformed extension values report one
+  `unmapped-field` loss per occurrence and never fail the stream.
+- Streaming decoders and raw JSON entrypoints reject duplicate object member
+  names; envelope members are recognized only by exact lowercase names, so a
+  case-variant member is audited as unknown and never reaches typed decoding.
+  Every decoder exposes an incremental loss accessor (`LossesSince` /
+  `losses_since`).
+- Tool-call variant binding, descendant absorption, per-slot deferred signature
+  resolution, and first-choice-only stream decoding are specified and covered
+  across all five languages. The shared suite contains 927 vectors.
+
+### Fixed
+
+- Keep deferred signature losses linear and source-ordered, preserve snapshot
+  and reference semantics of the loss accessors, restore C++ copy/move and
+  `noexcept`, and keep Rust `StreamDecoder` `Send + Sync`.
+
 ### Added
 
 - Chat Completions now maps the Gemini OpenAI-compatibility tool-call extension

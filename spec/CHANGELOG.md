@@ -7,6 +7,12 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+## 3.7.0 - 2026-12-07
+
+- Chat Completions maps Gemini's OpenAI-compatibility `extra_content.google.thought_signature` to IR tool signatures (spec/10 N-CC-18), with opt-in Gemini-compatible encoding.
+- Streaming semantics cover tool-call variant binding, descendant absorption, deferred signature losses, first-choice-only typed decoding, exact-name envelope members, duplicate-key rejection, and incremental loss accessors (spec/20).
+- The shared suite carries 927 vectors; the IR contract remains 0.3.0.
+
 ## 3.6.0 - 2026-12-05
 
 - Interactions message-boundary and fidelity pass (spec/22): `user_input` joins the open user message only inside a tool turn (previous step would be a `function_result`), so two plain user messages, and two adjacent assistant messages, keep their wire form; the boundary that the wire cannot encode is documented as not lossless (§7). Dropped unknown/server steps are now transparent to the same-side joining history (N-IX-3). The projection must be non-empty and start with a user message, else it is a structural error (INV-2). `ResponseFormat.name` and `.description` report one `unmapped-field` loss each on encode (N-IX-15). Rust and C++ now preserve the `response_format.schema` source text across the JSON-text encode, and Python rejects a mutated schema whose source sidecar no longer matches by value (spec/01 §3.7.1).

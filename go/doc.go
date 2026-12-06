@@ -30,9 +30,8 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v3.6.0 adds the Google Gemini Interactions face (spec/22) across all five
-// implementations: non-streaming and streaming, function tools and results,
-// thought summaries and signatures, usage, and explicit losses for excluded
-// constructs. Every language wave passes the shared 898-vector suite
-// (spec/README).
-const Version = "3.6.0"
+// v3.7.0 maps the Gemini OpenAI-compatibility tool-call extension
+// extra_content.google.thought_signature to IR tool signatures across all five
+// implementations (spec/10 N-CC-18), with opt-in Gemini-compatible encoding.
+// Every language wave passes the shared 927-vector suite (spec/README).
+const Version = "3.7.0"
