@@ -13,6 +13,19 @@ def _reject_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate object key: {key}")
+        seen.add(key)
+    return dict(pairs)
+
+
+def reject_duplicate_keys(raw_text: str) -> None:
+    json.loads(raw_text, object_pairs_hook=_reject_duplicate_keys)
+
+
 _PATH_PART_RE = re.compile(r'([^\.\[\]]+)|\[(\d+)\]')
 
 
@@ -44,6 +57,7 @@ def format_path(path: tuple[str | int, ...]) -> str:
 
 class RawDocument:
     def __init__(self, text: str):
+        reject_duplicate_keys(text)
         self.text = text
         self.decoder = json.JSONDecoder(parse_constant=_reject_constant)
         self.data = json.loads(text, parse_constant=_reject_constant)
@@ -187,6 +201,8 @@ def _audit(
     kind: str,
     document: RawDocument | None,
     existing: list[Loss] | tuple[Loss, ...] = (),
+    absorbed_paths: tuple[str, ...] = (),
+    shape_overrides: dict[tuple[str | int, ...], str] | None = None,
 ):
     profile = PROFILES[face]
     losses: list[Loss] = []
@@ -194,6 +210,18 @@ def _audit(
     if document:
         positions.update(document.key_positions)
     dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
+    # A parent-level extra_content loss covers the whole extension unit; do not
+    # additionally audit its child keys (spec/10 N-CC-18).
+    dropped.update(
+        f"{loss.path}.extra_content"
+        for loss in existing
+        if loss.field == "extra_content"
+    )
+    # Chunk array positions of native units already reported unsupported are
+    # absorbed too, so their later deltas add no audit losses (spec/20 N-S-10).
+    for path in absorbed_paths:
+        dropped.add(path)
+        dropped.add(f"{path}.extra_content")
     fallback = 1 << 60
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
@@ -229,6 +257,8 @@ def _audit(
             tool_type = value.get("type")
             if isinstance(tool_type, str) and tool_type and tool_type not in ("function", "custom", "apply_patch", "namespace", "toolbox"):
                 return
+        if shape_overrides is not None:
+            shape = shape_overrides.get(path, shape)
         fields = profile.get(shape)
         if not fields:
             return
@@ -352,11 +382,24 @@ def audit_feed(face: str):
             if not is_skipped and getattr(self, "_skipped_item", False):
                 is_skipped = True
             before = len(self._losses)
-            events = function(self, wire, document or "")
-            audited, positions = _audit(wire, face, "event", document, self._losses[before:])
-            if is_skipped:
-                audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
-            self._losses[before:] = _merge(self._losses[before:], audited, positions)
-            return events
+            try:
+                events = function(self, wire, document or "")
+                audited, positions = _audit(
+                    wire,
+                    face,
+                    "event",
+                    document,
+                    self._losses[before:],
+                    absorbed_paths=tuple(getattr(self, "_skipped_tool_positions", ())),
+                    shape_overrides=getattr(self, "_tool_call_shapes", None),
+                )
+                if is_skipped:
+                    audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
+                self._losses[before:] = _merge(self._losses[before:], audited, positions)
+                return events
+            finally:
+                finish_extensions = getattr(self, "_finish_tool_extensions", None)
+                if finish_extensions is not None:
+                    finish_extensions(before)
         return feed
     return decorate

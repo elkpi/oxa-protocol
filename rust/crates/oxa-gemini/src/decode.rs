@@ -289,6 +289,7 @@ pub fn decode_request_json(
     raw: &str,
     config: &Config,
 ) -> Result<(oxa_ir::Request, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Request =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
     let (request, mut losses) = decode_request(&wire, config)?;
@@ -404,6 +405,7 @@ pub fn decode_response_json(
     raw: &str,
     config: &Config,
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire = Response::from_text_retained_candidate(raw)
         .map_err(|err| Error::new(format!("gemini: response: {err}")))?;
     let (response, mut losses) = decode_response(&wire, config)?;

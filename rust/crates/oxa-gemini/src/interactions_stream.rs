@@ -144,6 +144,7 @@ impl StreamDecoder {
     }
 
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
+        oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
         let before = self.losses.len();
         let events = self.feed(&serde_json::from_str(raw)?)?;
         crate::decode::order_json_losses(raw, &mut self.losses[before..])?;

@@ -323,6 +323,16 @@ Status compare_json_impl(const json::Value& exp, const json::Value& act, const s
     return invalid_argument(path + ": kind mismatch");
 }
 
+// Clears per-vector adapter options when the harness leaves its scope, so a
+// conversion attempted after a run does not inherit the last vector's tags.
+template <typename T>
+struct TagReset {
+    const T* conv;
+    ~TagReset() {
+        if (conv) conv->set_vector_tags({});
+    }
+};
+
 }  // namespace
 
 Status compare_json(const json::Value& expected, const json::Value& actual) {
@@ -365,6 +375,11 @@ Status compare_losses(const std::vector<ir::Loss>& expected,
     return ok_status();
 }
 
+// N-CC-18: chatcompletions adapters honor the gemini-compat-encode tag.
+static bool vector_wants_gemini_compat(const Vector& vec) {
+    return std::find(vec.tags.begin(), vec.tags.end(), "gemini-compat-encode") != vec.tags.end();
+}
+
 StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
@@ -380,6 +395,8 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
     report.skipped = 0;
 
     for (const auto& vec : vectors) {
+        conv.set_vector_tags(vec.tags);
+        TagReset<Converter> reset_tags{&conv};
         if (vec.conversion == "to-ir") {
             if (!vec.expected_ir.has_value()) {
                 report.failures.push_back({vec.name, "to-ir vector missing expected_ir"});
@@ -523,6 +540,15 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
         }
         const Converter* src = find_conv(vec.source_protocol);
         const Converter* tgt = find_conv(vec.target_protocol);
+        TagReset<Converter> reset_tags{tgt && tgt->face() == "chatcompletions" ? tgt : nullptr};
+        // N-CC-18: a chatcompletions target honors gemini-compat-encode.
+        if (tgt && tgt->face() == "chatcompletions") {
+            if (vector_wants_gemini_compat(vec)) {
+                tgt->set_vector_tags({"gemini-compat-encode"});
+            } else {
+                tgt->set_vector_tags({});
+            }
+        }
         // Gemini vectors are skipped only while the C++ converter is absent.
         // Once registered, they must be executed like every other face.
         if ((vec.source_protocol == "gemini" && !src) ||
@@ -640,6 +666,8 @@ StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& 
     report.skipped = 0;
 
     for (const auto& vec : vectors) {
+        conv.set_vector_tags(vec.tags);
+        TagReset<StreamConverter> reset_tags{&conv};
         conv.reset_stream_vector();
         if (vec.conversion == "to-ir") {
             if (!vec.expected_ir.has_value()) {
@@ -742,6 +770,14 @@ StatusOr<Report> run_cross_stream(StreamConverter& source,
 
     Report report;
     for (const auto* vec : matched) {
+        TagReset<StreamConverter> reset_tags{target.face() == "chatcompletions" ? &target : nullptr};
+        if (target.face() == "chatcompletions") {
+            if (vector_wants_gemini_compat(*vec)) {
+                target.set_vector_tags({"gemini-compat-encode"});
+            } else {
+                target.set_vector_tags({});
+            }
+        }
         source.reset_stream_vector();
         target.reset_stream_vector();
         if (!vec->expected_output.has_value()) {

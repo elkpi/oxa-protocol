@@ -1,0 +1,93 @@
+{
+  "name": "chatcompletions.stream.case-variant-chunk-members-to-ir",
+  "description": "A chunk carries exact lowercase id, model, choices and finish_reason next to case-variant `Usage` and `ID` siblings. Only exact-name members participate in typed decoding, so the case-variant usage never reaches the IR usage and both case-variant members are audited as unmapped-field (spec/20 N-S-5).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "ok"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "Usage": {
+          "prompt_tokens": 5,
+          "completion_tokens": 7,
+          "total_tokens": 12
+        },
+        "ID": "other"
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "ok"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "Usage",
+      "field": "Usage",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "ID",
+      "field": "ID",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "raw-json",
+    "loss"
+  ]
+}

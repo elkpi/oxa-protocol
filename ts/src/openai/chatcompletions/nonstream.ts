@@ -52,7 +52,13 @@ import type {
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** N-CC-18: opts encode into rendering tool signatures as
+   * extra_content.google.thought_signature; default off (standard Chat
+   * targets never receive the non-standard field). */
+  readonly geminiCompatOutput?: boolean;
 }
+
+import { classifyExtraContentValue } from "./extra-content.js";
 
 const AUDIO_LOSS_DETAIL =
   "audio input has no representation on the target face";
@@ -723,7 +729,12 @@ export function encodeRequest(
     const message = request.messages[index]!;
     if (message.role === "assistant") {
       messages.push(
-        encodeAssistant(message.content, `messages[${index}].content`, losses),
+        encodeAssistant(
+          message.content,
+          `messages[${index}].content`,
+          losses,
+          options.geminiCompatOutput === true,
+        ),
       );
       continue;
     }
@@ -1031,7 +1042,12 @@ export function encodeResponse(
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
-  const message = encodeAssistant(response.content, "content", losses);
+  const message = encodeAssistant(
+    response.content,
+    "content",
+    losses,
+    options.geminiCompatOutput === true,
+  );
   let finishReason: string;
   switch (response.stop_reason) {
     case "end_turn":
@@ -1297,6 +1313,10 @@ function decodeToolCalls(
     const call = object(calls[index], `${path}[${index}]`);
     const type = string(call.type, `${path}[${index}].type`);
     if (type === "custom") {
+      if (call.extra_content !== undefined)
+        losses.push(
+          loss(`${path}[${index}]`, "extra_content", "unmapped-field"),
+        );
       const c = object(call.custom, `${path}[${index}].custom`);
       blocks.push({
         type: "custom_tool_use",
@@ -1311,6 +1331,11 @@ function decodeToolCalls(
       continue;
     }
     const fn = object(call.function, `${path}[${index}].function`);
+    const { signature, invalid } = classifyExtraContentValue(
+      call.extra_content,
+    );
+    if (invalid)
+      losses.push(loss(`${path}[${index}]`, "extra_content", "unmapped-field"));
     blocks.push({
       type: "tool_use",
       id: string(call.id, `${path}[${index}].id`),
@@ -1318,6 +1343,7 @@ function decodeToolCalls(
       input: jsonText(
         string(fn.arguments, `${path}[${index}].function.arguments`),
       ),
+      ...(signature === undefined ? {} : { signature }),
     });
   }
   return blocks;
@@ -1539,6 +1565,7 @@ function encodeAssistant(
   blocks: readonly Block[],
   path: string,
   losses: Loss[],
+  geminiCompatOutput = false,
 ): JsonObject {
   let content = "";
   let hasText = false;
@@ -1635,17 +1662,26 @@ function encodeAssistant(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
     } else if (block.type === "tool_use") {
-      if (block.signature !== undefined)
+      if (block.signature !== undefined && block.signature !== "") {
+        if (geminiCompatOutput) {
+          toolCalls.push({
+            id: block.id,
+            type: "function",
+            function: { name: block.name, arguments: block.input },
+            extra_content: {
+              google: { thought_signature: block.signature },
+            },
+          });
+          continue;
+        }
         losses.push(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
+      }
       toolCalls.push({
         id: block.id,
         type: "function",
-        function: {
-          name: block.name,
-          arguments: block.input,
-        },
+        function: { name: block.name, arguments: block.input },
       });
     } else if (block.type === "web_search_call")
       losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));

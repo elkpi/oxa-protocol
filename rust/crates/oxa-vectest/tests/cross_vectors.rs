@@ -59,10 +59,62 @@ macro_rules! converter {
 }
 
 converter!(Anthropic, "anthropic", anthropic);
-converter!(ChatCompletions, "chatcompletions", chatcompletions);
 converter!(Gemini, "gemini", gemini);
 converter!(Responses, "responses", responses);
 converter!(Jev, "jev", jev);
+
+/// ChatCompletions supports the N-CC-18 "gemini-compat-encode" vector tag.
+struct ChatCompletions {
+    config: chatcompletions::Config,
+    live: std::cell::RefCell<chatcompletions::Config>,
+}
+
+impl Converter for ChatCompletions {
+    fn face(&self) -> &'static str {
+        "chatcompletions"
+    }
+
+    fn set_vector_tags(&self, tags: &[String]) {
+        let compat = tags.iter().any(|tag| tag == "gemini-compat-encode");
+        let mut cfg = self.config.clone();
+        cfg.gemini_compat_output = compat;
+        *self.live.borrow_mut() = cfg;
+    }
+
+    fn decode_request_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
+        chatcompletions::decode_request_json(wire, &self.config).map_err(|err| err.to_string())
+    }
+
+    fn decode_response_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
+        chatcompletions::decode_response_json(wire, &self.config).map_err(|err| err.to_string())
+    }
+
+    fn encode_request_ir(
+        &self,
+        request: &oxa_ir::Request,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) = chatcompletions::encode_request(request, &self.live.borrow())
+            .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+
+    fn encode_response_ir(
+        &self,
+        response: &oxa_ir::Response,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) = chatcompletions::encode_response(response, &self.live.borrow())
+            .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+}
 
 fn assert_cross(source: &dyn Converter, target: &dyn Converter, expected: usize) {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -111,6 +163,7 @@ fn nonstream_cross_vectors() {
     };
     let chatcompletions = ChatCompletions {
         config: chatcompletions::Config::default(),
+        live: std::cell::RefCell::new(chatcompletions::Config::default()),
     };
     let responses = Responses {
         config: responses::Config::default(),
@@ -136,7 +189,7 @@ fn nonstream_cross_vectors() {
         config: gemini::Config::default(),
     };
     assert_cross(&gemini, &chatcompletions, 2);
-    assert_cross(&chatcompletions, &gemini, 3);
+    assert_cross(&chatcompletions, &gemini, 4);
     assert_cross(&gemini, &responses, 3);
     assert_cross(&responses, &gemini, 4);
     assert_cross(&gemini, &anthropic, 3);

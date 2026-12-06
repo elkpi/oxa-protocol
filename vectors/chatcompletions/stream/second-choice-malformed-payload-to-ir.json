@@ -1,0 +1,107 @@
+{
+  "name": "chatcompletions.stream.second-choice-malformed-payload-to-ir",
+  "description": "Only choices[0] is decoded. A malformed function payload in a second choice and an unsupported type in a third choice are envelope data and cannot fail the conversion of the first-choice text.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "m",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "hello"
+            },
+            "finish_reason": "stop"
+          },
+          {
+            "index": 1,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "v",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": 42
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          },
+          {
+            "index": 2,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "w",
+                  "type": 17
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "m",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "hello"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "stream",
+    "tools",
+    "envelope",
+    "raw-json"
+  ]
+}

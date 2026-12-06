@@ -105,6 +105,10 @@ produce additional losses. Absorption follows the source structure: a
 property whose name merely spells the dropped unit's path is not inside
 that unit and still reports its own loss.
 
+A raw JSON decoding entrypoint MUST treat a document that repeats an object
+member name as malformed JSON and return a structural error; a repeated key is
+not a semantic loss.
+
 A JSON decoding entrypoint MUST retain enough source structure to report
 unrecognized fields before a typed representation discards them. A typed
 in-memory value cannot report keys that are not represented in that value;

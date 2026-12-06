@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
 from oxa._wire import RawDocument, audit_feed
 from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
+    LOSS_UNMAPPED_FIELD,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
@@ -31,7 +33,16 @@ from oxa.ir import (
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import TOOL_TYPE_FUNCTION
 from oxa.openai.chatcompletions.decode import decode_finish_reason
-from oxa.openai.chatcompletions.normalize import loss
+from oxa.openai.chatcompletions.normalize import _classify_extra_content, loss
+
+
+@dataclass(slots=True)
+class _ToolExtensionOccurrence:
+    # The marker index stays valid because resolution hides entries instead of
+    # moving them (spec/02 §4).
+    marker: int
+    children: list[int]
+    parent: Loss
 
 
 @dataclass(slots=True)
@@ -41,7 +52,15 @@ class _StreamToolCall:
     name: str = ""
     fragments: list[str] = field(default_factory=list)
     skipped: bool = False
-    tool_type: str = "function"
+    tool_type: str = ""
+    signature: str = ""
+    extensions: list[_ToolExtensionOccurrence] = field(default_factory=list)
+    dirty: bool = False
+
+
+def _tool_extension_loss(path: str) -> Loss:
+    return loss(path, "extra_content", LOSS_UNMAPPED_FIELD,
+                "unrecognized extra_content shape; only google.thought_signature is modeled")
 
 
 class StreamDecoder:
@@ -50,6 +69,16 @@ class StreamDecoder:
     __slots__ = (
         "_table",
         "_losses",
+        "_skipped_tool_positions",
+        "_tool_call_shapes",
+        "_staged_extensions",
+        "_resolution_queue",
+        "_hidden",
+        "_hidden_refs",
+        "_visible",
+        "_fresh",
+        "_fresh_seen",
+        "_dropped_paths",
         "_started",
         "_role",
         "_thinking_open",
@@ -83,9 +112,45 @@ class StreamDecoder:
         self._usage: Usage | None = None
         self._flushed = False
         self._tool_calls: list[_StreamToolCall] = []
+        self._skipped_tool_positions: list[str] = []
+        self._tool_call_shapes: dict[tuple[str | int, ...], str] = {}
+        self._staged_extensions: dict[str, _StreamToolCall] = {}
+        self._resolution_queue: list[_StreamToolCall] = []
+        # Object ids are pinned with references so a replaced marker's id
+        # cannot be reused by a later loss and hidden accidentally.
+        self._hidden: set[int] = set()
+        self._hidden_refs: dict[int, Loss] = {}
+        self._visible: list[Loss] | None = None
+        self._fresh: list[tuple[int, Loss]] = []
+        self._fresh_seen: set[int] = set()
+        self._dropped_paths: list[str] = []
+
+    def _push_fresh(self, index: int, item: Loss) -> None:
+        if index in self._fresh_seen:
+            return
+        self._fresh_seen.add(index)
+        self._fresh.append((index, item))
 
     def losses(self) -> list[Loss]:
-        return list(self._losses)
+        if self._visible is None:
+            self._visible = [
+                item for item in self._losses if id(item) not in self._hidden
+            ]
+        self._fresh = []
+        return list(self._visible)
+
+    def losses_since(self) -> list[Loss]:
+        """Losses that became visible since the previous read, in source order."""
+        ordered = sorted(self._fresh, key=lambda entry: entry[0])
+        self._fresh = []
+        return [item for _, item in ordered]
+
+    def _hide(self, item: Loss) -> None:
+        self._hidden.add(id(item))
+        self._hidden_refs[id(item)] = item
+
+    def _show(self, item: Loss) -> None:
+        self._hidden.discard(id(item))
 
     def feed_json(self, raw_text: str) -> list[Event]:
         document = RawDocument(raw_text)
@@ -96,6 +161,11 @@ class StreamDecoder:
         """Pushes one wire chunk and returns any IR events it completes."""
         if self._flushed:
             raise ValueError("chatcompletions: chunk fed after stream flush")
+
+        # Array positions of slots reported unsupported in this chunk are
+        # collected while recording and absorbed by the audit (spec/20 N-S-10).
+        self._skipped_tool_positions.clear()
+        self._tool_call_shapes.clear()
 
         usage_raw = chunk.get("usage")
         if isinstance(usage_raw, dict):
@@ -199,9 +269,99 @@ class StreamDecoder:
 
         return events
 
+    def _finish_tool_extensions(self, before: int) -> None:
+        if self._staged_extensions:
+            index = before
+            occurrences: list[tuple[_StreamToolCall, _ToolExtensionOccurrence]] = []
+            while index < len(self._losses):
+                item = self._losses[index]
+                slot = self._staged_extensions.get(item.path) if not item.field else None
+                if slot is None:
+                    index += 1
+                    continue
+                children: list[int] = []
+                child = index + 1
+                while child < len(self._losses):
+                    entry = self._losses[child]
+                    parent = entry.path.removesuffix(f".{entry.field}")
+                    if parent not in (item.path, f"{item.path}.google"):
+                        break
+                    children.append(child)
+                    child += 1
+                # Withhold the marker and its children until the slot binds.
+                self._hide(item)
+                for position in children:
+                    self._hide(self._losses[position])
+                occurrences.append((
+                    slot,
+                    _ToolExtensionOccurrence(
+                        index,
+                        children,
+                        _tool_extension_loss(item.path.removesuffix(".extra_content")),
+                    ),
+                ))
+                index += 1 + len(children)
+            for slot, occurrence in occurrences:
+                slot.extensions.append(occurrence)
+            self._staged_extensions.clear()
+
+        # Native extension losses for an earlier entry of a slot dropped later
+        # in this chunk are absorbed with the unit (spec/20 N-S-10).
+        if self._dropped_paths:
+            dropped = set(self._dropped_paths)
+            for index in range(before, len(self._losses)):
+                item = self._losses[index]
+                if item.field == "extra_content" and item.path in dropped:
+                    self._hide(item)
+            self._dropped_paths = []
+
+        cross_visible = False
+        for slot in self._resolution_queue:
+            slot.dirty = False
+            extensions = list(slot.extensions)
+            slot.extensions = []
+            if slot.skipped:
+                for occurrence in extensions:
+                    self._hide(self._losses[occurrence.marker])
+                    for child in occurrence.children:
+                        self._hide(self._losses[child])
+                continue
+            for occurrence in extensions:
+                if slot.tool_type == "custom":
+                    self._losses[occurrence.marker] = occurrence.parent
+                    self._push_fresh(occurrence.marker, occurrence.parent)
+                    if occurrence.marker < before:
+                        cross_visible = True
+                    for child in occurrence.children:
+                        self._hide(self._losses[child])
+                else:
+                    for child in occurrence.children:
+                        self._show(self._losses[child])
+                        self._push_fresh(child, self._losses[child])
+                        if child < before:
+                            cross_visible = True
+        self._resolution_queue = []
+        for index in range(before, len(self._losses)):
+            item = self._losses[index]
+            if id(item) not in self._hidden:
+                self._push_fresh(index, item)
+        if cross_visible:
+            # Invalidate; the next read rebuilds once, so binding n deferred
+            # units stays linear when losses are read at the end.
+            self._visible = None
+            return
+        if self._visible is None:
+            return
+        for index in range(before, len(self._losses)):
+            item = self._losses[index]
+            if id(item) not in self._hidden:
+                self._visible.append(item)
+
     def _record_tool_calls(self, calls: list[dict[str, Any]]) -> None:
-        for call in calls:
-            idx = int(call.get("index", 0))
+        for position, call in enumerate(calls):
+            idx = call.get("index")
+            if type(idx) is not int or idx < 0:
+                raise ValueError("chatcompletions: tool_calls index must be a non-negative integer")
             if idx > len(self._tool_calls):
                 raise ValueError(
                     f"chatcompletions: tool_calls index {idx} is not the next consecutive native index"
@@ -210,7 +370,10 @@ class StreamDecoder:
                 self._tool_calls.append(_StreamToolCall(index=idx))
 
             record = self._tool_calls[idx]
+            was_bound = bool(record.tool_type)
             call_id = call.get("id")
+            if call_id is not None and not isinstance(call_id, str):
+                raise ValueError(f"chatcompletions: tool_calls[{idx}] id must be a string")
             if call_id:
                 if record.id and record.id != call_id:
                     raise ValueError(
@@ -218,23 +381,68 @@ class StreamDecoder:
                     )
                 record.id = call_id
 
+            # A string type binds the variant; an explicit non-string value
+            # (including null) is one unsupported unit; an omitted type never
+            # rebinds a bound slot (spec/20 N-S-10).
+            has_type = "type" in call
             kind = call.get("type")
-            if kind == "custom" or (isinstance(call.get("custom"), dict) and kind is None):
-                record.tool_type = "custom"
-
-            if kind is not None and kind != TOOL_TYPE_FUNCTION and kind != "custom" and not record.skipped:
-                self._losses.append(
-                    loss(
-                        f"choices[0].delta.tool_calls[{idx}]",
-                        "type",
-                        LOSS_UNSUPPORTED_SEMANTIC,
-                        f"Chat Completions streamed tool type {kind!r} has no IR equivalent",
+            if has_type and not isinstance(kind, str):
+                if not record.skipped:
+                    self._losses.append(
+                        loss(
+                            f"choices[0].delta.tool_calls[{position}]",
+                            "type",
+                            LOSS_UNSUPPORTED_SEMANTIC,
+                            "Chat Completions streamed tool type must be a string",
+                        )
                     )
-                )
-                record.skipped = True
+                    record.skipped = True
+            elif has_type and kind != TOOL_TYPE_FUNCTION and kind != "custom":
+                # Loss paths follow the chunk's array position, not the native
+                # index (spec/02 §4 source encounter order).
+                if not record.skipped:
+                    self._losses.append(
+                        loss(
+                            f"choices[0].delta.tool_calls[{position}]",
+                            "type",
+                            LOSS_UNSUPPORTED_SEMANTIC,
+                            f"Chat Completions streamed tool type {kind!r} has no IR equivalent",
+                        )
+                    )
+                    record.skipped = True
+            elif has_type and not record.skipped:
+                if record.tool_type and record.tool_type != kind:
+                    raise ValueError(f"chatcompletions: tool_calls[{idx}] has conflicting tool types")
+                record.tool_type = kind
+            elif not record.tool_type:
+                if isinstance(call.get("custom"), dict):
+                    record.tool_type = "custom"
+                elif isinstance(call.get("function"), dict):
+                    record.tool_type = TOOL_TYPE_FUNCTION
 
+            if record.skipped or (not was_bound and record.tool_type):
+                if not record.dirty:
+                    record.dirty = True
+                    self._resolution_queue.append(record)
             if record.skipped:
                 continue
+
+            if record.tool_type:
+                path = ("choices", 0, "delta", "tool_calls", position)
+                self._tool_call_shapes[path] = f"{record.tool_type}_tool_delta"
+
+            if "extra_content" in call:
+                sig, invalid = _classify_extra_content(call)
+                path = f"choices[0].delta.tool_calls[{position}]"
+                if invalid or record.tool_type == "custom":
+                    self._losses.append(_tool_extension_loss(path))
+                else:
+                    if not record.tool_type:
+                        marker = f"{path}.extra_content"
+                        self._staged_extensions[marker] = record
+                        self._losses.append(loss(marker, "", LOSS_UNMAPPED_FIELD, ""))
+                    if sig:
+                        record.signature = sig
 
             if record.tool_type == "custom":
                 custom = call.get("custom")
@@ -251,6 +459,15 @@ class StreamDecoder:
                     record.name += func["name"]
                 if func.get("arguments") is not None:
                     record.fragments.append(func["arguments"])
+
+        # A slot dropped later in the same chunk absorbs losses recorded for its
+        # earlier entries (spec/20 N-S-10).
+        self._dropped_paths = [
+            f"choices[0].delta.tool_calls[{position}]"
+            for position, call in enumerate(calls)
+            if self._tool_calls[call["index"]].skipped
+        ]
+        self._skipped_tool_positions = list(self._dropped_paths)
 
     def flush(self) -> list[Event]:
         """Closes the stream and returns terminal stop and message events."""
@@ -307,6 +524,7 @@ class StreamDecoder:
                             id=call.id,
                             name=call.name,
                             input=full_input,
+                            signature=(call.signature or None),
                         ),
                     )
                 )

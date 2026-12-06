@@ -1,8 +1,11 @@
 #pragma once
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "oxa/ir.hpp"
@@ -38,6 +41,10 @@ inline constexpr std::string_view OBJECT_CHAT_COMPLETION_CHUNK = "chat.completio
 
 struct Options {
     modelmap::Table model_map;
+    // N-CC-18: opts encode into rendering tool signatures as
+    // extra_content.google.thought_signature; default off so standard Chat
+    // targets never receive the non-standard field.
+    bool gemini_compat_output = false;
 };
 
 // Non-streaming converters (spec/10 §4).
@@ -65,10 +72,18 @@ public:
     StatusOr<std::vector<ir::Event>> feed(const json::Value& chunk);
     StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
     StatusOr<std::vector<ir::Event>> flush();
-    const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    // The returned reference reflects the history as of this call; read it
+    // again after feeding more chunks (spec/20 §2.1).
+    const std::vector<ir::Loss>& losses() const noexcept;
+    // Losses that became visible since the previous losses() / losses_since()
+    // call, in cumulative source order.
+    std::vector<ir::Loss> losses_since();
 
 private:
     StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& event);
+    void finish_tool_extensions(std::size_t before);
+    void rebuild_visible() const;
+    void push_fresh(std::size_t index, const ir::Loss& loss);
     Options opts_;
     std::vector<ir::Loss> losses_;
     bool started_ = false;
@@ -84,14 +99,35 @@ private:
     bool flushed_ = false;
     std::optional<ir::Usage> usage_;
 
+    struct ToolExtensionOccurrence {
+        std::size_t marker = 0;
+        std::vector<std::size_t> children;
+        ir::Loss parent;
+    };
     struct ToolAccum {
         std::int64_t index = -1;
         std::string id;
+        bool id_seen = false;
         std::string name;
         std::string arguments;
         std::vector<std::string> fragments;
-        std::string tool_type = "function";
+        // Empty means the slot has not bound a tool variant yet (spec/20
+        // N-S-10).
+        std::string tool_type;
+        bool skipped = false;
+        std::optional<std::string> signature;
+        std::vector<ToolExtensionOccurrence> extensions;
+        bool dirty = false;
     };
+    std::map<std::string, std::int64_t> staged_extensions_;
+    std::vector<std::int64_t> resolution_queue_;
+    std::vector<bool> hidden_;
+    std::vector<std::string> dropped_paths_;
+    mutable std::vector<ir::Loss> visible_losses_;
+    mutable bool visible_valid_ = true;
+    mutable std::shared_ptr<std::mutex> visible_mutex_ = std::make_shared<std::mutex>();
+    mutable std::vector<std::pair<std::size_t, ir::Loss>> fresh_;
+    mutable std::unordered_set<std::size_t> fresh_seen_;
     std::map<std::int64_t, ToolAccum> tools_;
     std::int64_t next_block_index_ = 0;
 };
@@ -124,6 +160,9 @@ private:
         bool citation_loss_seen = false;
         bool part_signature_reported = false;
         bool part_signature_delta_seen = false;
+        std::optional<std::string> signature;
+        bool signature_emitted = false;
+        bool signature_loss_emitted = false;
     };
     std::optional<ActiveBlock> active_;
     std::vector<json::Value> pending_tools_;

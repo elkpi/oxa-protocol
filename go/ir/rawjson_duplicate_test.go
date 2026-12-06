@@ -1,0 +1,34 @@
+package ir
+
+import "testing"
+
+func TestRejectDuplicateObjectKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":"r","id":"dup"}`,
+		`{"vendor_meta":{"k":1,"k":2}}`,
+		`{"arguments":"{\"a\":1,\"b\":2}","arguments":"{\"a\":2}"}`,
+	} {
+		if err := RejectDuplicateObjectKeys([]byte(raw)); err == nil {
+			t.Fatalf("%s: want duplicate key error", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"id":"r","model":"m"}`,
+		`{"arguments":"{\"a\":1,\"b\":\"}\"}"}`,
+	} {
+		if err := RejectDuplicateObjectKeys([]byte(raw)); err != nil {
+			t.Fatalf("%s: unexpected error %v", raw, err)
+		}
+	}
+}
+
+func TestUnmarshalRequestRejectsDuplicateObjectKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"specVersion":"0.3.0","model":"m","model":"other","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`,
+		`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"vendor":{"k":1,"k":2}}`,
+	} {
+		if _, err := UnmarshalRequest([]byte(raw)); err == nil {
+			t.Fatalf("%s: want duplicate key error", raw)
+		}
+	}
+}

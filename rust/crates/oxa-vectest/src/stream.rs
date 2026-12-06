@@ -30,6 +30,9 @@ pub trait StreamConverter {
     /// Optional per-vector state reset so a converter remains isolated even
     /// when a prior vector ends with a conversion error. Defaults to a no-op.
     fn reset_stream_vector(&mut self) {}
+    /// Optional per-vector tags so adapters can toggle per-vector options
+    /// (e.g. the N-CC-18 "gemini-compat-encode" tag). Defaults to a no-op.
+    fn set_vector_tags(&mut self, _tags: &[String]) {}
 }
 
 /// Executes every stream golden vector for the converter's face, locating
@@ -53,6 +56,7 @@ pub fn run_stream_in(dir: &Path, conv: &mut dyn StreamConverter) -> Result<Outco
     }
     let mut report = Report::default();
     for vector in &vectors {
+        conv.set_vector_tags(&vector.tags);
         conv.reset_stream_vector();
         match vector.conversion.as_str() {
             "to-ir" => {
@@ -113,6 +117,9 @@ pub fn run_stream_in(dir: &Path, conv: &mut dyn StreamConverter) -> Result<Outco
                 .push((vector.name.clone(), format!("unknown conversion {other:?}"))),
         }
     }
+    // Do not leave the last vector's per-vector options on the adapter.
+    conv.set_vector_tags(&[]);
+    conv.reset_stream_vector();
     report.executed = vectors.len();
     Ok(Outcome::Ran(report))
 }

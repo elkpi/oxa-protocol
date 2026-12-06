@@ -293,6 +293,24 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
     return invalid_argument(path + ": content must be a string or parts array");
 }
 
+// Classifies an opaque extra_content value. Returns (signature, invalid):
+// invalid marks a non-object wrapper, non-object google, or non-string
+// thought_signature that must be reported as an unmapped-field loss. Unknown
+// sibling keys are left to the raw JSON audit (spec/10 N-CC-18).
+static std::pair<std::optional<std::string>, bool> classify_extra_content(const json::Value* ec) {
+    if (!ec) return {std::nullopt, false};
+    if (!ec->is_object()) return {std::nullopt, true};
+    const auto* g = ec->find("google");
+    if (!g) return {std::nullopt, false};
+    if (!g->is_object()) return {std::nullopt, true};
+    const auto* s = g->find("thought_signature");
+    if (!s) return {std::nullopt, false};
+    if (!s->is_string()) return {std::nullopt, true};
+    const std::string& str = s->as_string();
+    if (str.empty()) return {std::nullopt, false};
+    return {str, false};
+}
+
 std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
     const json::Value* tool_calls, const std::string& path) {
     std::vector<ir::Block> blocks;
@@ -305,6 +323,11 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
         const auto* type_val = tc.find("type");
         std::string kind = type_val && type_val->is_string() ? type_val->as_string() : "";
         if (kind == "custom") {
+            if (tc.find("extra_content") != nullptr) {
+                losses.push_back(make_cc_loss(
+                    path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                    "extra_content is not supported on custom tool calls"));
+            }
             std::string id;
             if (const auto* id_val = tc.find("id"); id_val && id_val->is_string()) id = id_val->as_string();
             std::string name;
@@ -330,7 +353,15 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
             if (const auto* nv = fn->find("name"); nv && nv->is_string()) name = nv->as_string();
             if (const auto* av = fn->find("arguments"); av && av->is_string()) args = av->as_string();
         }
-        blocks.push_back(ir::ToolUseBlock{std::move(id), std::move(name), std::move(args)});
+        ir::ToolUseBlock block{std::move(id), std::move(name), std::move(args)};
+        auto [signature, invalid] = classify_extra_content(tc.find("extra_content"));
+        if (invalid) {
+            losses.push_back(make_cc_loss(
+                path + "[" + std::to_string(i) + "]", "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                "unrecognized extra_content shape; only google.thought_signature is modeled"));
+        }
+        block.signature = signature;
+        blocks.push_back(std::move(block));
     }
     return {blocks, losses};
 }
@@ -1196,8 +1227,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
                     }
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
-                    push_part_signature_loss(losses, tu->signature,
-                                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
                     json::Value tcw = json::Value::object();
                     tcw.set("id", json::Value::string(tu->id));
                     tcw.set("type", json::Value::string("function"));
@@ -1205,6 +1234,20 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     fn.set("name", json::Value::string(tu->name));
                     fn.set("arguments", json::Value::string(tu->input));
                     tcw.set("function", std::move(fn));
+                    if (tu->signature && !tu->signature->empty()) {
+                        if (opts.gemini_compat_output) {
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(*tu->signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tcw.set("extra_content", std::move(ec));
+                        } else {
+                            losses.push_back(make_cc_loss(
+                                "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].signature",
+                                "signature", ir::LOSS_UNMAPPED_FIELD,
+                                "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
+                    }
                     tc_arr.push_back(std::move(tcw));
                 } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
                     json::Value tcw = json::Value::object();
@@ -1862,7 +1905,6 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
             }
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
-            push_part_signature_loss(losses, tu->signature, "content[" + std::to_string(i) + "]");
             json::Value tcw = json::Value::object();
             tcw.set("id", json::Value::string(tu->id));
             tcw.set("type", json::Value::string("function"));
@@ -1870,6 +1912,20 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             fn.set("name", json::Value::string(tu->name));
             fn.set("arguments", json::Value::string(tu->input));
             tcw.set("function", std::move(fn));
+            if (tu->signature && !tu->signature->empty()) {
+                if (opts.gemini_compat_output) {
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*tu->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tcw.set("extra_content", std::move(ec));
+                } else {
+                    losses.push_back(make_cc_loss(
+                        "content[" + std::to_string(i) + "].signature", "signature",
+                        ir::LOSS_UNMAPPED_FIELD,
+                        "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
+            }
             tc_arr.push_back(std::move(tcw));
         } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
             json::Value tcw = json::Value::object();
@@ -1957,14 +2013,187 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
 
 StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
 
+static ir::Loss tool_extension_loss(std::string_view path) {
+    return make_cc_loss(std::string(path), "extra_content", ir::LOSS_UNMAPPED_FIELD,
+                        "unrecognized extra_content shape; only google.thought_signature is modeled");
+}
+
+void StreamDecoder::rebuild_visible() const {
+    std::vector<ir::Loss> next;
+    next.reserve(losses_.size());
+    for (std::size_t i = 0; i < losses_.size(); ++i) {
+        if (i >= hidden_.size() || !hidden_[i]) next.push_back(losses_[i]);
+    }
+    visible_losses_ = std::move(next);
+    visible_valid_ = true;
+}
+
+void StreamDecoder::push_fresh(std::size_t index, const ir::Loss& loss) {
+    if (fresh_seen_.insert(index).second) fresh_.emplace_back(index, loss);
+}
+
+std::vector<ir::Loss> StreamDecoder::losses_since() {
+    std::vector<ir::Loss> out;
+    if (visible_mutex_) {
+        std::lock_guard<std::mutex> lock(*visible_mutex_);
+        std::stable_sort(fresh_.begin(), fresh_.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        out.reserve(fresh_.size());
+        for (auto& entry : fresh_) out.push_back(std::move(entry.second));
+        fresh_.clear();
+    }
+    return out;
+}
+
+const std::vector<ir::Loss>& StreamDecoder::losses() const noexcept {
+    // A moved-from decoder has no mutex; its moved-from vector is still a
+    // valid empty view. Copies share the mutex but keep their own vector.
+    if (visible_mutex_) {
+        std::lock_guard<std::mutex> lock(*visible_mutex_);
+        if (!visible_valid_) rebuild_visible();
+        fresh_.clear();
+    } else if (!visible_valid_) {
+        rebuild_visible();
+        fresh_.clear();
+    }
+    return visible_losses_;
+}
+
+void StreamDecoder::finish_tool_extensions(std::size_t before) {
+    if (hidden_.size() > losses_.size()) hidden_.resize(losses_.size());
+    if (hidden_.size() < losses_.size()) hidden_.resize(losses_.size(), false);
+    if (!staged_extensions_.empty()) {
+        auto staged = std::move(staged_extensions_);
+        staged_extensions_.clear();
+        std::vector<std::pair<std::int64_t, ToolExtensionOccurrence>> occurrences;
+        std::size_t index = before;
+        while (index < losses_.size()) {
+            auto& item = losses_[index];
+            auto marker = item.field.empty() ? staged.find(item.path) : staged.end();
+            if (marker == staged.end()) {
+                ++index;
+                continue;
+            }
+            std::vector<std::size_t> children;
+            const std::string google_path = item.path + ".google";
+            for (std::size_t child = index + 1; child < losses_.size(); ++child) {
+                const auto suffix = "." + losses_[child].field;
+                auto parent = std::string_view(losses_[child].path);
+                if (parent.ends_with(suffix)) parent.remove_suffix(suffix.size());
+                if (parent != item.path && parent != google_path) break;
+                children.push_back(child);
+            }
+            // Withhold the marker and its children until the slot binds.
+            hidden_[index] = true;
+            for (const auto child : children) hidden_[child] = true;
+            auto path = std::string_view(item.path);
+            path.remove_suffix(std::string_view(".extra_content").size());
+            occurrences.emplace_back(marker->second, ToolExtensionOccurrence{
+                index, children, tool_extension_loss(path)});
+            index += 1 + children.size();
+        }
+        for (auto& [slot, occurrence] : occurrences) {
+            tools_.at(slot).extensions.push_back(std::move(occurrence));
+        }
+    }
+
+    // Native extension losses for an earlier entry of a slot dropped later in
+    // this chunk are absorbed with the unit (spec/20 N-S-10).
+    if (!dropped_paths_.empty()) {
+        for (std::size_t index = before; index < losses_.size(); ++index) {
+            const auto& item = losses_[index];
+            if (item.field == "extra_content" &&
+                std::find(dropped_paths_.begin(), dropped_paths_.end(), item.path) != dropped_paths_.end()) {
+                hidden_[index] = true;
+            }
+        }
+        dropped_paths_.clear();
+    }
+
+    bool cross_visible = false;
+    for (const auto slot_index : resolution_queue_) {
+        auto& slot = tools_.at(slot_index);
+        slot.dirty = false;
+        auto extensions = std::move(slot.extensions);
+        slot.extensions.clear();
+        if (slot.skipped) {
+            for (const auto& occurrence : extensions) {
+                hidden_[occurrence.marker] = true;
+                for (const auto child : occurrence.children) hidden_[child] = true;
+            }
+            continue;
+        }
+        const bool custom = slot.tool_type == "custom";
+        for (auto& occurrence : extensions) {
+            if (custom) {
+                const ir::Loss parent = occurrence.parent;
+                losses_[occurrence.marker] = std::move(occurrence.parent);
+                hidden_[occurrence.marker] = false;
+                push_fresh(occurrence.marker, parent);
+                if (occurrence.marker < before) cross_visible = true;
+                for (const auto child : occurrence.children) hidden_[child] = true;
+            } else {
+                for (const auto child : occurrence.children) {
+                    hidden_[child] = false;
+                    push_fresh(child, losses_[child]);
+                    if (child < before) cross_visible = true;
+                }
+            }
+        }
+    }
+    resolution_queue_.clear();
+    for (std::size_t i = before; i < losses_.size(); ++i) {
+        if (i >= hidden_.size() || !hidden_[i]) push_fresh(i, losses_[i]);
+    }
+    if (cross_visible) {
+        // Invalidate; the next read rebuilds once, so binding n deferred units
+        // stays linear even if losses were read early.
+        visible_valid_ = false;
+        return;
+    }
+    if (!visible_valid_) return;
+    for (std::size_t i = before; i < losses_.size(); ++i) {
+        if (i >= hidden_.size() || !hidden_[i]) visible_losses_.push_back(losses_[i]);
+    }
+}
+
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
     auto result = feed_unchecked(event);
-    if (!result.ok()) return result;
+    if (!result.ok()) {
+        finish_tool_extensions(before);
+        return result;
+    }
     std::vector<ir::Loss> produced(losses_.begin() + before, losses_.end());
-    produced = detail::audit_wire(event, "event", wire_profile(), std::move(produced));
+    // Tool-call slots reported as unsupported are absorbed for the rest of
+    // this chunk (spec/20 N-S-10).
+    std::vector<std::string> absorbed;
+    std::map<std::string, std::string_view> shape_overrides;
+    if (const auto* choices = event.find("choices"); choices && choices->is_array() && !choices->as_array().empty()) {
+        const auto* delta = choices->as_array().front().find("delta");
+        if (const auto* tc_arr = delta ? delta->find("tool_calls") : nullptr;
+            tc_arr && tc_arr->is_array()) {
+            std::int64_t position = 0;
+            for (const auto& tc : tc_arr->as_array()) {
+                const std::int64_t slot = position++;
+                const auto* iv = tc.find("index");
+                if (!iv || !iv->is_int()) continue;
+                auto it = tools_.find(iv->as_int());
+                if (it == tools_.end()) continue;
+                const auto path = "choices[0].delta.tool_calls[" + std::to_string(slot) + "]";
+                const auto& record = it->second;
+                if (record.skipped) {
+                    absorbed.push_back(path);
+                } else if (!record.tool_type.empty()) {
+                    shape_overrides.emplace(path, record.tool_type == "custom" ? "custom_tool_delta" : "function_tool_delta");
+                }
+            }
+        }
+    }
+    produced = detail::audit_wire(event, "event", wire_profile(), std::move(produced), absorbed, shape_overrides);
     losses_.resize(before);
     losses_.insert(losses_.end(), produced.begin(), produced.end());
+    finish_tool_extensions(before);
     return result;
 }
 
@@ -2029,16 +2258,81 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
 
     // Process tool calls in delta
     if (const auto* tc_arr = delta->find("tool_calls"); tc_arr && tc_arr->is_array()) {
+        std::int64_t position = 0;
         for (const auto& tc : tc_arr->as_array()) {
-            std::int64_t idx = 0;
-            if (const auto* iv = tc.find("index"); iv && iv->is_int()) idx = iv->as_int();
+            const std::int64_t slot = position++;
+            const auto* iv = tc.find("index");
+            if (!iv || !iv->is_int() || iv->as_int() < 0) {
+                return invalid_argument("chatcompletions: tool_calls index must be a non-negative integer");
+            }
+            const auto idx = iv->as_int();
+            if (idx > static_cast<std::int64_t>(tools_.size())) {
+                return invalid_argument("chatcompletions: tool_calls index is not the next consecutive native index");
+            }
             auto& record = tools_[idx];
+            const bool wasBound = !record.tool_type.empty();
+            const bool wasSkipped = record.skipped;
             record.index = idx;
-            if (const auto* idv = tc.find("id"); idv && idv->is_string()) record.id = idv->as_string();
-            std::string t_type = "function";
-            if (const auto* tv = tc.find("type"); tv && tv->is_string()) t_type = tv->as_string();
-            if (t_type == "custom" || tc.find("custom")) record.tool_type = "custom";
-            if (const auto* cu = tc.find("custom"); cu && cu->is_object()) {
+            // An empty id never establishes an identity (spec/20 N-S-10).
+            if (const auto* idv = tc.find("id"); idv && !idv->is_string() && !idv->is_null()) {
+                return invalid_argument("chatcompletions: tool_calls[" + std::to_string(idx) + "] id must be a string");
+            }
+            if (const auto* idv = tc.find("id"); idv && idv->is_string() && !idv->as_string().empty()) {
+                if (record.id_seen && record.id != idv->as_string()) {
+                    return invalid_argument("chatcompletions: tool_calls[" + std::to_string(idx) + "] has conflicting IDs \"" + record.id + "\" and \"" + idv->as_string() + "\"");
+                }
+                record.id = idv->as_string();
+                record.id_seen = true;
+            }
+            const auto* tv = tc.find("type");
+            std::string t_type;
+            if (tv && tv->is_string()) t_type = tv->as_string();
+            if (tv && !tv->is_string()) {
+                // A non-string type binds no variant and is one unsupported
+                // unit (spec/20 N-S-10).
+                if (!record.skipped) {
+                    losses_.push_back(make_cc_loss(
+                        "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
+                        "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                        "Chat Completions streamed tool type must be a string"));
+                    record.skipped = true;
+                }
+            } else if (tv && t_type != "function" && t_type != "custom" && !record.skipped) {
+                losses_.push_back(make_cc_loss(
+                    "choices[0].delta.tool_calls[" + std::to_string(slot) + "]",
+                    "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    "Chat Completions streamed tool type \"" + t_type + "\" has no IR equivalent"));
+                record.skipped = true;
+            }
+            if ((record.skipped && !wasSkipped) || (!wasBound && !record.tool_type.empty())) {
+                if (!record.dirty) {
+                    record.dirty = true;
+                    resolution_queue_.push_back(idx);
+                }
+            }
+            if (record.skipped) continue;
+            const auto* cu = tc.find("custom");
+            const bool custom_object = cu && cu->is_object();
+            // A string type binds the variant; an omitted type leaves a bound
+            // slot alone and infers the variant only for an unbound slot
+            // (spec/20 N-S-10).
+            if (!t_type.empty()) {
+                if (!record.tool_type.empty() && record.tool_type != t_type) {
+                    return invalid_argument("chatcompletions: tool_calls[" + std::to_string(idx) + "] has conflicting tool types");
+                }
+                record.tool_type = t_type;
+            } else if (record.tool_type.empty()) {
+                if (custom_object) {
+                    record.tool_type = "custom";
+                } else if (const auto* fn = tc.find("function"); fn && fn->is_object()) {
+                    record.tool_type = "function";
+                }
+            }
+            if (!wasBound && !record.tool_type.empty() && !record.dirty) {
+                record.dirty = true;
+                resolution_queue_.push_back(idx);
+            }
+            if (record.tool_type == "custom" && custom_object) {
                 if (const auto* nv = cu->find("name"); nv && nv->is_string()) record.name += nv->as_string();
                 if (const auto* iv = cu->find("input"); iv && iv->is_string()) {
                     std::string a = iv->as_string();
@@ -2046,13 +2340,44 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                     record.fragments.push_back(std::move(a));
                 }
             }
-            if (const auto* fn = tc.find("function"); fn && fn->is_object()) {
-                if (const auto* nv = fn->find("name"); nv && nv->is_string()) record.name += nv->as_string();
-                if (const auto* av = fn->find("arguments"); av && av->is_string()) {
-                    std::string a = av->as_string();
-                    record.arguments += a;
-                    record.fragments.push_back(std::move(a));
+            if (record.tool_type != "custom") {
+                if (const auto* fn = tc.find("function"); fn && fn->is_object()) {
+                    if (const auto* nv = fn->find("name"); nv && nv->is_string()) record.name += nv->as_string();
+                    if (const auto* av = fn->find("arguments"); av && av->is_string()) {
+                        std::string a = av->as_string();
+                        record.arguments += a;
+                        record.fragments.push_back(std::move(a));
+                    }
                 }
+            }
+            if (const auto* ec = tc.find("extra_content"); ec != nullptr) {
+                auto [signature, invalid] = classify_extra_content(ec);
+                const auto path = "choices[0].delta.tool_calls[" + std::to_string(slot) + "]";
+                if (invalid || record.tool_type == "custom") {
+                    losses_.push_back(tool_extension_loss(path));
+                } else {
+                    if (record.tool_type.empty()) {
+                        // Keep the wire position while the audit visits the extension.
+                        const auto marker = path + ".extra_content";
+                        staged_extensions_.emplace(marker, idx);
+                        losses_.push_back(make_cc_loss(marker, "", ir::LOSS_UNMAPPED_FIELD, ""));
+                    }
+                    if (signature) record.signature = *signature;
+                }
+            }
+        }
+        // A slot dropped later in the same chunk absorbs losses recorded for
+        // its earlier entries (spec/20 N-S-10).
+        dropped_paths_.clear();
+        position = 0;
+        for (const auto& tc : tc_arr->as_array()) {
+            const std::int64_t path_slot = position++;
+            const auto* index_value = tc.find("index");
+            if (!index_value || !index_value->is_int()) continue;
+            auto record_it = tools_.find(index_value->as_int());
+            if (record_it != tools_.end() && record_it->second.skipped) {
+                dropped_paths_.push_back(
+                    "choices[0].delta.tool_calls[" + std::to_string(path_slot) + "]");
             }
         }
     }
@@ -2092,6 +2417,12 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         finish_seen_ = true;
         finish_reason_ = frv->as_string();
+        // Record the unknown-stop loss with this chunk so the audit can order
+        // it against the chunk's other members (spec/02 §4). The terminal IR
+        // events are still emitted by flush.
+        auto [vendor_stop, fr_loss] = decode_finish_reason(finish_reason_);
+        (void)vendor_stop;
+        if (fr_loss.has_value()) losses_.push_back(std::move(*fr_loss));
     }
 
     return events;
@@ -2113,6 +2444,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
     }
 
     for (auto& [_, call] : tools_) {
+        if (call.skipped) continue;
+        if (call.id.empty() || call.name.empty()) {
+            return invalid_argument("chatcompletions: tool_calls[" + std::to_string(call.index) + "] is missing final id or name");
+        }
         std::int64_t idx = next_block_index_++;
         if (call.tool_type == "custom") {
             events.push_back(ir::ContentBlockStart{
@@ -2123,8 +2458,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
             }
             events.push_back(ir::ContentBlockStop{idx});
         } else {
-            events.push_back(ir::ContentBlockStart{
-                idx, ir::ToolUseBlock{call.id, call.name, call.arguments}});
+            ir::ToolUseBlock tub{call.id, call.name, call.arguments};
+            tub.signature = call.signature;
+            events.push_back(ir::ContentBlockStart{idx, std::move(tub)});
             for (const auto& frag : call.fragments) {
                 events.push_back(ir::ContentBlockDelta{
                     idx, ir::InputJsonDelta{frag}});
@@ -2134,7 +2470,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
     }
 
     auto [stop_reason, fr_loss] = decode_finish_reason(finish_reason_);
-    if (fr_loss.has_value()) losses_.push_back(std::move(*fr_loss));
+    // The loss was recorded when finish_reason arrived (see feed_unchecked);
+    // flush only turns the stored reason into IR events.
+    (void)fr_loss;
 
     ir::Usage us = usage_.value_or(ir::Usage{0, 0});
     events.push_back(ir::MessageDelta{stop_reason, std::nullopt, us});
@@ -2279,10 +2617,13 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.tool_input = tu->input;
             act.native_index = next_native_tool_++;
             if (tu->signature && !tu->signature->empty()) {
-                act.part_signature_reported = true;
-                losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
-                                              ir::LOSS_UNMAPPED_FIELD,
-                                              "Chat Completions carries no signature field on content parts or tool_calls"));
+                act.signature = tu->signature;
+                if (!opts_.gemini_compat_output) {
+                    act.signature_loss_emitted = true;
+                    losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "signature",
+                                                  ir::LOSS_UNMAPPED_FIELD,
+                                                  "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                }
             }
             active_ = std::move(act);
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
@@ -2344,6 +2685,43 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     return invalid_argument("chatcompletions: duplicate signature_delta");
                 }
                 active_->part_signature_delta_seen = true;
+                if (active_->kind == ActiveBlock::Kind::Tool) {
+                    const auto& sd = std::get<ir::SignatureDelta>(cbd->delta);
+                    // A block-start signature is authoritative; a later delta is
+                    // absorbed so the rendered signature never depends on chunking.
+                    const bool has_start_signature = active_->signature && !active_->signature->empty();
+                    if (!opts_.gemini_compat_output) {
+                        if (!active_->signature_emitted && !has_start_signature && !sd.signature.empty()) {
+                            active_->signature_emitted = true;
+                            losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
+                                                          ir::LOSS_UNMAPPED_FIELD,
+                                                          "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)"));
+                        }
+                        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+                    }
+                    if (!has_start_signature && !sd.signature.empty()) {
+                        if (!active_->tool_started) {
+                            // No declaration emitted yet: attach to the first
+                            // synthesized delta so extra_content never precedes it.
+                            active_->signature = sd.signature;
+                        } else if (!active_->signature_emitted) {
+                            active_->signature_emitted = true;
+                            json::Value delta = json::Value::object();
+                            json::Value tcs = json::Value::array();
+                            json::Value tc = json::Value::object();
+                            tc.set("index", json::Value::integer(active_->native_index));
+                            json::Value g = json::Value::object();
+                            g.set("thought_signature", json::Value::string(sd.signature));
+                            json::Value ec = json::Value::object();
+                            ec.set("google", std::move(g));
+                            tc.set("extra_content", std::move(ec));
+                            tcs.push_back(std::move(tc));
+                            delta.set("tool_calls", std::move(tcs));
+                            pending_tools_.push_back(make_base_chunk(std::move(delta)));
+                        }
+                    }
+                    return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+                }
                 if (!active_->part_signature_reported) {
                     active_->part_signature_reported = true;
                     losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].delta", "signature",
@@ -2429,6 +2807,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(ij->partial_json));
                 tc.set("function", std::move(fn));
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                    active_->signature_emitted = true;
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*active_->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tc.set("extra_content", std::move(ec));
+                }
             } else {
                 json::Value fn = json::Value::object();
                 fn.set("arguments", json::Value::string(ij->partial_json));
@@ -2490,6 +2876,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 fn.set("name", json::Value::string(active_->tool_name));
                 fn.set("arguments", json::Value::string(active_->tool_input));
                 tc.set("function", std::move(fn));
+                if (opts_.gemini_compat_output && active_->signature && !active_->signature->empty() && !active_->signature_emitted) {
+                    active_->signature_emitted = true;
+                    json::Value g = json::Value::object();
+                    g.set("thought_signature", json::Value::string(*active_->signature));
+                    json::Value ec = json::Value::object();
+                    ec.set("google", std::move(g));
+                    tc.set("extra_content", std::move(ec));
+                }
                 tcs.push_back(std::move(tc));
                 delta.set("tool_calls", std::move(tcs));
                 pending_tools_.push_back(make_base_chunk(std::move(delta)));

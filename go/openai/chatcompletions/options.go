@@ -8,6 +8,12 @@ import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
 // spec/03 s2).
 type options struct {
 	models modelmap.Table
+	// geminiCompatOutput enables rendering ToolUseBlock signatures as the
+	// Gemini extension extra_content.google.thought_signature on encode
+	// (spec/10 N-CC-18). Decode always recognizes the extension. Default off:
+	// a ToolUseBlock signature is omitted with an unmapped-field loss so
+	// standard Chat Completions targets never receive the non-standard field.
+	geminiCompatOutput bool
 }
 
 // Option configures a converter.
@@ -19,6 +25,15 @@ type Option func(*options)
 func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) {
 		o.models = t
+	}
+}
+
+// WithGeminiCompatOutput opts encode into writing a ToolUseBlock signature as
+// extra_content.google.thought_signature. Call this only when the output
+// targets a Gemini-compatible Chat Completions backend (spec/10 N-CC-18).
+func WithGeminiCompatOutput() Option {
+	return func(o *options) {
+		o.geminiCompatOutput = true
 	}
 }
 

@@ -676,6 +676,8 @@ pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
 /// Deserializes one IR document from its JSON form, validating the
 /// `specVersion` const first.
 pub fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
+    crate::reject_duplicate_keys(json)
+        .map_err(|error| Error::Custom(format!("IR JSON: {error}")))?;
     let document: Value = serde_json::from_str(json)?;
     if document.get("content").is_some() || document.get("events").is_some() {
         check_no_native(&document)?;

@@ -1,0 +1,147 @@
+{
+  "name": "chatcompletions.stream.omitted-type-keeps-established-function-to-ir",
+  "description": "The escaped function type binds a signed function call. The continuation omits type and carries custom data, a function argument fragment, and an unknown extension member. The bound function variant preserves the name, arguments, and signature and audits the unrelated data.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "m",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "c",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "thought_signature": "SIG"
+                    }
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "m",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "custom": {
+                    "name": "other",
+                    "input": 42
+                  },
+                  "function": {
+                    "arguments": "}"
+                  },
+                  "extra_content": {
+                    "google": {
+                      "vendor_note": true
+                    }
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "m",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "c",
+          "name": "f",
+          "input": "{}",
+          "signature": "SIG"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[0].custom",
+      "field": "custom",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "choices[0].delta.tool_calls[0].extra_content.google.vendor_note",
+      "field": "vendor_note",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "custom",
+    "signature",
+    "position",
+    "raw-json"
+  ]
+}

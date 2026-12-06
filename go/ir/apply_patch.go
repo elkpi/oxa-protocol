@@ -78,6 +78,9 @@ func MarshalApplyPatchOperation(operation ApplyPatchOperation) (json.RawMessage,
 }
 
 func UnmarshalApplyPatchOperation(data []byte) (ApplyPatchOperation, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	fields, err := applyPatchObject(data, "type", "path", "diff")
 	if err != nil {
 		return nil, err

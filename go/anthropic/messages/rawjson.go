@@ -72,6 +72,9 @@ type rawRequestShadow struct {
 }
 
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("anthropic: request JSON: %w", err)
@@ -120,6 +123,9 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 }
 
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("anthropic: response JSON: %w", err)
@@ -137,6 +143,9 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, err
+	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: stream event JSON: %w", err)

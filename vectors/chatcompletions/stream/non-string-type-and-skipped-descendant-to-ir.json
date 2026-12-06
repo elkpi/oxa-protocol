@@ -1,0 +1,169 @@
+{
+  "name": "chatcompletions.stream.non-string-type-and-skipped-descendant-to-ir",
+  "description": "A streaming tool entry with a non-string type is one unsupported-semantic unit at the chunk's array position; entries that continue that native index in the same chunk or a later delta carry unknown members that the audit absorbs, while another supported call's unknown extra_content siblings in both chunks still report their own losses (spec/20 N-S-10 descendant absorption, spec/10 N-CC-18). Malformed function arguments on continuations of the dropped slot never reach typed decoding.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "events": [
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 0,
+                  "id": "a",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{"
+                  }
+                },
+                {
+                  "index": 1,
+                  "id": "v",
+                  "type": 17
+                },
+                {
+                  "index": 1,
+                  "extra_content": {
+                    "vendor_same_chunk": {}
+                  },
+                  "function": {
+                    "arguments": 42
+                  }
+                },
+                {
+                  "index": 0,
+                  "extra_content": {
+                    "vendor_neighbor": {}
+                  }
+                }
+              ]
+            },
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "tool_calls": [
+                {
+                  "index": 1,
+                  "extra_content": {
+                    "vendor_skipped": {}
+                  },
+                  "function": {
+                    "arguments": 42
+                  }
+                },
+                {
+                  "index": 0,
+                  "function": {
+                    "arguments": "}"
+                  },
+                  "extra_content": {
+                    "vendor_retained": {}
+                  }
+                }
+              ]
+            },
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "tool_use",
+          "id": "a",
+          "name": "f",
+          "input": "{}"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "tool_use",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "choices[0].delta.tool_calls[1]",
+      "field": "type",
+      "reason": "unsupported-semantic"
+    },
+    {
+      "path": "choices[0].delta.tool_calls[3].extra_content.vendor_neighbor",
+      "field": "vendor_neighbor",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "choices[0].delta.tool_calls[1].extra_content.vendor_retained",
+      "field": "vendor_retained",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "tools",
+    "loss",
+    "parallel",
+    "position",
+    "raw-json"
+  ]
+}

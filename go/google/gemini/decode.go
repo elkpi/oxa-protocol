@@ -257,6 +257,9 @@ func maskExtraCandidates(raw []byte) ([]byte, error) {
 
 // DecodeResponseJSON parses a response body and converts it.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	masked, err := maskExtraCandidates(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("gemini: response: %w", err)
@@ -392,6 +395,9 @@ func usageDetailRaw(u *UsageMetadata, key string) json.RawMessage {
 	return u.CandidatesTokensDetails
 }
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	var wire Request
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, nil, fmt.Errorf("gemini: request: %w", err)

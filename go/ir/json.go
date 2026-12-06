@@ -256,6 +256,9 @@ func marshalBlocks(blocks []Block) ([]json.RawMessage, error) {
 // exact source JSON string token, so decode/encode round-trips are
 // byte-faithful (INV-1).
 func UnmarshalBlock(data []byte) (Block, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var natCheck struct {
 		Native []json.RawMessage `json:"native"`
 	}
@@ -1214,6 +1217,9 @@ func MarshalRequest(req *Request) ([]byte, error) {
 // UnmarshalRequest parses a canonical IR request document, const-checking
 // specVersion.
 func UnmarshalRequest(data []byte) (*Request, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var w wireRequest
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err
@@ -1396,6 +1402,9 @@ func MarshalResponse(resp *Response) ([]byte, error) {
 // UnmarshalResponse parses a canonical IR response document, const-checking
 // specVersion.
 func UnmarshalResponse(data []byte) (*Response, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var w wireResponse
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err
@@ -1636,6 +1645,9 @@ func MarshalDelta(d Delta) (json.RawMessage, error) {
 
 // UnmarshalDelta parses one type-discriminated delta.
 func UnmarshalDelta(data []byte) (Delta, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var head struct {
 		Type string `json:"type"`
 	}
@@ -1751,6 +1763,9 @@ func MarshalEvent(e Event) (json.RawMessage, error) {
 
 // UnmarshalEvent parses one type-discriminated event.
 func UnmarshalEvent(data []byte) (Event, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var head struct {
 		Type string `json:"type"`
 	}
@@ -1846,6 +1861,9 @@ func MarshalEventStream(es *EventStream) ([]byte, error) {
 // UnmarshalEventStream parses a canonical IR event-stream document,
 // const-checking specVersion.
 func UnmarshalEventStream(data []byte) (*EventStream, error) {
+	if err := RejectDuplicateObjectKeys(data); err != nil {
+		return nil, err
+	}
 	var w wireEventStream
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err

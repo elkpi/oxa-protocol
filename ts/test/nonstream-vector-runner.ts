@@ -23,11 +23,33 @@ import {
   loadVectors,
 } from "../src/vectest/index.js";
 
+export interface NonstreamEncodeOptions {
+  readonly geminiCompatOutput?: boolean;
+  // Record-typed so face-specific option unions (which carry disjoint extra
+  // fields) stay assignable across adapters.
+  readonly [key: string]: unknown;
+}
+
 export interface NonstreamVectorAdapter {
   decodeRequest(input: JsonObject): ConversionResult<Request>;
   decodeResponse(input: JsonObject): ConversionResult<Response>;
-  encodeRequest(input: Request): ConversionResult<JsonObject>;
-  encodeResponse(input: Response): ConversionResult<JsonObject>;
+  encodeRequest(
+    input: Request,
+    options?: Record<string, unknown>,
+  ): ConversionResult<JsonObject>;
+  encodeResponse(
+    input: Response,
+    options?: Record<string, unknown>,
+  ): ConversionResult<JsonObject>;
+}
+
+/** N-CC-18: encode options implied by a vector's tags. */
+function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
+  return strings((document.tags as readonly string[]) ?? [], "tags").includes(
+    "gemini-compat-encode",
+  )
+    ? { geminiCompatOutput: true }
+    : {};
 }
 
 export function runNonstreamVectors(
@@ -63,11 +85,17 @@ export function runNonstreamVectors(
         actualLosses = result.losses;
       }
     } else if (isRequest) {
-      const result = adapter.encodeRequest(decodeIrRequest(input));
+      const result = adapter.encodeRequest(
+        decodeIrRequest(input),
+        encodeOptionsFor(vector.document),
+      );
       actual = result.value;
       actualLosses = result.losses;
     } else {
-      const result = adapter.encodeResponse(decodeIrResponse(input));
+      const result = adapter.encodeResponse(
+        decodeIrResponse(input),
+        encodeOptionsFor(vector.document),
+      );
       actual = result.value;
       actualLosses = result.losses;
     }

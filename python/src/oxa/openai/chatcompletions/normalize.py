@@ -286,6 +286,32 @@ def decode_image_url(raw: str, path: str) -> tuple[Block, Loss | None]:
     return ImageBlock(media_type=media_type, data=data), None
 
 
+def _classify_extra_content(call: dict[str, Any]) -> tuple[str | None, bool]:
+    """Returns (signature, invalid) for the opaque ``extra_content`` value.
+
+    ``invalid`` marks shapes that must be reported as an ``unmapped-field``
+    loss: a non-object wrapper, non-object ``google``, or non-string
+    ``thought_signature``. Unknown sibling keys are left to the raw JSON audit
+    (spec/10 N-CC-18). An empty signature is treated as absent.
+    """
+    if "extra_content" not in call:
+        return None, False
+    extra = call["extra_content"]
+    if not isinstance(extra, dict):
+        return None, True
+    if "google" not in extra:
+        return None, False
+    google = extra["google"]
+    if not isinstance(google, dict):
+        return None, True
+    if "thought_signature" not in google:
+        return None, False
+    sig = google["thought_signature"]
+    if not isinstance(sig, str):
+        return None, True
+    return (sig or None), False
+
+
 def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Block], list[Loss]]:
     """N-CC-3 appends function tool calls after the assistant's normal content."""
     blocks: list[Block] = []
@@ -293,6 +319,15 @@ def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Bloc
     for index, call in enumerate(calls):
         call_type = call.get("type", "")
         if call_type == "custom":
+            if "extra_content" in call:
+                losses.append(
+                    loss(
+                        f"{path}[{index}]",
+                        "extra_content",
+                        LOSS_UNMAPPED_FIELD,
+                        "extra_content is not supported on custom tool calls",
+                    )
+                )
             custom = call.get("custom", {})
             blocks.append(
                 CustomToolUseBlock(
@@ -312,12 +347,23 @@ def decode_tool_calls(calls: list[dict[str, Any]], path: str) -> tuple[list[Bloc
                 )
             )
             continue
+        signature, invalid = _classify_extra_content(call)
+        if invalid:
+            losses.append(
+                loss(
+                    f"{path}[{index}]",
+                    "extra_content",
+                    LOSS_UNMAPPED_FIELD,
+                    "unrecognized extra_content shape; only google.thought_signature is modeled",
+                )
+            )
         func = call.get("function", {})
         blocks.append(
             ToolUseBlock(
                 id=call.get("id", ""),
                 name=func.get("name", ""),
                 input=func.get("arguments", ""),
+                signature=signature,
             )
         )
     return blocks, losses
@@ -679,7 +725,9 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
     return "".join(text_chunks), losses
 
 
-def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, Any], list[Loss]]:
+def encode_assistant_message(
+    blocks: list[Block], path: str, gemini_compat_output: bool = False
+) -> tuple[dict[str, Any], list[Loss]]:
     """N-CC-9 renders assistant text and tool_use blocks."""
     out: dict[str, Any] = {"role": ROLE_ASSISTANT}
     text_chunks: list[str] = []
@@ -763,17 +811,20 @@ def encode_assistant_message(blocks: list[Block], path: str) -> tuple[dict[str, 
                     )
                 )
         elif isinstance(block, ToolUseBlock):
+            call: dict[str, Any] = {"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}}
             if block.signature:
-                losses.append(
-                    loss(
-                        f"{path}[{index}].signature",
-                        "signature",
-                        LOSS_UNMAPPED_FIELD,
-                        "Chat Completions carries no signature field on "
-                        "content parts or tool_calls",
+                if gemini_compat_output:
+                    call["extra_content"] = {"google": {"thought_signature": block.signature}}
+                else:
+                    losses.append(
+                        loss(
+                            f"{path}[{index}].signature",
+                            "signature",
+                            LOSS_UNMAPPED_FIELD,
+                            "Chat Completions carries no signature field on text content parts; enable gemini_compat_output to render extra_content (N-CC-18)",
+                        )
                     )
-                )
-            tool_calls.append({"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}})
+            tool_calls.append(call)
         elif isinstance(block, CustomToolUseBlock):
             tool_calls.append({
                 "id": block.id,

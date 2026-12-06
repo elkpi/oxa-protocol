@@ -3,6 +3,7 @@ package chatcompletions
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
@@ -12,13 +13,54 @@ import (
 // streamToolCall is decoder-private aggregation state for a single native
 // tool_calls[index]. Native indexes validate the CC stream only; IR indexes
 // are allocated independently when retained calls are replayed at Flush.
+// freshLoss records a loss that became visible since the last Losses or
+// LossesSince call, with its position in the cumulative loss order.
+type freshLoss struct {
+	index int
+	loss  ir.Loss
+}
+
 type streamToolCall struct {
-	index     int
-	id        string
-	name      string
-	fragments []string
-	skipped   bool
-	isCustom  bool
+	index      int
+	id         string
+	name       string
+	fragments  []string
+	skipped    bool
+	isCustom   bool
+	bound      bool
+	signature  string
+	extensions []toolExtensionOccurrence
+	dirty      bool
+}
+
+// bindVariant returns the loss detail for an unsupported type, if any.
+func (call *streamToolCall) bindVariant(kind *string, custom, function bool) (string, error) {
+	if call.skipped {
+		return "", nil
+	}
+	if kind == nil {
+		if !call.bound {
+			call.isCustom = custom
+			call.bound = custom || function
+		}
+		return "", nil
+	}
+	switch *kind {
+	case ToolTypeFunction, ir.ToolTypeCustom:
+		isCustom := *kind == ir.ToolTypeCustom
+		if call.bound && call.isCustom != isCustom {
+			return "", fmt.Errorf("chatcompletions: tool_calls[%d] has conflicting tool types", call.index)
+		}
+		call.isCustom = isCustom
+		call.bound = true
+		return "", nil
+	case invalidStreamToolType:
+		call.skipped = true
+		return "Chat Completions streamed tool type must be a string", nil
+	default:
+		call.skipped = true
+		return fmt.Sprintf("Chat Completions streamed tool type %q has no IR equivalent", *kind), nil
+	}
 }
 
 // StreamDecoder incrementally converts a Chat Completions chunk stream into IR
@@ -27,22 +69,30 @@ type streamToolCall struct {
 // a usage-only chunk after the finish_reason chunk. Function tool calls buffer
 // until Flush so their complete opaque input can be present in ToolUseBlock.
 type StreamDecoder struct {
-	models        modelmap.Table
-	losses        []ir.Loss
-	started       bool
-	role          string
-	thinkingOpen  bool
-	thinkingIndex int
-	textOpen      bool
-	textIndex     int
-	nextIRIndex   int
-	id            string
-	model         string
-	finishSeen    bool
-	stop          ir.StopReason
-	usage         *ir.Usage
-	flushed       bool
-	toolCalls     []*streamToolCall
+	models           modelmap.Table
+	losses           []ir.Loss
+	started          bool
+	role             string
+	thinkingOpen     bool
+	thinkingIndex    int
+	textOpen         bool
+	textIndex        int
+	nextIRIndex      int
+	id               string
+	model            string
+	finishSeen       bool
+	stop             ir.StopReason
+	usage            *ir.Usage
+	flushed          bool
+	toolCalls        []*streamToolCall
+	stagedExtensions map[string]*streamToolCall
+	resolutionQueue  []*streamToolCall
+	hidden           []bool
+	visible          []ir.Loss
+	visibleValid     bool
+	fresh            []freshLoss
+	freshSeen        map[int]bool
+	droppedCallPaths []string
 }
 
 // NewStreamDecoder returns a chunk-stream decoder. The variadic Options match
@@ -58,6 +108,12 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder {
 // emitted live, while function tool calls are retained until Flush so each
 // ToolUseBlock carries its complete opaque input.
 func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
+	before := len(d.losses)
+	defer d.finishToolExtensions(before)
+	return d.feed(chunk)
+}
+
+func (d *StreamDecoder) feed(chunk *Chunk) ([]ir.Event, error) {
 	if chunk == nil {
 		return nil, fmt.Errorf("chatcompletions: nil chunk")
 	}
@@ -159,7 +215,7 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 }
 
 func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
-	for _, call := range calls {
+	for position, call := range calls {
 		if call.Index < 0 || call.Index > len(d.toolCalls) {
 			return fmt.Errorf("chatcompletions: tool_calls index %d is not the next consecutive native index", call.Index)
 		}
@@ -167,27 +223,39 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 			d.toolCalls = append(d.toolCalls, &streamToolCall{index: call.Index})
 		}
 		record := d.toolCalls[call.Index]
+		wasBound, wasSkipped := record.bound, record.skipped
 		if call.ID != nil && *call.ID != "" {
 			if record.id != "" && record.id != *call.ID {
 				return fmt.Errorf("chatcompletions: tool_calls[%d] has conflicting IDs %q and %q", call.Index, record.id, *call.ID)
 			}
 			record.id = *call.ID
 		}
-		if call.Type != nil {
-			if *call.Type == ir.ToolTypeCustom && call.Custom != nil {
-				record.isCustom = true
-			} else if *call.Type != ToolTypeFunction || call.Custom != nil {
-				if !record.skipped {
-					d.losses = append(d.losses, loss(
-						fmt.Sprintf("choices[0].delta.tool_calls[%d]", call.Index), "type", ir.LossUnsupportedSemantic,
-						fmt.Sprintf("Chat Completions streamed tool type %q has no IR equivalent", *call.Type),
-					))
-					record.skipped = true
-				}
-			}
+		detail, err := record.bindVariant(call.Type, call.Custom != nil, call.Function != nil)
+		if err != nil {
+			return err
+		}
+		path := fmt.Sprintf("choices[0].delta.tool_calls[%d]", position)
+		if detail != "" {
+			d.losses = append(d.losses, loss(path, "type", ir.LossUnsupportedSemantic, detail))
+		}
+		if record.skipped != wasSkipped || (record.bound && !wasBound) {
+			d.queueToolResolution(record)
 		}
 		if record.skipped {
 			continue
+		}
+		if call.ExtraContent != nil {
+			sig, invalid := decodeExtraContent(*call.ExtraContent)
+			if invalid || record.isCustom {
+				d.losses = append(d.losses, toolExtensionLoss(path))
+			} else {
+				if !record.bound {
+					d.stageToolExtension(path, record)
+				}
+				if sig != "" {
+					record.signature = sig
+				}
+			}
 		}
 		if record.isCustom {
 			if call.Custom != nil {
@@ -208,6 +276,15 @@ func (d *StreamDecoder) recordToolCalls(calls []ToolCallDelta) error {
 		}
 		if call.Function.Arguments != nil {
 			record.fragments = append(record.fragments, *call.Function.Arguments)
+		}
+	}
+	// A slot dropped later in the same chunk absorbs losses already recorded
+	// for its earlier entries (spec/20 N-S-10).
+	d.droppedCallPaths = d.droppedCallPaths[:0]
+	for position, call := range calls {
+		if d.toolCalls[call.Index].skipped {
+			d.droppedCallPaths = append(d.droppedCallPaths,
+				fmt.Sprintf("choices[0].delta.tool_calls[%d]", position))
 		}
 	}
 	return nil
@@ -268,9 +345,13 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 			events = append(events, ir.ContentBlockStop{Index: index})
 			continue
 		}
+		toolBlock := ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input}
+		if call.signature != "" {
+			toolBlock.Signature = call.signature
+		}
 		events = append(events, ir.ContentBlockStart{
 			Index: index,
-			Block: ir.ToolUseBlock{ID: call.id, Name: call.name, Input: input},
+			Block: toolBlock,
 		})
 		for _, fragment := range call.fragments {
 			partial, err := json.Marshal(fragment)
@@ -297,7 +378,41 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 	return events, nil
 }
 
-// Losses returns the losses accumulated across the stream so far.
+// Losses returns the losses accumulated across the stream so far, excluding
+// entries absorbed by the unit-resolution rules (spec/20 N-S-10).
 func (d *StreamDecoder) Losses() []ir.Loss {
-	return d.losses
+	if !d.visibleValid {
+		d.visible = make([]ir.Loss, 0, len(d.losses))
+		for index, item := range d.losses {
+			if !d.hidden[index] {
+				d.visible = append(d.visible, item)
+			}
+		}
+		d.visibleValid = true
+	}
+	d.fresh = d.fresh[:0]
+	return d.visible
+}
+
+func (d *StreamDecoder) pushFresh(index int, item ir.Loss) {
+	if d.freshSeen == nil {
+		d.freshSeen = make(map[int]bool)
+	}
+	if d.freshSeen[index] {
+		return
+	}
+	d.freshSeen[index] = true
+	d.fresh = append(d.fresh, freshLoss{index, item})
+}
+
+// LossesSince returns the losses that became visible since the previous
+// Losses or LossesSince call, in cumulative source order (spec/20 §2.1).
+func (d *StreamDecoder) LossesSince() []ir.Loss {
+	sort.SliceStable(d.fresh, func(i, j int) bool { return d.fresh[i].index < d.fresh[j].index })
+	out := make([]ir.Loss, 0, len(d.fresh))
+	for _, item := range d.fresh {
+		out = append(out, item.loss)
+	}
+	d.fresh = d.fresh[:0]
+	return out
 }

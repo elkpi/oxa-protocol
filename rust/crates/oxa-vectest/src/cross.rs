@@ -9,6 +9,11 @@ use crate::load::{Vector, find_repo_root, load_vectors};
 use crate::run::{Converter, Outcome, Report, compare_reported_losses};
 use crate::stream::{StreamConverter, native_events, stream_from_ir, stream_to_ir_text};
 
+fn v_target_protocol_gcc(vector: &Vector) -> bool {
+    vector.target.protocol == "chatcompletions"
+        && vector.tags.iter().any(|tag| tag == "gemini-compat-encode")
+}
+
 /// Executes every nonstream cross-protocol vector whose source and target
 /// endpoints match the two converters' `face()` protocol names, locating the
 /// repo root from the current working directory. A matched pair with no
@@ -38,8 +43,20 @@ pub fn run_cross_in(
     let executed = matched.len();
     let mut report = Report::default();
     for vector in &matched {
+        // Cross vectors whose target is chatcompletions run the target encoder
+        // with Gemini-compatible output when the vector opts in (N-CC-18).
+        if vector.target.protocol == "chatcompletions"
+            && vector.tags.iter().any(|tag| tag == "gemini-compat-encode")
+        {
+            target.set_vector_tags(&["gemini-compat-encode".to_string()]);
+        } else {
+            target.set_vector_tags(&[]);
+        }
         run_cross_vector(source, target, vector, &mut report);
+        target.set_vector_tags(&[]);
     }
+    source.set_vector_tags(&[]);
+    target.set_vector_tags(&[]);
     report.executed = executed;
     Ok(Outcome::Ran(report))
 }
@@ -151,6 +168,12 @@ pub fn run_cross_stream_in(
     }
     let mut report = Report::default();
     for vector in &matched {
+        if v_target_protocol_gcc(vector) {
+            target.set_vector_tags(&["gemini-compat-encode".to_string()]);
+        } else {
+            target.set_vector_tags(&[]);
+        }
+        source.set_vector_tags(&vector.tags);
         source.reset_stream_vector();
         target.reset_stream_vector();
         let Some(expected) = vector.expected_output.as_ref() else {
@@ -199,6 +222,11 @@ pub fn run_cross_stream_in(
             )),
         }
     }
+    // Do not leave the last vector's per-vector options on either adapter.
+    source.set_vector_tags(&[]);
+    target.set_vector_tags(&[]);
+    source.reset_stream_vector();
+    target.reset_stream_vector();
     report.executed = matched.len();
     Ok(Outcome::Ran(report))
 }

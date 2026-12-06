@@ -29,6 +29,15 @@ func RunCross(t *testing.T, source, target Converter) {
 	for _, v := range matched {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
+			// Cross vectors whose target is chatcompletions run the target
+			// encoder with Gemini-compatible output when the vector opts in via
+			// the "gemini-compat-encode" tag (N-CC-18).
+			if setter, ok := target.(vectorTagSetter); ok && v.Target.Protocol == "chatcompletions" && hasTag(v.Tags, "gemini-compat-encode") {
+				setter.SetVectorTags([]string{"gemini-compat-encode"})
+				defer setter.SetVectorTags(nil)
+			} else if setter, ok := source.(vectorTagSetter); ok {
+				setter.SetVectorTags(v.Tags)
+			}
 			runCrossVector(t, source, target, v)
 		})
 	}
@@ -48,6 +57,15 @@ func crossVectorsFor(source, target Converter, vectors []Vector) []Vector {
 
 // crossStreamVectorsFor selects the stream vectors whose endpoints match the
 // pair of stream converters.
+func hasTag(tags []string, want string) bool {
+	for _, tag := range tags {
+		if tag == want {
+			return true
+		}
+	}
+	return false
+}
+
 func crossStreamVectorsFor(source, target StreamConverter, vectors []Vector) []Vector {
 	var out []Vector
 	for _, v := range vectors {
@@ -82,6 +100,15 @@ func RunCrossStream(t *testing.T, source, target StreamConverter) {
 	for _, v := range matched {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
+			// Cross vectors whose target is chatcompletions run the target
+			// encoder with Gemini-compatible output when the vector opts in via
+			// the "gemini-compat-encode" tag (N-CC-18).
+			if setter, ok := target.(vectorTagSetter); ok && v.Target.Protocol == "chatcompletions" && hasTag(v.Tags, "gemini-compat-encode") {
+				setter.SetVectorTags([]string{"gemini-compat-encode"})
+				defer setter.SetVectorTags(nil)
+			} else if setter, ok := source.(vectorTagSetter); ok {
+				setter.SetVectorTags(v.Tags)
+			}
 			if resetter, ok := source.(streamVectorResetter); ok {
 				resetter.ResetStreamVector()
 			}

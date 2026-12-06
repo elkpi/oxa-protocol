@@ -18,6 +18,9 @@ func (d *decoder) loss(path, field string, reason ir.LossReason, detail string) 
 
 // DecodeRequestJSON converts an Interactions request into an IR request.
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, nil, fmt.Errorf("interactions: request: %w", err)
@@ -117,6 +120,9 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 
 // DecodeResponseJSON converts an Interactions resource into an IR response.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+		return nil, nil, err
+	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, nil, fmt.Errorf("interactions: response: %w", err)

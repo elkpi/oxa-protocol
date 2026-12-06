@@ -27,12 +27,24 @@ inline std::string audit_join(std::string_view path, std::string_view key) {
     return path.empty() ? std::string(key) : std::string(path) + "." + std::string(key);
 }
 
-inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_view kind,
-                                      const AuditProfile& profile, std::vector<ir::Loss> existing) {
+inline std::vector<ir::Loss> audit_wire(
+    const json::Value& root, std::string_view kind, const AuditProfile& profile,
+    std::vector<ir::Loss> existing,
+    const std::vector<std::string>& absorbed_paths = {},
+    const std::map<std::string, std::string_view>& shape_overrides = {}) {
     std::map<std::string, std::size_t> positions;
     std::set<std::string> dropped;
     for (const auto& loss : existing) {
         if (loss.reason == ir::LOSS_UNSUPPORTED_SEMANTIC) dropped.insert(loss.path);
+        // A parent-level extra_content loss covers the whole extension unit; do
+        // not additionally audit its child keys (spec/10 N-CC-18).
+        if (loss.field == "extra_content") dropped.insert(loss.path + ".extra_content");
+    }
+    // Chunk array positions of native units already reported unsupported are
+    // absorbed too (spec/20 N-S-10).
+    for (const auto& path : absorbed_paths) {
+        dropped.insert(path);
+        dropped.insert(path + ".extra_content");
     }
     std::vector<ir::Loss> extra;
     std::size_t fallback = 0;
@@ -53,6 +65,9 @@ inline std::vector<ir::Loss> audit_wire(const json::Value& root, std::string_vie
             return;
         }
         if (!node.is_object()) return;
+        if (auto override = shape_overrides.find(path); override != shape_overrides.end()) {
+            name = override->second;
+        }
         if (auto variant = profile.variants.find(name); variant != profile.variants.end()) {
             const auto* tag = node.find(variant->second.tag);
             std::string_view next = variant->second.default_shape;

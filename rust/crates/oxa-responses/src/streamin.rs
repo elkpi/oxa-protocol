@@ -81,6 +81,7 @@ pub struct StreamDecoder {
 
 impl StreamDecoder {
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
+        oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
         let root: &serde_json::value::RawValue =
             serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
         let cleaned = crate::audit::clean_json(root, "event")?;

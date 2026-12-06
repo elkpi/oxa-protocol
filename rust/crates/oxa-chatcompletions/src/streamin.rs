@@ -1,12 +1,18 @@
 //! Chat Completions streaming decoder: converts chunks into IR events (face → IR).
 
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
 use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 
+use crate::audit::ToolPayload;
 use crate::config::Config;
 use crate::decode::{decode_finish_reason, decode_usage};
 use crate::error::Error;
 use crate::normalize::loss;
-use crate::types::{Chunk, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCallDelta};
+use crate::types::{
+    Chunk, INVALID_STREAM_TOOL_TYPE, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCallDelta,
+};
 
 #[derive(Default)]
 struct StreamToolCall {
@@ -16,6 +22,26 @@ struct StreamToolCall {
     fragments: Vec<String>,
     skipped: bool,
     tool_type: String,
+    signature: Option<String>,
+    extensions: Vec<ToolExtensionOccurrence>,
+    dirty: bool,
+}
+
+/// One staged extension anchored by index into `losses`. Indices stay valid
+/// because resolution hides entries instead of moving them (spec/02 §4).
+struct ToolExtensionOccurrence {
+    marker: usize,
+    children: Vec<usize>,
+    parent: Loss,
+}
+
+fn tool_extension_loss(path: String) -> Loss {
+    loss(
+        path,
+        "extra_content",
+        LossReason::UnmappedField,
+        "unrecognized extra_content shape; only google.thought_signature is modeled",
+    )
 }
 
 /// Incrementally converts a Chat Completions chunk stream into IR events.
@@ -36,21 +62,86 @@ pub struct StreamDecoder {
     usage: Option<Usage>,
     flushed: bool,
     tool_calls: Vec<StreamToolCall>,
+    staged_extensions: BTreeMap<String, usize>,
+    resolution_queue: Vec<usize>,
+    hidden: Vec<bool>,
+    dropped_paths: Vec<String>,
+    visible: OnceLock<Vec<Loss>>,
+    fresh: Mutex<FreshLosses>,
+}
+
+#[derive(Default)]
+struct FreshLosses {
+    seen: HashSet<usize>,
+    items: Vec<(usize, Loss)>,
 }
 
 impl StreamDecoder {
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
         let root: &serde_json::value::RawValue =
             serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
-        let cleaned = crate::audit::clean_json(root, "event")?;
+        oxa_ir::reject_duplicate_keys(raw)
+            .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
+        let cleaned =
+            crate::audit::clean_stream_json(root, &|index| match self.tool_calls.get(index) {
+                Some(call) if call.skipped => ToolPayload::Dropped,
+                Some(call) if call.tool_type == TOOL_TYPE_CUSTOM => ToolPayload::Custom,
+                Some(call) if call.tool_type == TOOL_TYPE_FUNCTION => ToolPayload::Function,
+                _ => ToolPayload::Unbound,
+            })?;
         let event: Chunk =
             serde_json::from_str(&cleaned).map_err(|error| Error::new(error.to_string()))?;
         let before = self.losses.len();
-        let events = self.feed(&event)?;
+        let events = match self.feed_chunk(&event) {
+            Ok(events) => events,
+            Err(error) => {
+                self.finish_tool_extensions(before);
+                return Err(error);
+            }
+        };
         let native_losses = self.losses.split_off(before);
-        self.losses
-            .extend(crate::audit::audit_losses(raw, "event", native_losses)?);
-        Ok(events)
+        // Slots reported unsupported during this chunk (including entries
+        // that continue one already dropped) are absorbed by its audit
+        // (spec/20 N-S-10).
+        // Every position of a slot that is unsupported after this chunk is
+        // absorbed, including earlier entries of the same chunk.
+        let skipped_positions = self.dropped_paths.clone();
+        let mut overrides = BTreeMap::new();
+        if let Some(calls) = event
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.tool_calls.as_ref())
+        {
+            for (position, call) in calls.iter().enumerate() {
+                let Some(record) = self.tool_calls.get(call.index) else {
+                    continue;
+                };
+                let shape = match record.tool_type.as_str() {
+                    TOOL_TYPE_FUNCTION => "function_tool_delta",
+                    TOOL_TYPE_CUSTOM => "custom_tool_delta",
+                    _ => continue,
+                };
+                overrides.insert(format!("choices[0].delta.tool_calls[{position}]"), shape);
+            }
+        }
+        let audited = crate::audit::audit_losses_with_dropped(
+            raw,
+            "event",
+            native_losses,
+            &skipped_positions,
+            &overrides,
+        );
+        match audited {
+            Ok(losses) => {
+                self.losses.extend(losses);
+                self.finish_tool_extensions(before);
+                Ok(events)
+            }
+            Err(error) => {
+                self.staged_extensions.clear();
+                Err(error)
+            }
+        }
     }
 
     /// Creates a new decoder for a chunk stream.
@@ -72,11 +163,24 @@ impl StreamDecoder {
             usage: None,
             flushed: false,
             tool_calls: Vec::new(),
+            staged_extensions: BTreeMap::new(),
+            resolution_queue: Vec::new(),
+            hidden: Vec::new(),
+            dropped_paths: Vec::new(),
+            visible: OnceLock::new(),
+            fresh: Mutex::new(FreshLosses::default()),
         }
     }
 
     /// Pushes one wire chunk and returns any IR events it completes.
     pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+        let before = self.losses.len();
+        let result = self.feed_chunk(chunk);
+        self.finish_tool_extensions(before);
+        result
+    }
+
+    fn feed_chunk(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
         if self.flushed {
             return Err(Error::new("chatcompletions: chunk fed after stream flush"));
         }
@@ -196,7 +300,7 @@ impl StreamDecoder {
     }
 
     fn record_tool_calls(&mut self, calls: &[ToolCallDelta]) -> Result<(), Error> {
-        for call in calls {
+        for (position, call) in calls.iter().enumerate() {
             if call.index > self.tool_calls.len() {
                 return Err(Error::new(format!(
                     "chatcompletions: tool_calls index {} is not the next consecutive native index",
@@ -210,6 +314,8 @@ impl StreamDecoder {
                 });
             }
             let record = &mut self.tool_calls[call.index];
+            let was_bound = !record.tool_type.is_empty();
+            let was_skipped = record.skipped;
             if let Some(id) = &call.id
                 && !id.is_empty()
             {
@@ -221,18 +327,27 @@ impl StreamDecoder {
                 }
                 record.id = id.clone();
             }
-            let is_custom = call.kind.as_deref() == Some(TOOL_TYPE_CUSTOM)
-                || (call.custom.is_some() && call.kind.is_none());
-            if is_custom {
-                record.tool_type = TOOL_TYPE_CUSTOM.to_string();
-            }
-            if let Some(kind) = &call.kind
+            // A non-string `type` reaches the decoder as INVALID_STREAM_TOOL_TYPE
+            // and is one unsupported unit; an omitted `type` is not a loss —
+            // only an unbound slot infers the variant from its own data, and a
+            // bound slot never changes variant (spec/20 N-S-10).
+            if call.kind.as_deref() == Some(INVALID_STREAM_TOOL_TYPE) {
+                if !record.skipped {
+                    self.losses.push(loss(
+                        format!("choices[0].delta.tool_calls[{position}]"),
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "Chat Completions streamed tool type must be a string".to_string(),
+                    ));
+                    record.skipped = true;
+                }
+            } else if let Some(kind) = &call.kind
                 && kind != TOOL_TYPE_FUNCTION
                 && kind != TOOL_TYPE_CUSTOM
                 && !record.skipped
             {
                 self.losses.push(loss(
-                    format!("choices[0].delta.tool_calls[{}]", call.index),
+                    format!("choices[0].delta.tool_calls[{position}]"),
                     "type",
                     LossReason::UnsupportedSemantic,
                     format!(
@@ -241,9 +356,51 @@ impl StreamDecoder {
                     ),
                 ));
                 record.skipped = true;
+            } else if let Some(kind) = &call.kind
+                && !record.skipped
+            {
+                if !record.tool_type.is_empty() && record.tool_type != *kind {
+                    return Err(Error::new(format!(
+                        "chatcompletions: tool_calls[{}] has conflicting tool types",
+                        call.index
+                    )));
+                }
+                record.tool_type.clone_from(kind);
+            }
+            if record.tool_type.is_empty() {
+                if call.custom.is_some() {
+                    record.tool_type = TOOL_TYPE_CUSTOM.to_string();
+                } else if call.function.is_some() {
+                    record.tool_type = TOOL_TYPE_FUNCTION.to_string();
+                }
+            }
+            if (record.skipped != was_skipped || (!record.tool_type.is_empty() && !was_bound))
+                && !record.dirty
+            {
+                record.dirty = true;
+                self.resolution_queue.push(call.index);
             }
             if record.skipped {
                 continue;
+            }
+            if call.extra_content.is_some() {
+                let (sig, invalid) =
+                    crate::normalize::classify_extra_content(call.extra_content.as_ref());
+                let path = format!("choices[0].delta.tool_calls[{position}]");
+                if invalid || record.tool_type == TOOL_TYPE_CUSTOM {
+                    self.losses.push(tool_extension_loss(path));
+                } else {
+                    if record.tool_type.is_empty() {
+                        // Reserve the wire position without suppressing raw children.
+                        let marker = format!("{path}.extra_content");
+                        self.staged_extensions.insert(marker.clone(), call.index);
+                        self.losses
+                            .push(loss(marker, "", LossReason::UnmappedField, ""));
+                    }
+                    if let Some(sig) = sig {
+                        record.signature = Some(sig);
+                    }
+                }
             }
             if record.tool_type == TOOL_TYPE_CUSTOM {
                 if let Some(custom) = &call.custom {
@@ -263,6 +420,19 @@ impl StreamDecoder {
                 if let Some(arguments) = &function.arguments {
                     record.fragments.push(arguments.clone());
                 }
+            }
+        }
+        // A slot dropped later in the same chunk absorbs losses already
+        // recorded for its earlier entries (spec/20 N-S-10).
+        self.dropped_paths.clear();
+        for (position, call) in calls.iter().enumerate() {
+            if self
+                .tool_calls
+                .get(call.index)
+                .is_some_and(|record| record.skipped)
+            {
+                self.dropped_paths
+                    .push(format!("choices[0].delta.tool_calls[{position}]"));
             }
         }
         Ok(())
@@ -340,7 +510,7 @@ impl StreamDecoder {
                         name: call.name.clone(),
                         input: full_input,
                         native: Vec::new(),
-                        signature: None,
+                        signature: call.signature.clone(),
                     },
                 });
                 for fragment in &call.fragments {
@@ -367,8 +537,182 @@ impl StreamDecoder {
         Ok(events)
     }
 
-    /// Returns the accumulated losses across the stream.
+    fn sync_hidden(&mut self) {
+        if self.hidden.len() > self.losses.len() {
+            self.hidden.truncate(self.losses.len());
+        }
+        if self.hidden.len() < self.losses.len() {
+            self.hidden.resize(self.losses.len(), false);
+        }
+    }
+
+    fn finish_tool_extensions(&mut self, before: usize) {
+        self.sync_hidden();
+        if !self.staged_extensions.is_empty() {
+            let staged = std::mem::take(&mut self.staged_extensions);
+            let mut occurrences = Vec::new();
+            let mut index = before;
+            while index < self.losses.len() {
+                let item = &self.losses[index];
+                let slot = if item.field.is_empty() {
+                    staged.get(&item.path).copied()
+                } else {
+                    None
+                };
+                let Some(slot) = slot else {
+                    index += 1;
+                    continue;
+                };
+                let mut children = Vec::new();
+                let mut child = index + 1;
+                while child < self.losses.len() {
+                    let entry = &self.losses[child];
+                    let parent = entry
+                        .path
+                        .strip_suffix(&format!(".{}", entry.field))
+                        .unwrap_or(&entry.path);
+                    if parent != item.path
+                        && parent.strip_suffix(".google") != Some(item.path.as_str())
+                    {
+                        break;
+                    }
+                    children.push(child);
+                    child += 1;
+                }
+                occurrences.push((
+                    slot,
+                    ToolExtensionOccurrence {
+                        marker: index,
+                        children: children.clone(),
+                        parent: tool_extension_loss(
+                            item.path.trim_end_matches(".extra_content").to_owned(),
+                        ),
+                    },
+                ));
+                // Withhold the marker and its children until the slot binds.
+                self.hidden[index] = true;
+                for child in children {
+                    self.hidden[child] = true;
+                }
+                index += 1 + occurrences.last().unwrap().1.children.len();
+            }
+            for (slot, occurrence) in occurrences {
+                self.tool_calls[slot].extensions.push(occurrence);
+            }
+        }
+
+        // Native extension losses for an earlier entry of a slot dropped later
+        // in this chunk are absorbed with the unit (spec/20 N-S-10).
+        if !self.dropped_paths.is_empty() {
+            let dropped = std::mem::take(&mut self.dropped_paths);
+            for index in before..self.losses.len() {
+                let item = &self.losses[index];
+                if item.field == "extra_content" && dropped.contains(&item.path) {
+                    self.hidden[index] = true;
+                }
+            }
+        }
+
+        let queue = std::mem::take(&mut self.resolution_queue);
+        let mut cross_visible = false;
+        for index in queue {
+            let (skipped, tool_type, extensions) = {
+                let slot = &mut self.tool_calls[index];
+                slot.dirty = false;
+                (
+                    slot.skipped,
+                    slot.tool_type.clone(),
+                    std::mem::take(&mut slot.extensions),
+                )
+            };
+            if skipped {
+                for occurrence in extensions {
+                    for child in occurrence.children {
+                        self.hidden[child] = true;
+                    }
+                }
+                continue;
+            }
+            for occurrence in extensions {
+                if tool_type == TOOL_TYPE_CUSTOM {
+                    let parent = occurrence.parent.clone();
+                    self.losses[occurrence.marker] = occurrence.parent;
+                    self.hidden[occurrence.marker] = false;
+                    self.push_fresh(occurrence.marker, parent);
+                    if occurrence.marker < before {
+                        cross_visible = true;
+                    }
+                    for child in occurrence.children {
+                        self.hidden[child] = true;
+                    }
+                } else {
+                    for child in occurrence.children {
+                        self.hidden[child] = false;
+                        self.push_fresh(child, self.losses[child].clone());
+                        if child < before {
+                            cross_visible = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_visible(before, cross_visible);
+    }
+
+    fn push_fresh(&self, index: usize, loss: Loss) {
+        let mut fresh = self.fresh.lock().expect("fresh loss queue poisoned");
+        if fresh.seen.insert(index) {
+            fresh.items.push((index, loss));
+        }
+    }
+
+    /// Keeps the cached loss view in step with new losses. A cross-chunk
+    /// visibility change only invalidates the cache; it is rebuilt on the next
+    /// read, so binding n deferred units stays linear when losses are read at
+    /// the end.
+    fn sync_visible(&mut self, before: usize, cross: bool) {
+        for index in before..self.losses.len() {
+            if !self.hidden.get(index).copied().unwrap_or(false) {
+                self.push_fresh(index, self.losses[index].clone());
+            }
+        }
+        if cross {
+            self.visible.take();
+            return;
+        }
+        if let Some(visible) = self.visible.get_mut() {
+            for index in before..self.losses.len() {
+                if !self.hidden.get(index).copied().unwrap_or(false) {
+                    visible.push(self.losses[index].clone());
+                }
+            }
+        }
+    }
+
+    /// Returns the accumulated losses across the stream, excluding entries
+    /// absorbed by unit resolution (spec/20 N-S-10).
+    #[allow(clippy::misnamed_getters)] // reports the filtered view, not `losses`
     pub fn losses(&self) -> &[Loss] {
-        &self.losses
+        self.fresh
+            .lock()
+            .expect("fresh loss queue poisoned")
+            .items
+            .clear();
+        self.visible.get_or_init(|| {
+            self.losses
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !self.hidden.get(*index).copied().unwrap_or(false))
+                .map(|(_, loss)| loss.clone())
+                .collect()
+        })
+    }
+
+    /// Returns the losses that became visible since the previous `losses` or
+    /// `losses_since` call, in cumulative source order (spec/20 §2.1).
+    pub fn losses_since(&self) -> Vec<Loss> {
+        let mut fresh = self.fresh.lock().expect("fresh loss queue poisoned");
+        fresh.items.sort_by_key(|(index, _)| *index);
+        fresh.items.drain(..).map(|(_, loss)| loss).collect()
     }
 }
