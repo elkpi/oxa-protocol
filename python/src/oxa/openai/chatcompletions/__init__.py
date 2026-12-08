@@ -24,7 +24,7 @@ from oxa.openai.chatcompletions.decode import (
     decode_response,
     decode_response_json,
 )
-from oxa.openai.chatcompletions.encode import encode_request, encode_response
+from oxa.openai.chatcompletions.encode import encode_request, encode_request_strict_schema, encode_response
 from oxa.openai.chatcompletions.streamin import StreamDecoder
 from oxa.openai.chatcompletions.streamout import StreamEncoder
 
@@ -52,6 +52,7 @@ __all__ = [
     "decode_response",
     "decode_response_json",
     "encode_request",
+    "encode_request_strict_schema",
     "encode_response",
     # Streaming Classes
     "StreamDecoder",

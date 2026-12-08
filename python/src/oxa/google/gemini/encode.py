@@ -352,10 +352,6 @@ def _encode_tools(
             out.append({tool.name: definition[tool.name]})
         elif tool.type in ("", "function"):
             schema_key = "parameters"
-            if hosts is not None and i in hosts:
-                schema_key = (
-                    "parameters" if hosts[i] == "gemini-schema" else "parametersJsonSchema"
-                )
             for ann in tool.native:
                 if ann.source == "google" and ann.kind == "function_parameters":
                     parsed = json.loads(ann.value)
@@ -363,6 +359,11 @@ def _encode_tools(
                         _fail(f"{path} invalid function parameters annotation")
                     schema_key = parsed
                     break
+            # spec/23 N-SC-9: the planned host wins over the source annotation.
+            if hosts is not None and i in hosts:
+                schema_key = (
+                    "parameters" if hosts[i] == "gemini-schema" else "parametersJsonSchema"
+                )
             declaration: dict[str, Any] = {"name": tool.name}
             if tool.description is not None:
                 declaration["description"] = tool.description

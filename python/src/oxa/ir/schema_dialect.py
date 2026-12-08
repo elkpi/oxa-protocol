@@ -117,8 +117,12 @@ def request_schema_sites(req: Request) -> list[SchemaSite]:
     """The schema sites of a request in loss order (spec/23 §2, §8)."""
     sites: list[SchemaSite] = []
     for index, tool in enumerate(req.tools or []):
-        if tool.type != "function" or not isinstance(tool.input_schema, dict):
+        if tool.type not in ("", "function"):
             continue
+        if tool.input_schema is None:
+            continue
+        if not isinstance(tool.input_schema, dict):
+            raise ValueError("ir: schema must be a JSON object")
         sites.append(
             SchemaSite(
                 path=f"tools[{index}].input_schema",
@@ -205,7 +209,7 @@ def _type_name_spelled(text: str, dialect: str) -> bool:
 
 
 def _is_integer_text(text: str) -> bool:
-    return bool(re.fullmatch(r"[0-9]+", text))
+    return bool(re.fullmatch(r"0|[1-9][0-9]*", text))
 
 
 def _is_non_negative_integer(token: str) -> bool:
@@ -220,7 +224,10 @@ def _is_non_negative_integer(token: str) -> bool:
 
 
 def _is_positive(token: str) -> bool:
-    return not token.startswith("-") and bool(re.search(r"[1-9]", token))
+    if token.startswith("-"):
+        return False
+    significand = re.split(r"[eE]", token, maxsplit=1)[0]
+    return bool(re.search(r"[1-9]", significand))
 
 
 def _escape_pointer(name: str) -> str:
@@ -517,11 +524,23 @@ def _common_issues(preferred: list[SchemaIssue], fallback: list[SchemaIssue]) ->
     return tuple(common or preferred)
 
 
+def _container_depth(value: Any, depth: int) -> None:
+    """N-SC-12: the root is level 1 and every nested object or array adds one."""
+    if not isinstance(value, (dict, list)):
+        return
+    if depth > SCHEMA_MAX_DEPTH:
+        raise ValueError(f"ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels")
+    children = value.values() if isinstance(value, dict) else value
+    for child in children:
+        _container_depth(child, depth + 1)
+
+
 def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
     """Prepares one site for a target (spec/23 §7). Raises ValueError on a
     structural error of N-SC-12; violations come back in issues."""
     if not isinstance(site.schema, dict):
         raise ValueError("ir: schema must be a JSON object")
+    _container_depth(site.schema, 1)
     gemini_source = site.source == SCHEMA_DIALECT_GEMINI_SCHEMA
     if target == SCHEMA_TARGET_JSON_SCHEMA:
         planner = _Planner(SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source)
@@ -614,11 +633,13 @@ def _with_tool_schema(req: Request, index: int, schema: dict[str, Any]) -> Reque
     return replace(req, tools=tools)
 
 
-def _with_response_format(req: Request, response_format: ResponseFormatJsonSchema) -> Request:
+def _with_response_format(
+    req: Request, response_format: ResponseFormatJsonSchema, *, drop_raw: bool
+) -> Request:
     assert req.params is not None
-    # A rewritten schema invalidates the retained source text; faces compare
-    # schema_raw against the value and reject a stale one.
-    if response_format.schema_raw is not None:
+    # A rewritten schema invalidates the retained source text. A name-only
+    # change must keep a source that still matches the schema.
+    if drop_raw and response_format.schema_raw is not None:
         response_format = replace(response_format, schema_raw=None)
     return replace(req, params=replace(req.params, response_format=response_format))
 
@@ -630,7 +651,7 @@ def _with_site_schema(req: Request, path: str, schema: dict[str, Any]) -> Reques
     response_format = req.params.response_format if req.params else None
     if not isinstance(response_format, ResponseFormatJsonSchema):
         return req
-    return _with_response_format(req, replace(response_format, schema=schema))
+    return _with_response_format(req, replace(response_format, schema=schema), drop_raw=True)
 
 
 def tool_host(plan: StrictRequestPlan, index: int) -> str:
@@ -697,5 +718,7 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
         # on top of that, never on the caller's original.
         current = request.params.response_format if request.params else None
         base = current if isinstance(current, ResponseFormatJsonSchema) else response_format
-        request = _with_response_format(request, replace(base, name=options.schema_fallback_name))
+        request = _with_response_format(
+            request, replace(base, name=options.schema_fallback_name), drop_raw=False
+        )
     return StrictRequestPlan(request=request, sites=tuple(planned), losses=())
