@@ -32,7 +32,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 | # | 语义 | IR 承载 | CC wire | RE wire | AN wire | GM wire | 权威规则 |
 |---|------|---------|---------|---------|---------|---------|----------|
 | 1 | privileged instruction | `System[]`（`SystemBlock.Role`: system/developer tier） | `system` / `developer` 消息 | `instructions` / developer item | 顶层 `system` | spec/01 §3.2；N-R-5；N-AN-* |
-| 2 | 结构化输出 | `Params.ResponseFormat` | `response_format`（嵌套 `json_schema`） | `text.format`（扁平） | `output_config.format` | N-CC-13；N-R-14；N-AN-12 |
+| 2 | 结构化输出 | `Params.ResponseFormat` | `response_format`（嵌套 `json_schema`） | `text.format`（扁平） | `output_config.format` | 默认原样携带；严格入口下按 [23](23-schema-dialect-compatibility.md) 定级。N-CC-13；N-R-14；N-AN-12 |
 | 3 | 强制工具选择（具名） | `ToolChoice{Mode:"tool", Name}` | `tool_choice` 具名对象 | `tool_choice` 具名对象 | `tool_choice.type:"tool"` | N-CC-7；N-R-9；N-AN-6 |
 | 4 | 禁用工具（`none`） | `ToolChoice{Mode:"none"}` | `tool_choice:"none"` | `tool_choice:"none"` | `tool_choice.type:"none"` | N-CC-7；N-R-9；N-AN-6 |
 | 5 | 工具循环历史 | `ToolUseBlock` + `ToolResultBlock` | assistant `tool_calls` + `role:"tool"` | `function_call` / `function_call_output` 项 | `tool_use` / `tool_result` 块 | N-CC-*；N-R-5；N-AN-* |

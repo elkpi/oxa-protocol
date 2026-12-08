@@ -64,9 +64,15 @@ oxa does not insert it. The gateway is responsible for choosing that policy.
 ## Schema dialects
 
 Gemini's `parameters` / `responseSchema` and standard JSON Schema variants can
-use different dialects. oxa carries the schemas without translating dialects.
-A schema accepted by one provider can be rejected by another even if conversion
-reported no loss. Validate schemas against the destination API separately.
+use different dialects. The default encoders carry schemas without translating
+dialects, so a schema accepted by one provider can be rejected by another even
+if conversion reported no loss. The strict-schema entry point
+(`EncodeRequestStrictSchema` and its equivalents, spec/23) either rewrites a
+schema by a documented equivalence, carries it on the Gemini host that accepts
+it, or refuses the request with one loss per unverifiable keyword. It does not
+invent a response-format name; pass a fallback name when the OpenAI face
+requires one. Validate the result against the destination API separately:
+strict encoding checks the schema language, not a model's enforcement.
 
 ## Consecutive roles
 

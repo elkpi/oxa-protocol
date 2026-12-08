@@ -123,7 +123,7 @@ member is a violation.
 |---|---|
 | Core | `$id`, `$schema`, `$ref`, `$anchor`, `$dynamicRef`, `$dynamicAnchor`, `$comment`: `string`; `$defs`, `definitions`: `schemas` |
 | Applicator | `items`, `additionalProperties`, `contains`, `propertyNames`, `unevaluatedItems`, `unevaluatedProperties`, `not`, `if`, `then`, `else`, `contentSchema`: `schema`, except `additionalProperties`, which is `boolean` or `schema`; `properties`, `patternProperties`, `dependentSchemas`: `schemas`; `prefixItems`, `allOf`, `anyOf`, `oneOf`: `schema[]` |
-| Validation | `type`: `type-name` or a non-empty array of `type-name`; `const`: `any`; `enum`: array; `multipleOf`: `number` greater than zero; `maximum`, `minimum`, `exclusiveMaximum`, `exclusiveMinimum`: `number`; `maxLength`, `minLength`, `maxItems`, `minItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties`: `integer>=0`; `pattern`: `string`; `uniqueItems`: `boolean`; `required`: non-empty array of `string`; `dependentRequired`: object whose values are non-empty arrays of `string` |
+| Validation | `type`: `type-name` or a non-empty array of `type-name`; `const`: `any`; `enum`: array; `multipleOf`: `number` greater than zero, judged on the significand so `0e1` is not and `1e-3` is; `maximum`, `minimum`, `exclusiveMaximum`, `exclusiveMinimum`: `number`; `maxLength`, `minLength`, `maxItems`, `minItems`, `maxContains`, `minContains`, `maxProperties`, `minProperties`: `integer>=0`; `pattern`: `string`; `uniqueItems`: `boolean`; `required`: non-empty array of `string`; `dependentRequired`: object whose values are non-empty arrays of `string` |
 | Metadata and annotation | `title`, `description`, `format`, `contentEncoding`, `contentMediaType`: `string`; `default`: `any`; `deprecated`, `readOnly`, `writeOnly`: `boolean`; `examples`: array |
 
 In Table J a `type-name` MUST already be lowercase. An uppercase spelling is
@@ -181,7 +181,7 @@ other members, their order, and every scalar token are untouched (§8).
 | | | otherwise | violation of `nullable` |
 | R3 `format` marker | source `gemini-schema`, target `json-schema` | the value is the string `enum` and the same subschema has an `enum` array | `format` is removed |
 | | | otherwise | violation of `format` |
-| R4 integer text | source `gemini-schema`, target `json-schema` | one of the six count/length keywords of Table G is a string holding an `integer>=0` | the string becomes the number token of the same digits |
+| R4 integer text | source `gemini-schema`, target `json-schema` | one of the six count/length keywords of Table G is a string holding a JSON integer token (`0` or `[1-9][0-9]*`) | the string becomes that number token. A leading zero is an invalid value, not a rewrite |
 | R5 unspecified type | always | a `type` element is `TYPE_UNSPECIFIED` in any letter case | violation of `type` |
 
 When the source and the target dialect are the same, R1 does not apply: the
