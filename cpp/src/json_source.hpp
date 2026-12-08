@@ -204,11 +204,11 @@ inline std::string canonical_double(double d) {
 // retain their verified token. Stale container spans are never replayed here.
 inline Value preserve_schema_numbers(const Value& value) {
     if (value.is_object()) {
-        // An untouched schema is replayed byte for byte. A rewritten one is the
-        // compact source-order form, with each number token kept (N-SC-13).
-        auto preserved = preserve_source(value);
-        if (preserved.ok() && preserved->is_raw()) return std::move(*preserved);
-        return Value::raw(schema_text(value));
+        Value out = Value::object();
+        for (const auto& [key, child] : value.as_object()) {
+            out.set(key, preserve_schema_numbers(child));
+        }
+        return out;
     }
     if (value.is_array()) {
         Value out = Value::array();
@@ -218,7 +218,12 @@ inline Value preserve_schema_numbers(const Value& value) {
         return out;
     }
     if (value.is_int()) {
-        return value;  // std::to_string round-trips every int64 exactly.
+        // -0 is an integer zero whose source token is not "0".
+        const auto token = value.raw_slice();
+        if (!token.empty() && token != std::to_string(value.as_int())) {
+            return Value::raw(std::string(token));
+        }
+        return value;
     }
     if (value.is_double()) {
         const auto token = value.raw_slice();

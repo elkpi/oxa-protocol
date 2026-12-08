@@ -687,9 +687,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 if (rf.type == "json_schema") {
                     format.set("mime_type", json::Value::string("application/json"));
                     if (!rf.schema.has_value() || !rf.schema->is_object()) return invalid("interactions: json_schema response format requires an object schema");
-                    // Unchanged schemas replay their source. A rewritten schema
-                    // keeps source order and number tokens (spec/23 N-SC-13).
-                    format.set("schema", json::detail::preserve_schema_numbers(*rf.schema));
+                    // Unchanged schemas replay their source. A rewritten schema no
+                    // longer matches that span, so fall back to the typed object.
+                    auto preserved = json::preserve_source(*rf.schema);
+                    format.set("schema", preserved.ok() ? std::move(*preserved)
+                                                        : json::detail::preserve_schema_numbers(*rf.schema));
                 }
                 else if (rf.type == "json_object") format.set("mime_type", json::Value::string("application/json"));
                 else format.set("mime_type", json::Value::string("text/plain"));
