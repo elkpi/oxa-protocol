@@ -1450,7 +1450,43 @@ wire_serialize_fields!(Part, {
     "toolResponse" => tool_response : some,
 }, extra: extra);
 
-wire_type!(Tool);
+impl<'de> Deserialize<'de> for Tool {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let text = object_text(&raw, "Tool").map_err(D::Error::custom)?;
+        Tool::from_text(&text).map_err(D::Error::custom)
+    }
+}
+
+impl Serialize for Tool {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Serialize declarations through their own impl so a matching schema
+        // source is spliced. `to_value` would parse that text back into a map.
+        use serde::ser::SerializeMap;
+        let mut count = usize::from(!self.function_declarations.is_empty());
+        count += self.members.len();
+        let mut map = serializer.serialize_map(Some(count))?;
+        if !self.function_declarations.is_empty() {
+            map.serialize_entry("functionDeclarations", &self.function_declarations)?;
+        }
+        for (key, raw) in &self.members {
+            map.serialize_entry(key, raw)?;
+        }
+        map.end()
+    }
+}
+
+fn schema_source(raw: &Option<String>, value: &Option<Value>) -> Option<String> {
+    match (raw, value) {
+        (Some(raw), Some(value))
+            if serde_json::from_str::<Value>(raw).ok().as_ref() == Some(value) =>
+        {
+            Some(raw.clone())
+        }
+        (_, Some(value)) => serde_json::to_string(value).ok(),
+        _ => None,
+    }
+}
 
 impl<'de> Deserialize<'de> for FunctionDeclaration {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1482,21 +1518,14 @@ impl Serialize for FunctionDeclaration {
                 serde_json::to_string(description).map_err(serde::ser::Error::custom)?,
             )?;
         }
-        if let Some(raw) = &self.parameters_raw {
-            push("parameters", raw.clone())?;
-        } else if let Some(value) = &self.parameters {
-            push(
-                "parameters",
-                serde_json::to_string(value).map_err(serde::ser::Error::custom)?,
-            )?;
+        if let Some(text) = schema_source(&self.parameters_raw, &self.parameters) {
+            push("parameters", text)?;
         }
-        if let Some(raw) = &self.parameters_json_schema_raw {
-            push("parametersJsonSchema", raw.clone())?;
-        } else if let Some(value) = &self.parameters_json_schema {
-            push(
-                "parametersJsonSchema",
-                serde_json::to_string(value).map_err(serde::ser::Error::custom)?,
-            )?;
+        if let Some(text) = schema_source(
+            &self.parameters_json_schema_raw,
+            &self.parameters_json_schema,
+        ) {
+            push("parametersJsonSchema", text)?;
         }
         if let Some(value) = &self.response {
             push(

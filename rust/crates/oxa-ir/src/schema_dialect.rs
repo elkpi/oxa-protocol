@@ -297,30 +297,23 @@ pub struct StrictRequestPlan {
     pub losses: Vec<Loss>,
     /// Site paths parallel to `sites`, so host lookup does not reparse schemas.
     pub paths: Vec<String>,
+    /// Host of `tools[i]`, empty when that tool has no schema.
+    pub tool_hosts: Vec<String>,
+    /// Host of the response format schema, empty when there is none.
+    pub response_host: String,
 }
 
 impl StrictRequestPlan {
     /// The host dialect planned for `tools[index].input_schema`, or empty when
     /// that tool carries no schema site.
     pub fn tool_host(&self, index: usize) -> &str {
-        let want = format!("tools[{index}].input_schema");
-        for (path, planned) in self.paths.iter().zip(&self.sites) {
-            if path == &want {
-                return &planned.host;
-            }
-        }
-        ""
+        self.tool_hosts.get(index).map(String::as_str).unwrap_or("")
     }
 
     /// The host dialect planned for the response format schema, or empty when
     /// the request carries none.
     pub fn response_format_host(&self) -> &str {
-        for (path, planned) in self.paths.iter().zip(&self.sites) {
-            if path == "params.response_format.schema" {
-                return &planned.host;
-            }
-        }
-        ""
+        &self.response_host
     }
 }
 
@@ -376,14 +369,19 @@ pub fn plan_strict_request(
             sites: Vec::new(),
             losses,
             paths: Vec::new(),
+            tool_hosts: Vec::new(),
+            response_host: String::new(),
         });
     }
+    let (tool_hosts, response_host) = schema_hosts(req, &sites, &planned);
     if !changed && !(anonymous && !options.schema_fallback_name.is_empty()) {
         return Ok(StrictRequestPlan {
             request: Some(req.clone()),
             sites: planned,
             losses: Vec::new(),
             paths,
+            tool_hosts,
+            response_host,
         });
     }
     // The plan never edits the caller's request: rewrite into a clone.
@@ -426,7 +424,28 @@ pub fn plan_strict_request(
         sites: planned,
         losses: Vec::new(),
         paths,
+        tool_hosts,
+        response_host,
     })
+}
+
+fn schema_hosts(
+    req: &Request,
+    sites: &[SchemaSite],
+    planned: &[SchemaPlan],
+) -> (Vec<String>, String) {
+    let mut hosts = vec![String::new(); req.tools.as_ref().map(Vec::len).unwrap_or(0)];
+    let mut response = String::new();
+    for (site, plan) in sites.iter().zip(planned) {
+        if let Some(index) = tool_site_index(&site.path) {
+            if let Some(slot) = hosts.get_mut(index) {
+                *slot = plan.host.clone();
+            }
+        } else if site.path == "params.response_format.schema" {
+            response = plan.host.clone();
+        }
+    }
+    (hosts, response)
 }
 
 /// The response format name when the request carries a json_schema format.
