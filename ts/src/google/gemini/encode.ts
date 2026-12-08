@@ -1,10 +1,16 @@
 import { OxaError } from "../../error.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
+  planStrictRequest,
+  responseFormatHost,
+  toolHost,
   validateRequest,
+  SCHEMA_DIALECT_GEMINI_SCHEMA,
+  SCHEMA_TARGET_GEMINI,
   type Block,
   type Request,
   type Response,
+  type StrictRequestPlan,
 } from "../../ir/index.js";
 import {
   canonicalJson,
@@ -17,7 +23,11 @@ import {
   type JsonValue,
 } from "../../json/index.js";
 import { assertSourceMatches } from "../../json/source-validation.js";
-import type { ConversionResult, Loss } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  StrictConversionResult,
+} from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
 
@@ -266,6 +276,29 @@ function encodeParts(
 }
 
 export function encodeRequest(req: Request): ConversionResult<JsonObject> {
+  return encodeRequestWithPlan(req, undefined);
+}
+
+/** encodeRequest with strict schema handling (spec/23 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. Each schema selects the host the plan chose for it (N-SC-9). A
+ * refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  req: Request,
+): StrictConversionResult<JsonObject> {
+  const plan = planStrictRequest(req, SCHEMA_TARGET_GEMINI, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) return { value: null, losses: plan.losses };
+  return encodeRequestWithPlan(plan.request, plan);
+}
+
+function encodeRequestWithPlan(
+  req: Request,
+  // plan, when set, is the strict-schema plan whose hosts select the schema
+  // member of each site.
+  plan: StrictRequestPlan | undefined,
+): ConversionResult<JsonObject> {
   validateRequest(req);
   const losses: Loss[] = [];
   const calls = new Map<string, Call>();
@@ -379,12 +412,18 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       const keyAnnotation = tool.native?.find(
         (ann) => ann.source === "google" && ann.kind === "function_parameters",
       );
-      const schemaKey =
+      let schemaKey: JsonValue =
         keyAnnotation === undefined
           ? "parameters"
           : parseJson(keyAnnotation.value);
       if (schemaKey !== "parameters" && schemaKey !== "parametersJsonSchema")
         fail(`tools[${i}] invalid function parameters annotation`);
+      // spec/23 N-SC-9: the planned host decides between the two members.
+      if (plan !== undefined)
+        schemaKey =
+          toolHost(plan, i) === SCHEMA_DIALECT_GEMINI_SCHEMA
+            ? "parameters"
+            : "parametersJsonSchema";
       const responseSchema = tool.native?.find(
         (ann) => ann.source === "google" && ann.kind === "response_schema",
       );
@@ -521,7 +560,14 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   if (dialectKinds.length > 1)
     fail("responseSchema and responseJsonSchema are mutually exclusive");
   const dialect = dialectKinds[0]?.kind;
+  // spec/23 N-SC-9: a strict plan names the response schema host outright.
+  const responseHost =
+    plan === undefined ? undefined : responseFormatHost(plan);
   const format = p?.response_format;
+  const openApiResponseSchema =
+    responseHost !== undefined
+      ? responseHost === SCHEMA_DIALECT_GEMINI_SCHEMA
+      : dialect === "response_schema";
   if (format?.type === "json_schema") {
     // The schema value carries its own source text; a mutated value with a
     // stale source is a structural error (spec/01 §3.7.1). Native annotations
@@ -558,7 +604,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
           ? { responseMimeType: "application/json" }
           : {
               responseMimeType: "application/json",
-              ...(dialect === "response_schema"
+              ...(openApiResponseSchema
                 ? {}
                 : { responseJsonSchema: format.schema }),
             }),
@@ -584,11 +630,15 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
     // IR. Without the projection the kinds are orphans and are ignored.
     ...(format?.type !== "json_schema"
       ? {}
-      : dialect === "response_schema"
-        ? { responseSchema: format.schema }
-        : dialect === "response_json_schema"
-          ? { responseJsonSchema: format.schema }
-          : {}),
+      : responseHost !== undefined
+        ? openApiResponseSchema
+          ? { responseSchema: format.schema }
+          : {}
+        : dialect === "response_schema"
+          ? { responseSchema: format.schema }
+          : dialect === "response_json_schema"
+            ? { responseJsonSchema: format.schema }
+            : {}),
     ...(format?.type !== "json_schema"
       ? {}
       : nativeMap.has("text_enum_mime")

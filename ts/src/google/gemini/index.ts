@@ -32,6 +32,10 @@ export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {
   return { ...result, losses: orderJsonLosses(wire, result.losses) };
 }
 export { decodeRequest, decodeResponse, type GeminiOptions };
-export { encodeRequest, encodeResponse } from "./encode.js";
+export {
+  encodeRequest,
+  encodeRequestStrictSchema,
+  encodeResponse,
+} from "./encode.js";
 export { GeminiStreamDecoder } from "./streamin.js";
 export { GeminiStreamEncoder } from "./streamout.js";

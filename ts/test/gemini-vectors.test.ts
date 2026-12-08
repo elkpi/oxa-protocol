@@ -17,7 +17,11 @@ import { GeminiStreamEncoder } from "../src/google/gemini/streamout.js";
 import { decodeEventStream, encodeEventStream } from "../src/ir/index.js";
 import { GeminiStreamDecoder } from "../src/google/gemini/streamin.js";
 import type { Loss } from "../src/loss.js";
-import { encodeRequest, encodeResponse } from "../src/google/gemini/encode.js";
+import {
+  encodeRequest,
+  encodeRequestStrictSchema,
+  encodeResponse,
+} from "../src/google/gemini/encode.js";
 import {
   decodeRequest as decodeIrRequest,
   decodeResponse as decodeIrResponse,
@@ -32,7 +36,13 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
   const root = findRepoRoot(process.cwd());
   assert.ok(root);
   const faces = {
-    gemini: { decodeRequest, encodeRequest, decodeResponse, encodeResponse },
+    gemini: {
+      decodeRequest,
+      encodeRequest,
+      encodeRequestStrictSchema,
+      decodeResponse,
+      encodeResponse,
+    },
     anthropic,
     chatcompletions,
     responses,
@@ -60,13 +70,22 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     let decoded:
       | ReturnType<typeof decodeRequest>
       | ReturnType<typeof decodeResponse>;
-    let encoded: { value: JsonObject; losses: readonly Loss[] };
+    let encoded: { value: JsonObject | null; losses: readonly Loss[] };
     // N-CC-18: a chatcompletions target honors gemini-compat-encode.
-    const encodeOptions =
-      (vector.document.target as JsonObject).protocol === "chatcompletions" &&
-      tags.includes("gemini-compat-encode")
+    // spec/23: a strict-schema vector runs the target's strict encoder and
+    // carries the caller's fallback name.
+    const fallback = tags
+      .find((tag) => tag.startsWith("schema-fallback-name:"))
+      ?.slice("schema-fallback-name:".length);
+    const encodeOptions = {
+      ...((vector.document.target as JsonObject).protocol ===
+        "chatcompletions" && tags.includes("gemini-compat-encode")
         ? { geminiCompatOutput: true }
-        : {};
+        : {}),
+      ...(fallback === undefined ? {} : { schemaFallbackName: fallback }),
+    };
+    const strict = tags.includes("strict-schema");
+    const omitted = vector.document.expected_omitted === true;
     try {
       decoded = isResponse
         ? source.decodeResponse(vector.document.input as JsonObject)
@@ -77,19 +96,26 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
               value: JsonObject,
               options?: Record<string, unknown>,
             ) => { value: JsonObject; losses: readonly Loss[] })
-          : (target.encodeRequest as unknown as (
+          : ((strict
+              ? "encodeRequestStrictSchema" in target
+                ? target.encodeRequestStrictSchema
+                : undefined
+              : target.encodeRequest) as unknown as (
               value: JsonObject,
               options?: Record<string, unknown>,
-            ) => { value: JsonObject; losses: readonly Loss[] })
+            ) => { value: JsonObject | null; losses: readonly Loss[] })
       )(decoded.value as unknown as JsonObject, encodeOptions);
     } catch (error) {
       assert.fail(`${vector.name}: ${String(error)}`);
     }
-    assert.equal(
-      compareJson(vector.document.expected_output!, encoded.value),
-      undefined,
-      vector.name,
-    );
+    if (omitted) {
+      assert.equal(encoded.value, null, vector.name);
+    } else
+      assert.equal(
+        compareJson(vector.document.expected_output!, encoded.value!),
+        undefined,
+        vector.name,
+      );
     assert.equal(
       compareLosses(
         vector.document.expected_losses as unknown as readonly Loss[],

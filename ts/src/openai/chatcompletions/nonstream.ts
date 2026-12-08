@@ -10,8 +10,17 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
+import {
+  planStrictRequest,
+  SCHEMA_TARGET_JSON_SCHEMA,
+} from "../../ir/index.js";
 import {
   parseUsageInteger,
   validateRequest,
@@ -56,6 +65,9 @@ export interface NonstreamOptions {
    * extra_content.google.thought_signature; default off (standard Chat
    * targets never receive the non-standard field). */
   readonly geminiCompatOutput?: boolean;
+  /** Names an anonymous json_schema response format. Only the strict-schema
+   * entry point reads it (spec/23 N-SC-17). */
+  readonly schemaFallbackName?: string;
 }
 
 import { classifyExtraContentValue } from "./extra-content.js";
@@ -654,6 +666,25 @@ function getPromptCacheBreakpoint(item: {
     (n) => n.source === "anthropic" && n.kind === "cache_control",
   );
   return cache ? { mode: "explicit" } : undefined;
+}
+
+/** encodeRequest with strict schema handling (spec/23 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. A refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: NonstreamOptions = {},
+): StrictConversionResult<JsonObject> {
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: true,
+    anonymousNameLossDetail:
+      "Chat Completions requires a non-empty schema name",
+    ...(options.schemaFallbackName === undefined
+      ? {}
+      : { schemaFallbackName: options.schemaFallbackName }),
+  });
+  if (!plan.request) return { value: null, losses: plan.losses };
+  return encodeRequest(plan.request, options);
 }
 
 export function encodeRequest(

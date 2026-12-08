@@ -19,7 +19,15 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  planStrictRequest,
+  SCHEMA_TARGET_JSON_SCHEMA,
+} from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 
@@ -325,6 +333,19 @@ export function decodeResponse(
     },
     losses: orderJsonLosses(wire, losses),
   };
+}
+
+/** encodeRequest with strict schema handling (spec/23 N-SC-2). Interactions
+ * needs no response format name. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: InteractionsOptions = {},
+): StrictConversionResult<JsonObject> {
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) return { value: null, losses: plan.losses };
+  return encodeRequest(plan.request, options);
 }
 
 export function encodeRequest(

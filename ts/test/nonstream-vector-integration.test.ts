@@ -42,7 +42,7 @@ test("runs Chat Completions cross request vectors across faces", () => {
       interactions,
       responses,
     }),
-    25,
+    26,
   );
 });
 
@@ -54,7 +54,7 @@ test("runs Anthropic cross request vectors across faces including native roundtr
       interactions,
       responses,
     }),
-    44,
+    46,
   );
 });
 

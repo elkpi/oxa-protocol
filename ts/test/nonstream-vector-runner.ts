@@ -41,15 +41,32 @@ export interface NonstreamVectorAdapter {
     input: Response,
     options?: Record<string, unknown>,
   ): ConversionResult<JsonObject>;
+  /** spec/23: present on every face except Jev. A refusal has no value. */
+  encodeRequestStrictSchema?(
+    input: Request,
+    options?: Record<string, unknown>,
+  ): { readonly value: JsonObject | null; readonly losses: readonly Loss[] };
 }
 
-/** N-CC-18: encode options implied by a vector's tags. */
+/** Encode options implied by a vector's tags: N-CC-18's gemini-compat-encode
+ * and spec/23's schema-fallback-name. */
 function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
+  const tags = strings((document.tags as readonly string[]) ?? [], "tags");
+  const fallback = tags
+    .find((tag) => tag.startsWith("schema-fallback-name:"))
+    ?.slice("schema-fallback-name:".length);
+  return {
+    ...(tags.includes("gemini-compat-encode")
+      ? { geminiCompatOutput: true }
+      : {}),
+    ...(fallback === undefined ? {} : { schemaFallbackName: fallback }),
+  };
+}
+
+function strictSchemaVector(document: JsonObject): boolean {
   return strings((document.tags as readonly string[]) ?? [], "tags").includes(
-    "gemini-compat-encode",
-  )
-    ? { geminiCompatOutput: true }
-    : {};
+    "strict-schema",
+  );
 }
 
 export function runNonstreamVectors(
@@ -85,11 +102,25 @@ export function runNonstreamVectors(
         actualLosses = result.losses;
       }
     } else if (isRequest) {
-      const result = adapter.encodeRequest(
-        decodeIrRequest(input),
-        encodeOptionsFor(vector.document),
-      );
-      actual = result.value;
+      const result = strictSchemaVector(vector.document)
+        ? adapter.encodeRequestStrictSchema!(
+            decodeIrRequest(input),
+            encodeOptionsFor(vector.document),
+          )
+        : adapter.encodeRequest(
+            decodeIrRequest(input),
+            encodeOptionsFor(vector.document),
+          );
+      if (vector.document.expected_omitted === true) {
+        assert.equal(result.value, null, vector.name);
+        assert.equal(
+          compareLosses(expectedLosses, result.losses),
+          undefined,
+          vector.name,
+        );
+        continue;
+      }
+      actual = result.value!;
       actualLosses = result.losses;
     } else {
       const result = adapter.encodeResponse(
@@ -148,15 +179,24 @@ export function runCrossRequestVectors(
       ];
     assert.ok(target !== undefined, vector.name);
     const decoded = source.decodeRequest(object(document.input, "input"));
-    const encoded = target.encodeRequest(decoded.value);
-    assert.equal(
-      compareJson(
-        object(document.expected_output, "expected_output"),
-        encoded.value,
-      ),
-      undefined,
-      vector.name,
-    );
+    const strict = strictSchemaVector(document);
+    const encoded = strict
+      ? target.encodeRequestStrictSchema!(
+          decoded.value,
+          encodeOptionsFor(document),
+        )
+      : target.encodeRequest(decoded.value);
+    if (document.expected_omitted === true) {
+      assert.equal(encoded.value, null, vector.name);
+    } else
+      assert.equal(
+        compareJson(
+          object(document.expected_output, "expected_output"),
+          encoded.value!,
+        ),
+        undefined,
+        vector.name,
+      );
     assert.equal(
       compareLosses(losses(document.expected_losses, vector.name), [
         ...decoded.losses,

@@ -16,7 +16,16 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  planStrictRequest,
+  SCHEMA_TARGET_JSON_SCHEMA,
+} from "../../ir/index.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
@@ -117,6 +126,9 @@ export function decodeWebSearchCall(
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** Names an anonymous json_schema response format. Only the strict-schema
+   * entry point reads it (spec/23 N-SC-17). */
+  readonly schemaFallbackName?: string;
 }
 
 export function decodeRequest(
@@ -1353,6 +1365,24 @@ function getPromptCacheBreakpoint(item: {
     (n) => n.source === "anthropic" && n.kind === "cache_control",
   );
   return cache ? { mode: "explicit" } : undefined;
+}
+
+/** encodeRequest with strict schema handling (spec/23 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. A refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: NonstreamOptions = {},
+): StrictConversionResult<JsonObject> {
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: true,
+    anonymousNameLossDetail: "Responses requires a non-empty schema name",
+    ...(options.schemaFallbackName === undefined
+      ? {}
+      : { schemaFallbackName: options.schemaFallbackName }),
+  });
+  if (!plan.request) return { value: null, losses: plan.losses };
+  return encodeRequest(plan.request, options);
 }
 
 export function encodeRequest(

@@ -14,7 +14,16 @@ import {
   type JsonText,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  planStrictRequest,
+  SCHEMA_TARGET_JSON_SCHEMA,
+} from "../../ir/index.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   parseUsageInteger,
@@ -821,6 +830,19 @@ function decodeResponseObject(
     },
     losses,
   };
+}
+
+/** encodeRequest with strict schema handling (spec/23 N-SC-2). Anthropic
+ * Messages needs no response format name. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: NonstreamOptions = {},
+): StrictConversionResult<JsonObject> {
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) return { value: null, losses: plan.losses };
+  return encodeRequest(plan.request, options);
 }
 
 export function encodeRequest(

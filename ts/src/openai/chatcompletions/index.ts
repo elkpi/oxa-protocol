@@ -4,6 +4,7 @@ export {
   decodeResponse,
   decodeResponseJSON,
   encodeRequest,
+  encodeRequestStrictSchema,
   encodeResponse,
   type NonstreamOptions,
 } from "./nonstream.js";
