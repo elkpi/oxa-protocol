@@ -27,6 +27,9 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 // request and only its refusal losses; err is reserved for structural errors.
 // Anthropic Messages needs no response format name.
 func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
 	plan, err := planStrictSchema(req)
 	if err != nil {
 		return nil, nil, err
@@ -40,6 +43,9 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 // EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
 // handling (spec/23 N-SC-2). A refusal returns no bytes.
 func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
 	plan, err := planStrictSchema(req)
 	if err != nil {
 		return nil, nil, err

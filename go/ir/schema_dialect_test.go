@@ -446,3 +446,10 @@ func TestPlanSchemaPreservesScalarTokens(t *testing.T) {
 		t.Fatalf("Issues = %+v, want none", plan.Issues)
 	}
 }
+
+func TestPlanSchemaRejectsEmptyTypeArrayInDocumentOrder(t *testing.T) {
+	issues := planIssues(t, SchemaSite{Schema: []byte(`{"x-vendor":1,"type":[]}`), Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)
+	if len(issues) != 2 || issues[0].Pointer != "/x-vendor" || issues[0].Keyword != "x-vendor" || issues[1].Pointer != "/type" || issues[1].Keyword != "type" {
+		t.Fatalf("Issues = %+v, want /x-vendor then /type", issues)
+	}
+}

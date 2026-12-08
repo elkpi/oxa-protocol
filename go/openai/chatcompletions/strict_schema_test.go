@@ -231,3 +231,14 @@ func TestStrictSchemaLeavesPlainRequestsToTheDefaultEncoder(t *testing.T) {
 		t.Fatalf("strict = (%s, %+v)\ndefault = (%s, %+v)", strictJSON, strictLosses, plainJSON, plainLosses)
 	}
 }
+
+// N-SC-12: an unknown role is a structural error even when the schema would
+// also be refused. The strict entry must not hide it behind a schema loss.
+func TestStrictSchemaKeepsStructuralErrorsAheadOfRefusals(t *testing.T) {
+	req := strictSchemaRequest([]ir.Tool{geminiTool(`{"type":"OBJECT","x-custom":1}`, true)}, nil)
+	req.Messages = []ir.Message{{Role: "nope", Content: []ir.Block{ir.TextBlock{Text: "hi"}}}}
+	out, losses, err := EncodeRequestStrictSchema(req)
+	if err == nil || !strings.Contains(err.Error(), "unknown role") {
+		t.Fatalf("EncodeRequestStrictSchema() = (%+v, %+v, %v), want unknown role", out, losses, err)
+	}
+}

@@ -350,6 +350,10 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 	if req == nil {
 		return nil, nil, fmt.Errorf("chatcompletions: nil request")
 	}
+	// N-SC-12: a structural error from the default encoder outranks a schema refusal.
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
 	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{
 		ResponseFormatNameRequired: true,
 		SchemaFallbackName:         newOptions(opts...).schemaFallbackName,

@@ -29,15 +29,25 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 	var children []schemaChild
 	// typeState: 0 absent, 1 one type name, 2 a type array, 3 rejected.
 	typeState := 0
+	// Type issues are found before the member walk because nullable needs the
+	// rewritten type. They are emitted when the walk reaches type, so an earlier
+	// member is not reported after it (N-SC-11).
+	var deferredType []SchemaIssue
 	if typeIndex := object.index("type"); typeIndex >= 0 {
 		switch {
 		case p.rewrite:
-			before := len(p.issues)
+			saved := p.issues
+			p.issues = nil
 			if value := p.rewriteType(object.values[typeIndex], pointer+"/type"); value != nil {
 				object.values[typeIndex] = value
 			}
+			if arr, ok := object.values[typeIndex].(*schemaArray); ok && len(arr.items) == 0 && len(p.issues) == 0 {
+				p.issue(pointer+"/type", "type", schemaInvalidValue("type"))
+			}
+			deferredType = p.issues
+			p.issues = saved
 			switch {
-			case len(p.issues) != before:
+			case len(deferredType) != 0:
 				typeState = 3
 			case scalarOf(object.values[typeIndex]).isString():
 				typeState = 1
@@ -60,6 +70,7 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 		at := pointer + "/" + escapePointer(keyword)
 		if p.rewrite {
 			if keyword == "type" {
+				p.issues = append(p.issues, deferredType...)
 				continue
 			}
 			if keyword == "nullable" {

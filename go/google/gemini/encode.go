@@ -24,6 +24,9 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 	if req == nil {
 		return nil, nil, fmt.Errorf("gemini: nil request")
 	}
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
 	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetGemini, ir.StrictOptions{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("gemini: %w", err)

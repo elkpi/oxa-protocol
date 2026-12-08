@@ -199,6 +199,7 @@ type StrictRequestPlan struct {
 	Request *Request
 	Sites   []SchemaPlan
 	Losses  []Loss
+	paths   []string
 }
 
 // PlanStrictRequest plans every schema site of a request for a target
@@ -212,6 +213,10 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 	}
 	sites := RequestSchemaSites(req)
 	planned := make([]SchemaPlan, len(sites))
+	paths := make([]string, len(sites))
+	for i, site := range sites {
+		paths[i] = site.Path
+	}
 	var losses []Loss
 	changed := false
 	for i, site := range sites {
@@ -246,7 +251,7 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 		return StrictRequestPlan{Losses: losses}, nil
 	}
 	if !changed && !anonymous {
-		return StrictRequestPlan{Request: req, Sites: planned}, nil
+		return StrictRequestPlan{Request: req, Sites: planned, paths: paths}, nil
 	}
 	// The plan never edits the caller's request: rewrite into a shallow copy.
 	out := *req
@@ -271,7 +276,7 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 		copied.Name = opts.SchemaFallbackName
 		out.Params.ResponseFormat = &copied
 	}
-	return StrictRequestPlan{Request: &out, Sites: planned}, nil
+	return StrictRequestPlan{Request: &out, Sites: planned, paths: paths}, nil
 }
 
 // toolSiteIndex maps "tools[i].input_schema" back to i.
@@ -286,8 +291,9 @@ func toolSiteIndex(path string) (int, bool) {
 // ToolHost returns the host dialect planned for tools[index].input_schema,
 // or "" when that tool carries no schema site.
 func (p StrictRequestPlan) ToolHost(index int) string {
-	for i, site := range RequestSchemaSites(p.Request) {
-		if tool, ok := toolSiteIndex(site.Path); ok && tool == index {
+	want := fmt.Sprintf("tools[%d].input_schema", index)
+	for i, path := range p.paths {
+		if path == want && i < len(p.Sites) {
 			return p.Sites[i].Host
 		}
 	}
@@ -297,8 +303,8 @@ func (p StrictRequestPlan) ToolHost(index int) string {
 // ResponseFormatHost returns the host dialect planned for the response format
 // schema, or "" when the request carries none.
 func (p StrictRequestPlan) ResponseFormatHost() string {
-	for i, site := range RequestSchemaSites(p.Request) {
-		if site.Path == "params.response_format.schema" {
+	for i, path := range p.paths {
+		if path == "params.response_format.schema" && i < len(p.Sites) {
 			return p.Sites[i].Host
 		}
 	}

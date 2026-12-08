@@ -19,6 +19,9 @@ func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) (json.RawMes
 	if req == nil {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
+	if _, _, err := EncodeRequestJSON(req, opts...); err != nil {
+		return nil, nil, err
+	}
 	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("interactions: %w", err)
