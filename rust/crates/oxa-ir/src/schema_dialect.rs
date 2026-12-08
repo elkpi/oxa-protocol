@@ -100,7 +100,7 @@ pub fn schema_loss(site_path: &str, issue: &SchemaIssue) -> Loss {
 
 /// The schema sites of a request in loss order: function tools by index, then
 /// the response format (spec/23 §2, §8).
-pub fn request_schema_sites(req: &Request) -> Vec<SchemaSite> {
+pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
     let mut sites = Vec::new();
     if let Some(tools) = &req.tools {
         for (index, tool) in tools.iter().enumerate() {
@@ -110,9 +110,6 @@ pub fn request_schema_sites(req: &Request) -> Vec<SchemaSite> {
             let Some(schema) = &tool.input_schema else {
                 continue;
             };
-            if !schema.is_object() {
-                continue;
-            }
             sites.push(SchemaSite {
                 path: format!("tools[{index}].input_schema"),
                 schema: schema.to_string(),
@@ -127,16 +124,27 @@ pub fn request_schema_sites(req: &Request) -> Vec<SchemaSite> {
         .as_ref()
         .and_then(|params| params.response_format.as_ref())
     {
-        let text = schema_raw
-            .clone()
-            .unwrap_or_else(|| Value::Object(schema.clone()).to_string());
+        let text = match schema_raw {
+            Some(raw) => {
+                let parsed: Value = serde_json::from_str(raw).map_err(|_| {
+                    "ir: response format schema source is not valid JSON".to_string()
+                })?;
+                if parsed != Value::Object(schema.clone()) {
+                    return Err(
+                        "ir: response format schema source no longer matches its value".to_string(),
+                    );
+                }
+                raw.clone()
+            }
+            None => Value::Object(schema.clone()).to_string(),
+        };
         sites.push(SchemaSite {
             path: "params.response_format.schema".to_string(),
             schema: text,
             source: response_schema_dialect(req),
         });
     }
-    sites
+    Ok(sites)
 }
 
 /// The dialect a function tool's input schema was written in (N-SC-1).
@@ -290,7 +298,10 @@ impl StrictRequestPlan {
         let Some(request) = &self.request else {
             return "";
         };
-        for (planned, site) in self.sites.iter().zip(request_schema_sites(request)) {
+        let Ok(sites) = request_schema_sites(request) else {
+            return "";
+        };
+        for (planned, site) in self.sites.iter().zip(sites) {
             if site.path == format!("tools[{index}].input_schema") {
                 return &planned.host;
             }
@@ -304,7 +315,10 @@ impl StrictRequestPlan {
         let Some(request) = &self.request else {
             return "";
         };
-        for (planned, site) in self.sites.iter().zip(request_schema_sites(request)) {
+        let Ok(sites) = request_schema_sites(request) else {
+            return "";
+        };
+        for (planned, site) in self.sites.iter().zip(sites) {
             if site.path == "params.response_format.schema" {
                 return &planned.host;
             }
@@ -323,7 +337,7 @@ pub fn plan_strict_request(
     if !options.schema_fallback_name.is_empty() {
         validate_schema_fallback_name(&options.schema_fallback_name)?;
     }
-    let sites = request_schema_sites(req);
+    let sites = request_schema_sites(req)?;
     let mut planned = Vec::with_capacity(sites.len());
     let mut losses = Vec::new();
     let mut changed = false;
@@ -527,13 +541,18 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn parse_value(&mut self) -> Result<Node, String> {
-        self.depth += 1;
-        if self.depth > SCHEMA_MAX_DEPTH {
-            return Err(format!(
-                "ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels"
-            ));
-        }
         self.skip_space();
+        // N-SC-12 counts objects and arrays. A scalar inside a container does
+        // not add a level.
+        let container = matches!(self.peek(), Some(b'{' | b'['));
+        if container {
+            self.depth += 1;
+            if self.depth > SCHEMA_MAX_DEPTH {
+                return Err(format!(
+                    "ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels"
+                ));
+            }
+        }
         let node = match self.peek() {
             Some(b'{') => self.parse_object(),
             Some(b'[') => self.parse_array(),
@@ -544,7 +563,9 @@ impl<'a> Parser<'a> {
             Some(b'-') | Some(b'0'..=b'9') => self.parse_number(),
             _ => Err("ir: invalid schema JSON: unexpected token".to_string()),
         };
-        self.depth -= 1;
+        if container {
+            self.depth -= 1;
+        }
         node
     }
 
@@ -943,24 +964,9 @@ impl Planner {
             };
             children.extend(self.check_shape(&members[index].2, shape, &at, keyword, index));
         }
-        if self.rewrite && (drop_format || drop_nullable || widen_type) {
-            let members = node.members_mut().expect("walked an object");
-            if drop_format {
-                remove_member(members, "format");
-            }
-            if drop_nullable {
-                remove_member(members, "nullable");
-            }
-            if widen_type {
-                let index = member_index(members, "type").expect("type present");
-                let current =
-                    std::mem::replace(&mut members[index].2, string_node("null".to_string()));
-                members[index].2 = Node::Array {
-                    items: vec![current, string_node("null".to_string())],
-                };
-            }
-            self.changed = true;
-        }
+        // Walk before removing members. Child indexes address the object as it
+        // was checked; deleting nullable/format first makes them point at the
+        // wrong member, or off the end.
         if self.rules {
             let members = node.members().expect("walked an object");
             if let Some(reference) = member_index(members, "$ref") {
@@ -982,6 +988,24 @@ impl Planner {
         for (child_pointer, child_index) in children {
             let members = node.members_mut().expect("walked an object");
             self.walk_child(members, child_index, &child_pointer);
+        }
+        if self.rewrite && (drop_format || drop_nullable || widen_type) {
+            let members = node.members_mut().expect("walked an object");
+            if drop_format {
+                remove_member(members, "format");
+            }
+            if drop_nullable {
+                remove_member(members, "nullable");
+            }
+            if widen_type {
+                let index = member_index(members, "type").expect("type present");
+                let current =
+                    std::mem::replace(&mut members[index].2, string_node("null".to_string()));
+                members[index].2 = Node::Array {
+                    items: vec![current, string_node("null".to_string())],
+                };
+            }
+            self.changed = true;
         }
     }
 
@@ -1283,7 +1307,8 @@ fn type_name_spelled(text: &str, dialect: &str) -> bool {
 
 /// Reports whether `text` is the digits of a non-negative integer (R4).
 fn integer_text(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    digits && !text.is_empty() && !(text.len() > 1 && text.starts_with('0'))
 }
 
 /// Reports whether a number token is an integer that is not negative
@@ -1303,7 +1328,11 @@ fn number_non_negative(token: &str) -> bool {
 
 /// Reports whether a number token is greater than zero.
 fn number_positive(token: &str) -> bool {
-    !token.starts_with('-') && token.contains(|ch: char| ('1'..='9').contains(&ch))
+    if token.starts_with('-') {
+        return false;
+    }
+    let significand = token.split(['e', 'E']).next().unwrap_or(token);
+    significand.contains(|ch: char| ('1'..='9').contains(&ch))
 }
 
 /// The value shape a keyword table assigns.

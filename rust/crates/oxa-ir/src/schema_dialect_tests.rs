@@ -544,7 +544,7 @@ fn plan_schema_source_dialect_helpers() {
         }"#,
     )
     .expect("request");
-    let sites = request_schema_sites(&request);
+    let sites = request_schema_sites(&request).expect("sites");
     let want_paths = ["tools[2].input_schema", "params.response_format.schema"];
     assert_eq!(sites.len(), want_paths.len(), "sites = {sites:?}");
     for (found, want) in sites.iter().zip(want_paths) {
@@ -576,7 +576,7 @@ fn plan_schema_source_dialect_helpers() {
         }"#,
     )
     .expect("request");
-    assert!(request_schema_sites(&plain).is_empty());
+    assert!(request_schema_sites(&plain).unwrap().is_empty());
 }
 
 #[test]
@@ -736,4 +736,88 @@ fn plan_strict_request_rewrites_and_refuses() {
         "tools[0].input_schema/propertyOrdering"
     );
     assert_eq!(plan.losses[0].detail, no_equivalent("propertyOrdering"));
+}
+
+/// Removing nullable must not shift the index of a following subschema.
+#[test]
+fn plan_schema_rewrites_nested_type_after_nullable() {
+    for schema in [
+        r#"{"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}}}"#,
+        r#"{"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}},"description":"d"}"#,
+    ] {
+        let plan = plan_or_fail(
+            &site(schema, SCHEMA_DIALECT_GEMINI_SCHEMA),
+            SCHEMA_TARGET_JSON_SCHEMA,
+        );
+        assert!(
+            plan.schema.contains(r#""a":{"type":"string"}"#),
+            "{schema} => {}",
+            plan.schema
+        );
+        assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    }
+}
+
+#[test]
+fn plan_schema_rejects_numbers_that_are_not_positive_and_leading_zeros() {
+    let zero = plan_issues(
+        &site(
+            r#"{"type":"NUMBER","multipleOf":0e1}"#,
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(zero[0].pointer, "/multipleOf");
+    let leading = plan_issues(
+        &site(
+            r#"{"type":"ARRAY","minItems":"001"}"#,
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(leading[0].pointer, "/minItems");
+    let small = plan_or_fail(
+        &site(
+            r#"{"type":"NUMBER","multipleOf":1e-3}"#,
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert!(small.issues.is_empty(), "{:?}", small.issues);
+    assert!(small.schema.contains("1e-3"));
+}
+
+#[test]
+fn plan_strict_request_rejects_a_stale_schema_source_and_a_non_object() {
+    let stale = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_schema", "schema": {"type": "string", "title": "old"}}}
+        }"#,
+    )
+    .expect("request");
+    let mut stale = stale;
+    if let Some(ResponseFormat::JsonSchema { schema, .. }) =
+        stale.params.as_mut().unwrap().response_format.as_mut()
+    {
+        schema.insert("title".into(), serde_json::json!("edited"));
+    }
+    let error = plan_strict_request(&stale, SCHEMA_TARGET_JSON_SCHEMA, &StrictOptions::default())
+        .expect_err("stale source");
+    assert!(error.contains("no longer matches"), "{error}");
+
+    let array = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "tools": [{"type": "function", "name": "f", "input_schema": []}]
+        }"#,
+    )
+    .expect("request");
+    let error = plan_strict_request(&array, SCHEMA_TARGET_JSON_SCHEMA, &StrictOptions::default())
+        .expect_err("array schema");
+    assert!(error.contains("JSON object"), "{error}");
 }
