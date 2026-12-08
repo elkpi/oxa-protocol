@@ -161,7 +161,7 @@ func schemaNonNegativeInteger(token string) bool {
 		integer, fraction = digits[:dot], digits[dot+1:]
 	}
 	return integer != "" && !strings.ContainsAny(fraction, "123456789") &&
-		!(negative && strings.ContainsAny(integer, "123456789"))
+		(!negative || !strings.ContainsAny(integer, "123456789"))
 }
 
 // schemaPositive reports whether a number token is greater than zero.
