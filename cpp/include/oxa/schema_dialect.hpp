@@ -56,6 +56,9 @@ struct StrictRequestPlan {
     std::optional<Request> request;
     std::vector<SchemaPlan> sites;
     std::vector<Loss> losses;
+    // Host of tools[i], empty when that tool has no schema. Indexed for O(1) lookup.
+    std::vector<std::string> tool_hosts;
+    std::string response_host;
 
     std::string tool_host(std::size_t index) const;
     std::string response_format_host() const;

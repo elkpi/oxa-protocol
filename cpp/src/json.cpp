@@ -1,5 +1,7 @@
 #include "oxa/json.hpp"
 
+#include "json_source.hpp"
+
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -403,6 +405,19 @@ void serialize_to(std::string& out, const Value& v) {
             break;
         }
         case Value::Kind::Object: {
+            // A value that still matches its source is written back as that
+            // text, so schema member order and number tokens survive (N-SC-13).
+            // An empty span must not call back into serialize.
+            // Only a schema rewritten onto its own buffer replays source order.
+            // Objects sliced out of a larger document keep sorted serialization.
+            const auto source = v.source();
+            if (source && !v.raw_slice().empty() && v.raw_slice().size() == source->size()) {
+                auto preserved = preserve_source(v);
+                if (preserved.ok() && preserved->is_raw()) {
+                    out += json::detail::schema_text(v);
+                    break;
+                }
+            }
             out += '{';
             bool first = true;
             for (const auto& [k, item] : v.as_object()) {

@@ -679,6 +679,14 @@ Status check_container_depth(const json::Value& value, int depth) {
     return oxa::ok_status();
 }
 
+// Point schema at the compact source-order text of its current value so a later
+// serialize replays member order and number tokens (N-SC-13).
+void remember_schema_text(json::Value& schema) {
+    const std::string text = json::detail::schema_text(schema);
+    auto held = std::make_shared<const std::string>(text);
+    schema.set_span(0, static_cast<std::uint32_t>(text.size()), std::move(held));
+}
+
 StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target) {
     if (!site.schema.is_object()) {
         return oxa::invalid_argument("ir: schema must be a JSON object");
@@ -692,6 +700,7 @@ StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target
         json::Value schema = site.schema;
         OXA_RETURN_IF_ERROR(planner.walk(schema, "", true));
         if (!planner.issues.empty()) return SchemaPlan{"", json::Value::null(), std::move(planner.issues)};
+        if (planner.changed) remember_schema_text(schema);
         return SchemaPlan{std::string(kSchemaDialectJsonSchema), std::move(schema), {}};
     }
     if (target == kSchemaTargetGemini) {
@@ -712,6 +721,7 @@ StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target
         json::Value openapi = site.schema;
         OXA_RETURN_IF_ERROR(fallback.walk(openapi, "", true));
         if (fallback.issues.empty()) {
+            if (fallback.changed) remember_schema_text(openapi);
             return SchemaPlan{std::string(kSchemaDialectGeminiSchema), std::move(openapi), {}};
         }
         return SchemaPlan{"", json::Value::null(), common_issues(preferred.issues, fallback.issues)};
@@ -726,6 +736,7 @@ StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::str
     }
     const auto sites = request_schema_sites(request);
     StrictRequestPlan plan;
+    plan.tool_hosts.assign(request.tools ? request.tools->size() : 0, std::string{});
     bool changed = false;
     for (const SchemaSite& site : sites) {
         OXA_ASSIGN_OR_RETURN(auto planned, plan_schema(site, target));
@@ -733,6 +744,13 @@ StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::str
             for (const auto& issue : planned.issues) plan.losses.push_back(schema_loss(site.path, issue));
         } else if (!json::structurally_equal(planned.schema, site.schema)) {
             changed = true;
+        }
+        if (planned.issues.empty()) {
+            if (const auto index = tool_site_index(site.path)) {
+                if (*index < plan.tool_hosts.size()) plan.tool_hosts[*index] = planned.host;
+            } else if (site.path == "params.response_format.schema") {
+                plan.response_host = planned.host;
+            }
         }
         plan.sites.push_back(std::move(planned));
     }
@@ -776,22 +794,12 @@ StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::str
 }
 
 std::string StrictRequestPlan::tool_host(std::size_t index) const {
-    if (!request) return {};
-    const auto sites = request_schema_sites(*request);
-    const std::string path = "tools[" + std::to_string(index) + "].input_schema";
-    for (std::size_t i = 0; i < sites.size() && i < this->sites.size(); ++i) {
-        if (sites[i].path == path) return this->sites[i].host;
-    }
+    if (index < tool_hosts.size()) return tool_hosts[index];
     return {};
 }
 
 std::string StrictRequestPlan::response_format_host() const {
-    if (!request) return {};
-    const auto sites = request_schema_sites(*request);
-    for (std::size_t i = 0; i < sites.size() && i < this->sites.size(); ++i) {
-        if (sites[i].path == "params.response_format.schema") return this->sites[i].host;
-    }
-    return {};
+    return response_host;
 }
 
 }  // namespace oxa::ir

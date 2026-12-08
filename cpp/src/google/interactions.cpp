@@ -687,11 +687,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 if (rf.type == "json_schema") {
                     format.set("mime_type", json::Value::string("application/json"));
                     if (!rf.schema.has_value() || !rf.schema->is_object()) return invalid("interactions: json_schema response format requires an object schema");
-                    // Unchanged schemas replay their source. A rewritten schema no
-                    // longer matches that span, so fall back to the typed object.
+                    // A schema whose retained source no longer matches is a structural
+                    // error (spec/01 §3.7). The strict planner installs a new source
+                    // when it rewrites, so this stays exact for both outcomes.
                     auto preserved = json::preserve_source(*rf.schema);
-                    format.set("schema", preserved.ok() ? std::move(*preserved)
-                                                        : json::detail::preserve_schema_numbers(*rf.schema));
+                    if (!preserved.ok()) return preserved.status();
+                    format.set("schema", std::move(*preserved));
                 }
                 else if (rf.type == "json_object") format.set("mime_type", json::Value::string("application/json"));
                 else format.set("mime_type", json::Value::string("text/plain"));

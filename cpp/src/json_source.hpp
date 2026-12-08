@@ -202,12 +202,17 @@ inline std::string canonical_double(double d) {
 // stay numeric, so in-memory consumers keep typed access; only numbers whose
 // source token would be lost by serialization (long decimals, or raw spans)
 // retain their verified token. Stale container spans are never replayed here.
+inline void copy_span(Value& out, const Value& from) {
+    if (!from.raw_slice().empty()) out.set_span(from.span_begin(), from.span_end(), from.source());
+}
+
 inline Value preserve_schema_numbers(const Value& value) {
     if (value.is_object()) {
         Value out = Value::object();
         for (const auto& [key, child] : value.as_object()) {
             out.set(key, preserve_schema_numbers(child));
         }
+        copy_span(out, value);
         return out;
     }
     if (value.is_array()) {

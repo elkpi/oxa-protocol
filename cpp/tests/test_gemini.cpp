@@ -202,14 +202,20 @@ void audio_validation_tests() {
 
 void strict_rewrite_keeps_source_order_and_negative_zero() {
     const auto wire =
-        R"({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","properties":{"z":{"type":"STRING"},"a":{"type":"NUMBER","minimum":-0}}}}]}]})";
+        R"({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","properties":{"z":{"type":"STRING"},"a":{"type":"NUMBER","minimum":-0,"maximum":1.500}}}}]}]})";
     auto decoded = google::gemini::decode_request(wire);
     CHECK_MSG(decoded.ok(), decoded.status().to_string());
     auto encoded = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
     CHECK_MSG(encoded.ok(), encoded.status().to_string());
     CHECK(encoded->value.has_value());
     const std::string text = json::serialize(*encoded->value);
+    const auto schema = text.find("\"parameters\":");
+    CHECK(schema != std::string::npos);
+    const auto z = text.find("\"z\"", schema);
+    const auto a = text.find("\"a\"", schema);
+    CHECK(z != std::string::npos && a != std::string::npos && z < a);
     CHECK(text.find("\"minimum\":-0") != std::string::npos);
+    CHECK(text.find("\"maximum\":1.500") != std::string::npos);
     CHECK(encoded->losses.empty());
 }
 
