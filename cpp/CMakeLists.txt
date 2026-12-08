@@ -18,6 +18,7 @@ endif()
 add_library(oxa
   src/json.cpp
   src/ir.cpp
+  src/schema_dialect.cpp
   src/tool_change.cpp
   src/native.cpp
   src/modelmap.cpp

@@ -1967,6 +1967,14 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view) {
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, {}));
+    if (!plan.request) return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<std::string>> encode_request_json(const ir::Request& req, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(req, opts));
     // Only alter the temporary JSON text representation. The object-returning

@@ -1818,6 +1818,18 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     return Conversion<ir::Response>{std::move(resp), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view schema_fallback_name) {
+    ir::StrictOptions strict;
+    strict.response_format_name_required = true;
+    strict.schema_fallback_name = std::string(schema_fallback_name);
+    strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
+    if (!plan.request) return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts) {
     auto result = decode_response_unchecked(wire, opts);
     if (!result.ok()) return result;

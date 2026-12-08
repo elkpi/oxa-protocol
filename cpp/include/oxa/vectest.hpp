@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "oxa/json.hpp"
 #include "oxa/status.hpp"
 
@@ -30,6 +31,7 @@ struct Vector {
     std::optional<json::Value> expected_ir;
     std::optional<json::Value> expected_output;
     std::vector<ir::Loss> expected_losses;
+    bool expected_omitted = false;
     std::vector<std::string> tags;
 
     bool is_request() const noexcept {
@@ -60,6 +62,14 @@ public:
     virtual StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) const = 0;
     virtual StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) const = 0;
     virtual StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req) const = 0;
+    // Strict-schema request encode (spec/23). The default reports that this
+    // adapter has no strict encoder; the harness must not fall back.
+    virtual StatusOr<ir::StrictWire> encode_request_strict(
+        const ir::Request& req, std::string_view schema_fallback_name) const {
+        (void)req;
+        (void)schema_fallback_name;
+        return oxa::invalid_argument(std::string(face()) + " adapter has no strict-schema encoder");
+    }
     virtual StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp) const = 0;
     // Optional per-vector tags so adapters can toggle per-vector options
     // (e.g. the N-CC-18 "gemini-compat-encode" tag). Const so the runners keep

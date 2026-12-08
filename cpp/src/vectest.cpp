@@ -83,6 +83,9 @@ StatusOr<Vector> parse_vector_file(const std::filesystem::path& file_path) {
         }
     }
 
+    if (const auto* omitted = doc.find("expected_omitted"); omitted && omitted->is_bool()) {
+        vec.expected_omitted = omitted->as_bool();
+    }
     if (const auto* tags = doc.find("tags"); tags && tags->is_array()) {
         for (const auto& t : tags->as_array()) {
             if (t.is_string()) vec.tags.push_back(t.as_string());
@@ -380,6 +383,45 @@ static bool vector_wants_gemini_compat(const Vector& vec) {
     return std::find(vec.tags.begin(), vec.tags.end(), "gemini-compat-encode") != vec.tags.end();
 }
 
+static bool has_tag(const Vector& vec, std::string_view tag) {
+    return std::find(vec.tags.begin(), vec.tags.end(), tag) != vec.tags.end();
+}
+
+static std::string schema_fallback_name(const Vector& vec) {
+    constexpr std::string_view prefix = "schema-fallback-name:";
+    for (const auto& tag : vec.tags) {
+        if (tag.starts_with(prefix)) return tag.substr(prefix.size());
+    }
+    return {};
+}
+
+static void run_strict_request(const Converter& conv, const ir::Request& req, const Vector& vec,
+                               const std::vector<ir::Loss>& prefix, Report& report) {
+    auto enc = conv.encode_request_strict(req, schema_fallback_name(vec));
+    if (!enc.ok()) {
+        report.failures.push_back(
+            {vec.name, "strict encode failed: " + std::string(enc.status().message())});
+        return;
+    }
+    std::vector<ir::Loss> losses = prefix;
+    losses.insert(losses.end(), enc->losses.begin(), enc->losses.end());
+    if (!enc->value.has_value()) {
+        if (!vec.expected_omitted) {
+            report.failures.push_back(
+                {vec.name, "unexpected refusal: the conversion returned no output document"});
+        }
+    } else if (vec.expected_omitted) {
+        report.failures.push_back({vec.name, "expected no output document"});
+    } else if (!vec.expected_output.has_value()) {
+        report.failures.push_back({vec.name, "from-ir vector missing expected_output"});
+    } else if (auto cmp = compare_json(*vec.expected_output, *enc->value); !cmp.ok()) {
+        report.failures.push_back({vec.name, "Output mismatch: " + std::string(cmp.message())});
+    }
+    if (auto loss_s = compare_losses(vec.expected_losses, losses); !loss_s.ok()) {
+        report.failures.push_back({vec.name, "Loss mismatch: " + std::string(loss_s.message())});
+    }
+}
+
 StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
@@ -438,6 +480,19 @@ StatusOr<Report> run_nonstream(const Converter& conv, const std::filesystem::pat
                 }
             }
         } else if (vec.conversion == "from-ir") {
+            if (vec.is_request() && has_tag(vec, "strict-schema")) {
+                auto req_res = ir::load_request(vec.input);
+                if (!req_res.ok()) {
+                    report.failures.push_back({vec.name, "load_request error: " + std::string(req_res.status().message())});
+                    continue;
+                }
+                run_strict_request(conv, *req_res, vec, {}, report);
+                continue;
+            }
+            if (vec.expected_omitted) {
+                report.failures.push_back({vec.name, "expected_omitted needs the \"strict-schema\" tag on a request vector"});
+                continue;
+            }
             if (!vec.expected_output.has_value()) {
                 report.failures.push_back({vec.name, "from-ir vector missing expected_output"});
                 continue;
@@ -534,6 +589,25 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
     };
 
     for (const auto& vec : vectors) {
+        if (vec.is_request() && has_tag(vec, "strict-schema")) {
+            const Converter* src = find_conv(vec.source_protocol);
+            const Converter* tgt = find_conv(vec.target_protocol);
+            if (!src || !tgt) {
+                report.failures.push_back({vec.name, "missing converter for strict-schema vector"});
+                continue;
+            }
+            auto dec = src->decode_request(vec.input);
+            if (!dec.ok()) {
+                report.failures.push_back({vec.name, "source decode_request failed: " + std::string(dec.status().message())});
+                continue;
+            }
+            run_strict_request(*tgt, dec->value, vec, dec->losses, report);
+            continue;
+        }
+        if (vec.expected_omitted) {
+            report.failures.push_back({vec.name, "expected_omitted needs the \"strict-schema\" tag on a request vector"});
+            continue;
+        }
         if (!vec.expected_output.has_value()) {
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
             continue;

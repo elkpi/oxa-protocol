@@ -728,6 +728,14 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request, const Options& opts,
+                                                     std::string_view) {
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(request, ir::kSchemaTargetJsonSchema, {}));
+    if (!plan.request) return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts) {
     if (response.stop_reason != "end_turn" && response.stop_reason != "tool_use") return invalid("interactions: stop reason " + response.stop_reason + " cannot be encoded");
     json::Value steps = json::Value::array();

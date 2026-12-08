@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "oxa/json.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/status.hpp"
@@ -33,6 +34,9 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts = {});
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req,
+                                                      const Options& opts = {},
+                                                      std::string_view schema_fallback_name = {});
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
 
