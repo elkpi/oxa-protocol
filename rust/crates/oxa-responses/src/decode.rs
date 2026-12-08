@@ -1242,6 +1242,7 @@ fn decode_responses_tool_item(
 
     if kind == crate::types::TOOL_TYPE_APPLY_PATCH {
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::ApplyPatch),
             name: String::new(),
             description: None,
@@ -1349,6 +1350,7 @@ fn decode_responses_tool_item(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Custom),
             name: final_name,
             description: desc,
@@ -1436,6 +1438,7 @@ fn decode_responses_tool_item(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: final_name,
             description: desc,
@@ -1479,6 +1482,7 @@ fn decode_responses_tool_item(
         };
 
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Native),
             name: tool_name.to_string(),
             description: None,

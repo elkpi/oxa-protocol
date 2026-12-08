@@ -1209,11 +1209,14 @@ fn decode_tool(
         }
         let mut native = Vec::new();
         let mut input_schema = None;
+        let mut input_schema_raw = None;
         if let Some(schema) = &declaration.parameters {
             input_schema = Some(schema.clone());
+            input_schema_raw = declaration.parameters_raw.clone();
             native.push(annotation("function_parameters", "\"parameters\""));
         } else if let Some(schema) = &declaration.parameters_json_schema {
             input_schema = Some(schema.clone());
+            input_schema_raw = declaration.parameters_json_schema_raw.clone();
             native.push(annotation(
                 "function_parameters",
                 "\"parametersJsonSchema\"",
@@ -1229,6 +1232,7 @@ fn decode_tool(
             losses.push(unmapped_field(&format!("{path}.{key}"), key));
         }
         out.push(Tool {
+            input_schema_raw,
             tool_type: None,
             name: declaration.name.clone(),
             description: declaration.description.clone(),
@@ -1249,6 +1253,7 @@ fn decode_tool(
         let trimmed = raw.get().trim();
         let definition = format!("{{{}:{trimmed}}}", serde_json::to_string(key).expect("key"));
         out.push(Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Native),
             name: key.clone(),
             description: None,

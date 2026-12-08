@@ -313,6 +313,7 @@ fn test_validate_native_request_new_kinds() {
             }],
         }],
         tools: Some(vec![Tool {
+            input_schema_raw: None,
             name: "t1".into(),
             description: None,
             input_schema: Some(serde_json::json!({"type": "object"})),
@@ -435,6 +436,7 @@ fn test_prompt_cache_breakpoint_host_and_null_value() {
 fn test_validate_native_request_positional_and_compaction() {
     fn bad_tool() -> Tool {
         Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: "read".into(),
             description: None,
@@ -583,6 +585,7 @@ fn test_validate_native_request_positional_and_compaction() {
             change: Box::new(ToolChange {
                 op: ToolChangeOp::Add,
                 tool: Some(Tool {
+                    input_schema_raw: None,
                     tool_type: None,
                     name: "read".into(),
                     description: None,

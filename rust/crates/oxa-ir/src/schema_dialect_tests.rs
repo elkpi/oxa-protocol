@@ -496,6 +496,7 @@ fn plan_schema_gemini_target_refusals() {
 #[test]
 fn plan_schema_source_dialect_helpers() {
     let gemini_tool = Tool {
+        input_schema_raw: None,
         tool_type: Some(ToolType::Function),
         name: "f".to_string(),
         description: None,

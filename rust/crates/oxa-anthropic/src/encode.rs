@@ -355,6 +355,7 @@ pub fn encode_request_strict_schema(
     config: &Config,
     _schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    encode_request(req, config)?;
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,

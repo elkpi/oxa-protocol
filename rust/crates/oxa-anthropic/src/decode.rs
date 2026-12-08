@@ -86,6 +86,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                     .clone()
                     .unwrap_or_else(|| serde_json::to_string(tool).unwrap_or_default());
                 tools.push(oxa_ir::Tool {
+                    input_schema_raw: None,
                     tool_type: Some(oxa_ir::ToolType::Native),
                     name: tool.name.clone(),
                     description: None,
@@ -167,6 +168,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
             if tool.strict.is_none() && is_custom_tool_input_schema(schema_val) {
                 custom_tools.insert(tool.name.clone());
                 tools.push(oxa_ir::Tool {
+                    input_schema_raw: None,
                     tool_type: Some(oxa_ir::ToolType::Custom),
                     name: tool.name.clone(),
                     description: non_empty(tool.description.clone()),
@@ -180,6 +182,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 continue;
             }
             tools.push(oxa_ir::Tool {
+                input_schema_raw: None,
                 tool_type: None,
                 name: tool.name.clone(),
                 description: non_empty(tool.description.clone()),

@@ -644,6 +644,7 @@ pub fn encode_request_strict_schema(
     config: &Config,
     _schema_fallback_name: &str,
 ) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    encode_request(request, config)?;
     let plan = oxa_ir::plan_strict_request(
         request,
         oxa_ir::SCHEMA_TARGET_GEMINI,
@@ -764,10 +765,15 @@ fn encode_request_with_plan(
                     description: tool.description.clone(),
                     ..FunctionDeclaration::default()
                 };
+                let schema_raw = tool.input_schema_raw.as_ref().filter(|raw| {
+                    serde_json::from_str::<serde_json::Value>(raw).ok().as_ref() == Some(schema)
+                });
                 if schema_key == "parameters" {
                     declaration.parameters = Some(schema.clone());
+                    declaration.parameters_raw = schema_raw.cloned();
                 } else {
                     declaration.parameters_json_schema = Some(schema.clone());
+                    declaration.parameters_json_schema_raw = schema_raw.cloned();
                 }
                 let response_schema = tool
                     .native

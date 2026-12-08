@@ -110,9 +110,15 @@ pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
             let Some(schema) = &tool.input_schema else {
                 continue;
             };
+            let text = match &tool.input_schema_raw {
+                Some(raw) if serde_json::from_str::<Value>(raw).ok().as_ref() == Some(schema) => {
+                    raw.clone()
+                }
+                _ => schema.to_string(),
+            };
             sites.push(SchemaSite {
                 path: format!("tools[{index}].input_schema"),
-                schema: schema.to_string(),
+                schema: text,
                 source: tool_schema_dialect(tool),
             });
         }
@@ -289,20 +295,17 @@ pub struct StrictRequestPlan {
     pub request: Option<Request>,
     pub sites: Vec<SchemaPlan>,
     pub losses: Vec<Loss>,
+    /// Site paths parallel to `sites`, so host lookup does not reparse schemas.
+    pub paths: Vec<String>,
 }
 
 impl StrictRequestPlan {
     /// The host dialect planned for `tools[index].input_schema`, or empty when
     /// that tool carries no schema site.
     pub fn tool_host(&self, index: usize) -> &str {
-        let Some(request) = &self.request else {
-            return "";
-        };
-        let Ok(sites) = request_schema_sites(request) else {
-            return "";
-        };
-        for (planned, site) in self.sites.iter().zip(sites) {
-            if site.path == format!("tools[{index}].input_schema") {
+        let want = format!("tools[{index}].input_schema");
+        for (path, planned) in self.paths.iter().zip(&self.sites) {
+            if path == &want {
                 return &planned.host;
             }
         }
@@ -312,14 +315,8 @@ impl StrictRequestPlan {
     /// The host dialect planned for the response format schema, or empty when
     /// the request carries none.
     pub fn response_format_host(&self) -> &str {
-        let Some(request) = &self.request else {
-            return "";
-        };
-        let Ok(sites) = request_schema_sites(request) else {
-            return "";
-        };
-        for (planned, site) in self.sites.iter().zip(sites) {
-            if site.path == "params.response_format.schema" {
+        for (path, planned) in self.paths.iter().zip(&self.sites) {
+            if path == "params.response_format.schema" {
                 return &planned.host;
             }
         }
@@ -338,6 +335,7 @@ pub fn plan_strict_request(
         validate_schema_fallback_name(&options.schema_fallback_name)?;
     }
     let sites = request_schema_sites(req)?;
+    let paths: Vec<String> = sites.iter().map(|site| site.path.clone()).collect();
     let mut planned = Vec::with_capacity(sites.len());
     let mut losses = Vec::new();
     let mut changed = false;
@@ -377,6 +375,7 @@ pub fn plan_strict_request(
             request: None,
             sites: Vec::new(),
             losses,
+            paths: Vec::new(),
         });
     }
     if !changed && !(anonymous && !options.schema_fallback_name.is_empty()) {
@@ -384,6 +383,7 @@ pub fn plan_strict_request(
             request: Some(req.clone()),
             sites: planned,
             losses: Vec::new(),
+            paths,
         });
     }
     // The plan never edits the caller's request: rewrite into a clone.
@@ -391,11 +391,13 @@ pub fn plan_strict_request(
     for (site, plan) in sites.iter().zip(&planned) {
         if let Some(index) = tool_site_index(&site.path)
             && let Some(tool) = out.tools.as_mut().and_then(|tools| tools.get_mut(index))
-            && tool.input_schema.as_ref().map(Value::to_string).as_deref() != Some(&plan.schema)
+            && (tool.input_schema.as_ref().map(Value::to_string).as_deref() != Some(&plan.schema)
+                || tool.input_schema_raw.as_deref() != Some(plan.schema.as_str()))
         {
             tool.input_schema = Some(serde_json::from_str(&plan.schema).map_err(|error| {
                 format!("{}: rewritten schema is not JSON: {error}", site.path)
             })?);
+            tool.input_schema_raw = Some(plan.schema.clone());
             continue;
         }
         if let Some(params) = out.params.as_mut()
@@ -423,6 +425,7 @@ pub fn plan_strict_request(
         request: Some(out),
         sites: planned,
         losses: Vec::new(),
+        paths,
     })
 }
 
@@ -878,15 +881,28 @@ impl Planner {
         };
         // type_state: 0 absent, 1 one type name, 2 a type array, 3 rejected.
         let mut type_state = 0;
+        // Type issues are found first because nullable needs the rewritten type,
+        // then emitted when the walk reaches type (N-SC-11 document order).
+        let mut deferred_type = Vec::new();
         if let Some(index) = member_index(members, "type") {
             if self.rewrite {
-                let before = self.issues.len();
+                let saved = std::mem::take(&mut self.issues);
                 let at = format!("{pointer}/type");
                 if let Some(value) = self.rewrite_type(&members[index].2, &at) {
                     members[index].2 = value;
                 }
+                if members[index]
+                    .2
+                    .items()
+                    .is_some_and(|items| items.is_empty())
+                    && self.issues.is_empty()
+                {
+                    self.issue(&at, "type", invalid_value("type"));
+                }
+                deferred_type = std::mem::take(&mut self.issues);
+                self.issues = saved;
                 type_state = match () {
-                    () if self.issues.len() != before => 3,
+                    () if !deferred_type.is_empty() => 3,
                     () if members[index].2.is_string() => 1,
                     () => 2,
                 };
@@ -910,6 +926,7 @@ impl Planner {
             let at = format!("{pointer}/{}", escape_pointer(keyword));
             if self.rewrite {
                 if keyword == "type" {
+                    self.issues.append(&mut deferred_type);
                     continue;
                 }
                 if keyword == "nullable" {

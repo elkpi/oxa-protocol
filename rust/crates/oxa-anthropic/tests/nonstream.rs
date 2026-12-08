@@ -655,6 +655,7 @@ fn test_grammar_format_loss_on_anthropic_encode() {
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(oxa_ir::ToolType::Custom),
             name: "calc".to_string(),
             description: None,
