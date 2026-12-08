@@ -286,6 +286,8 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
 export function encodeRequestStrictSchema(
   req: Request,
 ): StrictConversionResult<JsonObject> {
+  // N-SC-12: a structural error from the default encoder outranks a schema refusal.
+  encodeRequest(req);
   const plan = planStrictRequest(req, SCHEMA_TARGET_GEMINI, {
     responseFormatNameRequired: false,
   });

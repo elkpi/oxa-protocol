@@ -1374,6 +1374,8 @@ export function encodeRequestStrictSchema(
   request: Request,
   options: NonstreamOptions = {},
 ): StrictConversionResult<JsonObject> {
+  // N-SC-12: a structural error from the default encoder outranks a schema refusal.
+  encodeRequest(request, options);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: true,
     anonymousNameLossDetail: "Responses requires a non-empty schema name",

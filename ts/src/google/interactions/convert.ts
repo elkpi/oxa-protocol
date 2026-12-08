@@ -341,6 +341,8 @@ export function encodeRequestStrictSchema(
   request: Request,
   options: InteractionsOptions = {},
 ): StrictConversionResult<JsonObject> {
+  // N-SC-12: a structural error from the default encoder outranks a schema refusal.
+  encodeRequest(request, options);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: false,
   });

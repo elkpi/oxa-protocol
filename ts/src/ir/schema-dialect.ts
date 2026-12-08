@@ -442,15 +442,26 @@ class Planner {
     // typeState: 0 absent, 1 one type name, 2 a type array, 3 rejected.
     let typeState = 0;
     let typeName: string | undefined;
+    // Type issues are found first because nullable needs the rewritten type,
+    // then emitted when the walk reaches type (N-SC-11 document order).
+    let deferredType: SchemaIssue[] = [];
     if (keys.includes("type")) {
       const typePath = [...path, "type"];
       if (this.rewrite) {
-        const before = this.issues.length;
+        const saved = this.issues.splice(0);
         const next = this.rewriteType(object.type!, typePath);
         if (next !== undefined)
           this.edits.push({ path: typePath, value: next });
         const current = next ?? object.type!;
-        if (this.issues.length !== before) typeState = 3;
+        if (
+          Array.isArray(current) &&
+          current.length === 0 &&
+          this.issues.length === 0
+        )
+          this.issue(typePath, "type", invalidValue("type"));
+        deferredType = this.issues.splice(0);
+        this.issues.push(...saved);
+        if (deferredType.length > 0) typeState = 3;
         else if (isString(current)) {
           typeState = 1;
           typeName = current;
@@ -479,7 +490,10 @@ class Planner {
       // rewritten spelling, not the source spelling.
       if (this.upper && keyword === "type") continue;
       if (this.rewrite) {
-        if (keyword === "type") continue;
+        if (keyword === "type") {
+          this.issues.push(...deferredType);
+          continue;
+        }
         if (keyword === "nullable") {
           if (value === false) dropNullable = true;
           else if (value !== true)
@@ -887,6 +901,8 @@ export interface StrictRequestPlan {
   readonly request?: Request;
   readonly sites: readonly SchemaPlan[];
   readonly losses: readonly Loss[];
+  /** Site paths parallel to `sites`, so host lookup does not re-walk the request. */
+  readonly paths?: readonly string[];
 }
 
 function withToolSchema(
@@ -927,19 +943,15 @@ function withSiteSchema(
  * tool carries no schema site. */
 export function toolHost(plan: StrictRequestPlan, index: number): string {
   const path = `tools[${index}].input_schema`;
-  const sites = plan.request ? requestSchemaSites(plan.request) : [];
-  return plan.sites[sites.findIndex((site) => site.path === path)]?.host ?? "";
+  const paths = plan.paths ?? [];
+  return plan.sites[paths.indexOf(path)]?.host ?? "";
 }
 
 /** The host dialect planned for the response format schema, or "" when the
  * request carries none. */
 export function responseFormatHost(plan: StrictRequestPlan): string {
-  const sites = plan.request ? requestSchemaSites(plan.request) : [];
-  return (
-    plan.sites[
-      sites.findIndex((site) => site.path === "params.response_format.schema")
-    ]?.host ?? ""
-  );
+  const paths = plan.paths ?? [];
+  return plan.sites[paths.indexOf("params.response_format.schema")]?.host ?? "";
 }
 
 /** Plans every schema site of a request for a target (spec/23 §7, §12). A
@@ -952,6 +964,7 @@ export function planStrictRequest(
   const fallback = options.schemaFallbackName ?? "";
   if (fallback !== "") validateSchemaFallbackName(fallback);
   const sites = requestSchemaSites(req);
+  const paths = sites.map((site) => site.path);
   const planned: SchemaPlan[] = [];
   const losses: Loss[] = [];
   let request = req;
@@ -984,8 +997,9 @@ export function planStrictRequest(
         options.anonymousNameLossDetail ??
         ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL,
     });
-  if (losses.length > 0) return { sites: [], losses };
-  if (!changed && !anonymous) return { request, sites: planned, losses: [] };
+  if (losses.length > 0) return { sites: [], losses, paths: [] };
+  if (!changed && !anonymous)
+    return { request, sites: planned, losses: [], paths };
   if (anonymous) {
     // The format may already carry a rewritten schema from the loop above;
     // the name is added on top of that, never on the caller's original.
@@ -995,5 +1009,5 @@ export function planStrictRequest(
       name: fallback,
     });
   }
-  return { request, sites: planned, losses: [] };
+  return { request, sites: planned, losses: [], paths };
 }
