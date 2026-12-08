@@ -14,6 +14,9 @@ type options struct {
 	// a ToolUseBlock signature is omitted with an unmapped-field loss so
 	// standard Chat Completions targets never receive the non-standard field.
 	geminiCompatOutput bool
+	// schemaFallbackName names an anonymous response format. Only the
+	// strict-schema entry point reads it (spec/23 N-SC-17).
+	schemaFallbackName string
 }
 
 // Option configures a converter.
@@ -34,6 +37,15 @@ func WithModelMap(t modelmap.Table) Option {
 func WithGeminiCompatOutput() Option {
 	return func(o *options) {
 		o.geminiCompatOutput = true
+	}
+}
+
+// WithSchemaFallbackName supplies the name a strict-schema encode writes an
+// anonymous json_schema response format under (spec/23 N-SC-16). The default
+// encoders ignore it.
+func WithSchemaFallbackName(name string) Option {
+	return func(o *options) {
+		o.schemaFallbackName = name
 	}
 }
 

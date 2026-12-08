@@ -31,6 +31,18 @@ func (vectorConverter) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.L
 	return EncodeRequestJSON(req)
 }
 
+// EncodeRequestIRStrictSchema binds the strict-schema entry point (spec/23).
+func (vectorConverter) EncodeRequestIRStrictSchema(req *ir.Request, _ vectest.StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
+	raw, losses, err := EncodeRequestJSONStrictSchema(req)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if raw == nil {
+		return nil, losses, true, nil
+	}
+	return json.RawMessage(raw), losses, false, nil
+}
+
 func (vectorConverter) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	return EncodeResponseJSON(resp)
 }

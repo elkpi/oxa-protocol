@@ -418,6 +418,7 @@ func TestCrossVectors(t *testing.T) {
 		{"responses", "interactions"},
 		{"interactions", "gemini"},
 		{"gemini", "interactions"},
+		{"gemini", "gemini"},
 	} {
 		t.Run(pair[0]+"-to-"+pair[1], func(t *testing.T) {
 			RunCross(t, faces[pair[0]], faces[pair[1]])

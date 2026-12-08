@@ -10,6 +10,25 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
 
+// EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
+// handling (spec/23 N-SC-2): every schema is carried verbatim, rewritten by a
+// documented equivalence, or the request is refused. A refusal returns no
+// bytes and only its refusal losses; err is reserved for structural errors.
+// Interactions needs no response format name.
+func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) (json.RawMessage, []ir.Loss, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("interactions: request model is required")
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("interactions: %w", err)
+	}
+	if plan.Request == nil {
+		return nil, plan.Losses, nil
+	}
+	return EncodeRequestJSON(plan.Request, opts...)
+}
+
 // EncodeRequestJSON converts an IR request into an Interactions request.
 func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if req == nil || req.Model == "" {

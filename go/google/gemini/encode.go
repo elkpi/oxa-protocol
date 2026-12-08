@@ -12,10 +12,34 @@ import (
 
 // EncodeRequest renders an IR request as a Gemini body (spec/18 §4).
 func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	return encodeRequest(req, newOptions(opts...), nil)
+}
+
+// EncodeRequestStrictSchema is EncodeRequest with strict schema handling
+// (spec/23 N-SC-2): every schema is carried verbatim, rewritten by a
+// documented equivalence, or the request is refused. Each schema selects the
+// host the plan chose for it (N-SC-9). A refusal returns no request and only
+// its refusal losses; err is reserved for structural errors.
+func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("gemini: nil request")
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetGemini, ir.StrictOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("gemini: %w", err)
+	}
+	if plan.Request == nil {
+		return nil, plan.Losses, nil
+	}
+	return encodeRequest(plan.Request, newOptions(opts...), &plan)
+}
+
+// encodeRequest renders req. plan, when set, is the strict-schema plan whose
+// hosts select the schema member of each site.
+func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Request, []ir.Loss, error) {
 	if err := ir.ValidateNativeRequest(req); err != nil {
 		return nil, nil, err
 	}
-	o := newOptions(opts...)
 	out := &Request{}
 	var losses []ir.Loss
 
@@ -46,7 +70,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		losses = append(losses, cl...)
 	}
 
-	tools, tl, err := encodeTools(req.Tools)
+	tools, tl, err := encodeTools(req.Tools, plan)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,7 +86,11 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		losses = append(losses, tl...)
 	}
 
-	gen, pl, err := encodeParams(req)
+	responseHost := ""
+	if plan != nil {
+		responseHost = plan.ResponseFormatHost()
+	}
+	gen, pl, err := encodeParams(req, responseHost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,6 +121,20 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	return requestJSON(wire, losses)
+}
+
+// EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
+// handling (spec/23 N-SC-2). A refusal returns no bytes.
+func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
+	wire, losses, err := EncodeRequestStrictSchema(req, opts...)
+	if err != nil || wire == nil {
+		return nil, losses, err
+	}
+	return requestJSON(wire, losses)
+}
+
+func requestJSON(wire *Request, losses []ir.Loss) ([]byte, []ir.Loss, error) {
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		return nil, nil, err
@@ -440,7 +482,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 	return payload, parts, text.String(), losses, nil
 }
 
-func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
+func encodeTools(tools []ir.Tool, plan *ir.StrictRequestPlan) ([]Tool, []ir.Loss, error) {
 	var out []Tool
 	var losses []ir.Loss
 	var pendingNative *Tool
@@ -456,7 +498,11 @@ func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
 		switch tool.Type {
 		case "", ir.ToolTypeFunction:
 			flush()
-			decl, dl, err := encodeFunctionDeclaration(tool, i)
+			host := ""
+			if plan != nil {
+				host = plan.ToolHost(i)
+			}
+			decl, dl, err := encodeFunctionDeclaration(tool, i, host)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -559,7 +605,11 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, []ir.Loss, error) {
+// encodeFunctionDeclaration renders one function tool. host, when set, is the
+// dialect a strict-schema plan chose for the tool's schema; it decides
+// whether the schema goes to parameters or parametersJsonSchema (spec/23
+// N-SC-9). Empty keeps the default member rule of spec/18 N-GM-22.
+func encodeFunctionDeclaration(tool *ir.Tool, index int, host string) (FunctionDeclaration, []ir.Loss, error) {
 	path := fmt.Sprintf("tools[%d]", index)
 	decl := FunctionDeclaration{Name: tool.Name}
 	if tool.Description != "" {
@@ -581,6 +631,14 @@ func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, [
 			decl.ParametersJSONSchema = schema
 		} else {
 			decl.Parameters = schema
+		}
+		if host != "" {
+			decl.Parameters, decl.ParametersJSONSchema = nil, nil
+			if host == ir.SchemaDialectGeminiSchema {
+				decl.Parameters = schema
+			} else {
+				decl.ParametersJSONSchema = schema
+			}
 		}
 	}
 	var losses []ir.Loss
@@ -690,7 +748,10 @@ func responseSchemaDialect(req *ir.Request) (string, error) {
 	return dialect, nil
 }
 
-func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
+// encodeParams renders the sampling parameters. responseHost, when set, is
+// the dialect a strict-schema plan chose for the response format schema
+// (spec/23 N-SC-9); empty keeps the member rule of spec/18 N-GM-29.
+func encodeParams(req *ir.Request, responseHost string) (*GenerationConfig, []ir.Loss, error) {
 	p := &req.Params
 	var losses []ir.Loss
 	if len(p.StopSequences) > 5 {
@@ -764,9 +825,14 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				return nil, nil, fmt.Errorf("gemini: json_schema requires a schema")
 			}
 			schema := append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
-			if dialect == "response_schema" {
+			switch {
+			case responseHost == ir.SchemaDialectGeminiSchema:
 				gen.ResponseSchema = schema
-			} else {
+			case responseHost != "":
+				gen.ResponseJSONSchema = schema
+			case dialect == "response_schema":
+				gen.ResponseSchema = schema
+			default:
 				gen.ResponseJSONSchema = schema
 			}
 			if p.ResponseFormat.Name != "" {

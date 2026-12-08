@@ -8,6 +8,9 @@ import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
 // spec/03 s2).
 type options struct {
 	models modelmap.Table
+	// schemaFallbackName names an anonymous response format. Only the
+	// strict-schema entry point reads it (spec/23 N-SC-17).
+	schemaFallbackName string
 }
 
 // Option configures a converter.
@@ -19,6 +22,15 @@ type Option func(*options)
 func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) {
 		o.models = t
+	}
+}
+
+// WithSchemaFallbackName supplies the name a strict-schema encode writes an
+// anonymous json_schema response format under (spec/23 N-SC-16). The default
+// encoders ignore it.
+func WithSchemaFallbackName(name string) Option {
+	return func(o *options) {
+		o.schemaFallbackName = name
 	}
 }
 

@@ -106,10 +106,20 @@ func runFromIR(t *testing.T, conv Converter, v Vector) {
 	if v.isRequest() {
 		var req *ir.Request
 		req, err = ir.UnmarshalRequest(v.Input)
+		if err == nil && hasTag(v.Tags, TagStrictSchema) {
+			runStrictFromIR(t, conv, v, req)
+			return
+		}
+		if err == nil && v.ExpectedOmitted {
+			t.Fatalf("vector %s: expected_omitted needs the %q tag", v.Name, TagStrictSchema)
+		}
 		if err == nil {
 			out, losses, err = conv.EncodeRequestIR(req)
 		}
 	} else {
+		if v.ExpectedOmitted {
+			t.Fatalf("vector %s: expected_omitted applies to request vectors only", v.Name)
+		}
 		var resp *ir.Response
 		resp, err = ir.UnmarshalResponse(v.Input)
 		if err == nil {
@@ -121,6 +131,24 @@ func runFromIR(t *testing.T, conv Converter, v Vector) {
 	}
 	if err := CompareJSON(v.ExpectedOut, out); err != nil {
 		t.Errorf("expected_output mismatch: %v\nexpected: %s\nactual:   %s", err, v.ExpectedOut, out)
+	}
+	compareLosses(t, v, losses)
+}
+
+// runStrictFromIR encodes req through the converter's strict-schema entry
+// point (spec/23) and checks the outcome against the vector.
+func runStrictFromIR(t *testing.T, conv Converter, v Vector, req *ir.Request) {
+	t.Helper()
+	encoder, err := strictSchemaEncoder(conv)
+	if err != nil {
+		t.Fatalf("vector %s: %v", v.Name, err)
+	}
+	out, losses, omitted, err := encoder.EncodeRequestIRStrictSchema(req, strictSchemaOptions(v.Tags))
+	if err != nil {
+		t.Fatalf("strict encode failed: %v", err)
+	}
+	if err := verifyStrictOutcome(v, out, omitted); err != nil {
+		t.Errorf("strict outcome mismatch: %v", err)
 	}
 	compareLosses(t, v, losses)
 }

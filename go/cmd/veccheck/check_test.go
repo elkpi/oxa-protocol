@@ -460,6 +460,63 @@ func TestVectorSchemaRejectsInputSSEForNonstreamVectors(t *testing.T) {
 	}
 }
 
+// A conversion whose contract is "losses and no output" (spec/23 refused
+// strict-schema encodes) declares expected_omitted instead of expected_output.
+func TestVectorSchemaExpectedOmitted(t *testing.T) {
+	s := testSchemas(t)
+	omitted := func() map[string]any {
+		return map[string]any{
+			"name":             "cross.nonstream.strict-refused",
+			"description":      "schema contract regression",
+			"spec_version":     s.specVersion,
+			"mode":             "nonstream",
+			"conversion":       "protocol-to-protocol",
+			"source":           map[string]any{"protocol": "gemini"},
+			"target":           map[string]any{"protocol": "responses"},
+			"input":            map[string]any{},
+			"expected_omitted": true,
+			"expected_losses":  []any{},
+			"tags":             []any{"strict-schema"},
+		}
+	}
+	if err := s.vector.Validate(omitted()); err != nil {
+		t.Fatalf("protocol-to-protocol vector with expected_omitted: %v", err)
+	}
+	fromIR := omitted()
+	fromIR["conversion"] = "from-ir"
+	if err := s.vector.Validate(fromIR); err != nil {
+		t.Fatalf("from-ir vector with expected_omitted: %v", err)
+	}
+
+	falsy := omitted()
+	falsy["expected_omitted"] = false
+	if err := s.vector.Validate(falsy); err == nil {
+		t.Fatal("expected_omitted false: want schema error")
+	}
+	neither := omitted()
+	delete(neither, "expected_omitted")
+	if err := s.vector.Validate(neither); err == nil {
+		t.Fatal("protocol-to-protocol vector with neither expected_output nor expected_omitted: want schema error")
+	}
+	both := omitted()
+	both["expected_output"] = map[string]any{}
+	if err := s.vector.Validate(both); err == nil {
+		t.Fatal("expected_output together with expected_omitted: want schema error")
+	}
+	withIR := omitted()
+	withIR["expected_ir"] = map[string]any{}
+	if err := s.vector.Validate(withIR); err == nil {
+		t.Fatal("expected_ir together with expected_omitted: want schema error")
+	}
+	toIR := omitted()
+	toIR["conversion"] = "to-ir"
+	toIR["expected_ir"] = map[string]any{}
+	delete(toIR, "target")
+	if err := s.vector.Validate(toIR); err == nil {
+		t.Fatal("to-ir vector with expected_omitted: want schema error")
+	}
+}
+
 func testSchemas(t *testing.T) *schemas {
 	t.Helper()
 	_, filename, _, ok := runtime.Caller(0)
