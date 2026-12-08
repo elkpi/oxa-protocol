@@ -630,18 +630,6 @@ class Planner {
             return [];
           }
           if (!isString(value) || !typeNameSpelled(value, this.dialect)) {
-            if (process.env.OXA_DEBUG_SCHEMA)
-              console.error(
-                "type-invalid",
-                JSON.stringify({
-                  value,
-                  dialect: this.dialect,
-                  spelled: isString(value)
-                    ? typeNameSpelled(value, this.dialect)
-                    : "not-string",
-                  path,
-                }),
-              );
             invalid();
           }
           return [];
