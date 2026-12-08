@@ -838,12 +838,23 @@ export function encodeRequestStrictSchema(
   request: Request,
   options: NonstreamOptions = {},
 ): StrictConversionResult<JsonObject> {
-  // N-SC-12: a structural error from the default encoder outranks a schema refusal.
-  encodeRequest(request, options);
+  // N-SC-12: structural errors outrank a schema refusal. The probe omits the
+  // caller's model mapper so a successful strict encode maps the model once.
+  let structural: unknown;
+  try {
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
+  } catch (error) {
+    structural = error;
+  }
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: false,
   });
-  if (!plan.request) return { value: null, losses: plan.losses };
+  if (!plan.request) {
+    if (structural) throw structural;
+    return { value: null, losses: plan.losses };
+  }
+  if (structural) throw structural;
   return encodeRequest(plan.request, options);
 }
 

@@ -903,6 +903,10 @@ export interface StrictRequestPlan {
   readonly losses: readonly Loss[];
   /** Site paths parallel to `sites`, so host lookup does not re-walk the request. */
   readonly paths?: readonly string[];
+  /** Host of tools[i], empty when that tool has no schema. */
+  readonly toolHosts?: readonly string[];
+  /** Host of the response format schema, empty when there is none. */
+  readonly responseHost?: string;
 }
 
 function withToolSchema(
@@ -942,16 +946,13 @@ function withSiteSchema(
 /** The host dialect planned for tools[index].input_schema, or "" when that
  * tool carries no schema site. */
 export function toolHost(plan: StrictRequestPlan, index: number): string {
-  const path = `tools[${index}].input_schema`;
-  const paths = plan.paths ?? [];
-  return plan.sites[paths.indexOf(path)]?.host ?? "";
+  return plan.toolHosts?.[index] ?? "";
 }
 
 /** The host dialect planned for the response format schema, or "" when the
  * request carries none. */
 export function responseFormatHost(plan: StrictRequestPlan): string {
-  const paths = plan.paths ?? [];
-  return plan.sites[paths.indexOf("params.response_format.schema")]?.host ?? "";
+  return plan.responseHost ?? "";
 }
 
 /** Plans every schema site of a request for a target (spec/23 §7, §12). A
@@ -997,9 +998,27 @@ export function planStrictRequest(
         options.anonymousNameLossDetail ??
         ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL,
     });
+  const toolHosts = (req.tools ?? []).map(() => "");
+  let responseHost = "";
+  sites.forEach((site, index) => {
+    const tool = /^tools\[(\d+)\]\.input_schema$/.exec(site.path);
+    if (tool) {
+      const at = Number(tool[1]);
+      if (at < toolHosts.length) toolHosts[at] = planned[index]?.host ?? "";
+    } else if (site.path === "params.response_format.schema") {
+      responseHost = planned[index]?.host ?? "";
+    }
+  });
   if (losses.length > 0) return { sites: [], losses, paths: [] };
   if (!changed && !anonymous)
-    return { request, sites: planned, losses: [], paths };
+    return {
+      request,
+      sites: planned,
+      losses: [],
+      paths,
+      toolHosts,
+      responseHost,
+    };
   if (anonymous) {
     // The format may already carry a rewritten schema from the loop above;
     // the name is added on top of that, never on the caller's original.
@@ -1009,5 +1028,12 @@ export function planStrictRequest(
       name: fallback,
     });
   }
-  return { request, sites: planned, losses: [], paths };
+  return {
+    request,
+    sites: planned,
+    losses: [],
+    paths,
+    toolHosts,
+    responseHost,
+  };
 }
