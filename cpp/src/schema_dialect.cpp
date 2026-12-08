@@ -1,6 +1,7 @@
 #include "oxa/schema_dialect.hpp"
 
 #include <cctype>
+#include <charconv>
 #include <string>
 #include <utility>
 #include <vector>
@@ -93,7 +94,7 @@ std::string escape_pointer(std::string_view name) {
 }
 
 bool integer_text(std::string_view text) {
-    if (text.empty()) return false;
+    if (text.empty() || (text.size() > 1 && text.front() == '0')) return false;
     for (char c : text) {
         if (c < '0' || c > '9') return false;
     }
@@ -121,8 +122,14 @@ bool non_negative_integer_token(std::string_view token) {
 }
 
 bool positive_token(std::string_view token) {
-    return token.find('-') == std::string_view::npos &&
-           token.find_first_of("123456789") != std::string_view::npos;
+    if (!token.empty() && token.front() == '-') return false;
+    const auto exponent = token.find_first_of("eE");
+    const auto significand = exponent == std::string_view::npos ? token : token.substr(0, exponent);
+    return significand.find_first_of("123456789") != std::string_view::npos;
+}
+
+bool numeric_value(const json::Value& value) {
+    return value.is_number() || value.is_raw();
 }
 
 bool type_name_spelled(std::string_view text, std::string_view dialect) {
@@ -277,7 +284,14 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
                 continue;
             }
             if (is_integer_keyword(keyword) && value->is_string() && integer_text(value->as_string())) {
-                node.set(keyword, json::Value::integer(std::stoll(value->as_string())));
+                const std::string digits = value->as_string();
+                std::int64_t number = 0;
+                const char* end = digits.data() + digits.size();
+                auto [ptr, ec] = std::from_chars(digits.data(), end, number);
+                json::Value rewritten = (ec == std::errc{} && ptr == end)
+                                            ? json::Value::integer(number)
+                                            : json::Value::raw(digits);
+                node.set(keyword, std::move(rewritten));
                 changed = true;
                 continue;
             }
@@ -411,12 +425,12 @@ std::vector<Child> Planner::check_shape(json::Value& value, Shape shape, const s
         case Shape::String: valid = value.is_string(); break;
         case Shape::Boolean:
         case Shape::BooleanOrSchema: valid = value.is_bool(); break;
-        case Shape::Number: valid = value.is_number(); break;
+        case Shape::Number: valid = numeric_value(value); break;
         case Shape::PositiveNumber:
-            valid = value.is_number() && positive_token(number_token(value));
+            valid = numeric_value(value) && positive_token(number_token(value));
             break;
         case Shape::Integer:
-            valid = value.is_number() && non_negative_integer_token(number_token(value));
+            valid = numeric_value(value) && non_negative_integer_token(number_token(value));
             break;
         case Shape::Type:
         case Shape::TypeUpper:
@@ -609,10 +623,28 @@ Status validate_schema_fallback_name(std::string_view name) {
     return oxa::ok_status();
 }
 
+Status check_container_depth(const json::Value& value, int depth) {
+    if (!value.is_object() && !value.is_array()) return oxa::ok_status();
+    if (depth > kSchemaMaxDepth) {
+        return oxa::invalid_argument("ir: schema nesting exceeds 128 levels");
+    }
+    if (value.is_array()) {
+        for (const json::Value& child : value.as_array()) {
+            OXA_RETURN_IF_ERROR(check_container_depth(child, depth + 1));
+        }
+        return oxa::ok_status();
+    }
+    for (const auto& [_, child] : value.as_object()) {
+        OXA_RETURN_IF_ERROR(check_container_depth(child, depth + 1));
+    }
+    return oxa::ok_status();
+}
+
 StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target) {
     if (!site.schema.is_object()) {
         return oxa::invalid_argument("ir: schema must be a JSON object");
     }
+    OXA_RETURN_IF_ERROR(check_container_depth(site.schema, 1));
     const bool gemini_source = site.source == kSchemaDialectGeminiSchema;
     if (target == kSchemaTargetJsonSchema) {
         Planner planner;
