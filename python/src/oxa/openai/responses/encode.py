@@ -256,6 +256,7 @@ def encode_request_strict_schema(
     """encode_request with strict schema handling (spec/23 N-SC-2)."""
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
+    encode_request(req, table)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=True,
         schema_fallback_name=schema_fallback_name,

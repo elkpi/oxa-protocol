@@ -14,7 +14,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from oxa._wire import RawDocument, RawJSONObject, dump_json
+from oxa._raw_schema import _same_value
+from oxa._wire import RawDocument, RawJSONObject, _reject_constant, dump_json
 from oxa.ir.loss import Loss
 from oxa.ir.types import (
     Request,
@@ -132,10 +133,19 @@ def request_schema_sites(req: Request) -> list[SchemaSite]:
         )
     response_format = req.params.response_format if req.params else None
     if isinstance(response_format, ResponseFormatJsonSchema):
+        schema = response_format.schema
+        if response_format.schema_raw is not None:
+            try:
+                parsed = json.loads(response_format.schema_raw, parse_constant=_reject_constant)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("ir: response format schema source is not valid JSON") from exc
+            if not _same_value(parsed, schema):
+                raise ValueError("ir: response format schema source no longer matches its value")
+            schema = RawJSONObject(response_format.schema_raw)
         sites.append(
             SchemaSite(
                 path="params.response_format.schema",
-                schema=response_format.schema,
+                schema=schema,
                 source=response_schema_dialect(req),
             )
         )
@@ -269,15 +279,23 @@ class _Planner:
         # type_state: 0 absent, 1 one type name, 2 a type array, 3 rejected.
         type_state = 0
         type_name: str | None = None
+        # Type issues are found first because nullable needs the rewritten type,
+        # then emitted when the walk reaches type (N-SC-11 document order).
+        deferred_type: list[SchemaIssue] = []
         if "type" in obj:
             type_path = path + ("type",)
             if self.rewrite:
-                before = len(self.issues)
+                saved = self.issues
+                self.issues = []
                 rewritten = self._rewrite_type(obj["type"], type_path)
                 if rewritten is not None:
                     self.edits.append(_Edit(type_path, rewritten))
                 current = obj["type"] if rewritten is None else rewritten
-                if len(self.issues) != before:
+                if isinstance(current, list) and not current and not self.issues:
+                    self._issue(type_path, "type", _invalid_value("type"))
+                deferred_type = self.issues
+                self.issues = saved
+                if deferred_type:
                     type_state = 3
                 elif isinstance(current, str):
                     type_state = 1
@@ -299,6 +317,7 @@ class _Planner:
                 continue
             if self.rewrite:
                 if keyword == "type":
+                    self.issues.extend(deferred_type)
                     continue
                 if keyword == "nullable":
                     if value is False:
@@ -625,6 +644,7 @@ class StrictRequestPlan:
     request: Request | None
     sites: tuple[SchemaPlan, ...]
     losses: tuple[Loss, ...]
+    paths: tuple[str, ...] = ()
 
 
 def _with_tool_schema(req: Request, index: int, schema: dict[str, Any]) -> Request:
@@ -639,7 +659,12 @@ def _with_response_format(
     assert req.params is not None
     # A rewritten schema invalidates the retained source text. A name-only
     # change must keep a source that still matches the schema.
-    if drop_raw and response_format.schema_raw is not None:
+    raw = getattr(response_format.schema, "raw", None)
+    if isinstance(raw, str):
+        # The rewritten document carries the source tokens (N-SC-13). Keep that
+        # text as schema_raw so the face encoder does not print 1.500 as 1.5.
+        response_format = replace(response_format, schema_raw=raw)
+    elif drop_raw and response_format.schema_raw is not None:
         response_format = replace(response_format, schema_raw=None)
     return replace(req, params=replace(req.params, response_format=response_format))
 
@@ -656,21 +681,17 @@ def _with_site_schema(req: Request, path: str, schema: dict[str, Any]) -> Reques
 
 def tool_host(plan: StrictRequestPlan, index: int) -> str:
     """The host dialect planned for tools[index].input_schema, or ""."""
-    if plan.request is None:
-        return ""
     path = f"tools[{index}].input_schema"
-    for site, planned in zip(request_schema_sites(plan.request), plan.sites):
-        if site.path == path:
+    for site_path, planned in zip(plan.paths, plan.sites):
+        if site_path == path:
             return planned.host
     return ""
 
 
 def response_format_host(plan: StrictRequestPlan) -> str:
     """The host dialect planned for the response format schema, or ""."""
-    if plan.request is None:
-        return ""
-    for site, planned in zip(request_schema_sites(plan.request), plan.sites):
-        if site.path == "params.response_format.schema":
+    for site_path, planned in zip(plan.paths, plan.sites):
+        if site_path == "params.response_format.schema":
             return planned.host
     return ""
 
@@ -681,6 +702,7 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
     if options.schema_fallback_name:
         validate_schema_fallback_name(options.schema_fallback_name)
     sites = request_schema_sites(req)
+    paths = tuple(site.path for site in sites)
     planned: list[SchemaPlan] = []
     losses: list[Loss] = []
     request = req
@@ -710,9 +732,9 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
             )
         )
     if losses:
-        return StrictRequestPlan(request=None, sites=(), losses=tuple(losses))
+        return StrictRequestPlan(request=None, sites=(), losses=tuple(losses), paths=())
     if not changed and not anonymous:
-        return StrictRequestPlan(request=request, sites=tuple(planned), losses=())
+        return StrictRequestPlan(request=request, sites=tuple(planned), losses=(), paths=paths)
     if anonymous and isinstance(response_format, ResponseFormatJsonSchema):
         # The format may already carry a rewritten schema; the name is added
         # on top of that, never on the caller's original.
@@ -721,4 +743,4 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
         request = _with_response_format(
             request, replace(base, name=options.schema_fallback_name), drop_raw=False
         )
-    return StrictRequestPlan(request=request, sites=tuple(planned), losses=())
+    return StrictRequestPlan(request=request, sites=tuple(planned), losses=(), paths=paths)

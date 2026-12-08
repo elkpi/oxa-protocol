@@ -622,6 +622,7 @@ def encode_request_strict_schema(
         tool_host,
     )
 
+    encode_request(req, table)
     plan = plan_strict_request(req, SCHEMA_TARGET_GEMINI, StrictOptions(
         response_format_name_required=False,
     ))

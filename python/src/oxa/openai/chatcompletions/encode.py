@@ -69,6 +69,7 @@ def encode_request_strict_schema(
     """
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
+    encode_request(req, table, gemini_compat_output)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=True,
         schema_fallback_name=schema_fallback_name,
