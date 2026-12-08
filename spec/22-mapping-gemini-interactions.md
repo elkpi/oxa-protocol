@@ -227,7 +227,7 @@ Interactions carries only a string result. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
-and an object `input_schema`; a violation is a structural error. A
+and an object `input_schema`; a violation is a structural error. The strict-schema encoder in [23](23-schema-dialect-compatibility.md) rewrites or refuses that schema before this encoding; Interactions needs no response-format name. A
 function `Tool` carrying `strict` reports one `unmapped-field` loss at
 field `strict`, and a `Params.ResponseFormat` carrying a non-empty `name`
 or `description` reports one `unmapped-field` loss each at

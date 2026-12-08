@@ -47,7 +47,12 @@
     },
     "expected_output": {
       "type": "object",
-      "description": "Expected protocol wire document. Required when conversion is from-ir or protocol-to-protocol."
+      "description": "Expected protocol wire document. Required when conversion is from-ir or protocol-to-protocol, unless expected_omitted is declared."
+    },
+    "expected_omitted": {
+      "type": "boolean",
+      "const": true,
+      "description": "When true, the conversion MUST report losses and produce no output document (spec/23 refused strict-schema encodes). Replaces expected_output for from-ir and protocol-to-protocol vectors; forbidden for to-ir vectors."
     },
     "expected_losses": {
       "type": "array",
@@ -86,14 +91,20 @@
   "allOf": [
     {
       "if": { "properties": { "conversion": { "const": "to-ir" } }, "required": ["conversion"] },
-      "then": { "required": ["expected_ir"], "not": { "required": ["expected_output"] } }
+      "then": { "required": ["expected_ir"], "allOf": [ { "not": { "required": ["expected_output"] } }, { "not": { "required": ["expected_omitted"] } } ] }
     },
     {
       "if": {
         "properties": { "conversion": { "enum": ["from-ir", "protocol-to-protocol"] } },
         "required": ["conversion"]
       },
-      "then": { "required": ["target", "expected_output"], "not": { "required": ["expected_ir"] } }
+      "then": {
+        "required": ["target"],
+        "allOf": [
+          { "not": { "required": ["expected_ir"] } },
+          { "oneOf": [ { "required": ["expected_output"], "not": { "required": ["expected_omitted"] } }, { "required": ["expected_omitted"], "not": { "required": ["expected_output"] } } ] }
+        ]
+      }
     },
     {
       "if": { "properties": { "mode": {"const": "stream"}, "conversion": {"const": "to-ir"} }, "required": ["mode", "conversion"] },

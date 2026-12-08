@@ -238,7 +238,10 @@ Each rule has a stable ID usable as a vector tag.
   `json_schema` wrapping. A JSON Schema without a non-empty name cannot be
   represented: omit the entire response format and record one
   `unsupported-semantic` loss at `params.response_format`, with field `name`.
-  Do not synthesize a name.
+  Do not synthesize a name. The strict-schema encoder in
+  [23](23-schema-dialect-compatibility.md) may write a caller-supplied fallback
+  name instead of omitting the format, and refuses a schema the target dialect
+  cannot carry.
 
 - **Custom tool mapping (N-CC-14).** Chat Completions natively supports Custom Tools
   (spec/13, since 2.3.1). `tools[type=custom].custom.{name,description,format}` maps

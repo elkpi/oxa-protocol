@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Strict schema encoding (spec/23) on Chat Completions, Responses, Anthropic
+  Messages, Gemini, and Interactions, in Go, TypeScript, Python, Rust, and C++.
+  A request schema is carried verbatim, rewritten by a documented Gemini
+  OpenAPI-subset equivalence, or refused with one loss per unverifiable
+  keyword. The default encoders are unchanged. The shared suite is 945 vectors.
+
 ## [v3.7.0] - 2026-12-07
 
 ### Added

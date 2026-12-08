@@ -259,6 +259,9 @@ Each rule has a stable ID usable as a vector tag.
   and description and each present strict value are omitted with separate
   `unmapped-field` losses at `params.response_format.name`,
   `params.response_format.description`, and `params.response_format.strict`.
+  The strict-schema encoder in [23](23-schema-dialect-compatibility.md) still
+  needs no response-format name; it refuses a schema the target dialect cannot
+  carry instead of emitting it verbatim.
   `json_object` and `text` are omitted with an `unmapped-field` loss at
   `params.response_format`. No tools or tool choices are synthesized.
   An absent or invalid type and a missing or non-object schema are structural

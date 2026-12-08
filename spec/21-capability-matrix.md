@@ -62,7 +62,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 - **¹ C→A privileged instruction**：`degraded | system[i].role | role`（Chat `developer` 消息降为 Anthropic system 内容；Anthropic 无 developer tier。detail 固定提及 "Anthropic has no developer role"）。i 为该指令块在 `System[]` 中的下标。
 - **² R→A 与 C→A 结构化输出**：`unmapped-field | params.response_format.name | name` 与 `unmapped-field | params.response_format.strict | strict`（N-AN-12：Anthropic 只承载 schema；若源带 description 再加一条 `params.response_format.description`）。
-- **³ A→R 与 A→C 结构化输出**：`unsupported-semantic | params.response_format | name`，整个 format 省略，MUST NOT 合成 name（N-R-14 / N-CC-13）。这是本矩阵唯一的 unsupported 格。
+- **³ A→R 与 A→C 结构化输出**：默认编码下 `unsupported-semantic | params.response_format | name`，整个 format 省略，MUST NOT 合成 name（N-R-14 / N-CC-13）。这是本矩阵唯一的 unsupported 格。严格入口下按 [23](23-schema-dialect-compatibility.md) 定级：调用方给出的后备名可以写出该 format，无法验证的关键字则拒绝整份请求。
 
 其余格为 P 的依据：N-CC-7 / N-R-9 / N-AN-6 的工具选择 1:1 映射、工具循环与预算的 1:1 映射（`max_completion_tokens` 经 N-NAT-2 native 保留）、 privileged instruction 的 system/developer tier 映射（spec/01 §3.2）。
 
