@@ -459,6 +459,18 @@ impl oxa_vectest::Converter for InteractionsConverter {
         interactions::encode_request_json(request, &Config::default())
             .map_err(|err| err.to_string())
     }
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        _fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        match interactions::encode_request_json_strict_schema(request, &Config::default())
+            .map_err(|err| err.to_string())?
+        {
+            (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+            (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(wire, losses)),
+        }
+    }
     fn encode_response_ir(
         &self,
         response: &oxa_ir::Response,

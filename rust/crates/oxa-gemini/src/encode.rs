@@ -633,10 +633,46 @@ pub fn encode_request(
     request: &oxa_ir::Request,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    encode_request_with_plan(request, config, None)
+}
+
+/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). Each schema
+/// is written to the host the plan chose (N-SC-9). A refusal returns no request
+/// and only its refusal losses. Gemini needs no response format name.
+pub fn encode_request_strict_schema(
+    request: &oxa_ir::Request,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_GEMINI,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+    let Some(planned) = plan.request.clone() else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan))?;
+    Ok((Some(wire), losses))
+}
+
+fn encode_request_with_plan(
+    request: &oxa_ir::Request,
+    config: &Config,
+    schema_plan: Option<&oxa_ir::StrictRequestPlan>,
+) -> Result<(WireRequest, Vec<Loss>), Error> {
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let mut out = WireRequest::default();
-    let dialect = response_schema_dialect(request)?;
+    let mut dialect = response_schema_dialect(request)?;
+    if let Some(plan) = schema_plan {
+        match plan.response_format_host() {
+            oxa_ir::SCHEMA_DIALECT_GEMINI_SCHEMA => dialect = Some("response_schema"),
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => dialect = Some("response_json_schema"),
+            _ => {}
+        }
+    }
 
     for (i, block) in request.system.iter().enumerate() {
         let SystemBlock::Text { text, native, role } = block;
@@ -694,7 +730,7 @@ pub fn encode_request(
         let path = format!("tools[{i}]");
         match tool.tool_type {
             None | Some(ToolType::Function) => {
-                let schema_key = tool
+                let mut schema_key = tool
                     .native
                     .iter()
                     .find(|ann| ann.source == "google" && ann.kind == "function_parameters")
@@ -702,6 +738,17 @@ pub fn encode_request(
                     .transpose()
                     .map_err(|err| Error::new(err.to_string()))?
                     .unwrap_or_else(|| "parameters".to_string());
+                if let Some(plan) = schema_plan {
+                    match plan.tool_host(i) {
+                        oxa_ir::SCHEMA_DIALECT_GEMINI_SCHEMA => {
+                            schema_key = "parameters".to_string();
+                        }
+                        oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => {
+                            schema_key = "parametersJsonSchema".to_string();
+                        }
+                        _ => {}
+                    }
+                }
                 if schema_key != "parameters" && schema_key != "parametersJsonSchema" {
                     return Err(Error::new(format!(
                         "gemini: {path} invalid function parameters annotation"
@@ -1265,6 +1312,19 @@ pub fn encode_response(
         },
         losses,
     ))
+}
+
+pub fn encode_request_json_strict_schema(
+    request: &oxa_ir::Request,
+    config: &Config,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    match encode_request_strict_schema(request, config, "")? {
+        (None, losses) => Ok((None, losses)),
+        (Some(wire), losses) => {
+            let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+            Ok((Some(raw), losses))
+        }
+    }
 }
 
 pub fn encode_request_json(

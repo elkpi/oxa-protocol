@@ -507,6 +507,25 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
     Ok((response, losses))
 }
 
+/// [`encode_request_json`] with strict schema handling (spec/23 N-SC-2).
+/// Interactions needs no response format name. A refusal returns no document.
+pub fn encode_request_json_strict_schema(
+    request: &Request,
+    config: &Config,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("interactions: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_json(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
 pub fn encode_request_json(
     request: &Request,
     config: &Config,

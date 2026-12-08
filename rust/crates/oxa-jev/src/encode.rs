@@ -23,6 +23,17 @@ use crate::{WireRequest, WireResponse, WireUsage};
 
 type JsonMap = serde_json::Map<String, Value>;
 
+/// Jev has no schema dialect (spec/17, spec/23). The strict entry exists so a
+/// strict-schema vector aimed at this face fails closed instead of silently
+/// using the default encoder.
+pub fn encode_request_strict_schema(
+    _request: &IrRequest,
+    _config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    Err(Error::new("jev: no strict-schema encoder"))
+}
+
 /// Rebuilds a Jev wire request from the IR (spec/17 §3.1).
 pub fn encode_request(
     request: &IrRequest,

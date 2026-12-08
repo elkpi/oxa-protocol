@@ -35,6 +35,19 @@ impl oxa_vectest::Converter for VectorConverter {
         oxa_gemini::encode_request_json(request, &self.config).map_err(|err| err.to_string())
     }
 
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        _fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        match oxa_gemini::encode_request_json_strict_schema(request, &self.config)
+            .map_err(|err| err.to_string())?
+        {
+            (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+            (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(wire, losses)),
+        }
+    }
+
     fn encode_response_ir(
         &self,
         response: &oxa_ir::Response,

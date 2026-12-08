@@ -15,6 +15,7 @@ mod native;
 mod raw_schema;
 mod request;
 mod response;
+mod schema_dialect;
 mod tool_change;
 pub use tool_change::validate_tool_availability;
 mod web_search;
@@ -54,3 +55,10 @@ pub use request::{
     ToolChoiceMode, ToolType, WEB_SEARCH_HISTORY_LOSS_DETAIL,
 };
 pub use response::{InputTokensDetails, OutputTokensDetails, Response, StopReason, Usage};
+pub use schema_dialect::{
+    ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
+    SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_TARGET_GEMINI,
+    SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue, SchemaPlan, SchemaSite, StrictOptions,
+    StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
+    response_schema_dialect, schema_loss, tool_schema_dialect, validate_schema_fallback_name,
+};

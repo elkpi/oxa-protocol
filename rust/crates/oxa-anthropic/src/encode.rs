@@ -347,6 +347,27 @@ fn tool_change_op_wire(op: ToolChangeOp) -> &'static str {
     }
 }
 
+/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). Anthropic
+/// Messages needs no response format name. A refusal returns no request and
+/// only its refusal losses.
+pub fn encode_request_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {

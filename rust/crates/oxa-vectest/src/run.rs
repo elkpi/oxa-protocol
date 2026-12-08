@@ -24,10 +24,47 @@ pub trait Converter {
     fn decode_response_wire(&self, wire: &str) -> Result<(Response, Vec<Loss>), String>;
     fn encode_request_ir(&self, req: &Request) -> Result<(String, Vec<Loss>), String>;
     fn encode_response_ir(&self, resp: &Response) -> Result<(String, Vec<Loss>), String>;
+    /// The face's strict-schema request encoder (spec/23 N-SC-2). `fallback_name`
+    /// is the caller-supplied name of an anonymous response format, or empty.
+    /// A refusal is [`StrictEncode::Refused`]: no document, only refusal losses.
+    /// The default reports that this adapter has no strict encoder; the harness
+    /// must not fall back to [`Self::encode_request_ir`].
+    fn encode_request_ir_strict(
+        &self,
+        _req: &Request,
+        _fallback_name: &str,
+    ) -> Result<StrictEncode, String> {
+        Err(format!(
+            "face {:?} adapter has no strict-schema encoder",
+            self.face()
+        ))
+    }
     /// Optional per-vector tags so adapters can toggle per-vector options
     /// (e.g. the N-CC-18 "gemini-compat-encode" tag). Defaults to a no-op.
     /// Takes `&mut self` via interior mutability when the adapter is shared.
     fn set_vector_tags(&self, _tags: &[String]) {}
+}
+
+/// Outcome of one strict-schema request encode (spec/23 N-SC-2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrictEncode {
+    /// The request was written. The string is face wire JSON.
+    Document(String, Vec<Loss>),
+    /// The request was refused. There is no document.
+    Refused(Vec<Loss>),
+}
+
+const TAG_STRICT_SCHEMA: &str = "strict-schema";
+const TAG_SCHEMA_FALLBACK_NAME: &str = "schema-fallback-name:";
+
+pub(crate) fn schema_fallback_name(tags: &[String]) -> &str {
+    tags.iter()
+        .find_map(|tag| tag.strip_prefix(TAG_SCHEMA_FALLBACK_NAME))
+        .unwrap_or("")
+}
+
+pub(crate) fn is_strict_schema(vector: &crate::load::Vector) -> bool {
+    vector.tags.iter().any(|tag| tag == TAG_STRICT_SCHEMA)
 }
 
 /// Per-vector failure record: the vector name and the failure message. These
@@ -124,6 +161,17 @@ fn run_to_ir(conv: &dyn Converter, vector: &Vector, report: &mut Report) {
 }
 
 fn run_from_ir(conv: &dyn Converter, vector: &Vector, report: &mut Report) {
+    if vector.is_request() && is_strict_schema(vector) {
+        run_strict_from_ir(conv, vector, report);
+        return;
+    }
+    if vector.expected_omitted {
+        report.failures.push((
+            vector.name.clone(),
+            format!("expected_omitted needs the {TAG_STRICT_SCHEMA:?} tag on a request vector"),
+        ));
+        return;
+    }
     let Some(expected) = vector.expected_output.as_ref() else {
         report.failures.push((
             vector.name.clone(),
@@ -157,6 +205,69 @@ fn run_from_ir(conv: &dyn Converter, vector: &Vector, report: &mut Report) {
         Err(err) => report
             .failures
             .push((vector.name.clone(), format!("encode failed: {err}"))),
+    }
+}
+
+fn run_strict_from_ir(conv: &dyn Converter, vector: &Vector, report: &mut Report) {
+    let outcome = (|| {
+        let req: Request =
+            oxa_ir::from_json(&json_text(&vector.input)).map_err(|err| err.to_string())?;
+        conv.encode_request_ir_strict(&req, schema_fallback_name(&vector.tags))
+    })();
+    finish_strict(vector, outcome, Vec::new(), report);
+}
+
+pub(crate) fn finish_strict(
+    vector: &Vector,
+    outcome: Result<StrictEncode, String>,
+    prefix: Vec<Loss>,
+    report: &mut Report,
+) {
+    match outcome {
+        Ok(StrictEncode::Refused(losses)) => {
+            if !vector.expected_omitted {
+                report.failures.push((
+                    vector.name.clone(),
+                    "unexpected refusal: the conversion returned no output document".to_string(),
+                ));
+            }
+            compare_reported_losses(vector, &[prefix, losses].concat(), report);
+        }
+        Ok(StrictEncode::Document(out, losses)) => {
+            if vector.expected_omitted {
+                report.failures.push((
+                    vector.name.clone(),
+                    format!("expected no output document, got {out}"),
+                ));
+                compare_reported_losses(vector, &[prefix, losses].concat(), report);
+                return;
+            }
+            let Some(expected) = vector.expected_output.as_ref() else {
+                report.failures.push((
+                    vector.name.clone(),
+                    "from-ir vector is missing expected_output".to_string(),
+                ));
+                return;
+            };
+            match serde_json::from_str::<Value>(&out) {
+                Ok(out) => {
+                    if let Err(err) = compare_json(expected, &out) {
+                        report.failures.push((
+                            vector.name.clone(),
+                            format!("expected_output mismatch: {err}"),
+                        ));
+                    }
+                }
+                Err(err) => report.failures.push((
+                    vector.name.clone(),
+                    format!("strict encode returned invalid JSON: {err}"),
+                )),
+            }
+            compare_reported_losses(vector, &[prefix, losses].concat(), report);
+        }
+        Err(err) => report
+            .failures
+            .push((vector.name.clone(), format!("strict encode failed: {err}"))),
     }
 }
 

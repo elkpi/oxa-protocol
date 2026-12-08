@@ -86,6 +86,10 @@ pub struct Vector {
     pub expected_output: Option<serde_json::Value>,
     #[serde(rename = "expected_losses", default)]
     pub expected_losses: Vec<LossRecord>,
+    /// A strict-schema encode must refuse the request and return no document
+    /// (spec/23). Only meaningful together with the `strict-schema` tag.
+    #[serde(rename = "expected_omitted", default)]
+    pub expected_omitted: bool,
     #[serde(rename = "tags", default)]
     pub tags: Vec<String>,
 }

@@ -1,0 +1,739 @@
+//! Strict schema planning tests, mirroring go/ir/schema_dialect_test.go.
+
+use super::*;
+
+fn site(schema: &str, source: &str) -> SchemaSite {
+    SchemaSite {
+        path: String::new(),
+        schema: schema.to_string(),
+        source: source.to_string(),
+    }
+}
+
+fn plan_or_fail(site: &SchemaSite, target: &str) -> SchemaPlan {
+    plan_schema(site, target).expect("plan_schema structural error")
+}
+
+fn plan_issues(site: &SchemaSite, target: &str) -> Vec<SchemaIssue> {
+    let plan = plan_or_fail(site, target);
+    assert!(
+        plan.schema.is_empty(),
+        "schema = {}, want a refusal",
+        plan.schema
+    );
+    assert!(
+        plan.host.is_empty(),
+        "host = {}, want none on a refusal",
+        plan.host
+    );
+    plan.issues
+}
+
+fn issue(pointer: &str, keyword: &str, detail: &str) -> SchemaIssue {
+    SchemaIssue {
+        pointer: pointer.to_string(),
+        keyword: keyword.to_string(),
+        detail: detail.to_string(),
+    }
+}
+
+/// R1: a Gemini OpenAPI-subset type name is written in the JSON Schema
+/// spelling at every depth (spec/23 §6).
+#[test]
+fn plan_schema_rewrites_gemini_type_case() {
+    let source = r#"{"type":"OBJECT","properties":{"city":{"type":"STRING"},"tags":{"type":"ARRAY","items":{"type":"OBJECT"}}},"required":["city"]}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    let want = r#"{"type":"object","properties":{"city":{"type":"string"},"tags":{"type":"array","items":{"type":"object"}}},"required":["city"]}"#;
+    assert_eq!(plan.schema, want, "issues = {:?}", plan.issues);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+    assert_eq!(plan.host, SCHEMA_DIALECT_JSON_SCHEMA);
+}
+
+/// R2, R3, and R4 rewrite the rest of the Gemini dialect; scalar tokens keep
+/// their spelling and the result is compact (spec/23 §6, N-SC-13).
+#[test]
+fn plan_schema_rewrites_gemini_dialect() {
+    let source = r#"{
+      "type": "OBJECT",
+      "properties": {
+        "city": {"type": "STRING", "minLength": "1"},
+        "days": {"type": "INTEGER", "nullable": true},
+        "maybe": {"type": "BOOLEAN", "nullable": false},
+        "units": {"type": "STRING", "format": "enum", "enum": ["C", "F"]},
+        "hours": {"type": "ARRAY", "items": {"type": "NUMBER"}, "maxItems": "24"},
+        "ratio": {"type": "NUMBER", "minimum": 0.50, "maximum": 1.50}
+      },
+      "required": ["city"]
+    }"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    let want = r#"{"type":"object","properties":{"city":{"type":"string","minLength":1},"days":{"type":["integer","null"]},"maybe":{"type":"boolean"},"units":{"type":"string","enum":["C","F"]},"hours":{"type":"array","items":{"type":"number"},"maxItems":24},"ratio":{"type":"number","minimum":0.50,"maximum":1.50}},"required":["city"]}"#;
+    assert_eq!(plan.schema, want);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+/// nullable may precede type in document order; R2 still finds the type.
+#[test]
+fn plan_schema_rewrites_nullable_before_type() {
+    let plan = plan_or_fail(
+        &site(
+            r#"{"nullable":true,"type":"STRING"}"#,
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(plan.schema, r#"{"type":["string","null"]}"#);
+}
+
+/// N-SC-13: a schema no rule changes is written exactly as it arrived.
+#[test]
+fn plan_schema_keeps_text_when_no_rule_applies() {
+    let source = "{\n  \"type\": \"object\",\n  \"description\": \"already JSON Schema\"\n}";
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(plan.schema, source.trim());
+    assert!(plan.issues.is_empty());
+    assert_eq!(plan.host, SCHEMA_DIALECT_JSON_SCHEMA);
+}
+
+/// Table J does not repair an uppercase type: it is evidence of a Gemini
+/// dialect schema that lost its annotation (N-SC-4).
+#[test]
+fn plan_schema_refuses_uppercase_type_from_json_schema_source() {
+    let issues = plan_issues(
+        &site(
+            r#"{"type":"object","properties":{"q":{"type":"STRING"}}}"#,
+            SCHEMA_DIALECT_JSON_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(
+        issues,
+        vec![issue("/properties/q/type", "type", &invalid_value("type"))]
+    );
+}
+
+/// Gemini-only keywords and an unspecified type are refused, one loss each,
+/// in pre-order document order (N-SC-11).
+#[test]
+fn plan_schema_refuses_unverifiable_gemini_keywords() {
+    let source = r#"{"type":"OBJECT","properties":{"due":{"type":"STRING","propertyOrdering":["due"]},"note":{"type":"STRING","example":"x"},"size":{"type":"INTEGER","format":"int32"},"flag":{"type":"TYPE_UNSPECIFIED"},"odd":{"type":"STRING","x-vendor":1}},"example":{"a":1},"propertyOrdering":["due","note","size","flag","odd"]}"#;
+    let issues = plan_issues(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    let want = vec![
+        issue("/example", "example", &no_equivalent("example")),
+        issue(
+            "/propertyOrdering",
+            "propertyOrdering",
+            &no_equivalent("propertyOrdering"),
+        ),
+        issue(
+            "/properties/due/propertyOrdering",
+            "propertyOrdering",
+            &no_equivalent("propertyOrdering"),
+        ),
+        issue(
+            "/properties/note/example",
+            "example",
+            &no_equivalent("example"),
+        ),
+        issue(
+            "/properties/size/format",
+            "format",
+            &no_equivalent("format"),
+        ),
+        issue("/properties/flag/type", "type", TYPE_UNSPECIFIED_DETAIL),
+        issue(
+            "/properties/odd/x-vendor",
+            "x-vendor",
+            &no_equivalent("x-vendor"),
+        ),
+    ];
+    assert_eq!(issues, want);
+    let loss = schema_loss("tools[1].input_schema", &issues[2]);
+    assert_eq!(
+        loss.path,
+        "tools[1].input_schema/properties/due/propertyOrdering"
+    );
+    assert_eq!(loss.field, "propertyOrdering");
+    assert_eq!(loss.reason, LossReason::UnsupportedSemantic);
+    assert_eq!(loss.detail, no_equivalent("propertyOrdering"));
+}
+
+/// A member of properties that happens to be named like a keyword is a
+/// property name, not a keyword.
+#[test]
+fn plan_schema_does_not_treat_property_names_as_keywords() {
+    let source = r#"{"type":"OBJECT","properties":{"type":{"type":"STRING"},"propertyOrdering":{"type":"STRING"},"example":{"type":"STRING"}},"required":["type"]}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    let want = r#"{"type":"object","properties":{"type":{"type":"string"},"propertyOrdering":{"type":"string"},"example":{"type":"string"}},"required":["type"]}"#;
+    assert_eq!(plan.schema, want);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+#[test]
+fn plan_schema_refuses_invalid_values() {
+    let cases = [
+        (
+            "string length as fractional text",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"OBJECT","properties":{"a":{"type":"STRING","minLength":"1.5"}}}"#,
+            issue(
+                "/properties/a/minLength",
+                "minLength",
+                &invalid_value("minLength"),
+            ),
+        ),
+        (
+            "required not an array",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"OBJECT","required":"a"}"#,
+            issue("/required", "required", &invalid_value("required")),
+        ),
+        (
+            "items is an array",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"ARRAY","items":[{"type":"STRING"}]}"#,
+            issue("/items", "items", &invalid_value("items")),
+        ),
+        (
+            "boolean schema",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"ARRAY","items":true}"#,
+            issue("/items", "items", &not_object("items")),
+        ),
+        (
+            "nullable without a type",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"nullable":true}"#,
+            issue("/nullable", "nullable", NULLABLE_DETAIL),
+        ),
+        (
+            "nullable beside a type array",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":["STRING","NULL"],"nullable":true}"#,
+            issue("/nullable", "nullable", NULLABLE_DETAIL),
+        ),
+        (
+            "nullable not a boolean",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"STRING","nullable":"yes"}"#,
+            issue("/nullable", "nullable", &invalid_value("nullable")),
+        ),
+        (
+            "format without enum",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"STRING","format":"date"}"#,
+            issue("/format", "format", &no_equivalent("format")),
+        ),
+        (
+            "unknown type name",
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+            r#"{"type":"MONEY"}"#,
+            issue("/type", "type", &invalid_value("type")),
+        ),
+        (
+            "number bound as text",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"type":"object","properties":{"a":{"type":"integer","maximum":"10"}}}"#,
+            issue(
+                "/properties/a/maximum",
+                "maximum",
+                &invalid_value("maximum"),
+            ),
+        ),
+        (
+            "OpenAPI nullable from a JSON Schema source",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"type":"object","nullable":true}"#,
+            issue("/nullable", "nullable", &no_equivalent("nullable")),
+        ),
+        (
+            "negative count",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"type":"array","minItems":-1}"#,
+            issue("/minItems", "minItems", &invalid_value("minItems")),
+        ),
+        (
+            "non-empty array member empty",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"type":"object","properties":{"a":{"type":"string"}},"required":[]}"#,
+            issue("/required", "required", &invalid_value("required")),
+        ),
+        (
+            "nested property is a boolean",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"type":"object","properties":{"a":false}}"#,
+            issue("/properties/a", "properties", &not_object("properties")),
+        ),
+        (
+            "oneOf element is a string",
+            SCHEMA_DIALECT_JSON_SCHEMA,
+            r#"{"oneOf":["string"]}"#,
+            issue("/oneOf/0", "oneOf", &not_object("oneOf")),
+        ),
+    ];
+    for (name, source, schema, want) in cases {
+        let issues = plan_issues(&site(schema, source), SCHEMA_TARGET_JSON_SCHEMA);
+        assert_eq!(issues, vec![want], "{name}");
+    }
+}
+
+/// A property name is escaped for the loss pointer.
+#[test]
+fn plan_schema_escapes_property_names_in_pointers() {
+    let issues = plan_issues(
+        &site(
+            r#"{"type":"STRING","properties":{"a/b~c":{"type":"STRING","example":1}}}"#,
+            SCHEMA_DIALECT_GEMINI_SCHEMA,
+        ),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(
+        issues,
+        vec![issue(
+            "/properties/a~1b~0c/example",
+            "example",
+            &no_equivalent("example")
+        )]
+    );
+}
+
+/// N-SC-12: malformed schemas are structural errors and never losses.
+#[test]
+fn plan_schema_structural_errors() {
+    let deep = format!(
+        "{}1{}",
+        r#"{"a":"#.repeat(SCHEMA_MAX_DEPTH + 1),
+        "}".repeat(SCHEMA_MAX_DEPTH + 1)
+    );
+    let cases = [
+        ("not JSON", r#"{"type":"#.to_string()),
+        ("root array", r#"[{"type":"object"}]"#.to_string()),
+        ("root string", r#""object""#.to_string()),
+        ("root boolean", "true".to_string()),
+        ("empty", String::new()),
+        (
+            "repeated member",
+            r#"{"type":"STRING","type":"STRING"}"#.to_string(),
+        ),
+        (
+            "repeated nested member",
+            r#"{"type":"OBJECT","properties":{"a":{"type":"STRING","type":"STRING"}}}"#.to_string(),
+        ),
+        ("trailing data", r#"{"type":"OBJECT"} x"#.to_string()),
+        ("nesting beyond the limit", deep),
+    ];
+    for (name, schema) in &cases {
+        for source in [SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_DIALECT_GEMINI_SCHEMA] {
+            for target in [SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_TARGET_GEMINI] {
+                let plan = plan_schema(&site(schema, source), target);
+                assert!(plan.is_err(), "{name}/{source}/{target}: {plan:?}");
+            }
+        }
+    }
+    assert!(plan_schema(&site("{}", SCHEMA_DIALECT_JSON_SCHEMA), "unknown-target").is_err());
+
+    // JSON nesting at the limit is still a schema; one more level is not
+    // (the root is level 1 and each "properties" wrapper adds two).
+    let nest = |wrappers: usize| {
+        format!(
+            r#"{}{{"type":"object"}}{}"#,
+            r#"{"properties":{"a":"#.repeat(wrappers),
+            "}}".repeat(wrappers)
+        )
+    };
+    assert!(
+        plan_schema(
+            &site(&nest(63), SCHEMA_DIALECT_JSON_SCHEMA),
+            SCHEMA_TARGET_JSON_SCHEMA
+        )
+        .is_ok()
+    );
+    assert!(
+        plan_schema(
+            &site(&nest(64), SCHEMA_DIALECT_JSON_SCHEMA),
+            SCHEMA_TARGET_JSON_SCHEMA
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn plan_schema_accepts_json_schema_vocabulary() {
+    let source = r##"{"$defs":{"q":{"type":"string"}},"type":"object","properties":{"q":{"$ref":"#/$defs/q"},"any":{"anyOf":[{"const":1},{"type":["string","null"]}]},"all":{"allOf":[{"type":"object"}]},"one":{"oneOf":[{"type":"string"},{"not":{"type":"number"}}]}},"if":{"type":"string"},"then":{"minLength":1},"else":{"multipleOf":0.5},"patternProperties":{"^a":{"type":"string"}},"additionalProperties":false,"dependentRequired":{"q":["any"]},"dependentSchemas":{"q":{"required":["any"]}},"propertyNames":{"minLength":1},"prefixItems":[{"type":"string"}],"contains":{"const":true},"minContains":0,"unevaluatedItems":{"type":"string"},"examples":[{"a":1}],"title":"t","$comment":"c","$schema":"https://json-schema.org/draft/2020-12/schema"}"##;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    assert_eq!(plan.schema, source);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+/// N-SC-9: a schema that came from the Gemini host is written back to it
+/// untouched, keywords the other hosts refuse included.
+#[test]
+fn plan_schema_keeps_gemini_source_on_its_host() {
+    let source = r#"{"type":"OBJECT","propertyOrdering":["b","a"],"properties":{"b":{"type":"STRING"},"a":{"type":"STRING"}},"example":{"b":"x"}}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(plan.host, SCHEMA_DIALECT_GEMINI_SCHEMA);
+    assert_eq!(plan.schema, source);
+    assert!(plan.issues.is_empty());
+}
+
+/// A JSON Schema source stays verbatim on the Gemini JSON Schema host when
+/// that host documents every keyword it uses.
+#[test]
+fn plan_schema_prefers_gemini_json_schema_host() {
+    let source = r##"{"$defs":{"q":{"type":"string"}},"type":"object","properties":{"q":{"$ref":"#/$defs/q"},"n":{"type":"number","maximum":3},"list":{"type":"array","prefixItems":[{"type":"string"}],"minItems":1},"either":{"oneOf":[{"type":"string"},{"type":"number"}]},"opt":{"type":["string","null"]}},"additionalProperties":false,"required":["q"]}"##;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(plan.host, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA);
+    assert_eq!(plan.schema, source);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+/// A JSON Schema source outside that host's list falls back to the OpenAPI
+/// host, where only the type spelling changes (R1, N-SC-9).
+#[test]
+fn plan_schema_falls_back_to_gemini_schema_host() {
+    let source = r#"{"type":"object","properties":{"q":{"type":"string","minLength":1,"default":"x"},"n":{"type":"integer","minimum":0.50}},"minProperties":1,"required":["q"]}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_GEMINI,
+    );
+    let want = r#"{"type":"OBJECT","properties":{"q":{"type":"STRING","minLength":1,"default":"x"},"n":{"type":"INTEGER","minimum":0.50}},"minProperties":1,"required":["q"]}"#;
+    assert_eq!(plan.host, SCHEMA_DIALECT_GEMINI_SCHEMA);
+    assert_eq!(plan.schema, want);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+/// An uppercase type in a json-schema source is never rewritten, but the
+/// OpenAPI host documents that spelling, so the Gemini face carries the schema
+/// to that host verbatim (N-SC-9). A json-schema target refuses it.
+#[test]
+fn plan_schema_gemini_target_keeps_uppercase_type_on_openapi_host() {
+    let source = r#"{"type":"STRING"}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(plan.host, SCHEMA_DIALECT_GEMINI_SCHEMA);
+    assert_eq!(plan.schema, source);
+    assert!(plan.issues.is_empty());
+    // Any other spelling belongs to neither host.
+    let issues = plan_issues(
+        &site(r#"{"type":"String"}"#, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(issues, vec![issue("/type", "type", &invalid_value("type"))]);
+}
+
+#[test]
+fn plan_schema_gemini_target_refusals() {
+    let cases = [
+        (
+            "keyword in neither host",
+            r#"{"type":"object","properties":{"q":{"const":"x","minLength":1}}}"#,
+            vec![issue(
+                "/properties/q/const",
+                "const",
+                &no_equivalent("const"),
+            )],
+        ),
+        (
+            "ref with a sibling is reported for the preferred host",
+            r##"{"$defs":{"q":{"type":"string"}},"type":"object","properties":{"q":{"$ref":"#/$defs/q","description":"x"}}}"##,
+            vec![issue("/properties/q", "$ref", REF_SIBLING_DETAIL)],
+        ),
+        (
+            "enum with an object",
+            r#"{"type":"object","properties":{"q":{"enum":[{"x":1}]}}}"#,
+            vec![issue("/properties/q/enum", "enum", &invalid_value("enum"))],
+        ),
+        (
+            "defs below the root",
+            r##"{"type":"object","properties":{"p":{"$defs":{"a":{"type":"string"}},"type":"object"}}}"##,
+            vec![issue("/properties/p/$defs", "$defs", DEFS_ROOT_DETAIL)],
+        ),
+        (
+            "keyword in neither host at the root",
+            r##"{"$comment":"x","type":"object"}"##,
+            vec![issue("/$comment", "$comment", &no_equivalent("$comment"))],
+        ),
+        (
+            "invalid in both hosts",
+            r#"{"type":"object","required":"q"}"#,
+            vec![issue("/required", "required", &invalid_value("required"))],
+        ),
+    ];
+    for (name, schema, want) in cases {
+        let issues = plan_issues(
+            &site(schema, SCHEMA_DIALECT_JSON_SCHEMA),
+            SCHEMA_TARGET_GEMINI,
+        );
+        assert_eq!(issues, want, "{name}");
+    }
+}
+
+#[test]
+fn plan_schema_source_dialect_helpers() {
+    let gemini_tool = Tool {
+        tool_type: Some(ToolType::Function),
+        name: "f".to_string(),
+        description: None,
+        input_schema: Some(serde_json::json!({})),
+        strict: None,
+        format: None,
+        native: vec![NativeAnnotation {
+            source: "google".to_string(),
+            kind: "function_parameters".to_string(),
+            value: "\"parameters\"".to_string(),
+            omission: None,
+            projection: None,
+        }],
+        source: None,
+        definition: None,
+    };
+    assert_eq!(
+        tool_schema_dialect(&gemini_tool),
+        SCHEMA_DIALECT_GEMINI_SCHEMA
+    );
+
+    let mut json_schema_tool = gemini_tool.clone();
+    json_schema_tool.native[0].value = "\"parametersJsonSchema\"".to_string();
+    assert_eq!(
+        tool_schema_dialect(&json_schema_tool),
+        SCHEMA_DIALECT_JSON_SCHEMA
+    );
+
+    let mut bare = gemini_tool.clone();
+    bare.native.clear();
+    assert_eq!(tool_schema_dialect(&bare), SCHEMA_DIALECT_JSON_SCHEMA);
+
+    let request = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "tools": [
+                {"type": "custom", "name": "custom", "input_schema": {"type": "object"}},
+                {"type": "function", "name": "bare"},
+                {"type": "function", "name": "f", "input_schema": {},
+                 "native": [{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}]}
+            ],
+            "params": {"response_format": {"type": "json_schema", "schema": {"type": "OBJECT"}}},
+            "native": [{"source": "google", "kind": "response_schema", "value": "\"responseSchema\""}]
+        }"#,
+    )
+    .expect("request");
+    let sites = request_schema_sites(&request);
+    let want_paths = ["tools[2].input_schema", "params.response_format.schema"];
+    assert_eq!(sites.len(), want_paths.len(), "sites = {sites:?}");
+    for (found, want) in sites.iter().zip(want_paths) {
+        assert_eq!(found.path, want);
+        assert_eq!(found.source, SCHEMA_DIALECT_GEMINI_SCHEMA);
+    }
+
+    let json_format = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_schema", "schema": {"type": "OBJECT"}}},
+            "native": [{"source": "google", "kind": "response_json_schema", "value": "\"responseJsonSchema\""}]
+        }"#,
+    )
+    .expect("request");
+    assert_eq!(
+        response_schema_dialect(&json_format),
+        SCHEMA_DIALECT_JSON_SCHEMA
+    );
+
+    let plain = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_object"}}
+        }"#,
+    )
+    .expect("request");
+    assert!(request_schema_sites(&plain).is_empty());
+}
+
+#[test]
+fn validate_schema_fallback_name_accepts_and_rejects() {
+    for name in ["a", "Weather_Result-2", &"a".repeat(64)] {
+        assert!(validate_schema_fallback_name(name).is_ok(), "{name}");
+    }
+    for name in ["", "a b", "a.b", "名字", &"a".repeat(65), "a/b"] {
+        assert!(validate_schema_fallback_name(name).is_err(), "{name}");
+    }
+}
+
+/// N-SC-13: rewriting copies every scalar token byte for byte, including
+/// number spellings, string escapes, and member names written with escapes.
+#[test]
+fn plan_schema_preserves_scalar_tokens() {
+    let source = r#"{"type":"OBJECT","properties":{"café":{"type":"STRING"},"big":{"type":"NUMBER","maximum":0.12345678901234567890123456789},"neg":{"type":"INTEGER","minimum":-0},"exp":{"type":"NUMBER","maximum":1e+09},"text":{"type":"STRING","description":"a \"quoted\" \n escape"},"type":{"type":"BOOLEAN"}},"required":["café"]}"#;
+    let plan = plan_or_fail(
+        &site(source, SCHEMA_DIALECT_GEMINI_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
+    let want = r#"{"type":"object","properties":{"café":{"type":"string"},"big":{"type":"number","maximum":0.12345678901234567890123456789},"neg":{"type":"integer","minimum":-0},"exp":{"type":"number","maximum":1e+09},"text":{"type":"string","description":"a \"quoted\" \n escape"},"type":{"type":"boolean"}},"required":["café"]}"#;
+    assert_eq!(plan.schema, want);
+    assert!(plan.issues.is_empty(), "issues = {:?}", plan.issues);
+}
+
+/// N-SC-16: an anonymous response format is refused unless a fallback name is
+/// supplied, and the fallback never replaces a name the format already has.
+#[test]
+fn plan_strict_request_names_an_anonymous_format() {
+    let request = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_schema", "schema": {"type": "object"}}}
+        }"#,
+    )
+    .expect("request");
+    let options = StrictOptions {
+        response_format_name_required: true,
+        ..StrictOptions::default()
+    };
+    let plan = plan_strict_request(&request, SCHEMA_TARGET_JSON_SCHEMA, &options).expect("plan");
+    assert!(
+        plan.request.is_none(),
+        "an anonymous format refuses the request"
+    );
+    assert_eq!(plan.losses.len(), 1);
+    assert_eq!(plan.losses[0].path, "params.response_format");
+    assert_eq!(plan.losses[0].field, "name");
+    assert_eq!(plan.losses[0].detail, ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL);
+
+    let named = StrictOptions {
+        response_format_name_required: true,
+        schema_fallback_name: "weather_result".to_string(),
+        ..StrictOptions::default()
+    };
+    let plan = plan_strict_request(&request, SCHEMA_TARGET_JSON_SCHEMA, &named).expect("plan");
+    let planned = plan.request.expect("a named format encodes");
+    match planned.params.unwrap().response_format.unwrap() {
+        ResponseFormat::JsonSchema { name, .. } => assert_eq!(name, "weather_result"),
+        other => panic!("response format = {other:?}"),
+    }
+
+    // A name already on the format wins over the fallback.
+    let owned = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_schema", "name": "own_name", "schema": {"type": "object"}}}
+        }"#,
+    )
+    .expect("request");
+    let plan = plan_strict_request(&owned, SCHEMA_TARGET_JSON_SCHEMA, &named).expect("plan");
+    match plan
+        .request
+        .unwrap()
+        .params
+        .unwrap()
+        .response_format
+        .unwrap()
+    {
+        ResponseFormat::JsonSchema { name, .. } => assert_eq!(name, "own_name"),
+        other => panic!("response format = {other:?}"),
+    }
+    assert!(validate_schema_fallback_name("not valid").is_err());
+    let bad = StrictOptions {
+        schema_fallback_name: "not valid".to_string(),
+        ..StrictOptions::default()
+    };
+    assert!(plan_strict_request(&request, SCHEMA_TARGET_JSON_SCHEMA, &bad).is_err());
+}
+
+/// N-SC-2: a refused request carries its refusals and nothing else, and a
+/// rewrite leaves the caller's request untouched.
+#[test]
+fn plan_strict_request_rewrites_and_refuses() {
+    let request = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "tools": [{"type": "function", "name": "plan",
+                       "input_schema": {"type": "OBJECT", "properties": {"due": {"type": "STRING", "nullable": true}}},
+                       "native": [{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}]}]
+        }"#,
+    )
+    .expect("request");
+    let plan = plan_strict_request(
+        &request,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        &StrictOptions::default(),
+    )
+    .expect("plan");
+    let planned = plan.request.clone().expect("the schema rewrites");
+    let want: serde_json::Value = serde_json::from_str(
+        r#"{"type":"object","properties":{"due":{"type":["string","null"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        planned.tools.unwrap()[0].input_schema.as_ref().unwrap(),
+        &want
+    );
+    // The caller's request is untouched.
+    assert_eq!(
+        request.tools.as_ref().unwrap()[0]
+            .input_schema
+            .as_ref()
+            .unwrap()["type"],
+        "OBJECT"
+    );
+    assert_eq!(plan.tool_host(0), SCHEMA_DIALECT_JSON_SCHEMA);
+
+    let refused = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "tools": [{"type": "function", "name": "plan",
+                       "input_schema": {"type": "OBJECT", "properties": {"due": {"type": "STRING"}}, "propertyOrdering": ["due"]},
+                       "native": [{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}]}]
+        }"#,
+    )
+    .expect("request");
+    let plan = plan_strict_request(
+        &refused,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        &StrictOptions::default(),
+    )
+    .expect("plan");
+    assert!(plan.request.is_none());
+    assert_eq!(plan.losses.len(), 1, "losses = {:?}", plan.losses);
+    assert_eq!(
+        plan.losses[0].path,
+        "tools[0].input_schema/propertyOrdering"
+    );
+    assert_eq!(plan.losses[0].detail, no_equivalent("propertyOrdering"));
+}

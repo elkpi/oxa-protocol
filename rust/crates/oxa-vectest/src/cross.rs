@@ -6,7 +6,10 @@ use std::path::Path;
 
 use crate::compare::compare_json;
 use crate::load::{Vector, find_repo_root, load_vectors};
-use crate::run::{Converter, Outcome, Report, compare_reported_losses};
+use crate::run::{
+    Converter, Outcome, Report, compare_reported_losses, finish_strict, is_strict_schema,
+    schema_fallback_name,
+};
 use crate::stream::{StreamConverter, native_events, stream_from_ir, stream_to_ir_text};
 
 fn v_target_protocol_gcc(vector: &Vector) -> bool {
@@ -88,6 +91,30 @@ fn run_cross_vector(
                 "cross vector has conversion {:?}, want protocol-to-protocol",
                 vector.conversion
             ),
+        ));
+        return;
+    }
+    if vector.is_request() && is_strict_schema(vector) {
+        let outcome: Result<(crate::run::StrictEncode, Vec<oxa_ir::Loss>), String> = (|| {
+            let (req, decode_losses) = source.decode_request_wire(&vector.input_text())?;
+            let encoded =
+                target.encode_request_ir_strict(&req, schema_fallback_name(&vector.tags))?;
+            Ok((encoded, decode_losses))
+        })();
+        match outcome {
+            Ok((encoded, decode_losses)) => {
+                finish_strict(vector, Ok(encoded), decode_losses, report);
+            }
+            Err(err) => report
+                .failures
+                .push((vector.name.clone(), format!("strict encode failed: {err}"))),
+        }
+        return;
+    }
+    if vector.expected_omitted {
+        report.failures.push((
+            vector.name.clone(),
+            "expected_omitted needs the \"strict-schema\" tag on a request vector".to_string(),
         ));
         return;
     }

@@ -54,8 +54,32 @@ macro_rules! converter {
                 let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
                 Ok((wire, losses))
             }
+
+            fn encode_request_ir_strict(
+                &self,
+                request: &oxa_ir::Request,
+                fallback_name: &str,
+            ) -> Result<oxa_vectest::StrictEncode, String> {
+                strict_document($provider::encode_request_strict_schema(
+                    request,
+                    &self.config,
+                    fallback_name,
+                ))
+            }
         }
     };
+}
+
+fn strict_document<T: serde::Serialize>(
+    encoded: Result<(Option<T>, Vec<oxa_ir::Loss>), impl ToString>,
+) -> Result<oxa_vectest::StrictEncode, String> {
+    match encoded.map_err(|err| err.to_string())? {
+        (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+        (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(
+            serde_json::to_string(&wire).map_err(|err| err.to_string())?,
+            losses,
+        )),
+    }
 }
 
 converter!(Anthropic, "anthropic", anthropic);
@@ -113,6 +137,18 @@ impl Converter for ChatCompletions {
             .map_err(|err| err.to_string())?;
         let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((wire, losses))
+    }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        strict_document(chatcompletions::encode_request_strict_schema(
+            request,
+            &self.live.borrow(),
+            fallback_name,
+        ))
     }
 }
 
@@ -172,10 +208,10 @@ fn nonstream_cross_vectors() {
         config: jev::Config::default(),
     };
 
-    assert_cross(&anthropic, &chatcompletions, 25);
-    assert_cross(&anthropic, &responses, 23);
+    assert_cross(&anthropic, &chatcompletions, 26);
+    assert_cross(&anthropic, &responses, 24);
     assert_cross(&anthropic, &anthropic, 2);
-    assert_cross(&chatcompletions, &anthropic, 15);
+    assert_cross(&chatcompletions, &anthropic, 16);
     assert_cross(&chatcompletions, &responses, 12);
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 30);
@@ -188,14 +224,15 @@ fn nonstream_cross_vectors() {
     let gemini = Gemini {
         config: gemini::Config::default(),
     };
-    assert_cross(&gemini, &chatcompletions, 2);
-    assert_cross(&chatcompletions, &gemini, 4);
-    assert_cross(&gemini, &responses, 3);
-    assert_cross(&responses, &gemini, 4);
-    assert_cross(&gemini, &anthropic, 3);
-    assert_cross(&anthropic, &gemini, 3);
+    assert_cross(&gemini, &chatcompletions, 5);
+    assert_cross(&chatcompletions, &gemini, 5);
+    assert_cross(&gemini, &responses, 5);
+    assert_cross(&responses, &gemini, 6);
+    assert_cross(&gemini, &anthropic, 4);
+    assert_cross(&anthropic, &gemini, 4);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
+    assert_cross(&gemini, &gemini, 1);
 
     let interactions = Interactions {
         config: gemini::Config::default(),
@@ -206,8 +243,8 @@ fn nonstream_cross_vectors() {
     assert_cross(&anthropic, &interactions, 5);
     assert_cross(&interactions, &responses, 6);
     assert_cross(&responses, &interactions, 4);
-    assert_cross(&interactions, &gemini, 6);
-    assert_cross(&gemini, &interactions, 5);
+    assert_cross(&interactions, &gemini, 7);
+    assert_cross(&gemini, &interactions, 6);
 }
 
 struct Interactions {
@@ -240,6 +277,19 @@ impl Converter for Interactions {
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
         gemini::interactions::encode_request_json(request, &self.config)
             .map_err(|err| err.to_string())
+    }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        _fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        match gemini::interactions::encode_request_json_strict_schema(request, &self.config)
+            .map_err(|err| err.to_string())?
+        {
+            (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+            (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(wire, losses)),
+        }
     }
 
     fn encode_response_ir(

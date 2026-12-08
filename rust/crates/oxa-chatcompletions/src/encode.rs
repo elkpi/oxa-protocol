@@ -17,6 +17,33 @@ use crate::types::{
     TOOL_TYPE_FUNCTION, ToolWire, UsageWire,
 };
 
+/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). A refusal
+/// returns no request and only its refusal losses; `Err` is reserved for
+/// structural errors. `schema_fallback_name` names an anonymous json_schema
+/// response format when it is non-empty.
+pub fn encode_request_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions {
+            response_format_name_required: true,
+            schema_fallback_name: schema_fallback_name.to_string(),
+            anonymous_name_loss_detail: "Chat Completions requires a non-empty schema name"
+                .to_string(),
+        },
+    )
+    .map_err(|err| Error::new(format!("chatcompletions: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
 /// Converts an IR request to a Chat Completions wire request (IR → face).
 /// System content renders as one leading system message; text content remains
 /// a string while image input renders as content parts.
