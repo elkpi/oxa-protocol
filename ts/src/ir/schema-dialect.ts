@@ -363,7 +363,7 @@ function typeNameSpelled(text: string, dialect: SchemaDialect): boolean {
 }
 
 function isIntegerText(text: string): boolean {
-  return /^[0-9]+$/.test(text);
+  return /^(?:0|[1-9][0-9]*)$/.test(text);
 }
 
 /** Whether a number token is an integer that is not negative (spec/23 §5). */
@@ -383,7 +383,9 @@ function isNonNegativeInteger(token: string): boolean {
 
 /** Whether a number token is greater than zero. */
 function isPositive(token: string): boolean {
-  return !token.startsWith("-") && /[1-9]/.test(token);
+  if (token.startsWith("-")) return false;
+  const significand = token.split(/[eE]/, 1)[0] ?? token;
+  return /[1-9]/.test(significand);
 }
 
 function escapePointer(name: string): string {
@@ -794,9 +796,23 @@ function commonIssues(
 
 /** Prepares one site for a target (spec/23 §7). Throws an OxaError on a
  * structural error of N-SC-12; violations come back in `issues`. */
+function assertContainerDepth(value: JsonValue, depth: number): void {
+  if (!isObject(value) && !Array.isArray(value)) return;
+  if (depth > SCHEMA_MAX_DEPTH)
+    throw new OxaError(
+      "invalid-input",
+      `ir: schema nesting exceeds ${SCHEMA_MAX_DEPTH} levels`,
+    );
+  const children = Array.isArray(value)
+    ? value
+    : sourceKeysOf(value).map((name) => value[name]!);
+  for (const child of children) assertContainerDepth(child, depth + 1);
+}
+
 export function planSchema(site: SchemaSite, target: SchemaTarget): SchemaPlan {
   if (!isObject(site.schema))
     throw new OxaError("type-violation", "ir: schema must be a JSON object");
+  assertContainerDepth(site.schema, 1);
   const geminiSource = site.source === SCHEMA_DIALECT_GEMINI_SCHEMA;
   switch (target) {
     case SCHEMA_TARGET_JSON_SCHEMA: {
