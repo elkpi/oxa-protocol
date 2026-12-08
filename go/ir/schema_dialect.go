@@ -200,6 +200,9 @@ type StrictRequestPlan struct {
 	Sites   []SchemaPlan
 	Losses  []Loss
 	paths   []string
+	// toolHosts[i] is the host of tools[i], empty when that tool has no schema.
+	toolHosts    []string
+	responseHost string
 }
 
 // PlanStrictRequest plans every schema site of a request for a target
@@ -250,8 +253,9 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 	if len(losses) != 0 {
 		return StrictRequestPlan{Losses: losses}, nil
 	}
+	toolHosts, responseHost := schemaHosts(req, sites, planned)
 	if !changed && !anonymous {
-		return StrictRequestPlan{Request: req, Sites: planned, paths: paths}, nil
+		return StrictRequestPlan{Request: req, Sites: planned, paths: paths, toolHosts: toolHosts, responseHost: responseHost}, nil
 	}
 	// The plan never edits the caller's request: rewrite into a shallow copy.
 	out := *req
@@ -276,7 +280,25 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 		copied.Name = opts.SchemaFallbackName
 		out.Params.ResponseFormat = &copied
 	}
-	return StrictRequestPlan{Request: &out, Sites: planned, paths: paths}, nil
+	return StrictRequestPlan{Request: &out, Sites: planned, paths: paths, toolHosts: toolHosts, responseHost: responseHost}, nil
+}
+
+func schemaHosts(req *Request, sites []SchemaSite, planned []SchemaPlan) ([]string, string) {
+	hosts := make([]string, len(req.Tools))
+	response := ""
+	for i, site := range sites {
+		if i >= len(planned) {
+			continue
+		}
+		if tool, ok := toolSiteIndex(site.Path); ok && tool < len(hosts) {
+			hosts[tool] = planned[i].Host
+			continue
+		}
+		if site.Path == "params.response_format.schema" {
+			response = planned[i].Host
+		}
+	}
+	return hosts, response
 }
 
 // toolSiteIndex maps "tools[i].input_schema" back to i.
@@ -291,11 +313,8 @@ func toolSiteIndex(path string) (int, bool) {
 // ToolHost returns the host dialect planned for tools[index].input_schema,
 // or "" when that tool carries no schema site.
 func (p StrictRequestPlan) ToolHost(index int) string {
-	want := fmt.Sprintf("tools[%d].input_schema", index)
-	for i, path := range p.paths {
-		if path == want && i < len(p.Sites) {
-			return p.Sites[i].Host
-		}
+	if index >= 0 && index < len(p.toolHosts) {
+		return p.toolHosts[index]
 	}
 	return ""
 }
@@ -303,10 +322,5 @@ func (p StrictRequestPlan) ToolHost(index int) string {
 // ResponseFormatHost returns the host dialect planned for the response format
 // schema, or "" when the request carries none.
 func (p StrictRequestPlan) ResponseFormatHost() string {
-	for i, path := range p.paths {
-		if path == "params.response_format.schema" && i < len(p.Sites) {
-			return p.Sites[i].Host
-		}
-	}
-	return ""
+	return p.responseHost
 }
