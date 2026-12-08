@@ -1824,8 +1824,12 @@ StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, co
     strict.response_format_name_required = true;
     strict.schema_fallback_name = std::string(schema_fallback_name);
     strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
+    auto probe = encode_request(req, opts);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
-    if (!plan.request) return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
     OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }

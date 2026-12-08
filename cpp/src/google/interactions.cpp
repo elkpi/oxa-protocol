@@ -687,11 +687,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 if (rf.type == "json_schema") {
                     format.set("mime_type", json::Value::string("application/json"));
                     if (!rf.schema.has_value() || !rf.schema->is_object()) return invalid("interactions: json_schema response format requires an object schema");
-                    // Preserve the schema source text (spec/01 §3.7.1): the IR
-                    // value retains its source span, so emit it verbatim.
-                    auto preserved = json::preserve_source(*rf.schema);
-                    if (!preserved.ok()) return preserved.status();
-                    format.set("schema", std::move(*preserved));
+                    // Unchanged schemas replay their source. A rewritten schema
+                    // keeps source order and number tokens (spec/23 N-SC-13).
+                    format.set("schema", json::detail::preserve_schema_numbers(*rf.schema));
                 }
                 else if (rf.type == "json_object") format.set("mime_type", json::Value::string("application/json"));
                 else format.set("mime_type", json::Value::string("text/plain"));
@@ -730,8 +728,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
 
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request, const Options& opts,
                                                      std::string_view) {
+    auto probe = encode_request(request, opts);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(request, ir::kSchemaTargetJsonSchema, {}));
-    if (!plan.request) return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
     OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }

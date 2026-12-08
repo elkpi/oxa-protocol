@@ -1,7 +1,10 @@
 #include "oxa/schema_dialect.hpp"
 
+#include "json_source.hpp"
+
 #include <cctype>
 #include <charconv>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -128,8 +131,34 @@ bool positive_token(std::string_view token) {
     return significand.find_first_of("123456789") != std::string_view::npos;
 }
 
+bool json_number_token(std::string_view token) {
+    std::size_t i = 0;
+    if (i < token.size() && token[i] == '-') ++i;
+    if (i >= token.size()) return false;
+    if (token[i] == '0') {
+        ++i;
+    } else if (token[i] >= '1' && token[i] <= '9') {
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+    } else {
+        return false;
+    }
+    if (i < token.size() && token[i] == '.') {
+        ++i;
+        if (i >= token.size() || token[i] < '0' || token[i] > '9') return false;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+    }
+    if (i < token.size() && (token[i] == 'e' || token[i] == 'E')) {
+        ++i;
+        if (i < token.size() && (token[i] == '+' || token[i] == '-')) ++i;
+        if (i >= token.size() || token[i] < '0' || token[i] > '9') return false;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+    }
+    return i == token.size();
+}
+
 bool numeric_value(const json::Value& value) {
-    return value.is_number() || value.is_raw();
+    if (value.is_number()) return true;
+    return value.is_raw() && json_number_token(value.as_raw_text());
 }
 
 bool type_name_spelled(std::string_view text, std::string_view dialect) {
@@ -192,8 +221,11 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
     if (!node.is_object()) return oxa::ok_status();
 
     int type_state = 0;
+    std::vector<SchemaIssue> deferred_type;
     if (json::Value* type_value = find_mut(node, "type")) {
         if (rewrite) {
+            auto saved_issues = std::move(issues);
+            issues.clear();
             const auto before = issues.size();
             const std::string at = pointer + "/type";
             auto convert = [&](std::string_view text) -> std::optional<std::string> {
@@ -232,6 +264,9 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
                     if (*name != item.as_string()) changed = true;
                     rewritten.push_back(json::Value::string(*name));
                 }
+                if (!failed && type_value->as_array().empty()) {
+                    issue(at, "type", invalid_value("type"));
+                }
                 if (!failed && changed) {
                     node.set("type", std::move(rewritten));
                     this->changed = true;
@@ -243,6 +278,8 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
             if (issues.size() != before) type_state = 3;
             else if (type_value != nullptr && type_value->is_string()) type_state = 1;
             else type_state = 2;
+            deferred_type = std::move(issues);
+            issues = std::move(saved_issues);
         } else if (upper && type_value->is_string() && is_type_name(type_value->as_string())) {
             node.set("type", json::Value::string(upper_copy(type_value->as_string())));
             changed = true;
@@ -253,14 +290,16 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
     bool drop_nullable = false;
     bool widen_type = false;
     std::vector<Child> children;
-    std::vector<std::string> keys;
-    for (const auto& [key, _] : node.as_object()) keys.push_back(key);
+    std::vector<std::string> keys = json::detail::ordered_keys(node);
     for (const std::string& keyword : keys) {
         json::Value* value = find_mut(node, keyword);
         if (value == nullptr) continue;
         const std::string at = pointer + "/" + escape_pointer(keyword);
         if (rewrite) {
-            if (keyword == "type") continue;
+            if (keyword == "type") {
+                issues.insert(issues.end(), deferred_type.begin(), deferred_type.end());
+                continue;
+            }
             if (keyword == "nullable") {
                 if (value->is_bool() && !value->as_bool()) drop_nullable = true;
                 else if (!value->is_bool() || !value->as_bool()) issue(at, "nullable", invalid_value("nullable"));
@@ -382,7 +421,7 @@ std::vector<Child> Planner::check_shape(json::Value& value, Shape shape, const s
                 return {};
             }
             for (const json::Value& item : items) {
-                const bool number = shape == Shape::EnumScalars && item.is_number();
+                const bool number = shape == Shape::EnumScalars && numeric_value(item);
                 if (!item.is_string() && !number) {
                     invalid();
                     break;
@@ -653,7 +692,6 @@ StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target
         json::Value schema = site.schema;
         OXA_RETURN_IF_ERROR(planner.walk(schema, "", true));
         if (!planner.issues.empty()) return SchemaPlan{"", json::Value::null(), std::move(planner.issues)};
-        if (planner.changed) schema.set_span(0, 0, nullptr);
         return SchemaPlan{std::string(kSchemaDialectJsonSchema), std::move(schema), {}};
     }
     if (target == kSchemaTargetGemini) {
@@ -674,7 +712,6 @@ StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target
         json::Value openapi = site.schema;
         OXA_RETURN_IF_ERROR(fallback.walk(openapi, "", true));
         if (fallback.issues.empty()) {
-            if (fallback.changed) openapi.set_span(0, 0, nullptr);
             return SchemaPlan{std::string(kSchemaDialectGeminiSchema), std::move(openapi), {}};
         }
         return SchemaPlan{"", json::Value::null(), common_issues(preferred.issues, fallback.issues)};

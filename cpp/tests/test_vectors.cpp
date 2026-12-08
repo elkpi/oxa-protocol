@@ -466,7 +466,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 213); // includes Gemini and Interactions cross vectors
+        CHECK(r->executed == 215); // includes Gemini and Interactions cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

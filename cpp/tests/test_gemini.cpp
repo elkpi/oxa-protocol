@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "oxa/google/gemini.hpp"
+#include "oxa/openai/chatcompletions.hpp"
 #include "test_util.hpp"
 
 using namespace oxa;
@@ -199,6 +200,22 @@ void audio_validation_tests() {
     }
 }
 
+void strict_rewrite_keeps_source_order_and_negative_zero() {
+    const auto wire =
+        R"({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","properties":{"z":{"type":"STRING"},"a":{"type":"NUMBER","minimum":-0}}}}]}]})";
+    auto decoded = google::gemini::decode_request(wire);
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto encoded = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(encoded.ok(), encoded.status().to_string());
+    CHECK(encoded->value.has_value());
+    const std::string text = json::serialize(*encoded->value);
+    const auto properties = text.find("\"properties\":");
+    CHECK(properties != std::string::npos);
+    CHECK(text.find("\"z\"", properties) < text.find("\"a\"", properties));
+    CHECK(text.find("-0") != std::string::npos);
+    CHECK(encoded->losses.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -209,6 +226,7 @@ int main() {
     function_response_preserves_compact_source();
     encode_rejects_invalid_audio();
     audio_validation_tests();
+    strict_rewrite_keeps_source_order_and_negative_zero();
     std::printf("test_gemini: all checks passed\n");
     return 0;
 }
