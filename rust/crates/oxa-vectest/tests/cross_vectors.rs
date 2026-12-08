@@ -224,7 +224,7 @@ fn nonstream_cross_vectors() {
     let gemini = Gemini {
         config: gemini::Config::default(),
     };
-    assert_cross(&gemini, &chatcompletions, 5);
+    assert_cross(&gemini, &chatcompletions, 7);
     assert_cross(&chatcompletions, &gemini, 5);
     assert_cross(&gemini, &responses, 5);
     assert_cross(&responses, &gemini, 6);

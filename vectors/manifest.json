@@ -4428,6 +4428,31 @@
       "sha256": "e8e58aa865102774284f6ff4353c2ff7f019c432842a35151f6f7e3265aaa27b"
     },
     {
+      "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-invalid-numbers",
+      "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-invalid-numbers.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-11"
+      ],
+      "sha256": "31361278cbcd75e4930323bbac69f9f9b47c0fac8b94772eaf453bf869a77b91"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-positive-exponent",
+      "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-positive-exponent.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "n-sc-8"
+      ],
+      "sha256": "05c216e22a5f04e3ed32277e1e7401cf3bf55c22a12883c280c3ce0223e79637"
+    },
+    {
       "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-refused-request",
       "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-refused-request.json",
       "tags": [

@@ -1,0 +1,28 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-invalid-numbers",
+  "description": "A Gemini schema with an empty type array, a zero-exponent multipleOf, leading-zero integer text, and a non-number maximum is refused. Each keyword is one unsupported-semantic loss (spec/23 Table J, N-SC-8, N-SC-11).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {
+    "model": "gemini-3-pro",
+    "contents": [{"role": "user", "parts": [{"text": "Check the schema"}]}],
+    "tools": [{
+      "functionDeclarations": [{
+        "name": "check",
+        "parameters": {"x-vendor": 1, "type": [], "multipleOf": 0e1, "minItems": "001", "maximum": false}
+      }]
+    }]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/x-vendor", "field": "x-vendor", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/type", "field": "type", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/multipleOf", "field": "multipleOf", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/minItems", "field": "minItems", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/maximum", "field": "maximum", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-11"]
+}
