@@ -303,12 +303,14 @@ name (§12):
 | Go | `EncodeRequestStrictSchema`, and `EncodeRequestJSONStrictSchema` where a JSON entry point exists | `WithSchemaFallbackName` |
 | TypeScript | `encodeRequestStrictSchema` | `schemaFallbackName` option |
 | Python | `encode_request_strict_schema` | `schema_fallback_name` |
-| Rust | `encode_request_strict_schema` returning `StrictRequest` | `Config::schema_fallback_name` |
-| C++ | `encode_request_strict_schema` returning `StrictRequest` | `Options::schema_fallback_name` |
+| Rust | `encode_request_strict_schema` returning `Result<(Option<Wire>, Vec<Loss>), Error>` | argument `schema_fallback_name` |
+| C++ | `encode_request_strict_schema` returning `StatusOr<ir::StrictWire>` (an empty value is the refusal) | argument `schema_fallback_name` |
 
 A language whose default encoder reports structural failures by exception
 keeps doing so. A refusal is not an exception: it is the `Refused` outcome
-with its losses.
+with its losses. Jev has no request schema dialect. Its strict entry fails
+closed with a structural error (`jev: no strict-schema encoder`) so a strict
+vector aimed at Jev does not silently use the default encoder.
 
 ## 12. Anonymous response formats
 
