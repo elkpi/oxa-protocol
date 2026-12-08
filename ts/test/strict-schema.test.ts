@@ -313,16 +313,19 @@ test("planSchema keeps number tokens through a rewrite", () => {
   assert.ok(out.includes('"minimum":-0'), out);
   // A number token longer than binary precision cannot be compared through
   // JSON.parse: the token itself is the contract, and it was asserted above.
-  assert.deepEqual(JSON.parse(out.replace(/0\.12345678901234567890123456789/, "0")), {
-    type: "object",
-    properties: {
-      big: { type: "number", maximum: 0 },
-      exp: { type: "number", maximum: 1e9 },
-      neg: { type: "integer", minimum: -0 },
-      café: { type: "string" },
-      text: { type: "string", description: 'a "quoted" \n escape' },
+  assert.deepEqual(
+    JSON.parse(out.replace(/0\.12345678901234567890123456789/, "0")),
+    {
+      type: "object",
+      properties: {
+        big: { type: "number", maximum: 0 },
+        exp: { type: "number", maximum: 1e9 },
+        neg: { type: "integer", minimum: -0 },
+        café: { type: "string" },
+        text: { type: "string", description: 'a "quoted" \n escape' },
+      },
     },
-  });
+  );
 });
 
 test("planSchema rejects nesting beyond the limit", () => {
