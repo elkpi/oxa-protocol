@@ -44,7 +44,30 @@ def encode_response_json(resp: Response, table: Table | None = None) -> tuple[st
     return _dump_wire(wire), losses
 
 
-def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+def encode_request_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/23 N-SC-2).
+
+    Interactions needs no response format name.
+    """
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    return encode_request(plan.request, table)
+
+
+def encode_request(
+    req: Request, table: Table | None = None, strict_schema: bool = False
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """strict_schema selects the spec/23 entry point, which may refuse the
+    request and return no document."""
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
     if req.system:

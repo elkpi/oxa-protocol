@@ -326,7 +326,11 @@ def _index_calls(req: Request) -> dict[str, tuple[str, bool]]:
     return calls
 
 
-def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
+def _encode_tools(
+    tools: list[Tool], losses: list[Any], hosts: dict[int, str] | None = None
+) -> list[dict[str, Any]]:
+    """hosts, when set, names the strict-schema host of each function tool
+    (spec/23 N-SC-9) and decides between parameters and parametersJsonSchema."""
     out: list[dict[str, Any]] = []
     for i, tool in enumerate(tools):
         path = f"tools[{i}]"
@@ -348,6 +352,10 @@ def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
             out.append({tool.name: definition[tool.name]})
         elif tool.type in ("", "function"):
             schema_key = "parameters"
+            if hosts is not None and i in hosts:
+                schema_key = (
+                    "parameters" if hosts[i] == "gemini-schema" else "parametersJsonSchema"
+                )
             for ann in tool.native:
                 if ann.source == "google" and ann.kind == "function_parameters":
                     parsed = json.loads(ann.value)
@@ -433,12 +441,17 @@ def _tool_choice_dropped(req: Request) -> bool:
 
 
 def _encode_params(
-    req: Request, native: dict[str, str], losses: list[Any]
+    req: Request,
+    native: dict[str, str],
+    losses: list[Any],
+    response_format_host: str | None = None,
 ) -> dict[str, Any] | None:
     params = req.params
     generation: dict[str, Any] = {}
     schema_value: Any = None
     dialect = _response_schema_dialect(req)
+    # spec/23 N-SC-9: a strict plan names the response schema host outright.
+    response_host = response_format_host if response_format_host is not None else ""
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
             _fail("at most five stop sequences are supported")
@@ -521,7 +534,12 @@ def _encode_params(
                     else format.schema
                 )
                 schema_value = schema
-                if dialect == "response_schema":
+                openapi_schema = (
+                    response_host == "gemini-schema"
+                    if response_host
+                    else dialect == "response_schema"
+                )
+                if openapi_schema:
                     generation["responseSchema"] = schema
                 else:
                     generation["responseJsonSchema"] = schema
@@ -587,7 +605,54 @@ def _encode_params(
     return generation or None
 
 
-def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
+def encode_request_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """encode_request with strict schema handling (spec/23 N-SC-2).
+
+    Each schema selects the host the plan chose for it (N-SC-9). A refusal
+    returns no request and only its refusal losses.
+    """
+    from oxa.ir.schema_dialect import (
+        SCHEMA_TARGET_GEMINI,
+        StrictOptions,
+        plan_strict_request,
+        response_format_host,
+        tool_host,
+    )
+
+    plan = plan_strict_request(req, SCHEMA_TARGET_GEMINI, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    hosts = {
+        index: tool_host(plan, index)
+        for index in range(len(plan.request.tools or []))
+        if tool_host(plan, index)
+    }
+    return _encode_request(plan.request, table, hosts, response_format_host(plan))
+
+
+def encode_request(
+    req: Request, table: Table | None = None, strict_schema: bool = False
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """Converts an IR request to a Gemini generateContent body (IR → face).
+
+    strict_schema selects the spec/23 entry point, which may refuse the
+    request and return no document.
+    """
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
+    return _encode_request(req, table, None, None)
+
+
+def _encode_request(
+    req: Request,
+    table: Table | None,
+    tool_hosts: dict[int, str] | None,
+    response_host: str | None,
+) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
     try:
         validate_native_request(req)
@@ -628,7 +693,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
                     losses.append(_unmapped(f"system[{i}].native.{ann.kind}", ann.kind))
         out["systemInstruction"] = {"parts": system_parts}
 
-    tools = _encode_tools(req.tools or [], losses)
+    tools = _encode_tools(req.tools or [], losses, tool_hosts)
     if tools:
         out["tools"] = tools
 
@@ -672,7 +737,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         for ann in req.native
         if ann.source == "google"
     }
-    generation = _encode_params(req, native, losses)
+    generation = _encode_params(req, native, losses, response_host)
     if generation is not None:
         out["generationConfig"] = generation
     if "safety_settings" in native:

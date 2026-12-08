@@ -107,11 +107,36 @@ def _parse_definition_number(text: str) -> int | float:
     return float(text)
 
 
+def encode_request_strict_schema(
+    req: Request,
+    table: Table | None = None,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/23 N-SC-2).
+
+    Anthropic Messages needs no response format name.
+    """
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    return encode_request(plan.request, table)
+
+
 def encode_request(
     req: Request,
     table: Table | None = None,
-) -> tuple[dict[str, Any], list[Loss]]:
-    """Converts an IR request to an Anthropic Messages wire request (IR → face)."""
+    strict_schema: bool = False,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """Converts an IR request to an Anthropic Messages wire request (IR → face).
+
+    strict_schema selects the spec/23 entry point, which may refuse the
+    request and return no document.
+    """
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     validate_native_request(req)

@@ -45,6 +45,8 @@ class Vector:
     expected_ir: Any | None = None
     expected_output: Any | None = None
     expected_losses: list[Loss] = field(default_factory=list)
+    # spec/23: a conversion that must report losses and produce no document.
+    expected_omitted: bool = False
     tags: list[str] = field(default_factory=list)
     spec_version: str = ""
 
@@ -101,6 +103,7 @@ def load_vectors(root: Path | str, face: str, mode: str) -> list[Vector]:
                 expected_ir=exact.get("expected_ir"),
                 expected_output=exact.get("expected_output"),
                 expected_losses=expected_losses,
+                expected_omitted=data.get("expected_omitted", False) is True,
                 tags=data.get("tags", []),
                 spec_version=data.get("spec_version", ""),
             )

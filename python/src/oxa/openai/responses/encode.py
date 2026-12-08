@@ -248,11 +248,37 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
     return out
 
 
+def encode_request_strict_schema(
+    req: Request,
+    table: Table | None = None,
+    schema_fallback_name: str = "",
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/23 N-SC-2)."""
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=True,
+        schema_fallback_name=schema_fallback_name,
+        anonymous_name_loss_detail="Responses requires a non-empty schema name",
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    return encode_request(plan.request, table)
+
+
 def encode_request(
     req: Request,
     table: Table | None = None,
-) -> tuple[dict[str, Any], list[Loss]]:
-    """Converts an IR request to a Responses wire request (IR → face)."""
+    strict_schema: bool = False,
+    schema_fallback_name: str = "",
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """Converts an IR request to a Responses wire request (IR → face).
+
+    strict_schema selects the spec/23 entry point, which may refuse the
+    request and return no document.
+    """
+    if strict_schema:
+        return encode_request_strict_schema(req, table, schema_fallback_name)
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     losses: list[Loss] = []
