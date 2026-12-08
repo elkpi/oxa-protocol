@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.responses-to-gemini-strict-schema-json-schema-carrier",
+  "description": "A JSON Schema source using keywords only the Gemini JSON Schema host documents goes to parametersJsonSchema and responseJsonSchema verbatim, instead of the default parameters member that cannot carry them (spec/23 N-SC-9). The format name keeps its legacy loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"$defs":{"q":{"type":"string"}},"type":"object","properties":{"q":{"$ref":"#/$defs/q"}},"required":["q"],"additionalProperties":false}}],"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"}}},"required":["a"],"additionalProperties":false}}}},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parametersJsonSchema":{"$defs":{"q":{"type":"string"}},"type":"object","properties":{"q":{"$ref":"#/$defs/q"}},"required":["q"],"additionalProperties":false}}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"}}},"required":["a"],"additionalProperties":false}}},
+  "expected_losses": [{"path": "params.response_format.name", "field": "name", "reason": "unmapped-field"}],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-9"],
+  "provenance": {"doc_url": "https://github.com/googleapis/python-genai/blob/main/google/genai/types.py", "retrieved": "2026-12-08"}
+}

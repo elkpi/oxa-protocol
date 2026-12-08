@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-anthropic-strict-schema-dialect-confusion",
+  "description": "A JSON Schema source that spells a type the Gemini way is evidence of a lost annotation. Table J does not repair it: the strict encode refuses the request (spec/23 N-SC-4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "anthropic"},
+  "input": {"model":"claude","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"q":{"type":"STRING"}}}}}]},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/properties/q/type", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-4"],
+  "provenance": {"doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs", "retrieved": "2026-12-08"}
+}

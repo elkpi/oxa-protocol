@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.gemini-to-responses-strict-schema-unnamed-format",
+  "description": "A Gemini response schema is anonymous. Without a caller fallback name the strict encode refuses the request instead of omitting the format or inventing a name (spec/23 N-SC-16); the tool schema reports nothing.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Weather in Paris?"}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING"}},"required":["city"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"temp":{"type":"NUMBER"}}}}},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "params.response_format", "field": "name", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "loss", "n-sc-16"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

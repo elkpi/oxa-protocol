@@ -1,0 +1,27 @@
+{
+  "name": "gemini.nonstream.strict-schema-refused-from-ir",
+  "description": "A hand-built IR schema uses a keyword neither Gemini host documents: the strict encode returns no request and one loss naming the keyword's position in the schema (spec/23 N-SC-9, N-SC-11).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] }
+    ],
+    "tools": [
+      {
+        "name": "fixed",
+        "input_schema": { "type": "object", "properties": { "q": { "const": "x" } } }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    { "path": "tools[0].input_schema/properties/q/const", "field": "const", "reason": "unsupported-semantic" }
+  ],
+  "tags": ["tools", "request", "strict-schema", "loss", "n-sc-11"]
+}

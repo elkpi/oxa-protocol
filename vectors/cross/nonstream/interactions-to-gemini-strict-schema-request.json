@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.interactions-to-gemini-strict-schema-request",
+  "description": "An Interactions function schema and response format stay verbatim on the Gemini JSON Schema host, which documents every keyword they use (spec/23 N-SC-9).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "interactions"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","input":"hi","tools":[{"type":"function","name":"rate","parameters":{"type":"object","properties":{"score":{"type":"integer","maximum":5,"minimum":1}},"required":["score"]}}],"response_format":{"type":"text","mime_type":"application/json","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"rate","parametersJsonSchema":{"type":"object","properties":{"score":{"type":"integer","maximum":5,"minimum":1}},"required":["score"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}},
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-9"],
+  "provenance": {"doc_url": "https://github.com/googleapis/python-genai/blob/main/google/genai/types.py", "retrieved": "2026-12-08"}
+}

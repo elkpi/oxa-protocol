@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-unspecified-type",
+  "description": "TYPE_UNSPECIFIED is not a usable type in any dialect: the strict encode refuses the request with one loss at the offending type (spec/23 R5).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Plan my week"}]}],"tools":[{"functionDeclarations":[{"name":"plan","parameters":{"type":"OBJECT","properties":{"flag":{"type":"TYPE_UNSPECIFIED"}}}}]}]},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/properties/flag/type", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-11"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

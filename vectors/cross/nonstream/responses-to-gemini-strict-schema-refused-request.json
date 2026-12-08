@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.responses-to-gemini-strict-schema-refused-request",
+  "description": "A keyword that neither Gemini host documents refuses the whole request, even though the other tool and the response format are fine: no output document and only the refusal (spec/23 N-SC-9, N-SC-10).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","input":"hi","tools":[{"type":"function","name":"fixed","parameters":{"type":"object","properties":{"q":{"const":"x"}}}},{"type":"function","name":"fine","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}],"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object","properties":{"a":{"type":"string"}}}}}},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/properties/q/const", "field": "const", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "loss", "n-sc-10"],
+  "provenance": {"doc_url": "https://github.com/googleapis/python-genai/blob/main/google/genai/types.py", "retrieved": "2026-12-08"}
+}

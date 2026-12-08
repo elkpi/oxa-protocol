@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.gemini-to-interactions-strict-schema-request",
+  "description": "Strict-schema encoding translates a Gemini tool schema and response schema for Interactions (spec/23 N-SC-8). The request-level annotation that records the Gemini dialect has no Interactions destination and keeps its legacy loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "interactions"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Weather in Paris?"}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING","format":"enum","enum":["Paris","Lyon"]},"days":{"type":"INTEGER","nullable":true,"minimum":1.50}},"required":["city"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"temp":{"type":"NUMBER"},"unit":{"type":"STRING"}},"required":["temp","unit"]}}},
+  "expected_output": {"model":"gemini-3-pro","input":[{"type":"user_input","content":[{"type":"text","text":"Weather in Paris?"}]}],"tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string","enum":["Paris","Lyon"]},"days":{"type":["integer","null"],"minimum":1.50}},"required":["city"]}}],"response_format":{"type":"text","mime_type":"application/json","schema":{"type":"object","properties":{"temp":{"type":"number"},"unit":{"type":"string"}},"required":["temp","unit"]}}},
+  "expected_losses": [{"path": "native[0]", "field": "response_schema", "reason": "unsupported-semantic"}],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-8"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

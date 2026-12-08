@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.gemini-to-responses-strict-schema-request",
+  "description": "Strict-schema encoding translates a Gemini tool schema and response schema for Responses (spec/23 N-SC-8), and writes the anonymous format under the caller's fallback name (N-SC-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Weather in Paris?"}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING","format":"enum","enum":["Paris","Lyon"]},"days":{"type":"INTEGER","nullable":true,"minimum":1.50}},"required":["city"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"temp":{"type":"NUMBER"},"unit":{"type":"STRING"}},"required":["temp","unit"]}}},
+  "expected_output": {"model":"gemini-3-pro","input":"Weather in Paris?","tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string","enum":["Paris","Lyon"]},"days":{"type":["integer","null"],"minimum":1.50}},"required":["city"]}}],"text":{"format":{"type":"json_schema","name":"weather_result","schema":{"type":"object","properties":{"temp":{"type":"number"},"unit":{"type":"string"}},"required":["temp","unit"]}}}},
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "schema-fallback-name:weather_result", "n-sc-8"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

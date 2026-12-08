@@ -3407,6 +3407,19 @@
       "sha256": "a97b004e316b5611afc8b7403f5696d4212db8f2b62740a5058dd7814282d826"
     },
     {
+      "name": "cross.nonstream.anthropic-to-chatcompletions-strict-schema-named-request",
+      "file": "cross/nonstream/anthropic-to-chatcompletions-strict-schema-named-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "response_format",
+        "strict-schema",
+        "schema-fallback-name:answer",
+        "n-sc-16"
+      ],
+      "sha256": "398174ef4d768ef0c31238752f7a681dd61bf338c1d9684b6bc5d33e8e04b221"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-chatcompletions-text-citations-response",
       "file": "cross/nonstream/anthropic-to-chatcompletions-text-citations-response.json",
       "tags": [
@@ -3536,6 +3549,19 @@
         "n-an-23"
       ],
       "sha256": "71d2afe66153de35b04042166c96edb0f1c835eeb755f41972ae81f2cd94029d"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-gemini-strict-schema-request",
+      "file": "cross/nonstream/anthropic-to-gemini-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "80d0a007f375cdace52c3b954627c1c8f449bb126d0219e429eafd48f277eef4"
     },
     {
       "name": "cross.nonstream.anthropic-to-gemini-text-request",
@@ -3756,6 +3782,19 @@
         "usage"
       ],
       "sha256": "fd6c3e4131ad83b11eab0dfb53702477fef60e24469650f01acb6bd97f4fa1cd"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-responses-strict-schema-named-request",
+      "file": "cross/nonstream/anthropic-to-responses-strict-schema-named-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "response_format",
+        "strict-schema",
+        "schema-fallback-name:answer",
+        "n-sc-16"
+      ],
+      "sha256": "99258da4cbca095feffcea6cdf3e34620ae7219ce2681a6dd48d5a93e09606e7"
     },
     {
       "name": "cross.nonstream.anthropic-to-responses-text-citations-response",
@@ -4041,6 +4080,19 @@
       "sha256": "7ece3c9f83cca743704feeb9476be493182bab09fb8d2e534dd14869ed45422f"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-anthropic-strict-schema-dialect-confusion",
+      "file": "cross/nonstream/chatcompletions-to-anthropic-strict-schema-dialect-confusion.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-4"
+      ],
+      "sha256": "5505fec9da745e68883e61c75623e2f3e34bf3bc71d37e8bce5ccfa15df7dbb2"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-anthropic-thinking-response",
       "file": "cross/nonstream/chatcompletions-to-anthropic-thinking-response.json",
       "tags": [
@@ -4087,6 +4139,19 @@
         "n-cc-18"
       ],
       "sha256": "f6a07e95a72eefe435889218ce9ccc252eb64159f7e864a3bc869e27aa498066"
+    },
+    {
+      "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-openapi-carrier",
+      "file": "cross/nonstream/chatcompletions-to-gemini-strict-schema-openapi-carrier.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "139858158dab5717a963c27b1ed95b694e44c5d08a3008edadb63b5c64b5ed07"
     },
     {
       "name": "cross.nonstream.chatcompletions-to-gemini-tool-loop-request",
@@ -4315,6 +4380,19 @@
       "sha256": "58955bea5ec30a4ffd4037ad8a6185f330f440c9c3952a2f7ebc472104dc4fe4"
     },
     {
+      "name": "cross.nonstream.gemini-to-anthropic-strict-schema-request",
+      "file": "cross/nonstream/gemini-to-anthropic-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-8"
+      ],
+      "sha256": "1607ba102c7fe9f4468db0fff8ec1ca98a9cb50c49b3c13ec8dffc6f93355ac0"
+    },
+    {
       "name": "cross.nonstream.gemini-to-anthropic-text-request",
       "file": "cross/nonstream/gemini-to-anthropic-text-request.json",
       "tags": [
@@ -4350,6 +4428,45 @@
       "sha256": "e8e58aa865102774284f6ff4353c2ff7f019c432842a35151f6f7e3265aaa27b"
     },
     {
+      "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-refused-request",
+      "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-refused-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "loss",
+        "n-sc-11"
+      ],
+      "sha256": "909fe2730c7392282f1856cf42d09a95ed6f7811be7ca0620cb9d21b74d0f91a"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-tool",
+      "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-tool.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "n-sc-8"
+      ],
+      "sha256": "08f5a498949241642bce495c496118399102f45f13ef28d4ae5dfdd727f14f27"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-unspecified-type",
+      "file": "cross/nonstream/gemini-to-chatcompletions-strict-schema-unspecified-type.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-11"
+      ],
+      "sha256": "7d917de0594e68e7610568668abcc6b1475f816e0048ca61bf09d56d218df676"
+    },
+    {
       "name": "cross.nonstream.gemini-to-chatcompletions-tool-loop-request",
       "file": "cross/nonstream/gemini-to-chatcompletions-tool-loop-request.json",
       "tags": [
@@ -4362,6 +4479,32 @@
         "gemini-compat-encode"
       ],
       "sha256": "ea53ed9e650f8f933e354d077cca17eb969e845a164a5912b182a62654ce5f7f"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-gemini-strict-schema-request",
+      "file": "cross/nonstream/gemini-to-gemini-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "0b8c86fc4e239ce3f72bf91000b7f5adb8a61baebd2843b1988910a4071d9fc2"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-interactions-strict-schema-request",
+      "file": "cross/nonstream/gemini-to-interactions-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-8"
+      ],
+      "sha256": "a34af6ea090c7a7117881a3052f45527fbcc5494c7de3438bd0b121320c17501"
     },
     {
       "name": "cross.nonstream.gemini-to-interactions-text-request",
@@ -4434,6 +4577,34 @@
         "n-gm-15"
       ],
       "sha256": "98003ddfc017499c9264dd7e0a558a3f740527eb6fb683af5aaf09d963fff63a"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-responses-strict-schema-request",
+      "file": "cross/nonstream/gemini-to-responses-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "schema-fallback-name:weather_result",
+        "n-sc-8"
+      ],
+      "sha256": "9464cfeadb8b08a765edbf90d1824ad83d86fa011538cd13ea3d7b94378ac6e1"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-responses-strict-schema-unnamed-format",
+      "file": "cross/nonstream/gemini-to-responses-strict-schema-unnamed-format.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "loss",
+        "n-sc-16"
+      ],
+      "sha256": "3f87be064cc13b9affad0b936a99a44a42409f6d29f93f2fbbbc781ec1f40d3a"
     },
     {
       "name": "cross.nonstream.gemini-to-responses-text-request",
@@ -4578,6 +4749,19 @@
         "tools"
       ],
       "sha256": "b5b22707cff9f585ed3faf03d37d3949347763e040870e5a2d9e20d165886aab"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-gemini-strict-schema-request",
+      "file": "cross/nonstream/interactions-to-gemini-strict-schema-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "97666334dcc74d57ba3862223cfd7dad889689dda4ef73780239b5ba3586e8db"
     },
     {
       "name": "cross.nonstream.interactions-to-gemini-text-request",
@@ -5372,6 +5556,33 @@
         "n-aud-3"
       ],
       "sha256": "bcf1ffddf337304b20253cddabb3a8e0e76558d89aea8a0341e59b7bac8dee37"
+    },
+    {
+      "name": "cross.nonstream.responses-to-gemini-strict-schema-json-schema-carrier",
+      "file": "cross/nonstream/responses-to-gemini-strict-schema-json-schema-carrier.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "721a99179e6bc9c7e1bccafe3b30eebdc64c2383bec19b65fa6ed8fb2b182627"
+    },
+    {
+      "name": "cross.nonstream.responses-to-gemini-strict-schema-refused-request",
+      "file": "cross/nonstream/responses-to-gemini-strict-schema-refused-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "loss",
+        "n-sc-10"
+      ],
+      "sha256": "daee51ab13982269c4b6b454106df491b2f5d3bdef0195d0566a94260b13d675"
     },
     {
       "name": "cross.nonstream.responses-to-gemini-text-request",
@@ -6383,6 +6594,29 @@
         "inv-4"
       ],
       "sha256": "b17878153daee2cb67507fddf6126f54ca33643194f8b44b3a61ec41afd4daa5"
+    },
+    {
+      "name": "gemini.nonstream.strict-schema-carrier-from-ir",
+      "file": "gemini/nonstream/strict-schema-carrier-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "strict-schema",
+        "n-sc-9"
+      ],
+      "sha256": "360c38a9cb579a537948a6002b50333728a5f5b8991d77c528a2f1e6aec3bc56"
+    },
+    {
+      "name": "gemini.nonstream.strict-schema-refused-from-ir",
+      "file": "gemini/nonstream/strict-schema-refused-from-ir.json",
+      "tags": [
+        "tools",
+        "request",
+        "strict-schema",
+        "loss",
+        "n-sc-11"
+      ],
+      "sha256": "9b1eebfc20800e7ec3c84cc5330ddbe3746e665c8cf2b092f92c470d2245a60e"
     },
     {
       "name": "gemini.nonstream.text-request-from-ir",

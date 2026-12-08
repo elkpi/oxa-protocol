@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.anthropic-to-gemini-strict-schema-request",
+  "description": "Each schema of a JSON Schema source picks its own Gemini host: a schema with $ref goes to parametersJsonSchema, one with a string constraint falls back to responseSchema with the type spelled for that host (spec/23 N-SC-9). The anonymous Anthropic format needs no name on Gemini.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "anthropic"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"pick","description":"Pick a city","input_schema":{"$defs":{"c":{"type":"string"}},"type":"object","properties":{"city":{"$ref":"#/$defs/c"}},"required":["city"]}}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"q":{"type":"string","minLength":1}},"required":["q"]}}}},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"pick","description":"Pick a city","parametersJsonSchema":{"$defs":{"c":{"type":"string"}},"type":"object","properties":{"city":{"$ref":"#/$defs/c"}},"required":["city"]}}]}],"generationConfig":{"maxOutputTokens":64,"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"q":{"type":"STRING","minLength":1}},"required":["q"]}}},
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-9"],
+  "provenance": {"doc_url": "https://github.com/googleapis/python-genai/blob/main/google/genai/types.py", "retrieved": "2026-12-08"}
+}

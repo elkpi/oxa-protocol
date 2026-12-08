@@ -1,0 +1,21 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-refused-request",
+  "description": "Gemini-only keywords and an unknown keyword refuse the whole request: no output document and one unsupported-semantic loss per keyword, named by schema pointer, in pre-order document order (spec/23 N-SC-8, N-SC-11). The anonymous response schema has no fallback name, so N-SC-16 adds its loss after the schema sites.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Plan my week"}]}],"tools":[{"functionDeclarations":[{"name":"plan","parameters":{"type":"OBJECT","properties":{"due":{"type":"STRING","propertyOrdering":["due"]},"note":{"type":"STRING","example":"x"},"odd":{"type":"STRING","x-vendor":1}},"example":{"a":1},"propertyOrdering":["due","note","odd"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"ok":{"type":"BOOLEAN"}}}}},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/example", "field": "example", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/propertyOrdering", "field": "propertyOrdering", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/properties/due/propertyOrdering", "field": "propertyOrdering", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/properties/note/example", "field": "example", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/properties/odd/x-vendor", "field": "x-vendor", "reason": "unsupported-semantic"},
+    {"path": "params.response_format", "field": "name", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "loss", "n-sc-11"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

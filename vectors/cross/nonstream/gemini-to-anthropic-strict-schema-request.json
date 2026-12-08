@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.gemini-to-anthropic-strict-schema-request",
+  "description": "Strict-schema encoding translates a Gemini tool schema into input_schema and a response schema into output_config.format (spec/23 N-SC-8). Anthropic Messages needs no format name. The tool-level annotation that records the Gemini dialect keeps its legacy loss: it names a Gemini member Anthropic has no field for.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "anthropic"},
+  "input": {"model":"gemini-3-pro","contents":[{"role":"user","parts":[{"text":"Weather in Paris?"}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING","format":"enum","enum":["Paris","Lyon"]},"days":{"type":"INTEGER","nullable":true,"minimum":1.50}},"required":["city"]}}]}],"generationConfig":{"maxOutputTokens":64,"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"temp":{"type":"NUMBER"},"unit":{"type":"STRING"}},"required":["temp","unit"]}}},
+  "expected_output": {"model":"gemini-3-pro","messages":[{"role":"user","content":"Weather in Paris?"}],"max_tokens":64,"tools":[{"name":"get_weather","input_schema":{"type":"object","properties":{"city":{"type":"string","enum":["Paris","Lyon"]},"days":{"type":["integer","null"],"minimum":1.50}},"required":["city"]}}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"temp":{"type":"number"},"unit":{"type":"string"}},"required":["temp","unit"]}}}},
+  "expected_losses": [{"path": "tools[0].native[0]", "field": "source", "reason": "unsupported-semantic"}],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-8"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

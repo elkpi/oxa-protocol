@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.gemini-to-gemini-strict-schema-request",
+  "description": "A schema that came from the Gemini OpenAPI-subset host is written back to that host untouched, keywords the JSON Schema hosts refuse included (spec/23 N-SC-9).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "gemini"},
+  "input": {"contents":[{"role":"user","parts":[{"text":"Plan my week"}]}],"tools":[{"functionDeclarations":[{"name":"plan","parameters":{"type":"OBJECT","properties":{"due":{"type":"STRING","format":"date","nullable":true},"note":{"type":"STRING","example":"x"}},"propertyOrdering":["due","note"],"example":{"due":"monday"}}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"ok":{"type":"BOOLEAN"}},"propertyOrdering":["ok"]}}},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"Plan my week"}]}],"tools":[{"functionDeclarations":[{"name":"plan","parameters":{"type":"OBJECT","properties":{"due":{"type":"STRING","format":"date","nullable":true},"note":{"type":"STRING","example":"x"}},"propertyOrdering":["due","note"],"example":{"due":"monday"}}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"ok":{"type":"BOOLEAN"}},"propertyOrdering":["ok"]}}},
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-9"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}
