@@ -102,9 +102,6 @@ func skipSchemaSpace(src []byte, pos int64) int {
 }
 
 func parseSchemaValue(dec *json.Decoder, src []byte, depth int) (schemaValue, error) {
-	if depth > schemaMaxDepth {
-		return nil, fmt.Errorf("ir: schema nesting exceeds %d levels", schemaMaxDepth)
-	}
 	start := skipSchemaSpace(src, dec.InputOffset())
 	token, err := dec.Token()
 	if err != nil {
@@ -112,6 +109,10 @@ func parseSchemaValue(dec *json.Decoder, src []byte, depth int) (schemaValue, er
 	}
 	switch token := token.(type) {
 	case json.Delim:
+		// N-SC-12 counts objects and arrays. A scalar does not add a level.
+		if depth > schemaMaxDepth {
+			return nil, fmt.Errorf("ir: schema nesting exceeds %d levels", schemaMaxDepth)
+		}
 		switch token {
 		case '{':
 			object := &schemaObject{}

@@ -420,6 +420,21 @@ func TestValidateSchemaFallbackName(t *testing.T) {
 
 // N-SC-13: rewriting copies every scalar token byte for byte, including
 // number spellings, string escapes, and member names written with escapes.
+func TestPlanSchemaRejectsZeroExponentAndLeadingZeros(t *testing.T) {
+	zero := planIssues(t, SchemaSite{Schema: []byte(`{"type":"NUMBER","multipleOf":0e1}`), Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)
+	if len(zero) != 1 || zero[0].Pointer != "/multipleOf" {
+		t.Fatalf("Issues = %+v, want multipleOf", zero)
+	}
+	leading := planIssues(t, SchemaSite{Schema: []byte(`{"type":"ARRAY","minItems":"001"}`), Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)
+	if len(leading) != 1 || leading[0].Pointer != "/minItems" {
+		t.Fatalf("Issues = %+v, want minItems", leading)
+	}
+	small := planOrFail(t, SchemaSite{Schema: []byte(`{"type":"NUMBER","multipleOf":1e-3}`), Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)
+	if len(small.Issues) != 0 || !strings.Contains(string(small.Schema), "1e-3") {
+		t.Fatalf("plan = %+v, want 1e-3 kept", small)
+	}
+}
+
 func TestPlanSchemaPreservesScalarTokens(t *testing.T) {
 	source := []byte(`{"type":"OBJECT","properties":{"café":{"type":"STRING"},"big":{"type":"NUMBER","maximum":0.12345678901234567890123456789},"neg":{"type":"INTEGER","minimum":-0},"exp":{"type":"NUMBER","maximum":1e+09},"text":{"type":"STRING","description":"a \"quoted\" \n escape"},"type":{"type":"BOOLEAN"}},"required":["café"]}`)
 	plan := planOrFail(t, SchemaSite{Schema: source, Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)

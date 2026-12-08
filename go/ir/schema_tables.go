@@ -136,7 +136,8 @@ func schemaTypeNameSpelled(text, dialect string) bool {
 // schemaIntegerText reports whether text is the digits of a non-negative
 // integer (spec/23 R4).
 func schemaIntegerText(text string) bool {
-	if text == "" {
+	// A JSON integer token: 0 or a digit string without a leading zero.
+	if text == "" || (len(text) > 1 && text[0] == '0') {
 		return false
 	}
 	for i := 0; i < len(text); i++ {
@@ -166,7 +167,15 @@ func schemaNonNegativeInteger(token string) bool {
 
 // schemaPositive reports whether a number token is greater than zero.
 func schemaPositive(token string) bool {
-	return !strings.HasPrefix(token, "-") && strings.ContainsAny(token, "123456789")
+	// Judge the significand. 0e1 is zero; 1e-3 and 1e400 are positive.
+	if strings.HasPrefix(token, "-") {
+		return false
+	}
+	significand := token
+	if i := strings.IndexAny(token, "eE"); i >= 0 {
+		significand = token[:i]
+	}
+	return strings.ContainsAny(significand, "123456789")
 }
 
 // checkShape validates one member's value against its shape and returns the
