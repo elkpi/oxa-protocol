@@ -16,7 +16,7 @@ coverage.html
 # Editors and OS
 .idea/
 .vscode/
-.worktrees/
+/.worktrees/
 .superpowers/
 .DS_Store
 *.swp
