@@ -319,6 +319,39 @@ fn responses_strict_binds_dotted_names_in_order() {
     assert!(losses.is_empty(), "{losses:?}");
 }
 
+/// A native declaration's bytes come from its verbatim definition (spec/16).
+/// A same-name function after it must not write its source into that
+/// definition.
+#[test]
+fn anthropic_strict_leaves_native_definitions_verbatim() {
+    let kept = r#"{ "title":"same", "type":"object" }"#;
+    let wire = r#"{"model":"m","max_tokens":42,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search_20250305","name":"f","input_schema":{"title":"same","type":"object"}},{"name":"f","input_schema":{ "title":"same", "type":"object" }}]}"#;
+    let (request, _) = oxa_anthropic::decode_request_json(wire, &Default::default()).unwrap();
+    let (text, losses) =
+        anthropic::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let text = text.expect("document");
+    let tools_at = text.find(r#""tools":["#).expect("tools array");
+    // The native tool's span ends where the second wire tool begins.
+    let second_tool = text[tools_at..]
+        .find(r#"},{"name":"f""#)
+        .expect("function tool")
+        + tools_at;
+    let native_region = &text[tools_at..second_tool];
+    assert!(
+        !native_region.contains(kept),
+        "function source captured the native definition: {text}"
+    );
+    let raw_at = text
+        .find(kept)
+        .unwrap_or_else(|| panic!("source lost: {text}"));
+    assert!(
+        raw_at > second_tool,
+        "source must land on the function tool: {text}"
+    );
+    assert!(losses.is_empty(), "{losses:?}");
+}
+
 #[test]
 fn anthropic_preserves_function_tool_source() {
     let schema = r#"{ "type":"object", "title":"test", "maximum":1E+2 }"#;

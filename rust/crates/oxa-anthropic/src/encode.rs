@@ -394,7 +394,17 @@ pub fn encode_request_json_strict_schema(
         .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
     let mut text = text;
     let mut cursor = 0;
+    // Splice work re-scans the document per tool; skip it entirely when no
+    // tool carries source text (the common case).
+    let any_source = planned
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| tool.input_schema_raw.is_some());
     for tool in planned.tools.iter().flatten() {
+        if !any_source {
+            break;
+        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };

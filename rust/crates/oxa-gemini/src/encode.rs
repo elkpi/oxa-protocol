@@ -1354,7 +1354,17 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
     };
     let mut raw = raw;
     let mut cursor = 0;
+    // Splice work re-scans the document per tool; skip it entirely when no
+    // tool carries source text (the common case).
+    let any_source = planned
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| tool.input_schema_raw.is_some());
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        if !any_source {
+            break;
+        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };

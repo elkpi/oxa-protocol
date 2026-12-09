@@ -527,7 +527,17 @@ pub fn encode_request_json_strict_schema(
     };
     let (mut wire, losses) = encode_request_json(&planned, config)?;
     let mut cursor = 0;
+    // Splice work re-scans the document per tool; skip it entirely when no
+    // tool carries source text (the common case).
+    let any_source = planned
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| tool.input_schema_raw.is_some());
     for tool in planned.tools.iter().flatten() {
+        if !any_source {
+            break;
+        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };
@@ -563,8 +573,8 @@ pub fn encode_request_json(
     request: &Request,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
-    // Keep the opaque response schema out of the intermediate IR Value only
-    // when a source text will be spliced back below; the schema value's own
+    // The wire carries a placeholder where a response format schema would be;
+    // a verified source text is spliced back below. The schema value's own
     // depth stays the default encoder's business.
     let splices_source = matches!(
         request
@@ -576,19 +586,16 @@ pub fn encode_request_json(
             ..
         })
     );
-    let value = if splices_source {
-        let mut shallow = request.clone();
-        if let Some(ResponseFormat::JsonSchema { schema, .. }) = shallow
-            .params
-            .as_mut()
-            .and_then(|p| p.response_format.as_mut())
-        {
-            schema.clear();
-        }
-        serde_json::to_value(&shallow)?
-    } else {
-        serde_json::to_value(request)?
-    };
+    let mut value = serde_json::to_value(request)?;
+    if splices_source
+        && let Some(format) = value
+            .get_mut("params")
+            .and_then(|params| params.get_mut("response_format"))
+            .and_then(|format| format.as_object_mut())
+            .filter(|format| format.get("type").and_then(Value::as_str) == Some("json_schema"))
+    {
+        format.insert("schema".into(), Value::Object(Default::default()));
+    }
     let mut losses = Vec::new();
     let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
