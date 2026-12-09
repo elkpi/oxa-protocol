@@ -8,7 +8,7 @@ precedence between spec, vectors, and schemas is defined in
 ## Unreleased
 
 - Schema dialect compatibility (spec/23): every request-encoding face except Jev gains a strict-schema encoder next to its default encoder. A schema is carried verbatim, rewritten only by a documented equivalence between the Gemini OpenAPI-subset `Schema` dialect and JSON Schema (type case, `nullable`, the `format: "enum"` marker, integer text), or refused with one `unsupported-semantic` loss per violation, named by schema pointer and keyword. The Gemini face chooses between its OpenAPI host and its JSON Schema host per schema. An anonymous response format can be written under a caller-supplied fallback name. Default encoders, IR documents, and existing loss anchors are unchanged.
-- Vector format: a vector may declare `expected_omitted: true` for a conversion that must return losses and no output document; the tag `strict-schema` routes a request through the target's strict-schema encoder. The shared suite is 945 vectors.
+- Vector format: a vector may declare `expected_omitted: true` for a conversion that must return losses and no output document; the tag `strict-schema` routes a request through the target's strict-schema encoder. The shared suite is 950 vectors.
 
 ## 3.7.0 - 2026-12-07
 

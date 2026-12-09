@@ -4093,6 +4093,20 @@
       "sha256": "5505fec9da745e68883e61c75623e2f3e34bf3bc71d37e8bce5ccfa15df7dbb2"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-anthropic-strict-schema-source-token",
+      "file": "cross/nonstream/chatcompletions-to-anthropic-strict-schema-source-token.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-4",
+        "n-sc-11"
+      ],
+      "sha256": "57a7640e3e49396a0a7856819784558ed6d9024bb243fca11d02df6d52d9b440"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-anthropic-thinking-response",
       "file": "cross/nonstream/chatcompletions-to-anthropic-thinking-response.json",
       "tags": [
@@ -4141,6 +4155,21 @@
       "sha256": "f6a07e95a72eefe435889218ce9ccc252eb64159f7e864a3bc869e27aa498066"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-invalid-type",
+      "file": "cross/nonstream/chatcompletions-to-gemini-strict-schema-invalid-type.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-5",
+        "n-sc-9",
+        "n-sc-11"
+      ],
+      "sha256": "392e286f6074e9cf6a4a034d7045337d22f471286f8829c63058ee20860c186f"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-openapi-carrier",
       "file": "cross/nonstream/chatcompletions-to-gemini-strict-schema-openapi-carrier.json",
       "tags": [
@@ -4152,6 +4181,21 @@
         "n-sc-9"
       ],
       "sha256": "139858158dab5717a963c27b1ed95b694e44c5d08a3008edadb63b5c64b5ed07"
+    },
+    {
+      "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-type-array",
+      "file": "cross/nonstream/chatcompletions-to-gemini-strict-schema-type-array.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-5",
+        "n-sc-6",
+        "n-sc-9"
+      ],
+      "sha256": "22531e52aadc3aba47a298c312984a6945ef47bf9f815507b2572edc6957a4de"
     },
     {
       "name": "cross.nonstream.chatcompletions-to-gemini-tool-loop-request",

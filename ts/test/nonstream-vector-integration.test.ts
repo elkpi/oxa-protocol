@@ -42,7 +42,7 @@ test("runs Chat Completions cross request vectors across faces", () => {
       interactions,
       responses,
     }),
-    26,
+    27,
   );
 });
 

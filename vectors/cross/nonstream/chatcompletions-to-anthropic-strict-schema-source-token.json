@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-anthropic-strict-schema-source-token",
+  "description": "A raw decoder keeps each tool schema's source text, so the strict planner judges `maxLength` on the token that arrived. `1e2` has an exponent and is not an integer>=0 token, so the request is refused even though its value is whole (spec/23 N-SC-4, N-SC-13).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "anthropic"},
+  "input": {"model":"claude","messages":[{"role":"user","content":"Count"}],"tools":[{"type":"function","function":{"name":"count","parameters":{"type":"object","maxLength":1e2}}}]},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/maxLength", "field": "maxLength", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-4", "n-sc-11"],
+  "provenance": {"doc_url": "https://json-schema.org/draft/2020-12/json-schema-validation", "retrieved": "2026-12-09"}
+}

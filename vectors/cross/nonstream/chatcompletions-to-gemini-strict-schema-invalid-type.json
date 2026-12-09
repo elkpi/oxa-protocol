@@ -1,0 +1,17 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-invalid-type",
+  "description": "A JSON Schema tool schema spells one type in mixed case and one as a number. The Gemini OpenAPI host takes a single uppercase type-name, and R1 rewrites only an already-lowercase name, so the strict encode refuses the request. Both properties are refused in document order, not sorted order (spec/23 N-SC-5, §6, N-SC-9, N-SC-11).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","messages":[{"role":"user","content":"Plan"}],"tools":[{"type":"function","function":{"name":"plan","parameters":{"type":"object","properties":{"mixed":{"type":"String"},"count":{"type":5}}}}}]},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/properties/mixed/type", "field": "type", "reason": "unsupported-semantic"},
+    {"path": "tools[0].input_schema/properties/count/type", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-5", "n-sc-9", "n-sc-11"],
+  "provenance": {"doc_url": "https://ai.google.dev/api/caching", "retrieved": "2026-12-09"}
+}

@@ -1,0 +1,16 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-type-array",
+  "description": "A JSON Schema type array is accepted verbatim by the Gemini JSON Schema host, but `default` is a keyword of the OpenAPI host only. The plan falls back to that host, which takes one type-name, so the request is refused. The hosts share no violation, so the JSON Schema host's is reported (spec/23 N-SC-5, N-SC-6, N-SC-9).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","messages":[{"role":"user","content":"Plan"}],"tools":[{"type":"function","function":{"name":"plan","parameters":{"type":["string"],"default":1}}}]},
+  "expected_omitted": true,
+  "expected_losses": [
+    {"path": "tools[0].input_schema/default", "field": "default", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["cross", "request", "tools", "strict-schema", "loss", "n-sc-5", "n-sc-6", "n-sc-9"],
+  "provenance": {"doc_url": "https://ai.google.dev/api/caching", "retrieved": "2026-12-09"}
+}
