@@ -31,6 +31,9 @@ SCHEMA_TARGET_JSON_SCHEMA = "json-schema"
 SCHEMA_TARGET_GEMINI = "gemini"
 
 SCHEMA_MAX_DEPTH = 128
+# Object keys are strings. Array indexes stay ints so they address RawDocument
+# tokens; JSON Pointer rendering stringifies them.
+SchemaPath = tuple[str | int, ...]
 
 _GOOGLE = "google"
 _KIND_FUNCTION_PARAMETERS = "function_parameters"
@@ -244,8 +247,8 @@ def _escape_pointer(name: str) -> str:
     return name.replace("~", "~0").replace("/", "~1")
 
 
-def _pointer(path: tuple[str, ...]) -> str:
-    return "" if not path else "/" + "/".join(_escape_pointer(part) for part in path)
+def _pointer(path: SchemaPath) -> str:
+    return "" if not path else "/" + "/".join(_escape_pointer(str(part)) for part in path)
 
 
 def _is_number(value: Any) -> bool:
@@ -254,7 +257,7 @@ def _is_number(value: Any) -> bool:
 
 @dataclass
 class _Edit:
-    path: tuple[str, ...]
+    path: SchemaPath
     value: Any = None
     remove: bool = False
 
@@ -269,7 +272,7 @@ class _Planner:
     edits: list[_Edit] = field(default_factory=list)
     source: RawDocument | None = None
 
-    def _number_at(self, value: Any, path: tuple[str, ...]) -> str:
+    def _number_at(self, value: Any, path: SchemaPath) -> str:
         """The source token when the schema text still has one (N-SC-4)."""
         if isinstance(value, bool):
             return ""
@@ -284,10 +287,10 @@ class _Planner:
                     return text
         return json.dumps(value)
 
-    def _issue(self, path: tuple[str, ...], keyword: str, detail: str) -> None:
+    def _issue(self, path: SchemaPath, keyword: str, detail: str) -> None:
         self.issues.append(SchemaIssue(pointer=_pointer(path), keyword=keyword, detail=detail))
 
-    def walk(self, obj: dict[str, Any], path: tuple[str, ...], depth: int) -> None:
+    def walk(self, obj: dict[str, Any], path: SchemaPath, depth: int) -> None:
         if depth > SCHEMA_MAX_DEPTH:
             raise ValueError(f"ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels")
         keys = list(obj.keys())
@@ -324,7 +327,7 @@ class _Planner:
                 if isinstance(scalar, str) and scalar.lower() in _TYPE_NAMES and scalar != scalar.upper():
                     self.edits.append(_Edit(type_path, scalar.upper()))
         drop_format = drop_nullable = widen_type = False
-        children: list[tuple[dict[str, Any], tuple[str, ...], int]] = []
+        children: list[tuple[dict[str, Any], SchemaPath, int]] = []
         for keyword in keys:
             value = obj[keyword]
             at = path + (keyword,)
@@ -376,7 +379,7 @@ class _Planner:
         for node, child_path, child_depth in children:
             self.walk(node, child_path, child_depth)
 
-    def _rewrite_type(self, value: Any, path: tuple[str, ...]) -> Any:
+    def _rewrite_type(self, value: Any, path: SchemaPath) -> Any:
         def convert(text: str) -> str | None:
             name = text.lower()
             if name == "type_unspecified":
@@ -410,12 +413,12 @@ class _Planner:
         return None if name is None or name == value else name
 
     def _check_shape(
-        self, value: Any, shape: str, path: tuple[str, ...], keyword: str, depth: int
-    ) -> list[tuple[dict[str, Any], tuple[str, ...], int]]:
+        self, value: Any, shape: str, path: SchemaPath, keyword: str, depth: int
+    ) -> list[tuple[dict[str, Any], SchemaPath, int]]:
         def invalid() -> None:
             self._issue(path, keyword, _invalid_value(keyword))
 
-        def child(node: Any, child_path: tuple[str, ...], child_depth: int):
+        def child(node: Any, child_path: SchemaPath, child_depth: int):
             if isinstance(node, dict):
                 return [(node, child_path, child_depth)]
             self._issue(child_path, keyword, _not_object(keyword))
@@ -444,9 +447,9 @@ class _Planner:
                         invalid()
                 return []
             if shape == "schemaArray":
-                out: list[tuple[dict[str, Any], tuple[str, ...], int]] = []
+                out: list[tuple[dict[str, Any], SchemaPath, int]] = []
                 for index, item in enumerate(value):
-                    out.extend(child(item, path + (str(index),), depth + 2))
+                    out.extend(child(item, path + (index,), depth + 2))
                 return out
             invalid()
             return []
@@ -525,7 +528,7 @@ def _number_token(value: Any) -> str:
     return json.dumps(value)
 
 
-def _update_path(node: Any, path: tuple[str, ...], edit: _Edit) -> Any:
+def _update_path(node: Any, path: SchemaPath, edit: _Edit) -> Any:
     if len(path) == 0:
         return edit.value
     head, rest = path[0], path[1:]
@@ -536,7 +539,7 @@ def _update_path(node: Any, path: tuple[str, ...], edit: _Edit) -> Any:
 
     if isinstance(node, list):
         copy = list(node)
-        index = int(head)
+        index = head if isinstance(head, int) else int(head)
         if remove:
             del copy[index]
         else:
@@ -559,6 +562,23 @@ def _common_issues(preferred: list[SchemaIssue], fallback: list[SchemaIssue]) ->
     return tuple(common or preferred)
 
 
+def _matching_source(schema: dict[str, Any], raw: Any) -> RawDocument | None:
+    """The source document when its parsed value still equals `schema`."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        document = RawDocument(raw)
+    except ValueError as exc:
+        # A repeated member name is a structural error (N-SC-12), not a reason
+        # to ignore the source and judge the last-wins object.
+        if str(exc).startswith("duplicate object key:"):
+            raise
+        return None
+    if not _same_value(document.data, schema):
+        return None
+    return document
+
+
 def _container_depth(value: Any, depth: int) -> None:
     """N-SC-12: the root is level 1 and every nested object or array adds one."""
     if not isinstance(value, (dict, list)):
@@ -576,8 +596,9 @@ def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
     if not isinstance(site.schema, dict):
         raise ValueError("ir: schema must be a JSON object")
     raw = getattr(site.schema, "raw", None)
-    # RawDocument rejects a repeated member name (N-SC-12) and keeps number tokens.
-    source = RawDocument(raw) if isinstance(raw, str) else None
+    # Use number tokens only while the source still describes this object. An
+    # edited value must be judged on its current token, not the stale text.
+    source = _matching_source(site.schema, raw)
     _container_depth(site.schema, 1)
     gemini_source = site.source == SCHEMA_DIALECT_GEMINI_SCHEMA
     if target == SCHEMA_TARGET_JSON_SCHEMA:
@@ -667,7 +688,6 @@ class StrictRequestPlan:
     request: Request | None
     sites: tuple[SchemaPlan, ...]
     losses: tuple[Loss, ...]
-    paths: tuple[str, ...] = ()
     tool_hosts: tuple[str, ...] = ()
     response_host: str = ""
 
@@ -706,7 +726,9 @@ def _with_site_schema(req: Request, path: str, schema: dict[str, Any]) -> Reques
 
 def tool_host(plan: StrictRequestPlan, index: int) -> str:
     """The host dialect planned for tools[index].input_schema, or ""."""
-    return plan.tool_hosts[index] if index < len(plan.tool_hosts) else ""
+    if index < 0 or index >= len(plan.tool_hosts):
+        return ""
+    return plan.tool_hosts[index]
 
 
 def response_format_host(plan: StrictRequestPlan) -> str:
@@ -720,7 +742,6 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
     if options.schema_fallback_name:
         validate_schema_fallback_name(options.schema_fallback_name)
     sites = request_schema_sites(req)
-    paths = tuple(site.path for site in sites)
     planned: list[SchemaPlan] = []
     losses: list[Loss] = []
     request = req
@@ -761,10 +782,10 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
             response_host = result.host
     hosts = tuple(tool_hosts)
     if losses:
-        return StrictRequestPlan(request=None, sites=(), losses=tuple(losses), paths=())
+        return StrictRequestPlan(request=None, sites=(), losses=tuple(losses))
     if not changed and not anonymous:
         return StrictRequestPlan(
-            request=request, sites=tuple(planned), losses=(), paths=paths,
+            request=request, sites=tuple(planned), losses=(),
             tool_hosts=hosts, response_host=response_host,
         )
     if anonymous and isinstance(response_format, ResponseFormatJsonSchema):
@@ -776,6 +797,6 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
             request, replace(base, name=options.schema_fallback_name), drop_raw=False
         )
     return StrictRequestPlan(
-        request=request, sites=tuple(planned), losses=(), paths=paths,
+        request=request, sites=tuple(planned), losses=(),
         tool_hosts=hosts, response_host=response_host,
     )
