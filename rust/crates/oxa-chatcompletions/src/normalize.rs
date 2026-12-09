@@ -1088,6 +1088,7 @@ pub(crate) fn encode_assistant_message(
                         name: name.clone(),
                         description: String::new(),
                         parameters: None,
+                        parameters_raw: None,
                         strict: None,
                         arguments: input.clone(),
                     }),

@@ -27,7 +27,7 @@ pub fn encode_request_strict_schema(
     schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
     // N-SC-12: a structural error from the default encoder outranks a schema refusal.
-    encode_request(req, config)?;
+    encode_request_inner(req, config, false)?;
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
@@ -42,7 +42,7 @@ pub fn encode_request_strict_schema(
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
-    let (wire, losses) = encode_request(&planned, config)?;
+    let (wire, losses) = encode_request_inner(&planned, config, true)?;
     Ok((Some(wire), losses))
 }
 
@@ -50,6 +50,14 @@ pub fn encode_request_strict_schema(
 /// System content renders as one leading system message; text content remains
 /// a string while image input renders as content parts.
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    encode_request_inner(req, config, false)
+}
+
+fn encode_request_inner(
+    req: &IrRequest,
+    config: &Config,
+    keep_schema_source: bool,
+) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -163,6 +171,9 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                             .as_ref()
                             .unwrap_or(&serde_json::Value::Null),
                     ),
+                    parameters_raw: keep_schema_source
+                        .then(|| tool.input_schema_raw.clone())
+                        .flatten(),
                     arguments: String::new(),
                     strict: tool.strict,
                 }),
@@ -645,4 +656,39 @@ fn get_system_content(text: &str, native: &[oxa_ir::NativeAnnotation]) -> Conten
         }]);
     }
     ContentValue::Text(text.to_string())
+}
+
+#[cfg(test)]
+mod strict_schema_bytes {
+    use super::*;
+
+    #[test]
+    fn rewritten_tool_schema_keeps_source_order_and_negative_zero() {
+        let schema = r#"{"type":"NUMBER","title":"Z","minimum":-0,"maximum":1.500}"#;
+        let mut request = oxa_ir::request_from_json(&format!(
+            r#"{{
+                "specVersion": "0.3.0",
+                "model": "m",
+                "messages": [{{"role": "user", "content": [{{"type": "text", "text": "hi"}}]}}],
+                "tools": [{{
+                    "type": "function",
+                    "name": "f",
+                    "input_schema": {schema},
+                    "native": [{{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}}]
+                }}]
+            }}"#
+        ))
+        .expect("request");
+        request.tools.as_mut().unwrap()[0].input_schema_raw = Some(schema.to_string());
+        let (wire, losses) =
+            encode_request_strict_schema(&request, &Config::default(), "").expect("encode");
+        let text = serde_json::to_string(&wire.expect("document")).expect("json");
+        assert!(
+            text.contains(
+                r#""parameters":{"type":"number","title":"Z","minimum":-0,"maximum":1.500}"#
+            ),
+            "{text}"
+        );
+        assert!(losses.is_empty(), "{losses:?}");
+    }
 }
