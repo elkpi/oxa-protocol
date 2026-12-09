@@ -52,6 +52,10 @@ pub fn encode_request_json_strict_schema(
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
     let mut splices = Vec::new();
+    let schema_steps = [
+        oxa_ir::WireStep::Key("function"),
+        oxa_ir::WireStep::Key("parameters"),
+    ];
     for tool in planned.tools.iter().flatten() {
         let Some(schema) = &tool.input_schema else {
             continue;
@@ -60,10 +64,7 @@ pub fn encode_request_json_strict_schema(
             name: &tool.name,
             schema,
             raw: tool.input_schema_raw.as_deref(),
-            schema_steps: vec![
-                oxa_ir::WireStep::Key("function"),
-                oxa_ir::WireStep::Key("parameters"),
-            ],
+            schema_steps: &schema_steps,
         });
     }
     let mut text = oxa_ir::splice_named_tool_schemas(

@@ -1353,23 +1353,31 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
         return Err(Error::new("gemini: strict plan refused without an error"));
     };
     let mut splices = Vec::new();
+    // The schema member depends on each tool's planned host, so the steps live
+    // in one table and each splice borrows its row.
+    const PARAMETERS: [oxa_ir::WireStep<'static>; 3] = [
+        oxa_ir::WireStep::Key("functionDeclarations"),
+        oxa_ir::WireStep::Index(0),
+        oxa_ir::WireStep::Key("parameters"),
+    ];
+    const PARAMETERS_JSON_SCHEMA: [oxa_ir::WireStep<'static>; 3] = [
+        oxa_ir::WireStep::Key("functionDeclarations"),
+        oxa_ir::WireStep::Index(0),
+        oxa_ir::WireStep::Key("parametersJsonSchema"),
+    ];
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
         let Some(schema) = &tool.input_schema else {
             continue;
         };
-        let member = match plan.tool_host(index) {
-            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => "parametersJsonSchema",
-            _ => "parameters",
+        let schema_steps = match plan.tool_host(index) {
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => &PARAMETERS_JSON_SCHEMA,
+            _ => &PARAMETERS,
         };
         splices.push(oxa_ir::ToolSchemaSplice {
             name: &tool.name,
             schema,
             raw: tool.input_schema_raw.as_deref(),
-            schema_steps: vec![
-                oxa_ir::WireStep::Key("functionDeclarations"),
-                oxa_ir::WireStep::Index(0),
-                oxa_ir::WireStep::Key(member),
-            ],
+            schema_steps,
         });
     }
     oxa_ir::splice_named_tool_schemas(
