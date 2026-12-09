@@ -308,9 +308,9 @@ name (§12):
 
 A language whose default encoder reports structural failures by exception
 keeps doing so. A refusal is not an exception: it is the `Refused` outcome
-with its losses. Jev has no request schema dialect. Its strict entry fails
-closed with a structural error (`jev: no strict-schema encoder`) so a strict
-vector aimed at Jev does not silently use the default encoder.
+with its losses. Jev has no request schema dialect and no strict entry
+(§1). A test adapter refuses a strict vector aimed at Jev instead of calling
+the default encoder.
 
 ## 12. Anonymous response formats
 
