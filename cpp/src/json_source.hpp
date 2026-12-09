@@ -207,13 +207,11 @@ inline void copy_span(Value& out, const Value& from) {
 }
 
 inline Value preserve_schema_numbers(const Value& value) {
-    // A strict plan marks a schema whose source still matches. Emit that text
-    // rather than rebuilding the object, which would sort keys and drop
-    // whitespace (N-SC-13).
-    if (value.replays_source()) {
-        auto preserved = preserve_source(value);
-        if (preserved.ok()) return std::move(*preserved);
-    }
+    // A strict plan marks a schema whose verified source should be written
+    // back verbatim (N-SC-13). Return the value itself: it stays an object in
+    // memory, and serialize replays the slice because the replay flag rides
+    // along on the copy. A schema without source text is never marked.
+    if (value.replays_source() && !value.raw_slice().empty()) return value;
     if (value.is_object()) {
         Value out = Value::object();
         for (const auto& [key, child] : value.as_object()) {

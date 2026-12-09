@@ -689,17 +689,21 @@ void remember_schema_text(json::Value& schema) {
 }
 
 // Mark every schema the strict encoder will write, including one no rule
-// changed, so its verified source slice is emitted verbatim (N-SC-13).
+// changed, so its verified source slice is emitted verbatim (N-SC-13). A
+// schema built in memory has no slice: replaying it would make serialize and
+// preserve_source chase each other, so only values that carry text arm here.
 void arm_schema_replay(Request& req, const std::vector<SchemaSite>& sites) {
     for (const SchemaSite& site : sites) {
         if (const auto index = tool_site_index(site.path)) {
             if (req.tools && *index < req.tools->size()) {
-                (*req.tools)[*index].input_schema.set_replay_source(true);
+                json::Value& schema = (*req.tools)[*index].input_schema;
+                if (!schema.raw_slice().empty()) schema.set_replay_source(true);
             }
             continue;
         }
         if (req.params && req.params->response_format && req.params->response_format->schema) {
-            req.params->response_format->schema->set_replay_source(true);
+            json::Value& schema = *req.params->response_format->schema;
+            if (!schema.raw_slice().empty()) schema.set_replay_source(true);
         }
     }
 }

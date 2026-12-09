@@ -405,9 +405,11 @@ void serialize_to(std::string& out, const Value& v) {
             break;
         }
         case Value::Kind::Object: {
-            // Replay is explicit. A root object from ordinary parse also spans
-            // its whole buffer, and that must stay on the sorted-key path.
-            if (v.replays_source()) {
+            // Replay is explicit and needs a slice: preserve_source falls back
+            // to serialize for a value without one, which would recurse here.
+            // A root object from ordinary parse also spans its whole buffer,
+            // and that must stay on the sorted-key path.
+            if (v.replays_source() && !v.raw_slice().empty()) {
                 auto preserved = preserve_source(v);
                 if (preserved.ok() && preserved->is_raw()) {
                     out += preserved->as_raw_text();
