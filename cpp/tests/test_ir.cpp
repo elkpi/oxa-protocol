@@ -564,9 +564,40 @@ void audio_request_role_tests() {
     CHECK(!dump_request_checked(request).ok());
 }
 
-// N-SC-11: a schemas member is walked in document order, so refusal losses
-// follow the schema as it arrived rather than the sorted map order.
+// N-SC-11: refusal losses follow a pre-order walk in document order. The
+// shared vector suite compares losses as unordered sets, so the planners pin
+// the order here instead — first on the cross-language case the other four
+// planners share, then on the schemas members whose sorted map order differs
+// from the order the schema arrived in.
 void schema_loss_order_tests() {
+    {
+        auto parsed = oxa::json::parse(
+            R"({"type":"OBJECT","properties":{"due":{"type":"STRING","propertyOrdering":["due"]},"note":{"type":"STRING","example":"x"},"size":{"type":"INTEGER","format":"int32"},"flag":{"type":"TYPE_UNSPECIFIED"},"odd":{"type":"STRING","x-vendor":1}},"example":{"a":1},"propertyOrdering":["due","note","size","flag","odd"]})");
+        CHECK_MSG(parsed.ok(), "cross-language order case must parse");
+        SchemaSite site;
+        site.path = "tools[1].input_schema";
+        site.schema = std::move(parsed).value();
+        site.source = "gemini-schema";
+        auto planned = plan_schema(site, "json-schema");
+        CHECK_MSG(planned.ok(), "planner must not raise");
+        const std::vector<std::pair<const char*, const char*>> want{
+            {"/example", "example"},
+            {"/propertyOrdering", "propertyOrdering"},
+            {"/properties/due/propertyOrdering", "propertyOrdering"},
+            {"/properties/note/example", "example"},
+            {"/properties/size/format", "format"},
+            {"/properties/flag/type", "type"},
+            {"/properties/odd/x-vendor", "x-vendor"},
+        };
+        const auto& plan = planned.value();
+        CHECK_MSG(plan.issues.size() == want.size(), "one issue per violation");
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            CHECK_MSG(plan.issues[i].pointer == want[i].first,
+                      std::string("issue ") + std::to_string(i) + " got " + plan.issues[i].pointer);
+            CHECK_MSG(plan.issues[i].keyword == want[i].second,
+                      std::string("issue ") + std::to_string(i) + " got " + plan.issues[i].keyword);
+        }
+    }
     struct Case {
         const char* schema;
         std::vector<const char*> want;
