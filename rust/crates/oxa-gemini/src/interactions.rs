@@ -526,6 +526,7 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, plan.losses));
     };
     let (mut wire, losses) = encode_request_json(&planned, config)?;
+    let mut cursor = 0;
     for tool in planned.tools.iter().flatten() {
         let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
         else {
@@ -538,14 +539,16 @@ pub fn encode_request_json_strict_schema(
             &[oxa_ir::WireStep::Key("parameters")],
             schema,
             Some(raw),
+            cursor,
         )
         .map_err(|error| Error::new(error.to_string()))?;
-        if !found {
-            return Err(Error::new(format!(
+        let found = found.ok_or_else(|| {
+            Error::new(format!(
                 "interactions: tool {:?} reached no wire slot for its schema",
                 tool.name
-            )));
-        }
+            ))
+        })?;
+        cursor = found + 1;
         wire = next;
     }
     Ok((Some(wire), losses))
@@ -555,17 +558,32 @@ pub fn encode_request_json(
     request: &Request,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
-    // Keep the opaque response schema out of the intermediate IR Value. Its
-    // nesting limit is checked separately and its text is restored below.
-    let mut shallow = request.clone();
-    if let Some(ResponseFormat::JsonSchema { schema, .. }) = shallow
-        .params
-        .as_mut()
-        .and_then(|p| p.response_format.as_mut())
-    {
-        schema.clear();
-    }
-    let value = serde_json::to_value(&shallow)?;
+    // Keep the opaque response schema out of the intermediate IR Value only
+    // when a source text will be spliced back below; the schema value's own
+    // depth stays the default encoder's business.
+    let splices_source = matches!(
+        request
+            .params
+            .as_ref()
+            .and_then(|p| p.response_format.as_ref()),
+        Some(ResponseFormat::JsonSchema {
+            schema_raw: Some(_),
+            ..
+        })
+    );
+    let value = if splices_source {
+        let mut shallow = request.clone();
+        if let Some(ResponseFormat::JsonSchema { schema, .. }) = shallow
+            .params
+            .as_mut()
+            .and_then(|p| p.response_format.as_mut())
+        {
+            schema.clear();
+        }
+        serde_json::to_value(&shallow)?
+    } else {
+        serde_json::to_value(request)?
+    };
     let mut losses = Vec::new();
     let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
@@ -788,15 +806,17 @@ pub fn encode_request_json(
     }
     let text = serialize_steps_with_raw_arguments(out, "input", &raw_arguments)?;
     // Restore the response_format schema source text for JSON-text callers
-    // (spec/01 §3.7.1). The sidecar is in-memory only.
+    // (spec/01 §3.7.1). The sidecar is in-memory only; without it the wire
+    // already carries the value's own serialization.
     if let Some(ResponseFormat::JsonSchema {
-        schema, schema_raw, ..
+        schema,
+        schema_raw: Some(raw),
+        ..
     }) = request
         .params
         .as_ref()
         .and_then(|p| p.response_format.as_ref())
     {
-        let fallback = Value::Object(schema.clone()).to_string();
         let text = oxa_ir::insert_schema_raw_wire(
             text,
             &[
@@ -804,7 +824,7 @@ pub fn encode_request_json(
                 oxa_ir::WirePath::key("schema"),
             ],
             &Value::Object(schema.clone()),
-            Some(schema_raw.as_deref().unwrap_or(&fallback)),
+            Some(raw),
         )
         .map_err(|e| Error::new(e.to_string()))?;
         return Ok((text, losses));

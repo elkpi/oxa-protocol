@@ -52,6 +52,7 @@ pub fn encode_request_json_strict_schema(
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
     let mut text = text;
+    let mut cursor = 0;
     for tool in planned.tools.iter().flatten() {
         let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
         else {
@@ -70,14 +71,16 @@ pub fn encode_request_json_strict_schema(
             ],
             schema,
             Some(raw),
+            cursor,
         )
         .map_err(|error| Error::new(error.to_string()))?;
-        if !found {
-            return Err(Error::new(format!(
+        let found = found.ok_or_else(|| {
+            Error::new(format!(
                 "chatcompletions: tool {:?} reached no wire slot for its schema",
                 tool.name
-            )));
-        }
+            ))
+        })?;
+        cursor = found + 1;
         text = next;
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {

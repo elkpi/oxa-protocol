@@ -145,7 +145,9 @@ pub enum WireStep<'a> {
 ///
 /// The target encoder filters, merges, or groups tools, so an IR index does not
 /// name the wire slot. Matching on the tool's own `name` keeps the schema with
-/// its tool. `Ok(false)` means no such tool reached the wire.
+/// its tool, and the slot's current value must equal `schema` before the splice,
+/// so two tools that share a wire name cannot capture each other's text. Scan
+/// candidates from `start`; `Ok(None)` means no such tool reached the wire.
 pub fn splice_named_tool_schema(
     text: String,
     name: &str,
@@ -153,15 +155,16 @@ pub fn splice_named_tool_schema(
     schema_steps: &[WireStep],
     schema: &Value,
     raw: Option<&str>,
-) -> Result<(String, bool), Error> {
+    start: usize,
+) -> Result<(String, Option<usize>), Error> {
     let Some(raw) = raw else {
-        return Ok((text, false));
+        return Ok((text, None));
     };
     let Some(tools_text) = raw_json_at_wire(&text, &[WirePath::key("tools")])? else {
-        return Ok((text, false));
+        return Ok((text, None));
     };
     let items: Vec<&RawValue> = serde_json::from_str(tools_text)?;
-    for (index, item) in items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate().skip(start) {
         let Some(found) = raw_json_at_wire(item.get(), &wire_steps(name_steps))? else {
             continue;
         };
@@ -170,10 +173,16 @@ pub fn splice_named_tool_schema(
         }
         let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
         path.extend(wire_steps(schema_steps));
+        let Some(slot) = raw_json_at_wire(item.get(), &wire_steps(schema_steps))? else {
+            continue;
+        };
+        if !crate::schema_dialect::schema_source_matches_value(slot, schema) {
+            continue;
+        }
         let text = insert_schema_raw_wire(text, &path, schema, Some(raw))?;
-        return Ok((text, true));
+        return Ok((text, Some(index)));
     }
-    Ok((text, false))
+    Ok((text, None))
 }
 
 fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {

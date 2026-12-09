@@ -1353,6 +1353,7 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
         return Err(Error::new("gemini: strict plan refused without an error"));
     };
     let mut raw = raw;
+    let mut cursor = 0;
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
         let (Some(schema), Some(text)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
         else {
@@ -1377,14 +1378,16 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
             ],
             schema,
             Some(text),
+            cursor,
         )
         .map_err(|error| Error::new(error.to_string()))?;
-        if !found {
-            return Err(Error::new(format!(
+        let found = found.ok_or_else(|| {
+            Error::new(format!(
                 "gemini: tool {:?} reached no wire slot for its schema",
                 tool.name
-            )));
-        }
+            ))
+        })?;
+        cursor = found + 1;
         raw = next;
     }
     Ok(raw)
