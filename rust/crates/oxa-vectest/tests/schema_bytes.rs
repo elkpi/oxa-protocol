@@ -95,8 +95,28 @@ fn json_strict_entries_keep_schema_source_bytes() {
     );
 }
 
-/// A stale tool source with a repeated member name fails closed (N-SC-12)
-/// instead of silently using the merged value.
+/// A Chat Completions decode keeps each function tool's schema source, so the
+/// same face's strict JSON entry writes it back verbatim (N-SC-13).
+#[test]
+fn chat_decode_keeps_tool_schema_source() {
+    let input = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{ "type":"object", "title":"A", "maximum":1E+2 }}}]}"#;
+    let request = chatcompletions::decode_request_json(input, &chatcompletions::Config::default())
+        .expect("decode")
+        .0;
+    let text = chatcompletions::encode_request_json_strict_schema(
+        &request,
+        &chatcompletions::Config::default(),
+        "",
+    )
+    .expect("encode")
+    .0
+    .expect("document");
+    assert!(
+        text.contains(r#"{ "type":"object", "title":"A", "maximum":1E+2 }"#),
+        "{text}"
+    );
+}
+
 #[test]
 fn duplicate_tool_source_keys_are_structural_errors() {
     let mut request = gemini_request();
@@ -110,4 +130,142 @@ fn duplicate_tool_source_keys_are_structural_errors() {
     )
     .expect_err("duplicate member");
     assert!(error.to_string().contains("repeats member name"), "{error}");
+}
+
+fn function_tool(name: &str, raw: &str) -> oxa_ir::Tool {
+    oxa_ir::Tool {
+        tool_type: Some(oxa_ir::ToolType::Function),
+        name: name.into(),
+        description: None,
+        input_schema: Some(serde_json::from_str(raw).expect("schema")),
+        input_schema_raw: Some(raw.into()),
+        strict: None,
+        format: None,
+        native: Vec::new(),
+        source: None,
+        definition: None,
+    }
+}
+
+fn dropped_native() -> oxa_ir::Tool {
+    oxa_ir::Tool {
+        tool_type: Some(oxa_ir::ToolType::Native),
+        name: "dropped".into(),
+        description: None,
+        input_schema: None,
+        input_schema_raw: None,
+        strict: None,
+        format: None,
+        native: Vec::new(),
+        source: Some("openai".into()),
+        definition: Some("{}".into()),
+    }
+}
+
+/// A dropped tool ahead of two functions once shifted the IR index. Each raw
+/// schema must follow the tool it belongs to, by name.
+#[test]
+fn tool_source_follows_its_own_tool() {
+    let a = r#"{ "type":"object", "title":"A" }"#;
+    let b = r#"{ "type":"object", "title":"B" }"#;
+    let mut request = gemini_request();
+    request.tools = Some(vec![
+        dropped_native(),
+        function_tool("a", a),
+        function_tool("b", b),
+    ]);
+    let cc = chatcompletions::Config::default();
+    let rc = responses::Config::default();
+    let ac = anthropic::Config::default();
+    let gc = gemini::Config::default();
+    let mut outputs = vec![
+        chatcompletions::encode_request_json_strict_schema(&request, &cc, "named")
+            .expect("chat")
+            .0
+            .expect("chat doc"),
+        responses::encode_request_json_strict_schema(&request, &rc, "named")
+            .expect("responses")
+            .0
+            .expect("responses doc"),
+        anthropic::encode_request_json_strict_schema(&request, &ac, "named")
+            .expect("anthropic")
+            .0
+            .expect("anthropic doc"),
+        gemini::encode_request_json_strict_schema(&request, &gc, "")
+            .expect("gemini")
+            .0
+            .expect("gemini doc"),
+        gemini::interactions::encode_request_json_strict_schema(&request, &gc)
+            .expect("interactions")
+            .0
+            .expect("interactions doc"),
+    ];
+    for text in outputs.drain(..) {
+        let at = text.find(a).unwrap_or_else(|| panic!("missing A: {text}"));
+        let bt = text.find(b).unwrap_or_else(|| panic!("missing B: {text}"));
+        assert!(at < bt, "A must precede B: {text}");
+        assert!(!text.contains("\"dropped\""), "{text}");
+    }
+}
+
+/// A malformed retained tool source is a structural error while planning.
+#[test]
+fn malformed_tool_source_is_a_structural_error() {
+    let mut request = gemini_request();
+    request.tools.as_mut().unwrap()[0].native.clear();
+    request.tools.as_mut().unwrap()[0].input_schema = Some(serde_json::json!({"type":"number"}));
+    request.tools.as_mut().unwrap()[0].input_schema_raw = Some("{".into());
+    let error = chatcompletions::encode_request_strict_schema(
+        &request,
+        &chatcompletions::Config::default(),
+        "",
+    )
+    .expect_err("malformed source");
+    assert!(error.to_string().contains("not valid JSON"), "{error}");
+}
+
+/// A 128-level response schema survives every strict JSON entry, including a
+/// non-canonical leaf token (1E+2), which the source text preserves verbatim.
+#[test]
+fn deep_response_schema_survives_every_json_entry() {
+    let mut raw = "1E+2".to_string();
+    let mut value = serde_json::Value::from(100);
+    for _ in 1..128 {
+        raw = format!("[{raw}]");
+        value = serde_json::Value::Array(vec![value]);
+    }
+    let mut request = gemini_request();
+    request
+        .params
+        .get_or_insert_with(Default::default)
+        .response_format = Some(oxa_ir::ResponseFormat::JsonSchema {
+        name: "named".into(),
+        schema: serde_json::Map::from_iter([
+            ("type".to_string(), serde_json::json!("NUMBER")),
+            ("default".to_string(), value),
+        ]),
+        schema_raw: Some(format!(r#"{{"type":"NUMBER","default":{raw}}}"#)),
+        description: None,
+        strict: None,
+    });
+    let cc = chatcompletions::Config::default();
+    let rc = responses::Config::default();
+    let ac = anthropic::Config::default();
+    for text in [
+        chatcompletions::encode_request_json_strict_schema(&request, &cc, "")
+            .expect("chat")
+            .0
+            .expect("chat doc"),
+        responses::encode_request_json_strict_schema(&request, &rc, "")
+            .expect("responses")
+            .0
+            .expect("responses doc"),
+        anthropic::encode_request_json_strict_schema(&request, &ac, "")
+            .expect("anthropic")
+            .0
+            .expect("anthropic doc"),
+    ] {
+        assert!(text.contains(r#""type":"number""#), "{text}");
+        assert!(text.contains("1E+2"), "leaf token lost: {text}");
+    }
 }
