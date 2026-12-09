@@ -382,19 +382,25 @@ std::vector<Child> Planner::check_shape(json::Value& value, Shape shape, const s
         if (shape == Shape::Any) return {};
         if (shape == Shape::Schemas) {
             std::vector<Child> children;
-            for (auto& [name, child] : value.as_object()) {
+            // N-SC-11: a schemas member is walked in document order, so losses
+            // follow the schema as it arrived, not the sorted map order.
+            for (const std::string& name : json::detail::ordered_keys(value)) {
+                json::Value* child = find_mut(value, name);
+                if (child == nullptr) continue;
                 const std::string at_child = at + "/" + escape_pointer(name);
-                if (child.is_object()) children.push_back(Child{&child, at_child});
+                if (child->is_object()) children.push_back(Child{child, at_child});
                 else issue(at_child, keyword, not_object(keyword));
             }
             return children;
         }
         if (shape == Shape::StringMapArrays) {
-            for (const auto& [name, child] : value.as_object()) {
+            for (const std::string& name : json::detail::ordered_keys(value)) {
+                const json::Value* child = value.find(name);
+                if (child == nullptr) continue;
                 const std::string at_child = at + "/" + escape_pointer(name);
-                bool valid = child.is_array() && !child.as_array().empty();
+                bool valid = child->is_array() && !child->as_array().empty();
                 if (valid) {
-                    for (const json::Value& item : child.as_array()) {
+                    for (const json::Value& item : child->as_array()) {
                         if (!item.is_string()) {
                             valid = false;
                             break;

@@ -2,6 +2,7 @@
 // event-stream invariant checker tests (INV-1, INV-5, INV-6).
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "test_util.hpp"
 
 using namespace oxa::ir;
@@ -563,6 +564,39 @@ void audio_request_role_tests() {
     CHECK(!dump_request_checked(request).ok());
 }
 
+// N-SC-11: a schemas member is walked in document order, so refusal losses
+// follow the schema as it arrived rather than the sorted map order.
+void schema_loss_order_tests() {
+    struct Case {
+        const char* schema;
+        std::vector<const char*> want;
+    };
+    const Case cases[] = {
+        {R"({"properties":{"z":{"q1":1},"m":{"q2":2},"a":{"q3":3}}})",
+         {"/properties/z/q1", "/properties/m/q2", "/properties/a/q3"}},
+        {R"({"$defs":{"z":{"q1":1},"a":{"q2":2}}})", {"/$defs/z/q1", "/$defs/a/q2"}},
+        {R"({"patternProperties":{"z":{"q1":1},"a":{"q2":2}}})",
+         {"/patternProperties/z/q1", "/patternProperties/a/q2"}},
+        {R"({"dependentSchemas":{"z":{"q1":1},"a":{"q2":2}}})",
+         {"/dependentSchemas/z/q1", "/dependentSchemas/a/q2"}},
+    };
+    for (const Case& test : cases) {
+        auto parsed = oxa::json::parse(test.schema);
+        CHECK_MSG(parsed.ok(), test.schema);
+        SchemaSite site;
+        site.path = "tools[0].input_schema";
+        site.schema = std::move(parsed).value();
+        site.source = "json-schema";
+        auto planned = plan_schema(site, "json-schema");
+        CHECK_MSG(planned.ok(), test.schema);
+        const auto& plan = planned.value();
+        CHECK_MSG(plan.issues.size() == test.want.size(), test.schema);
+        for (std::size_t i = 0; i < test.want.size(); ++i)
+            CHECK_MSG(plan.issues[i].pointer == test.want[i],
+                      std::string(test.schema) + " got " + plan.issues[i].pointer);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -571,6 +605,7 @@ int main() {
     part_signature_tests();
     checker_tests();
     audio_request_role_tests();
+    schema_loss_order_tests();
     std::puts("test_ir: all checks passed");
     return 0;
 }
