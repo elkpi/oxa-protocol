@@ -19,6 +19,7 @@ import type {
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   planStrictRequest,
+  requestSchemaSites,
   SCHEMA_TARGET_JSON_SCHEMA,
 } from "../../ir/index.js";
 import {
@@ -678,6 +679,9 @@ export function encodeRequestStrictSchema(
   // N-SC-12: structural errors outrank a schema refusal. Probe only when the
   // plan refuses, so a successful strict encode runs once and maps the model
   // once.
+  // A stale schema source fails before the plan rewrites it (spec/01
+  // §3.7.1); otherwise the rewrite would launder the old text.
+  for (const site of requestSchemaSites(request)) assertSourceMatches(site.schema);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: true,
     anonymousNameLossDetail:

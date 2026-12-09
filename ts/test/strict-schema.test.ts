@@ -613,6 +613,29 @@ test("a stale schema source fails before the Gemini plan rewrites it", () => {
   );
 });
 
+test("a stale schema source fails for a non-Gemini target too", () => {
+  const wire = parseJson(
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":{"type":"string","pattern":"^x$","title":"original"}}}',
+  );
+  const { value } = gemini.decodeRequestJSON(JSON.stringify(wire));
+  const schema = (value.params!.response_format as { schema: JsonObject })
+    .schema;
+  (schema as { title?: string }).title = "edited";
+  const named = {
+    ...value,
+    params: {
+      ...value.params,
+      response_format: { ...value.params!.response_format, name: "named" },
+    },
+  };
+  for (const encode of [
+    chatcompletions.encodeRequestStrictSchema,
+    responses.encodeRequestStrictSchema,
+    anthropic.encodeRequestStrictSchema,
+  ])
+    assert.throws(() => encode(named as never), /no longer matches/);
+});
+
 test("strict encoders refuse an anonymous format without a fallback name", () => {
   const cc = chatcompletions.encodeRequestStrictSchema(
     request({ responseFormat: anonymous() }),
