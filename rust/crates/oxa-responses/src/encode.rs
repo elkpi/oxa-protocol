@@ -53,18 +53,19 @@ pub fn encode_request_json_strict_schema(
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
     let mut text = text;
+    let slots = response_function_slots(&text)?;
     for tool in planned.tools.iter().flatten() {
         let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
         else {
             continue;
         };
-        let path = response_tool_schema_path(&text, &tool.name)?.ok_or_else(|| {
+        let slot = response_schema_slot(&slots, &text, &tool.name, schema)?.ok_or_else(|| {
             Error::new(format!(
                 "responses: tool {:?} reached no wire slot for its schema",
                 tool.name
             ))
         })?;
-        text = oxa_ir::insert_schema_raw_wire(text, &path, schema, Some(raw))
+        text = oxa_ir::insert_schema_raw_wire(text, &slot.path, schema, Some(raw))
             .map_err(|error| Error::new(error.to_string()))?;
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
@@ -89,18 +90,27 @@ pub fn encode_request_json_strict_schema(
     Ok((Some(text), losses))
 }
 
-// Responses groups dotted function names into namespace/toolbox arrays. Walk
-// the actual output tree so a source schema is applied to its own wire tool.
-fn response_tool_schema_path(
-    text: &str,
-    name: &str,
-) -> Result<Option<Vec<oxa_ir::WirePath>>, Error> {
+// Responses groups dotted function names into namespace/toolbox arrays, and a
+// wire name can lose middle segments ("ns.ops.read" is written as "read").
+// Walk the output tree once, then match a schema source to its own wire tool by
+// name and by the slot's current value, so grouped or repeated names cannot
+// capture each other's text.
+struct ResponseSchemaSlot {
+    path: Vec<oxa_ir::WirePath>,
+    /// The container chain joined with the wire tool's own name.
+    full_name: String,
+    /// The container chain the wire tool sits under.
+    prefix: String,
+    local_name: String,
+}
+
+fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error> {
     fn visit(
         raw: &str,
         prefix: &str,
-        name: &str,
         path: &[oxa_ir::WirePath],
-    ) -> Result<Option<Vec<oxa_ir::WirePath>>, Error> {
+        out: &mut Vec<ResponseSchemaSlot>,
+    ) -> Result<(), Error> {
         let items: Vec<&serde_json::value::RawValue> =
             serde_json::from_str(raw).map_err(|e| Error::new(e.to_string()))?;
         for (index, item) in items.iter().enumerate() {
@@ -114,33 +124,76 @@ fn response_tool_schema_path(
                 .get("name")
                 .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
                 .unwrap_or_default();
-            let full = if prefix.is_empty() || local.starts_with(&format!("{prefix}.")) {
-                local
-            } else {
-                format!("{prefix}.{local}")
-            };
             let mut next = path.to_vec();
             next.push(oxa_ir::WirePath::Index(index));
             if kind == "namespace" || kind == "toolbox" {
+                let child_prefix = if prefix.is_empty() {
+                    local.clone()
+                } else {
+                    format!("{prefix}.{local}")
+                };
                 if let Some(children) = fields.get("tools") {
                     next.push(oxa_ir::WirePath::key("tools"));
-                    if let Some(found) = visit(children.get(), &full, name, &next)? {
-                        return Ok(Some(found));
-                    }
+                    visit(children.get(), &child_prefix, &next, out)?;
                 }
-            } else if kind == "function" && full == name && fields.contains_key("parameters") {
-                next.push(oxa_ir::WirePath::key("parameters"));
-                return Ok(Some(next));
+            } else if kind == "function" && fields.contains_key("parameters") {
+                let full_name = if prefix.is_empty() {
+                    local.clone()
+                } else {
+                    format!("{prefix}.{local}")
+                };
+                let mut slot_path = next;
+                slot_path.push(oxa_ir::WirePath::key("parameters"));
+                out.push(ResponseSchemaSlot {
+                    path: slot_path,
+                    full_name,
+                    prefix: prefix.to_string(),
+                    local_name: local,
+                });
             }
         }
-        Ok(None)
+        Ok(())
     }
     let Some(tools) =
         oxa_ir::raw_json_at(text, &["tools"]).map_err(|e| Error::new(e.to_string()))?
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    visit(tools, "", name, &[oxa_ir::WirePath::key("tools")])
+    let mut out = Vec::new();
+    visit(tools, "", &[oxa_ir::WirePath::key("tools")], &mut out)?;
+    Ok(out)
+}
+
+/// Finds the wire slot an IR tool's schema source belongs to. A wire tool
+/// matches its IR name exactly, or — when the encoder kept only the last
+/// dotted segment — by that segment under the same container chain. The slot
+/// must currently hold the schema, so grouped or repeated names cannot
+/// capture each other's source.
+fn response_schema_slot<'a>(
+    slots: &'a [ResponseSchemaSlot],
+    text: &str,
+    name: &str,
+    schema: &Value,
+) -> Result<Option<&'a ResponseSchemaSlot>, Error> {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    for slot in slots {
+        let dotted = !slot.prefix.is_empty()
+            && name.starts_with(&format!("{}.", slot.prefix))
+            && slot.local_name == last
+            && slot.full_name == format!("{}.{}", slot.prefix, last);
+        if slot.full_name != name && !dotted {
+            continue;
+        }
+        let Some(current) = oxa_ir::raw_json_at_wire(text, &slot.path)
+            .map_err(|error| Error::new(error.to_string()))?
+        else {
+            continue;
+        };
+        if oxa_ir::schema_source_matches_value(current, schema) {
+            return Ok(Some(slot));
+        }
+    }
+    Ok(None)
 }
 
 /// Plans the request for the JSON Schema target, mapping a planning error to
@@ -1055,7 +1108,11 @@ fn build_nested_container(
             }
             m += 1;
         }
-        let nested_def = build_nested_container(&path_stack[1..], &tools[k..m])?;
+        let group_path = sub_path.as_ref().unwrap();
+        // Each sibling group rebuilds from its own entry: reusing the first
+        // group's stack once named every nested toolbox after `a`.
+        let group_entry = group_path[1].clone();
+        let nested_def = build_nested_container(std::slice::from_ref(&group_entry), &tools[k..m])?;
         if let Some(raw) = nested_def.raw {
             child_tools.push(raw);
         }
