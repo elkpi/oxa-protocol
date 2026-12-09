@@ -355,6 +355,50 @@ fn span_splice_rejects_a_non_character_boundary() {
     assert!(error.to_string().contains("character boundary"), "{error}");
 }
 
+/// The batch splice helper validates the source it writes, exactly like the
+/// single-tool helper: a stale, truncated, or repeated-member source is a
+/// structural error (N-SC-12, N-SC-13), never silently written.
+#[test]
+fn batch_splice_validates_the_source_it_writes() {
+    let wire = r#"{"tools":[{"name":"f","parameters":{"type":"object"}}]}"#;
+    let schema = serde_json::json!({"type":"object"});
+    let name_steps = [oxa_ir::WireStep::Key("name")];
+    let schema_steps = [oxa_ir::WireStep::Key("parameters")];
+    for (raw, expected) in [
+        (r#"{"type":"string"}"#, "does not match"),
+        ("{", "not valid JSON"),
+        (
+            r#"{"type":"object","type":"object"}"#,
+            "repeats member name",
+        ),
+    ] {
+        let result = oxa_ir::splice_named_tool_schemas(
+            wire.into(),
+            &name_steps,
+            &[oxa_ir::ToolSchemaSplice {
+                name: "f",
+                schema: &schema,
+                raw: Some(raw),
+                schema_steps: &schema_steps,
+            }],
+        );
+        let error = result.expect_err("invalid source must be refused");
+        assert!(error.contains(expected), "{raw:?}: {error}");
+    }
+    let kept = oxa_ir::splice_named_tool_schemas(
+        wire.into(),
+        &name_steps,
+        &[oxa_ir::ToolSchemaSplice {
+            name: "f",
+            schema: &schema,
+            raw: Some(r#"{ "type":"object" }"#),
+            schema_steps: &schema_steps,
+        }],
+    )
+    .expect("a verified source is written");
+    assert!(kept.contains(r#"{ "type":"object" }"#), "{kept}");
+}
+
 #[test]
 fn deep_response_schema_survives_every_json_entry() {
     let mut raw = "1E+2".to_string();

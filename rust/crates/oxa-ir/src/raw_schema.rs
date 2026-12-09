@@ -141,6 +141,48 @@ pub enum WireStep<'a> {
     Index(usize),
 }
 
+/// Whether a wire tool can hold `name`'s schema. Native declarations restore
+/// their bytes verbatim from `definition` (spec/16), so only function-shaped
+/// declarations qualify: a top-level string `type` either says `function` or is
+/// absent, the tool name must equal the IR name, and the schema slot must
+/// currently hold the schema.
+fn tool_holds_schema(
+    item: &RawValue,
+    name_steps: &[WirePath],
+    schema_steps: &[WirePath],
+    name: &str,
+    schema: &Value,
+) -> Result<bool, Error> {
+    if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])? {
+        let kind: Value = serde_json::from_str(kind)?;
+        if kind.as_str().is_some_and(|kind| kind != "function") {
+            return Ok(false);
+        }
+    }
+    let Some(found) = raw_json_at_wire(item.get(), name_steps)? else {
+        return Ok(false);
+    };
+    if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
+        return Ok(false);
+    }
+    let Some(slot) = raw_json_at_wire(item.get(), schema_steps)? else {
+        return Ok(false);
+    };
+    Ok(crate::schema_dialect::schema_source_matches_value(
+        slot, schema,
+    ))
+}
+
+fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {
+    steps
+        .iter()
+        .map(|step| match step {
+            WireStep::Key(name) => WirePath::key(name),
+            WireStep::Index(index) => WirePath::Index(*index),
+        })
+        .collect()
+}
+
 /// Splices a tool's verified schema text onto the wire tool of the same name.
 ///
 /// The target encoder filters, merges, or groups tools, so an IR index does not
@@ -159,53 +201,25 @@ pub fn splice_named_tool_schema(
     raw: Option<&str>,
     start: usize,
 ) -> Result<(String, Option<usize>), Error> {
+    let name_steps = wire_steps(name_steps);
+    let schema_steps = wire_steps(schema_steps);
     let Some(tools_text) = raw_json_at_wire(&text, &[WirePath::key("tools")])? else {
         return Ok((text, None));
     };
     let items: Vec<&RawValue> = serde_json::from_str(tools_text)?;
     for (index, item) in items.iter().enumerate().skip(start) {
-        // Native declarations restore their bytes verbatim from `definition`
-        // (spec/16); only function-shaped declarations take schema source
-        // text. A top-level string `type` names the shape on every face that
-        // renders one; function declarations either say `function` or carry
-        // no type at all.
-        if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])? {
-            let kind: Value = serde_json::from_str(kind)?;
-            if kind.as_str().is_some_and(|kind| kind != "function") {
-                continue;
-            }
-        }
-        let Some(found) = raw_json_at_wire(item.get(), &wire_steps(name_steps))? else {
-            continue;
-        };
-        if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
-            continue;
-        }
-        let Some(slot) = raw_json_at_wire(item.get(), &wire_steps(schema_steps))? else {
-            continue;
-        };
-        if !crate::schema_dialect::schema_source_matches_value(slot, schema) {
+        if !tool_holds_schema(item, &name_steps, &schema_steps, name, schema)? {
             continue;
         }
         let Some(raw) = raw else {
             return Ok((text, Some(index)));
         };
         let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
-        path.extend(wire_steps(schema_steps));
+        path.extend(schema_steps.iter().cloned());
         let text = insert_schema_raw_wire(text, &path, schema, Some(raw))?;
         return Ok((text, Some(index)));
     }
     Ok((text, None))
-}
-
-fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {
-    steps
-        .iter()
-        .map(|step| match step {
-            WireStep::Key(name) => WirePath::key(name),
-            WireStep::Index(index) => WirePath::Index(*index),
-        })
-        .collect()
 }
 
 /// One tool's schema source for [`splice_named_tool_schemas`]. `schema_steps`
@@ -215,20 +229,26 @@ pub struct ToolSchemaSplice<'a> {
     pub name: &'a str,
     pub schema: &'a Value,
     pub raw: Option<&'a str>,
-    pub schema_steps: Vec<WireStep<'a>>,
+    pub schema_steps: &'a [WireStep<'a>],
 }
 
 /// Locates every tool's schema slot in one pass over the wire `tools` array and
 /// writes all retained sources together, instead of re-parsing the array for
 /// each tool. Matching keeps a source with its own tool: the wire name must
 /// equal the IR name, the slot must currently hold the schema, and tools are
-/// consumed in order (a sourceless tool still occupies its slot). An error
-/// names a tool whose source found no slot.
+/// consumed in order (a sourceless tool still occupies its slot). Every source
+/// is verified against its schema before it is written (N-SC-12, N-SC-13). An
+/// error names a tool whose source is invalid or found no slot. A request with
+/// no retained source returns its text untouched without reading the wire.
 pub fn splice_named_tool_schemas(
     text: String,
     name_steps: &[WireStep],
     splices: &[ToolSchemaSplice],
 ) -> Result<String, String> {
+    if splices.iter().all(|splice| splice.raw.is_none()) {
+        return Ok(text);
+    }
+    let name_steps = wire_steps(name_steps);
     let Some(tools_text) =
         raw_json_at_wire(&text, &[WirePath::key("tools")]).map_err(|error| error.to_string())?
     else {
@@ -245,50 +265,28 @@ pub fn splice_named_tool_schemas(
     let mut cursor = 0;
     let mut sources: Vec<(usize, usize, String)> = Vec::new();
     for splice in splices {
-        let mut scan = cursor;
+        let schema_steps = wire_steps(splice.schema_steps);
         let mut found = None;
-        while scan < items.len() {
-            let index = scan;
-            scan += 1;
-            let item = items[index];
-            // Native declarations keep their `definition` bytes (spec/16).
-            if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])
+        for (offset, item) in items.iter().enumerate().skip(cursor) {
+            if tool_holds_schema(item, &name_steps, &schema_steps, splice.name, splice.schema)
                 .map_err(|error| error.to_string())?
             {
-                let kind: Value = serde_json::from_str(kind).map_err(|error| error.to_string())?;
-                if kind.as_str().is_some_and(|kind| kind != "function") {
-                    continue;
-                }
+                found = Some((offset, item));
+                break;
             }
-            let Some(name) = raw_json_at_wire(item.get(), &wire_steps(name_steps))
-                .map_err(|error| error.to_string())?
-            else {
-                continue;
-            };
-            if serde_json::from_str::<Value>(name)
-                .map_err(|error| error.to_string())?
-                .as_str()
-                != Some(splice.name)
-            {
-                continue;
-            }
-            let Some(slot) = raw_json_at_wire(item.get(), &wire_steps(&splice.schema_steps))
-                .map_err(|error| error.to_string())?
-            else {
-                continue;
-            };
-            if !crate::schema_dialect::schema_source_matches_value(slot, splice.schema) {
-                continue;
-            }
-            let start = slot.as_ptr() as usize - text.as_ptr() as usize;
-            found = Some((index, start, start + slot.len()));
-            break;
         }
         match found {
-            Some((index, start, end)) => {
+            Some((index, item)) => {
                 cursor = index + 1;
                 if let Some(raw) = splice.raw {
-                    sources.push((start, end, raw.to_string()));
+                    crate::schema_dialect::verify_schema_source(raw, splice.schema)?;
+                    let slot = raw_json_at_wire(item.get(), &schema_steps)
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| {
+                            format!("tool {:?} reached no wire slot for its schema", splice.name)
+                        })?;
+                    let start = slot.as_ptr() as usize - text.as_ptr() as usize;
+                    sources.push((start, start + slot.len(), raw.to_string()));
                 }
             }
             None if splice.raw.is_none() => {}
