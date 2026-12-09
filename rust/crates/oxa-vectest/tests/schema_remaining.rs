@@ -1,3 +1,6 @@
+use oxa_anthropic as anthropic;
+use oxa_chatcompletions as chatcompletions;
+use oxa_gemini as gemini;
 use oxa_ir::ResponseFormat;
 use serde_json::{Value, json};
 
@@ -236,6 +239,84 @@ fn interactions_reject_a_stale_deep_source() {
         let error = encode.expect_err("stale source");
         assert!(error.to_string().contains("does not match"), "{error}");
     }
+}
+
+/// A tool without retained source still occupies its wire slot: the next
+/// same-name tool must not capture it, on any face.
+#[test]
+fn sourceless_tools_keep_their_schema_slots() {
+    let wire = r#"{"model":"m","max_tokens":42,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","title":"equal"}},{"name":"f","input_schema":{ "type":"object", "title":"equal" }}]}"#;
+    let kept = r#"{ "type":"object", "title":"equal" }"#;
+    let (mut request, _) = oxa_anthropic::decode_request_json(wire, &Default::default()).unwrap();
+    request.tools.as_mut().unwrap()[0].input_schema_raw = None;
+    let ac = anthropic::Config::default();
+    let cc = chatcompletions::Config::default();
+    let gc = gemini::Config::default();
+    let text = anthropic::encode_request_json_strict_schema(&request, &ac, "")
+        .expect("anthropic")
+        .0
+        .expect("doc");
+    let first_slot = text.find(r#""input_schema":"#).expect("first slot");
+    let second_slot = text[first_slot + 1..]
+        .find(r#""input_schema":"#)
+        .expect("second slot")
+        + first_slot
+        + 1;
+    assert!(
+        !text[first_slot..second_slot].contains(kept),
+        "second tool's source captured the first slot: {text}"
+    );
+    for encode in [
+        chatcompletions::encode_request_json_strict_schema(&request, &cc, "")
+            .expect("chat")
+            .0
+            .expect("chat doc"),
+        gemini::encode_request_json_strict_schema(&request, &gc, "")
+            .expect("gemini")
+            .0
+            .expect("gemini doc"),
+        gemini::interactions::encode_request_json_strict_schema(&request, &gc)
+            .expect("interactions")
+            .0
+            .expect("interactions doc"),
+    ] {
+        let first_member = encode.find(r#""title":"equal""#).expect("first slot");
+        let raw_start = encode.find(r#"{ "type":"object""#).expect("raw start");
+        assert_eq!(
+            encode.matches(kept).count(),
+            1,
+            "source must appear exactly once: {encode}"
+        );
+        assert!(
+            raw_start > first_member,
+            "raw source captured an earlier slot: {encode}"
+        );
+    }
+}
+
+/// Two dotted tool names that the wire writes identically keep their own
+/// sources, in decode order — even when the schema values are equal, so slot
+/// value alone cannot tell them apart.
+#[test]
+fn responses_strict_binds_dotted_names_in_order() {
+    let first = r#"{ "type":"object", "title":"same" }"#;
+    let second = r#"{"title":"same","type": "object"}"#;
+    let wire = format!(
+        r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"ns","tools":[{{"type":"function","name":"ops.read","parameters":{first}}},{{"type":"function","name":"admin.read","parameters":{second}}}]}}]}}"#
+    );
+    let (request, _) = oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
+    let (wire, losses) =
+        oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let wire = wire.expect("document");
+    let at = wire
+        .find(first)
+        .unwrap_or_else(|| panic!("missing ops source: {wire}"));
+    let bt = wire
+        .find(second)
+        .unwrap_or_else(|| panic!("missing admin source: {wire}"));
+    assert!(at < bt, "ops source must precede admin: {wire}");
+    assert!(losses.is_empty(), "{losses:?}");
 }
 
 #[test]

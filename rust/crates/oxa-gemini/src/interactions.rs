@@ -528,28 +528,33 @@ pub fn encode_request_json_strict_schema(
     let (mut wire, losses) = encode_request_json(&planned, config)?;
     let mut cursor = 0;
     for tool in planned.tools.iter().flatten() {
-        let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
-        else {
+        let Some(schema) = &tool.input_schema else {
             continue;
         };
+        let raw = tool.input_schema_raw.as_deref();
         let (next, found) = oxa_ir::splice_named_tool_schema(
-            wire,
+            std::mem::take(&mut wire),
             &tool.name,
             &[oxa_ir::WireStep::Key("name")],
             &[oxa_ir::WireStep::Key("parameters")],
             schema,
-            Some(raw),
+            raw,
             cursor,
         )
         .map_err(|error| Error::new(error.to_string()))?;
-        let found = found.ok_or_else(|| {
-            Error::new(format!(
-                "interactions: tool {:?} reached no wire slot for its schema",
-                tool.name
-            ))
-        })?;
-        cursor = found + 1;
-        wire = next;
+        match found {
+            Some(index) => {
+                cursor = index + 1;
+                wire = next;
+            }
+            None if raw.is_none() => wire = next,
+            None => {
+                return Err(Error::new(format!(
+                    "interactions: tool {:?} reached no wire slot for its schema",
+                    tool.name
+                )));
+            }
+        }
     }
     Ok((Some(wire), losses))
 }

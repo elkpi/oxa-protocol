@@ -1355,16 +1355,16 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
     let mut raw = raw;
     let mut cursor = 0;
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
-        let (Some(schema), Some(text)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
-        else {
+        let Some(schema) = &tool.input_schema else {
             continue;
         };
+        let source = tool.input_schema_raw.as_deref();
         let member = match plan.tool_host(index) {
             oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => "parametersJsonSchema",
             _ => "parameters",
         };
         let (next, found) = oxa_ir::splice_named_tool_schema(
-            raw,
+            std::mem::take(&mut raw),
             &tool.name,
             &[
                 oxa_ir::WireStep::Key("functionDeclarations"),
@@ -1377,18 +1377,23 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
                 oxa_ir::WireStep::Key(member),
             ],
             schema,
-            Some(text),
+            source,
             cursor,
         )
         .map_err(|error| Error::new(error.to_string()))?;
-        let found = found.ok_or_else(|| {
-            Error::new(format!(
-                "gemini: tool {:?} reached no wire slot for its schema",
-                tool.name
-            ))
-        })?;
-        cursor = found + 1;
-        raw = next;
+        match found {
+            Some(found) => {
+                cursor = found + 1;
+                raw = next;
+            }
+            None if source.is_none() => raw = next,
+            None => {
+                return Err(Error::new(format!(
+                    "gemini: tool {:?} reached no wire slot for its schema",
+                    tool.name
+                )));
+            }
+        }
     }
     Ok(raw)
 }
