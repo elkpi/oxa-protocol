@@ -1352,60 +1352,36 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
     let Some(planned) = plan.request.clone() else {
         return Err(Error::new("gemini: strict plan refused without an error"));
     };
-    let mut raw = raw;
-    let mut cursor = 0;
-    // Splice work re-scans the document per tool; skip it entirely when no
-    // tool carries source text (the common case).
-    let any_source = planned
-        .tools
-        .iter()
-        .flatten()
-        .any(|tool| tool.input_schema_raw.is_some());
+    let mut splices = Vec::new();
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
-        if !any_source {
-            break;
-        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };
-        let source = tool.input_schema_raw.as_deref();
         let member = match plan.tool_host(index) {
             oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => "parametersJsonSchema",
             _ => "parameters",
         };
-        let (next, found) = oxa_ir::splice_named_tool_schema(
-            std::mem::take(&mut raw),
-            &tool.name,
-            &[
-                oxa_ir::WireStep::Key("functionDeclarations"),
-                oxa_ir::WireStep::Index(0),
-                oxa_ir::WireStep::Key("name"),
-            ],
-            &[
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
+            schema,
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps: vec![
                 oxa_ir::WireStep::Key("functionDeclarations"),
                 oxa_ir::WireStep::Index(0),
                 oxa_ir::WireStep::Key(member),
             ],
-            schema,
-            source,
-            cursor,
-        )
-        .map_err(|error| Error::new(error.to_string()))?;
-        match found {
-            Some(found) => {
-                cursor = found + 1;
-                raw = next;
-            }
-            None if source.is_none() => raw = next,
-            None => {
-                return Err(Error::new(format!(
-                    "gemini: tool {:?} reached no wire slot for its schema",
-                    tool.name
-                )));
-            }
-        }
+        });
     }
-    Ok(raw)
+    oxa_ir::splice_named_tool_schemas(
+        raw,
+        &[
+            oxa_ir::WireStep::Key("functionDeclarations"),
+            oxa_ir::WireStep::Index(0),
+            oxa_ir::WireStep::Key("name"),
+        ],
+        &splices,
+    )
+    .map_err(|error| Error::new(format!("gemini: {error}")))
 }
 
 pub fn encode_request_json(

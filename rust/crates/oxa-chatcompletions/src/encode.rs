@@ -51,53 +51,30 @@ pub fn encode_request_json_strict_schema(
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
-    let mut text = text;
-    let mut cursor = 0;
-    // Splice work re-scans the document per tool; skip it entirely when no
-    // tool carries source text (the common case).
-    let any_source = planned
-        .tools
-        .iter()
-        .flatten()
-        .any(|tool| tool.input_schema_raw.is_some());
+    let mut splices = Vec::new();
     for tool in planned.tools.iter().flatten() {
-        if !any_source {
-            break;
-        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };
-        let raw = tool.input_schema_raw.as_deref();
-        let (next, found) = oxa_ir::splice_named_tool_schema(
-            std::mem::take(&mut text),
-            &tool.name,
-            &[
-                oxa_ir::WireStep::Key("function"),
-                oxa_ir::WireStep::Key("name"),
-            ],
-            &[
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
+            schema,
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps: vec![
                 oxa_ir::WireStep::Key("function"),
                 oxa_ir::WireStep::Key("parameters"),
             ],
-            schema,
-            raw,
-            cursor,
-        )
-        .map_err(|error| Error::new(error.to_string()))?;
-        match found {
-            Some(index) => {
-                cursor = index + 1;
-                text = next;
-            }
-            None if raw.is_none() => text = next,
-            None => {
-                return Err(Error::new(format!(
-                    "chatcompletions: tool {:?} reached no wire slot for its schema",
-                    tool.name
-                )));
-            }
-        }
+        });
     }
+    let mut text = oxa_ir::splice_named_tool_schemas(
+        text,
+        &[
+            oxa_ir::WireStep::Key("function"),
+            oxa_ir::WireStep::Key("name"),
+        ],
+        &splices,
+    )
+    .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
     }) = planned

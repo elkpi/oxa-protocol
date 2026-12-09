@@ -525,47 +525,21 @@ pub fn encode_request_json_strict_schema(
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
-    let (mut wire, losses) = encode_request_json(&planned, config)?;
-    let mut cursor = 0;
-    // Splice work re-scans the document per tool; skip it entirely when no
-    // tool carries source text (the common case).
-    let any_source = planned
-        .tools
-        .iter()
-        .flatten()
-        .any(|tool| tool.input_schema_raw.is_some());
+    let (wire, losses) = encode_request_json(&planned, config)?;
+    let mut splices = Vec::new();
     for tool in planned.tools.iter().flatten() {
-        if !any_source {
-            break;
-        }
         let Some(schema) = &tool.input_schema else {
             continue;
         };
-        let raw = tool.input_schema_raw.as_deref();
-        let (next, found) = oxa_ir::splice_named_tool_schema(
-            std::mem::take(&mut wire),
-            &tool.name,
-            &[oxa_ir::WireStep::Key("name")],
-            &[oxa_ir::WireStep::Key("parameters")],
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
             schema,
-            raw,
-            cursor,
-        )
-        .map_err(|error| Error::new(error.to_string()))?;
-        match found {
-            Some(index) => {
-                cursor = index + 1;
-                wire = next;
-            }
-            None if raw.is_none() => wire = next,
-            None => {
-                return Err(Error::new(format!(
-                    "interactions: tool {:?} reached no wire slot for its schema",
-                    tool.name
-                )));
-            }
-        }
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps: vec![oxa_ir::WireStep::Key("parameters")],
+        });
     }
+    let wire = oxa_ir::splice_named_tool_schemas(wire, &[oxa_ir::WireStep::Key("name")], &splices)
+        .map_err(|error| Error::new(format!("interactions: {error}")))?;
     Ok((Some(wire), losses))
 }
 
