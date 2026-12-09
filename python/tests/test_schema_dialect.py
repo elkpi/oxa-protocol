@@ -69,3 +69,74 @@ class SchemaDialectTokenTest(unittest.TestCase):
     def test_negative_tool_host_is_absent(self):
         self.assertEqual(tool_host(StrictRequestPlan(None, (), ()), -1), "")
         self.assertEqual(tool_host(StrictRequestPlan(None, (), (), tool_hosts=("host",)), -1), "")
+
+
+def _chat_request(parameters: str):
+    raw = (
+        '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
+        '{"type":"function","function":{"name":"f","parameters":' + parameters + "}}]}"
+    )
+    from oxa.openai.chatcompletions import decode_request_json
+
+    return decode_request_json(raw)[0]
+
+
+class GeminiTypeCheckTest(unittest.TestCase):
+    """Table G judges the `type` member on the host the plan falls back to
+    (spec/23 N-SC-5, N-SC-6, §6)."""
+
+    def test_mixed_case_type_is_refused(self):
+        for spelled in ('"String"', '"sTrInG"'):
+            request = _chat_request('{"type":' + spelled + "}")
+            encoded, losses = gemini_strict(request)
+            self.assertIsNone(encoded, spelled)
+            self.assertEqual(
+                [(loss.path, loss.field) for loss in losses],
+                [("tools[0].input_schema/type", "type")],
+                spelled,
+            )
+
+    def test_non_string_type_is_refused(self):
+        for spelled in ("5", "true", "null", "[]", "{}"):
+            request = _chat_request('{"type":' + spelled + "}")
+            encoded, losses = gemini_strict(request)
+            self.assertIsNone(encoded, spelled)
+            self.assertEqual(
+                [(loss.path, loss.field) for loss in losses],
+                [("tools[0].input_schema/type", "type")],
+                spelled,
+            )
+
+    def test_nested_mixed_case_type_is_refused(self):
+        request = _chat_request('{"type":"string","items":{"type":"String"}}')
+        encoded, losses = gemini_strict(request)
+        self.assertIsNone(encoded)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tools[0].input_schema/items/type", "type")],
+        )
+
+    def test_type_array_keeps_the_json_schema_host(self):
+        # N-SC-9 step 2: the JSON Schema host accepts the array, so it is
+        # written verbatim and never reaches the OpenAPI host.
+        request = _chat_request('{"type":["string","null"]}')
+        encoded, losses = gemini_strict(request)
+        self.assertIsNotNone(encoded)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            encoded["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+            {"type": ["string", "null"]},
+        )
+
+    def test_type_array_refuses_when_the_openapi_host_is_the_only_option(self):
+        # `default` is a Table G keyword only, so the plan falls back to the
+        # OpenAPI host, which takes one type name (spec/23 §6). The two host
+        # checks share no violation, so the JSON Schema host's is reported.
+        request = _chat_request('{"type":["string"],"default":1}')
+        encoded, losses = gemini_strict(request)
+        self.assertIsNone(encoded)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tools[0].input_schema/default", "default")],
+        )
+

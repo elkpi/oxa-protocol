@@ -187,7 +187,7 @@ _SHAPE_JSON_SCHEMA: dict[str, str] = {
 }
 
 _SHAPE_GEMINI_SCHEMA: dict[str, str] = {
-    "type": "type", "format": "string", "title": "string", "description": "string",
+    "type": "typeUpper", "format": "string", "title": "string", "description": "string",
     "pattern": "string", "nullable": "boolean", "enum": "stringArray", "items": "schema",
     "maxItems": "integer", "minItems": "integer", "minProperties": "integer", "maxProperties": "integer",
     "maxLength": "integer", "minLength": "integer", "properties": "schemas",
@@ -301,6 +301,8 @@ class _Planner:
         # Type issues are found first because nullable needs the rewritten type,
         # then emitted when the walk reaches type (N-SC-11 document order).
         deferred_type: list[SchemaIssue] = []
+        # The value Table G validates: R1 may have rewritten a type name.
+        upper_type: Any = None
         if "type" in obj:
             type_path = path + ("type",)
             if self.rewrite:
@@ -322,10 +324,13 @@ class _Planner:
                 else:
                     type_state = 2
             elif self.upper:
-                # R1: a single type name in any letter case becomes uppercase.
+                # R1: only an already-lowercase type name is rewritten; anything
+                # else is left for Table G to judge (spec/23 §6).
                 scalar = obj["type"]
-                if isinstance(scalar, str) and scalar.lower() in _TYPE_NAMES and scalar != scalar.upper():
-                    self.edits.append(_Edit(type_path, scalar.upper()))
+                upper_type = scalar
+                if isinstance(scalar, str) and scalar in _TYPE_NAMES:
+                    upper_type = scalar.upper()
+                    self.edits.append(_Edit(type_path, upper_type))
         drop_format = drop_nullable = widen_type = False
         children: list[tuple[dict[str, Any], SchemaPath, int]] = []
         for keyword in keys:
@@ -333,7 +338,7 @@ class _Planner:
             at = path + (keyword,)
             if self.upper and keyword == "type":
                 # R1 rewrites the type; Table G validates the rewritten spelling.
-                continue
+                value = upper_type
             if self.rewrite:
                 if keyword == "type":
                     self.issues.extend(deferred_type)
@@ -496,7 +501,7 @@ class _Planner:
             if not _is_number(value) or not _is_non_negative_integer(self._number_at(value, path)):
                 invalid()
             return []
-        if shape == "type":
+        if shape in ("type", "typeUpper"):
             if isinstance(value, str) and value.lower() == "type_unspecified":
                 self._issue(path, keyword, _TYPE_UNSPECIFIED_DETAIL)
                 return []
