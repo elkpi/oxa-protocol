@@ -310,6 +310,51 @@ fn responses_strict_keeps_mixed_container_children_in_order() {
     }
 }
 
+/// Two sibling containers may share a name but differ in `type` and
+/// `description`; they must stay distinct on encode (N-R-15).
+#[test]
+fn responses_strict_keeps_same_name_distinct_containers() {
+    let namespace = r#"{"type":"namespace","name":"n","description":"namespace description","tools":[{"type":"function","name":"a","parameters":{ "type":"object", "title":"A" }}]}"#;
+    let toolbox = r#"{"type":"toolbox","name":"n","description":"toolbox description","tools":[{"type":"function","name":"b","parameters":{ "type":"object", "title":"B" }}]}"#;
+    for (first, second) in [(namespace, toolbox), (toolbox, namespace)] {
+        let wire = format!(
+            r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"outer","tools":[{first},{second}]}}]}}"#
+        );
+        let (request, losses) =
+            oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
+        assert!(losses.is_empty(), "{losses:?}");
+        let (wire, losses) =
+            oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
+                .expect("encode");
+        let wire = wire.expect("document");
+        assert!(
+            wire.contains("namespace description"),
+            "namespace container lost: {wire}"
+        );
+        assert!(
+            wire.contains("toolbox description"),
+            "toolbox container lost: {wire}"
+        );
+        assert_eq!(
+            wire.matches(r#""name":"n""#).count(),
+            2,
+            "two distinct containers named n must both render: {wire}"
+        );
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+}
+
+/// The public span helper rejects a boundary inside a multi-byte character
+/// instead of panicking.
+#[test]
+fn span_splice_rejects_a_non_character_boundary() {
+    let text = r#"{"a":"é"}"#.to_string();
+    let inside = text.find('é').unwrap() + 1;
+    let error = oxa_ir::splice_schema_spans_at(text, &[(inside, inside + 1, "{}".into())])
+        .expect_err("must reject a mid-character span");
+    assert!(error.to_string().contains("character boundary"), "{error}");
+}
+
 #[test]
 fn deep_response_schema_survives_every_json_entry() {
     let mut raw = "1E+2".to_string();
