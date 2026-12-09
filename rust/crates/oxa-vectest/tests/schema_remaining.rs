@@ -82,6 +82,162 @@ fn anthropic_decode_keeps_duplicate_names_in_order() {
     );
 }
 
+/// Two tools may share one name. Each schema source must land on its own
+/// wire slot, in decode order.
+#[test]
+fn anthropic_strict_binds_same_name_schemas_in_order() {
+    let wire = r#"{"model":"m","max_tokens":42,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{ "type":"object","title":"first" }},{"name":"f","input_schema":{ "type":"object","title":"second" }}]}"#;
+    let (request, _) = oxa_anthropic::decode_request_json(wire, &Default::default()).unwrap();
+    let (wire, losses) =
+        oxa_anthropic::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let wire = wire.expect("document");
+    let first = wire
+        .find(r#"{ "type":"object","title":"first" }"#)
+        .expect("first source");
+    let second = wire
+        .find(r#"{ "type":"object","title":"second" }"#)
+        .expect("second source");
+    assert!(first < second, "{wire}");
+    assert!(!wire[second..].contains(r#""title":"first""#), "{wire}");
+    assert!(losses.is_empty(), "{losses:?}");
+}
+
+/// A dropped native tool ahead of the function must not shift the binding.
+#[test]
+fn anthropic_strict_binds_after_a_dropped_native() {
+    let wire = r#"{"model":"m","max_tokens":42,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search_20250305","name":"f"},{"name":"f","input_schema":{ "type":"object","title":"kept" }}]}"#;
+    let (request, _) = oxa_anthropic::decode_request_json(wire, &Default::default()).unwrap();
+    let (wire, _) =
+        oxa_anthropic::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let wire = wire.expect("document");
+    assert!(
+        wire.contains(r#"{ "type":"object","title":"kept" }"#),
+        "{wire}"
+    );
+}
+
+/// Sibling toolboxes decode to distinct names. The strict encode must splice
+/// each source onto its own group instead of failing.
+#[test]
+fn responses_strict_binds_sibling_toolboxes() {
+    let wire = r#"{"model":"m","input":"hi","tools":[{"type":"namespace","name":"outer","tools":[{"type":"toolbox","name":"a","tools":[{"type":"function","name":"f","parameters":{ "type":"object", "title":"A" }}]},{"type":"toolbox","name":"b","tools":[{"type":"function","name":"f","parameters":{ "type":"object", "title":"B" }}]}]}]}"#;
+    let (request, _) = oxa_responses::decode_request_json(wire, &Default::default()).unwrap();
+    let (wire, losses) =
+        oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let wire = wire.expect("document");
+    assert!(
+        wire.contains(r#"{ "type":"object", "title":"A" }"#),
+        "{wire}"
+    );
+    assert!(
+        wire.contains(r#"{ "type":"object", "title":"B" }"#),
+        "{wire}"
+    );
+    let a = wire.find(r#""title":"A""#).unwrap();
+    let b = wire.find(r#""title":"B""#).unwrap();
+    assert!(a < b, "{wire}");
+    assert!(losses.is_empty(), "{losses:?}");
+}
+
+/// A dotted function name under a namespace is written with its last segment
+/// only. The strict encode must still find the slot for its schema.
+#[test]
+fn responses_strict_splices_a_dotted_tool_source() {
+    let schema = r#"{ "type":"object", "title":"dotted" }"#;
+    let wire = format!(
+        r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"ns","tools":[{{"type":"function","name":"ops.read","parameters":{schema}}}]}}]}}"#
+    );
+    let (request, _) = oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
+    let (wire, losses) =
+        oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    assert!(
+        wire.expect("document").contains(schema),
+        "losses: {losses:?}"
+    );
+}
+
+/// A 129-level schema that only exists in memory keeps the default encoder's
+/// behavior; the strict encoder still refuses it (N-SC-12).
+#[test]
+fn interactions_default_keeps_memory_only_depth() {
+    let mut request = oxa_gemini::decode_request_json(
+        r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
+    let mut leaf = Value::from(0);
+    for _ in 1..129 {
+        leaf = Value::Array(vec![leaf]);
+    }
+    request
+        .params
+        .get_or_insert_with(Default::default)
+        .response_format = Some(ResponseFormat::JsonSchema {
+        name: String::new(),
+        description: None,
+        strict: None,
+        schema: serde_json::Map::from_iter([
+            ("type".into(), json!("object")),
+            ("default".into(), leaf),
+        ]),
+        schema_raw: None,
+    });
+    let (wire, losses) =
+        oxa_gemini::interactions::encode_request_json(&request, &Default::default())
+            .expect("default encode keeps its own depth rule");
+    assert!(!wire.is_empty());
+    assert!(losses.is_empty(), "{losses:?}");
+    let error =
+        oxa_gemini::interactions::encode_request_json_strict_schema(&request, &Default::default())
+            .expect_err("strict refuses 129 levels");
+    assert!(error.to_string().contains("nesting exceeds"), "{error}");
+}
+
+/// A deep retained source that disagrees with its value is refused at both
+/// entries, without rounding the numbers into agreement.
+#[test]
+fn interactions_reject_a_stale_deep_source() {
+    let mut request = oxa_gemini::decode_request_json(
+        r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
+    let mut leaf = Value::from(9007199254740992_u64);
+    let mut raw = "9007199254740992".to_string();
+    for _ in 1..128 {
+        leaf = Value::Array(vec![leaf]);
+        raw = format!("[{raw}]");
+    }
+    let stale = raw.replace("9007199254740992", "9007199254740993");
+    request
+        .params
+        .get_or_insert_with(Default::default)
+        .response_format = Some(ResponseFormat::JsonSchema {
+        name: String::new(),
+        description: None,
+        strict: None,
+        schema: serde_json::Map::from_iter([
+            ("type".into(), json!("object")),
+            ("default".into(), leaf),
+        ]),
+        schema_raw: Some(format!(r#"{{"type":"object","default":{stale}}}"#)),
+    });
+    for encode in [
+        oxa_gemini::interactions::encode_request_json(&request, &Default::default())
+            .map(|(w, l)| (Some(w), l)),
+        oxa_gemini::interactions::encode_request_json_strict_schema(&request, &Default::default()),
+    ] {
+        let error = encode.expect_err("stale source");
+        assert!(error.to_string().contains("does not match"), "{error}");
+    }
+}
+
 #[test]
 fn anthropic_preserves_function_tool_source() {
     let schema = r#"{ "type":"object", "title":"test", "maximum":1E+2 }"#;
