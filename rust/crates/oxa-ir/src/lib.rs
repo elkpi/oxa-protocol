@@ -44,8 +44,8 @@ pub use native::{
     validate_native_request,
 };
 pub use raw_schema::{
-    WirePath, insert_schema_raw, insert_schema_raw_wire, raw_json_at, raw_json_at_wire,
-    reject_duplicate_keys, request_from_json, request_to_json,
+    WirePath, WireStep, insert_schema_raw, insert_schema_raw_wire, raw_json_at, raw_json_at_wire,
+    reject_duplicate_keys, request_from_json, request_to_json, splice_named_tool_schema,
 };
 pub use request::{
     ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
@@ -62,4 +62,5 @@ pub use schema_dialect::{
     SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue, SchemaPlan, SchemaSite, StrictOptions,
     StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
     response_schema_dialect, schema_loss, tool_schema_dialect, validate_schema_fallback_name,
+    verify_schema_source,
 };

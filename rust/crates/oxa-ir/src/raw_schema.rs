@@ -95,22 +95,29 @@ pub fn insert_schema_raw(
 }
 
 /// A segment of a wire JSON path: an array index or a member name.
-#[derive(Clone, Copy, Debug)]
-pub enum WirePath<'a> {
+#[derive(Clone, Debug)]
+pub enum WirePath {
     Index(usize),
-    Key(&'a str),
+    Key(String),
+}
+
+impl WirePath {
+    pub fn key(name: &str) -> Self {
+        WirePath::Key(name.to_string())
+    }
 }
 
 use WirePath::{Index, Key};
 
-/// 提取 wire JSON 中带数组下标的路径原文。
+/// 提取 wire JSON 中带数组下标的路径原文。中途对象按 `RawValue` 读取，因此
+/// 不会递归解析 schema 值，128 层的 schema 也能定位。
 pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&'a str>, Error> {
     let mut current = text;
     for segment in path {
         current = match segment {
             Key(key) => {
                 let object: BTreeMap<String, &RawValue> = serde_json::from_str(current)?;
-                let Some(value) = object.get(*key) else {
+                let Some(value) = object.get(key.as_str()) else {
                     return Ok(None);
                 };
                 value.get()
@@ -125,6 +132,58 @@ pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&
         };
     }
     Ok(Some(current))
+}
+
+/// One relative step into a wire tool object, used by [`splice_named_tool_schema`].
+#[derive(Clone, Copy, Debug)]
+pub enum WireStep<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+/// Splices a tool's verified schema text onto the wire tool of the same name.
+///
+/// The target encoder filters, merges, or groups tools, so an IR index does not
+/// name the wire slot. Matching on the tool's own `name` keeps the schema with
+/// its tool. `Ok(false)` means no such tool reached the wire.
+pub fn splice_named_tool_schema(
+    text: String,
+    name: &str,
+    name_steps: &[WireStep],
+    schema_steps: &[WireStep],
+    schema: &Value,
+    raw: Option<&str>,
+) -> Result<(String, bool), Error> {
+    let Some(raw) = raw else {
+        return Ok((text, false));
+    };
+    let Some(tools_text) = raw_json_at_wire(&text, &[WirePath::key("tools")])? else {
+        return Ok((text, false));
+    };
+    let items: Vec<&RawValue> = serde_json::from_str(tools_text)?;
+    for (index, item) in items.iter().enumerate() {
+        let Some(found) = raw_json_at_wire(item.get(), &wire_steps(name_steps))? else {
+            continue;
+        };
+        if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
+            continue;
+        }
+        let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
+        path.extend(wire_steps(schema_steps));
+        let text = insert_schema_raw_wire(text, &path, schema, Some(raw))?;
+        return Ok((text, true));
+    }
+    Ok((text, false))
+}
+
+fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {
+    steps
+        .iter()
+        .map(|step| match step {
+            WireStep::Key(name) => WirePath::key(name),
+            WireStep::Index(index) => WirePath::Index(*index),
+        })
+        .collect()
 }
 
 /// 仅当原始文本与 IR schema 一致时替换 wire JSON 的对应子串。校验使用

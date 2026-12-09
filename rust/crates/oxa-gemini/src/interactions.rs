@@ -526,20 +526,27 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, plan.losses));
     };
     let (mut wire, losses) = encode_request_json(&planned, config)?;
-    for (index, tool) in planned.tools.iter().flatten().enumerate() {
-        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
-            wire = oxa_ir::insert_schema_raw_wire(
-                wire,
-                &[
-                    oxa_ir::WirePath::Key("tools"),
-                    oxa_ir::WirePath::Index(index),
-                    oxa_ir::WirePath::Key("parameters"),
-                ],
-                schema,
-                Some(raw),
-            )
-            .map_err(|error| Error::new(error.to_string()))?;
+    for tool in planned.tools.iter().flatten() {
+        let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
+        else {
+            continue;
+        };
+        let (next, found) = oxa_ir::splice_named_tool_schema(
+            wire,
+            &tool.name,
+            &[oxa_ir::WireStep::Key("name")],
+            &[oxa_ir::WireStep::Key("parameters")],
+            schema,
+            Some(raw),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+        if !found {
+            return Err(Error::new(format!(
+                "interactions: tool {:?} reached no wire slot for its schema",
+                tool.name
+            )));
         }
+        wire = next;
     }
     Ok((Some(wire), losses))
 }

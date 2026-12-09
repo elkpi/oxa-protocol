@@ -1078,16 +1078,20 @@ fn encode_params(
                 // The raw-text sidecar is authoritative: a schema value edited without
                 // refreshing its raw text is a structural error (spec/01 §3.7.1).
                 // Native annotations only name the source dialect and never
-                // override the value.
-                for text in schema_raw.iter() {
-                    let original: Value = serde_json::from_str(text).map_err(|err| {
-                        Error::new(format!("gemini: invalid response schema: {err}"))
-                    })?;
-                    if original != Value::Object(schema.clone()) {
-                        return Err(Error::new(
-                            "gemini: response schema source no longer matches its value",
-                        ));
-                    }
+                // override the value. The check uses the schema depth boundary,
+                // so a 128-level schema serde_json's cap rejects is not misread.
+                if let Some(text) = schema_raw.as_deref() {
+                    oxa_ir::verify_schema_source(text, &Value::Object(schema.clone())).map_err(
+                        |reason| {
+                            if reason.contains("no longer matches") {
+                                Error::new(
+                                    "gemini: response schema source no longer matches its value",
+                                )
+                            } else {
+                                Error::new(format!("gemini: invalid response schema: {reason}"))
+                            }
+                        },
+                    )?;
                 }
                 wire.response_mime_type = "application/json".into();
                 let schema_text = schema_raw
@@ -1358,19 +1362,30 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
             oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => "parametersJsonSchema",
             _ => "parameters",
         };
-        raw = oxa_ir::insert_schema_raw_wire(
+        let (next, found) = oxa_ir::splice_named_tool_schema(
             raw,
+            &tool.name,
             &[
-                oxa_ir::WirePath::Key("tools"),
-                oxa_ir::WirePath::Index(index),
-                oxa_ir::WirePath::Key("functionDeclarations"),
-                oxa_ir::WirePath::Index(0),
-                oxa_ir::WirePath::Key(member),
+                oxa_ir::WireStep::Key("functionDeclarations"),
+                oxa_ir::WireStep::Index(0),
+                oxa_ir::WireStep::Key("name"),
+            ],
+            &[
+                oxa_ir::WireStep::Key("functionDeclarations"),
+                oxa_ir::WireStep::Index(0),
+                oxa_ir::WireStep::Key(member),
             ],
             schema,
             Some(text),
         )
         .map_err(|error| Error::new(error.to_string()))?;
+        if !found {
+            return Err(Error::new(format!(
+                "gemini: tool {:?} reached no wire slot for its schema",
+                tool.name
+            )));
+        }
+        raw = next;
     }
     Ok(raw)
 }

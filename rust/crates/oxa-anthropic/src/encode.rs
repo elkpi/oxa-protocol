@@ -393,20 +393,27 @@ pub fn encode_request_json_strict_schema(
         .request
         .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
     let mut text = text;
-    for (index, tool) in planned.tools.iter().flatten().enumerate() {
-        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
-            text = oxa_ir::insert_schema_raw_wire(
-                text,
-                &[
-                    oxa_ir::WirePath::Key("tools"),
-                    oxa_ir::WirePath::Index(index),
-                    oxa_ir::WirePath::Key("input_schema"),
-                ],
-                schema,
-                Some(raw),
-            )
-            .map_err(|error| Error::new(error.to_string()))?;
+    for tool in planned.tools.iter().flatten() {
+        let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
+        else {
+            continue;
+        };
+        let (next, found) = oxa_ir::splice_named_tool_schema(
+            text,
+            &tool.name,
+            &[oxa_ir::WireStep::Key("name")],
+            &[oxa_ir::WireStep::Key("input_schema")],
+            schema,
+            Some(raw),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+        if !found {
+            return Err(Error::new(format!(
+                "anthropic: tool {:?} reached no wire slot for its schema",
+                tool.name
+            )));
         }
+        text = next;
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
@@ -418,9 +425,9 @@ pub fn encode_request_json_strict_schema(
         text = oxa_ir::insert_schema_raw_wire(
             text,
             &[
-                oxa_ir::WirePath::Key("output_config"),
-                oxa_ir::WirePath::Key("format"),
-                oxa_ir::WirePath::Key("schema"),
+                oxa_ir::WirePath::key("output_config"),
+                oxa_ir::WirePath::key("format"),
+                oxa_ir::WirePath::key("schema"),
             ],
             &serde_json::Value::Object(schema.clone()),
             schema_raw.as_deref(),

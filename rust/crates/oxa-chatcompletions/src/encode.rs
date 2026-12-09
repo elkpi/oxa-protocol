@@ -52,21 +52,33 @@ pub fn encode_request_json_strict_schema(
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
     let mut text = text;
-    for (index, tool) in planned.tools.iter().flatten().enumerate() {
-        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
-            text = oxa_ir::insert_schema_raw_wire(
-                text,
-                &[
-                    oxa_ir::WirePath::Key("tools"),
-                    oxa_ir::WirePath::Index(index),
-                    oxa_ir::WirePath::Key("function"),
-                    oxa_ir::WirePath::Key("parameters"),
-                ],
-                schema,
-                Some(raw),
-            )
-            .map_err(|error| Error::new(error.to_string()))?;
+    for tool in planned.tools.iter().flatten() {
+        let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
+        else {
+            continue;
+        };
+        let (next, found) = oxa_ir::splice_named_tool_schema(
+            text,
+            &tool.name,
+            &[
+                oxa_ir::WireStep::Key("function"),
+                oxa_ir::WireStep::Key("name"),
+            ],
+            &[
+                oxa_ir::WireStep::Key("function"),
+                oxa_ir::WireStep::Key("parameters"),
+            ],
+            schema,
+            Some(raw),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+        if !found {
+            return Err(Error::new(format!(
+                "chatcompletions: tool {:?} reached no wire slot for its schema",
+                tool.name
+            )));
         }
+        text = next;
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
@@ -78,9 +90,9 @@ pub fn encode_request_json_strict_schema(
         text = oxa_ir::insert_schema_raw_wire(
             text,
             &[
-                oxa_ir::WirePath::Key("response_format"),
-                oxa_ir::WirePath::Key("json_schema"),
-                oxa_ir::WirePath::Key("schema"),
+                oxa_ir::WirePath::key("response_format"),
+                oxa_ir::WirePath::key("json_schema"),
+                oxa_ir::WirePath::key("schema"),
             ],
             &serde_json::Value::Object(schema.clone()),
             schema_raw.as_deref(),
