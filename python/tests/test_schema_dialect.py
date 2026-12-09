@@ -3,6 +3,7 @@
 import json
 import unittest
 
+from oxa.google.gemini import decode_request as gemini_decode_dict
 from oxa.google.gemini import decode_request_json as gemini_decode
 from oxa.google.gemini import encode_request_strict_schema as gemini_strict
 from oxa.google.interactions import decode_request as interactions_decode
@@ -139,4 +140,79 @@ class GeminiTypeCheckTest(unittest.TestCase):
             [(loss.path, loss.field) for loss in losses],
             [("tools[0].input_schema/default", "default")],
         )
+
+    def test_dict_entry_refuses_a_wire_that_disagrees_with_its_raw_text(self):
+        # A caller passing both a dict and raw_text owns the schema value: a
+        # disagreement is a structural error, never a silent fall back to the
+        # stale source text (spec/01 §3.7.1).
+        raw = (
+            '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],'
+            '"tools":[{"functionDeclarations":[{"name":"f","parameters":'
+            '{"type":"OBJECT","maxLength":3}}]}]}'
+        )
+        wire = json.loads(raw)
+        wire["tools"][0]["functionDeclarations"][0]["parameters"]["maxLength"] = 7
+        with self.assertRaisesRegex(ValueError, "no longer matches its value"):
+            gemini_decode_dict(wire, raw)
+
+    def test_refusals_follow_the_pre_order_document_order(self):
+        # The shared vector suite compares losses as unordered sets, so the
+        # five planners pin N-SC-11's pre-order document order here instead.
+        from oxa.ir.schema_dialect import SchemaSite, plan_schema
+        from oxa._wire import RawJSONObject
+
+        plan = plan_schema(
+            SchemaSite(
+                path="tools[1].input_schema",
+                schema=RawJSONObject(
+                    '{"type":"OBJECT","properties":{"due":{"type":"STRING","propertyOrdering":["due"]},'
+                    '"note":{"type":"STRING","example":"x"},"size":{"type":"INTEGER","format":"int32"},'
+                    '"flag":{"type":"TYPE_UNSPECIFIED"},"odd":{"type":"STRING","x-vendor":1}},'
+                    '"example":{"a":1},"propertyOrdering":["due","note","size","flag","odd"]}'
+                ),
+                source="gemini-schema",
+            ),
+            "json-schema",
+        )
+        self.assertEqual(
+            [(issue.pointer, issue.keyword) for issue in plan.issues],
+            [
+                ("/example", "example"),
+                ("/propertyOrdering", "propertyOrdering"),
+                ("/properties/due/propertyOrdering", "propertyOrdering"),
+                ("/properties/note/example", "example"),
+                ("/properties/size/format", "format"),
+                ("/properties/flag/type", "type"),
+                ("/properties/odd/x-vendor", "x-vendor"),
+            ],
+        )
+
+    def test_refusals_follow_document_order_inside_schemas_members(self):
+        # A schemas member (properties, $defs, patternProperties,
+        # dependentSchemas) is walked in document order, not sorted order:
+        # `z` precedes `a` because it arrived first.
+        from oxa.ir.schema_dialect import SchemaSite, plan_schema
+        from oxa._wire import RawJSONObject
+
+        for member, prefix in [
+            ("properties", "/properties"),
+            ("$defs", "/$defs"),
+            ("patternProperties", "/patternProperties"),
+            ("dependentSchemas", "/dependentSchemas"),
+        ]:
+            plan = plan_schema(
+                SchemaSite(
+                    path="tools[0].input_schema",
+                    schema=RawJSONObject(
+                        '{"' + member + '":{"z":{"q1":1},"a":{"q2":2}}}'
+                    ),
+                    source="json-schema",
+                ),
+                "json-schema",
+            )
+            self.assertEqual(
+                [issue.pointer for issue in plan.issues],
+                [f"{prefix}/z/q1", f"{prefix}/a/q2"],
+                member,
+            )
 

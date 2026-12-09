@@ -204,8 +204,11 @@ def bind_raw_object(
     """Wraps `value` in a RawJSONObject built from its source text at `path`,
     so a re-encode emits the source tokens (spec/01 §3.7.1, spec/23 N-SC-13).
 
-    A schema with no sliced source, or a non-object value, is returned as it
-    is: a value built in memory has no token spelling to keep.
+    The caller's `value` is authoritative for the schema language: when the
+    source text no longer describes it, the disagreement is a structural error
+    (spec/01 §3.7.1), never a silent fall back to the stale text. A schema with
+    no sliced source, or a non-object value, is returned as it is: a value
+    built in memory has no token spelling to keep.
     """
     if document is None or not isinstance(value, dict):
         return value
@@ -213,6 +216,10 @@ def bind_raw_object(
     source = document.field(parts)
     if source is None:
         return value
+    from oxa._raw_schema import _same_value
+
+    if not _same_value(json.loads(source, parse_constant=_reject_constant), value):
+        raise ValueError(f"{label} source no longer matches its value")
     return RawJSONObject(compact_json(source), label)
 
 
