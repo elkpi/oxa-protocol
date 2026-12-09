@@ -598,6 +598,21 @@ test("a successful strict encode maps the model once", () => {
   assert.equal(encoded.value?.model, "m-1");
 });
 
+test("a stale schema source fails before the Gemini plan rewrites it", () => {
+  const wire = parseJson(
+    '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":{"type":"string","pattern":"^x$","title":"original"}}}',
+  );
+  const { value: decoded } = gemini.decodeRequestJSON(JSON.stringify(wire));
+  // Edit the decoded schema in place so its retained source no longer matches.
+  const schema = (decoded.params!.response_format as { schema: JsonObject })
+    .schema;
+  (schema as { title?: string }).title = "edited";
+  assert.throws(
+    () => gemini.encodeRequestStrictSchema(decoded),
+    /no longer matches/,
+  );
+});
+
 test("strict encoders refuse an anonymous format without a fallback name", () => {
   const cc = chatcompletions.encodeRequestStrictSchema(
     request({ responseFormat: anonymous() }),

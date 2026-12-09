@@ -2,6 +2,7 @@ import { OxaError } from "../../error.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
   planStrictRequest,
+  requestSchemaSites,
   responseFormatHost,
   toolHost,
   validateRequest,
@@ -288,6 +289,10 @@ export function encodeRequestStrictSchema(
 ): StrictConversionResult<JsonObject> {
   // N-SC-12: a structural error from the default encoder outranks a schema
   // refusal. Probe only when the plan refuses, so a successful encode runs once.
+  // Each schema's source text is checked before the plan rewrites it: a stale
+  // value cannot launder its old text through a rewritten schema (spec/01
+  // §3.7.1).
+  for (const site of requestSchemaSites(req)) assertSourceMatches(site.schema);
   const plan = planStrictRequest(req, SCHEMA_TARGET_GEMINI, {
     responseFormatNameRequired: false,
   });
