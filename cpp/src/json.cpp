@@ -415,6 +415,11 @@ void serialize_to(std::string& out, const Value& v) {
                     out += preserved->as_raw_text();
                     break;
                 }
+                // The plan text is stale. Fall back to the lossless writer so
+                // numbers whose source token is not canonical (for example
+                // -0 or 1.500) keep their spelling (N-SC-13).
+                out += json::detail::schema_text(v);
+                break;
             }
             out += '{';
             bool first = true;

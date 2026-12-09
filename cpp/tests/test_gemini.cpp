@@ -275,6 +275,22 @@ void strict_accepts_a_schema_built_in_memory() {
     CHECK(chat->losses.empty());
 }
 
+void strict_edited_schema_keeps_untouched_numbers() {
+    // Editing one member must not normalize the numbers the rule did not touch
+    // (N-SC-13). The replay slice is stale, so the lossless writer takes over.
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parametersJsonSchema":{ "type":"number", "title":"old", "minimum":-0, "maximum":1.500 }}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    decoded->value.tools->front().input_schema.set("title", json::Value::string("new"));
+    auto chat = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(chat.ok(), chat.status().to_string());
+    CHECK(chat->value.has_value());
+    const std::string text = json::serialize(*chat->value);
+    CHECK(text.find("\"title\":\"new\"") != std::string::npos);
+    CHECK(text.find("\"minimum\":-0") != std::string::npos);
+    CHECK(text.find("\"maximum\":1.500") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -289,6 +305,7 @@ int main() {
     strict_same_face_keeps_unchanged_schema_text();
     strict_replayed_schema_stays_an_object();
     strict_accepts_a_schema_built_in_memory();
+    strict_edited_schema_keeps_untouched_numbers();
     std::printf("test_gemini: all checks passed\n");
     return 0;
 }
