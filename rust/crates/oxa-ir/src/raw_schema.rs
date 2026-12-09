@@ -208,6 +208,101 @@ fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {
         .collect()
 }
 
+/// One tool's schema source for [`splice_named_tool_schemas`]. `schema_steps`
+/// names the tool's schema member (it differs between faces and, for Gemini,
+/// between hosts).
+pub struct ToolSchemaSplice<'a> {
+    pub name: &'a str,
+    pub schema: &'a Value,
+    pub raw: Option<&'a str>,
+    pub schema_steps: Vec<WireStep<'a>>,
+}
+
+/// Locates every tool's schema slot in one pass over the wire `tools` array and
+/// writes all retained sources together, instead of re-parsing the array for
+/// each tool. Matching keeps a source with its own tool: the wire name must
+/// equal the IR name, the slot must currently hold the schema, and tools are
+/// consumed in order (a sourceless tool still occupies its slot). An error
+/// names a tool whose source found no slot.
+pub fn splice_named_tool_schemas(
+    text: String,
+    name_steps: &[WireStep],
+    splices: &[ToolSchemaSplice],
+) -> Result<String, String> {
+    let Some(tools_text) =
+        raw_json_at_wire(&text, &[WirePath::key("tools")]).map_err(|error| error.to_string())?
+    else {
+        if let Some(missing) = splices.iter().find(|splice| splice.raw.is_some()) {
+            return Err(format!(
+                "tool {:?} reached no wire slot for its schema",
+                missing.name
+            ));
+        }
+        return Ok(text);
+    };
+    let items: Vec<&RawValue> =
+        serde_json::from_str(tools_text).map_err(|error| error.to_string())?;
+    let mut cursor = 0;
+    let mut sources: Vec<(usize, usize, String)> = Vec::new();
+    for splice in splices {
+        let mut scan = cursor;
+        let mut found = None;
+        while scan < items.len() {
+            let index = scan;
+            scan += 1;
+            let item = items[index];
+            // Native declarations keep their `definition` bytes (spec/16).
+            if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])
+                .map_err(|error| error.to_string())?
+            {
+                let kind: Value = serde_json::from_str(kind).map_err(|error| error.to_string())?;
+                if kind.as_str().is_some_and(|kind| kind != "function") {
+                    continue;
+                }
+            }
+            let Some(name) = raw_json_at_wire(item.get(), &wire_steps(name_steps))
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            if serde_json::from_str::<Value>(name)
+                .map_err(|error| error.to_string())?
+                .as_str()
+                != Some(splice.name)
+            {
+                continue;
+            }
+            let Some(slot) = raw_json_at_wire(item.get(), &wire_steps(&splice.schema_steps))
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            if !crate::schema_dialect::schema_source_matches_value(slot, splice.schema) {
+                continue;
+            }
+            let start = slot.as_ptr() as usize - text.as_ptr() as usize;
+            found = Some((index, start, start + slot.len()));
+            break;
+        }
+        match found {
+            Some((index, start, end)) => {
+                cursor = index + 1;
+                if let Some(raw) = splice.raw {
+                    sources.push((start, end, raw.to_string()));
+                }
+            }
+            None if splice.raw.is_none() => {}
+            None => {
+                return Err(format!(
+                    "tool {:?} reached no wire slot for its schema",
+                    splice.name
+                ));
+            }
+        }
+    }
+    splice_schema_spans_at(text, &sources).map_err(|error| error.to_string())
+}
+
 /// 仅当原始文本与 IR schema 一致时替换 wire JSON 的对应子串。校验使用
 /// schema 深度边界，serde_json 递归上限之内的 128 层 schema 仍可拼接。
 pub fn insert_schema_raw_wire(
@@ -246,8 +341,15 @@ pub fn splice_schema_spans_at(
     let mut output = String::with_capacity(text.len());
     let mut position = 0;
     for (start, end, raw) in ordered {
-        if start < position {
-            return Err(Error::Custom("schema splice ranges overlap".into()));
+        // A span must sit on character boundaries and advance monotonically;
+        // otherwise the slice below would panic on caller-supplied offsets.
+        if start < position || end < start || end > text.len() {
+            return Err(Error::Custom("schema splice ranges are invalid".into()));
+        }
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(Error::Custom(
+                "schema splice range is not on a character boundary".into(),
+            ));
         }
         output.push_str(&text[position..start]);
         output.push_str(raw);
