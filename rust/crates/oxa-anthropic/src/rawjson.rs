@@ -103,6 +103,26 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
         context_management: source.context_management,
     };
     let (mut value, losses) = decode_request(&wire, config)?;
+    // Anthropic decoding emits one IR tool per wire tool, in the same order.
+    // Pair by position, including native and custom tools, so duplicate names
+    // cannot attach one function's schema source to another.
+    if let (Some(tools), Some(raw_tools)) = (
+        value.tools.as_mut(),
+        oxa_ir::raw_json_at(raw, &["tools"]).map_err(|error| Error::new(error.to_string()))?,
+    ) {
+        let entries: Vec<&RawValue> =
+            serde_json::from_str(raw_tools).map_err(|error| Error::new(error.to_string()))?;
+        for (tool, entry) in tools.iter_mut().zip(entries) {
+            if tool.input_schema.is_some() {
+                let fields: std::collections::BTreeMap<String, &RawValue> =
+                    serde_json::from_str(entry.get())
+                        .map_err(|error| Error::new(error.to_string()))?;
+                if let Some(schema) = fields.get("input_schema") {
+                    tool.input_schema_raw = Some(schema.get().to_owned());
+                }
+            }
+        }
+    }
     if let Some(oxa_ir::ResponseFormat::JsonSchema { schema_raw, .. }) = value
         .params
         .as_mut()
