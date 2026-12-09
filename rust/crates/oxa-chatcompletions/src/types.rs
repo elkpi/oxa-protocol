@@ -3,7 +3,6 @@
 //! loss fields are `Option<Value>` so their presence can be detected without
 //! interpreting them (spec/02 §4).
 
-use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -165,7 +164,9 @@ pub struct CustomCallWire {
 /// A Chat Completions function definition or call payload. `parameters` is a
 /// JSON-Schema-shaped object carried verbatim; `arguments` is raw JSON text
 /// held as a plain string and copied into the IR without parsing (INV-1).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+/// Strict encodes keep a schema's source bytes on the JSON entry point, not on
+/// this struct: its field set is the released one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FunctionWire {
     #[serde(rename = "name")]
@@ -174,57 +175,10 @@ pub struct FunctionWire {
     pub description: String,
     #[serde(rename = "parameters", skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Value>,
-    /// Schema text written instead of `parameters` when it still matches, so a
-    /// strict encode keeps member order and number tokens (N-SC-13).
-    #[serde(skip)]
-    pub parameters_raw: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict: Option<bool>,
     #[serde(rename = "arguments", skip_serializing_if = "String::is_empty")]
     pub arguments: String,
-}
-
-impl Serialize for FunctionWire {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut len = 1;
-        if !self.description.is_empty() {
-            len += 1;
-        }
-        if self.parameters.is_some() {
-            len += 1;
-        }
-        if self.strict.is_some() {
-            len += 1;
-        }
-        if !self.arguments.is_empty() {
-            len += 1;
-        }
-        let mut map = serializer.serialize_map(Some(len))?;
-        map.serialize_entry("name", &self.name)?;
-        if !self.description.is_empty() {
-            map.serialize_entry("description", &self.description)?;
-        }
-        if let Some(parameters) = &self.parameters {
-            if let Some(raw) = self
-                .parameters_raw
-                .as_ref()
-                .filter(|raw| oxa_ir::schema_text_matches(raw, parameters))
-            {
-                let text = serde_json::value::RawValue::from_string(raw.clone())
-                    .map_err(serde::ser::Error::custom)?;
-                map.serialize_entry("parameters", &text)?;
-            } else {
-                map.serialize_entry("parameters", parameters)?;
-            }
-        }
-        if let Some(strict) = self.strict {
-            map.serialize_entry("strict", &strict)?;
-        }
-        if !self.arguments.is_empty() {
-            map.serialize_entry("arguments", &self.arguments)?;
-        }
-        map.end()
-    }
 }
 
 /// A wire message. `content` is a string or an array of content parts;

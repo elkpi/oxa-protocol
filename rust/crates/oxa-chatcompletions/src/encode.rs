@@ -27,8 +27,76 @@ pub fn encode_request_strict_schema(
     schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
     // N-SC-12: a structural error from the default encoder outranks a schema refusal.
-    encode_request_inner(req, config, false)?;
-    let plan = oxa_ir::plan_strict_request(
+    encode_request(req, config)?;
+    let plan = plan_strict(req, schema_fallback_name)?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_strict_schema`] rendered to JSON text. Schemas keep their
+/// verified source bytes on the wire (N-SC-13): the typed `Request` carries
+/// parsed values whose spelling serde normalizes, so this entry splices each
+/// planned schema text back into the document.
+pub fn encode_request_json_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let mut text = text;
+    for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
+            text = oxa_ir::insert_schema_raw_wire(
+                text,
+                &[
+                    oxa_ir::WirePath::Key("tools"),
+                    oxa_ir::WirePath::Index(index),
+                    oxa_ir::WirePath::Key("function"),
+                    oxa_ir::WirePath::Key("parameters"),
+                ],
+                schema,
+                Some(raw),
+            )
+            .map_err(|error| Error::new(error.to_string()))?;
+        }
+    }
+    if let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = planned
+        .params
+        .as_ref()
+        .and_then(|params| params.response_format.as_ref())
+    {
+        text = oxa_ir::insert_schema_raw_wire(
+            text,
+            &[
+                oxa_ir::WirePath::Key("response_format"),
+                oxa_ir::WirePath::Key("json_schema"),
+                oxa_ir::WirePath::Key("schema"),
+            ],
+            &serde_json::Value::Object(schema.clone()),
+            schema_raw.as_deref(),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+    }
+    Ok((Some(text), losses))
+}
+
+/// Plans the request for the JSON Schema target, mapping a planning error to
+/// this face's structural error. A refusal stays in `plan.losses`.
+fn plan_strict(
+    req: &IrRequest,
+    schema_fallback_name: &str,
+) -> Result<oxa_ir::StrictRequestPlan, Error> {
+    oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
         &oxa_ir::StrictOptions {
@@ -38,26 +106,20 @@ pub fn encode_request_strict_schema(
                 .to_string(),
         },
     )
-    .map_err(|err| Error::new(format!("chatcompletions: {err}")))?;
-    let Some(planned) = plan.request else {
-        return Ok((None, plan.losses));
-    };
-    let (wire, losses) = encode_request_inner(&planned, config, true)?;
-    Ok((Some(wire), losses))
+    .map_err(|err| Error::new(format!("chatcompletions: {err}")))
+}
+
+/// Plans a request that has already encoded once, so a refusal here is a bug.
+fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrRequest, Error> {
+    plan_strict(req, schema_fallback_name)?
+        .request
+        .ok_or_else(|| Error::new("chatcompletions: strict plan refused without an error"))
 }
 
 /// Converts an IR request to a Chat Completions wire request (IR → face).
 /// System content renders as one leading system message; text content remains
 /// a string while image input renders as content parts.
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
-    encode_request_inner(req, config, false)
-}
-
-fn encode_request_inner(
-    req: &IrRequest,
-    config: &Config,
-    keep_schema_source: bool,
-) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -171,9 +233,6 @@ fn encode_request_inner(
                             .as_ref()
                             .unwrap_or(&serde_json::Value::Null),
                     ),
-                    parameters_raw: keep_schema_source
-                        .then(|| tool.input_schema_raw.clone())
-                        .flatten(),
                     arguments: String::new(),
                     strict: tool.strict,
                 }),
@@ -662,10 +721,8 @@ fn get_system_content(text: &str, native: &[oxa_ir::NativeAnnotation]) -> Conten
 mod strict_schema_bytes {
     use super::*;
 
-    #[test]
-    fn rewritten_tool_schema_keeps_source_order_and_negative_zero() {
-        let schema = r#"{"type":"NUMBER","title":"Z","minimum":-0,"maximum":1.500}"#;
-        let mut request = oxa_ir::request_from_json(&format!(
+    fn gemini_tool_request(schema: &str) -> IrRequest {
+        oxa_ir::request_from_json(&format!(
             r#"{{
                 "specVersion": "0.3.0",
                 "model": "m",
@@ -678,15 +735,85 @@ mod strict_schema_bytes {
                 }}]
             }}"#
         ))
-        .expect("request");
+        .expect("request")
+    }
+
+    fn gemini_response_request() -> IrRequest {
+        let mut request = gemini_tool_request(r#"{"type":"number"}"#);
+        request.native.push(oxa_ir::NativeAnnotation {
+            source: "google".into(),
+            kind: "response_schema".into(),
+            value: "\"responseSchema\"".into(),
+            omission: None,
+            projection: None,
+        });
+        request
+    }
+
+    #[test]
+    fn rewritten_tool_schema_keeps_source_order_and_negative_zero() {
+        let schema = r#"{"type":"NUMBER","title":"Z","minimum":-0,"maximum":1.500}"#;
+        let mut request = gemini_tool_request(schema);
         request.tools.as_mut().unwrap()[0].input_schema_raw = Some(schema.to_string());
-        let (wire, losses) =
-            encode_request_strict_schema(&request, &Config::default(), "").expect("encode");
-        let text = serde_json::to_string(&wire.expect("document")).expect("json");
+        let (text, losses) =
+            encode_request_json_strict_schema(&request, &Config::default(), "").expect("encode");
+        let text = text.expect("document");
         assert!(
             text.contains(
                 r#""parameters":{"type":"number","title":"Z","minimum":-0,"maximum":1.500}"#
             ),
+            "{text:?}"
+        );
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+
+    /// A tool source with a repeated member name is a structural error
+    /// (N-SC-12), not a silent fall back to the merged value.
+    #[test]
+    fn duplicate_tool_source_keys_are_structural_errors() {
+        let mut request = gemini_tool_request(r#"{"type":"number","title":"old"}"#);
+        let schema = request.tools.as_mut().unwrap()[0]
+            .input_schema
+            .take()
+            .unwrap();
+        request.tools.as_mut().unwrap()[0].input_schema = Some(schema);
+        request.tools.as_mut().unwrap()[0].input_schema_raw =
+            Some(r#"{"type":"NUMBER","title":"old","title":"kept"}"#.to_string());
+        let error = encode_request_strict_schema(&request, &Config::default(), "")
+            .expect_err("duplicate member");
+        assert!(error.to_string().contains("repeats member name"), "{error}");
+    }
+
+    /// A 128-level schema that a Gemini source rewrote keeps its source bytes
+    /// on the JSON entry instead of failing on serde_json's recursion cap.
+    #[test]
+    fn rewritten_response_schema_survives_the_serde_depth_cap() {
+        let mut raw = "0".to_string();
+        let mut value = serde_json::Value::from(0);
+        for _ in 1..128 {
+            raw = format!("[{raw}]");
+            value = serde_json::Value::Array(vec![value]);
+        }
+        let mut request = gemini_response_request();
+        request
+            .params
+            .get_or_insert_with(Default::default)
+            .response_format = Some(oxa_ir::ResponseFormat::JsonSchema {
+            name: "named".into(),
+            schema: serde_json::Map::from_iter([
+                ("type".to_string(), serde_json::json!("NUMBER")),
+                ("default".to_string(), value),
+            ]),
+            schema_raw: Some(format!(r#"{{"type":"NUMBER","default":{raw}}}"#)),
+            description: None,
+            strict: None,
+        });
+        let (text, losses) =
+            encode_request_json_strict_schema(&request, &Config::default(), "").expect("encode");
+        let text = text.expect("document");
+        assert!(text.contains(r#""type":"number""#), "{text}");
+        assert!(
+            text.contains(r#""default":[[[0]]]"#) || text.contains(r#"[[[["#),
             "{text}"
         );
         assert!(losses.is_empty(), "{losses:?}");

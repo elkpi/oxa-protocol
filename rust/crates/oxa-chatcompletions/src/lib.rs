@@ -20,7 +20,10 @@ mod types;
 
 pub use config::Config;
 pub use decode::{decode_request, decode_response};
-pub use encode::{encode_request, encode_request_strict_schema, encode_response};
+pub use encode::{
+    encode_request, encode_request_json_strict_schema, encode_request_strict_schema,
+    encode_response,
+};
 pub use error::Error;
 pub use streamin::StreamDecoder;
 pub use streamout::StreamEncoder;
