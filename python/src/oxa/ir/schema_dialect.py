@@ -563,19 +563,22 @@ def _common_issues(preferred: list[SchemaIssue], fallback: list[SchemaIssue]) ->
 
 
 def _matching_source(schema: dict[str, Any], raw: Any) -> RawDocument | None:
-    """The source document when its parsed value still equals `schema`."""
+    """The source document when its parsed value still equals `schema`.
+
+    A stale or invalid source is a structural error before the planner runs
+    (spec/01 §3.7.1): neither the rewrite nor the wire serialization may fall
+    back to text that no longer describes the value."""
     if not isinstance(raw, str):
         return None
     try:
         document = RawDocument(raw)
     except ValueError as exc:
-        # A repeated member name is a structural error (N-SC-12), not a reason
-        # to ignore the source and judge the last-wins object.
+        # A repeated member name keeps its own message (N-SC-12).
         if str(exc).startswith("duplicate object key:"):
             raise
-        return None
+        raise ValueError("ir: schema source is not valid JSON") from exc
     if not _same_value(document.data, schema):
-        return None
+        raise ValueError("ir: schema source no longer matches its value")
     return document
 
 

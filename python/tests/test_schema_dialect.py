@@ -36,16 +36,35 @@ class SchemaDialectTokenTest(unittest.TestCase):
         self.assertIsNone(refused)
         self.assertTrue(any(loss.path.endswith("/minItems") for loss in losses))
 
-    def test_edited_tool_schema_cannot_reuse_stale_number_tokens(self):
+    def test_edited_tool_schema_source_fails_closed(self):
         raw = (
             '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
             '"parameters":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}}]}'
         )
         request, _ = interactions_decode(json.loads(raw), raw)
         request.tools[0].input_schema["minItems"] = -1
-        encoded, losses = gemini_strict(request)
-        self.assertIsNone(encoded)
-        self.assertTrue(any("minItems" in loss.path for loss in losses))
+        with self.assertRaises(ValueError):
+            gemini_strict(request)
+
+    def test_type_edited_tool_schema_cannot_write_stale_tokens(self):
+        raw = (
+            '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+            '"parameters":{"type":"string","minLength":1,"default":1,"title":"old"}}]}'
+        )
+        request, _ = interactions_decode(json.loads(raw), raw)
+        request.tools[0].input_schema["default"] = True
+        with self.assertRaises(ValueError):
+            gemini_strict(request)
+
+    def test_invalid_tool_schema_source_is_a_structural_error(self):
+        raw = (
+            '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+            '"parameters":{"type":"number","multipleOf":1}}]}'
+        )
+        request, _ = interactions_decode(json.loads(raw), raw)
+        request.tools[0].input_schema.raw = "{"
+        with self.assertRaises(ValueError):
+            chat_strict(request, schema_fallback_name="named")
 
     def test_negative_tool_host_is_absent(self):
         self.assertEqual(tool_host(StrictRequestPlan(None, (), ()), -1), "")
