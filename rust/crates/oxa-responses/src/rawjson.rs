@@ -33,6 +33,45 @@ fn original_array<'a>(raw: &'a str, key: &str) -> Result<Option<Vec<&'a RawValue
         .map_err(|error| Error::new(error.to_string()))
 }
 
+fn collect_tool_schemas(
+    raw: &str,
+    parents: &[String],
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), Error> {
+    let fields: BTreeMap<String, &RawValue> =
+        serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
+    let kind = fields
+        .get("type")
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+        .unwrap_or_else(|| "function".into());
+    let name = fields
+        .get("name")
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+        .unwrap_or_default();
+    if kind == "namespace" || kind == "toolbox" {
+        if let Some(children) = fields.get("tools") {
+            let children: Vec<&RawValue> = serde_json::from_str(children.get())
+                .map_err(|error| Error::new(error.to_string()))?;
+            let mut path = parents.to_vec();
+            path.push(name);
+            for child in children {
+                collect_tool_schemas(child.get(), &path, out)?;
+            }
+        }
+    } else if kind == "function"
+        && let Some(schema) = fields.get("parameters")
+    {
+        let prefix = parents.join(".");
+        let full_name = if !prefix.is_empty() && !name.starts_with(&format!("{prefix}.")) {
+            format!("{prefix}.{name}")
+        } else {
+            name
+        };
+        out.insert(full_name, schema.get().to_owned());
+    }
+    Ok(())
+}
+
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec<Loss>), Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
@@ -50,6 +89,17 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
         }
     }
     let (mut value, losses) = decode_request(&wire, config)?;
+    if let (Some(tools), Some(original)) = (value.tools.as_mut(), original_array(raw, "tools")?) {
+        let mut sources = BTreeMap::new();
+        for item in original {
+            collect_tool_schemas(item.get(), &[], &mut sources)?;
+        }
+        for tool in tools {
+            if tool.input_schema.is_some() {
+                tool.input_schema_raw = sources.remove(&tool.name);
+            }
+        }
+    }
     if let Some(oxa_ir::ResponseFormat::JsonSchema { schema_raw, .. }) = value
         .params
         .as_mut()

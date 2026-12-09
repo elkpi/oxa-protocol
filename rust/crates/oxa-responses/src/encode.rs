@@ -58,22 +58,14 @@ pub fn encode_request_json_strict_schema(
         else {
             continue;
         };
-        let (next, found) = oxa_ir::splice_named_tool_schema(
-            text,
-            &tool.name,
-            &[oxa_ir::WireStep::Key("name")],
-            &[oxa_ir::WireStep::Key("parameters")],
-            schema,
-            Some(raw),
-        )
-        .map_err(|error| Error::new(error.to_string()))?;
-        if !found {
-            return Err(Error::new(format!(
+        let path = response_tool_schema_path(&text, &tool.name)?.ok_or_else(|| {
+            Error::new(format!(
                 "responses: tool {:?} reached no wire slot for its schema",
                 tool.name
-            )));
-        }
-        text = next;
+            ))
+        })?;
+        text = oxa_ir::insert_schema_raw_wire(text, &path, schema, Some(raw))
+            .map_err(|error| Error::new(error.to_string()))?;
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
@@ -95,6 +87,60 @@ pub fn encode_request_json_strict_schema(
         .map_err(|error| Error::new(error.to_string()))?;
     }
     Ok((Some(text), losses))
+}
+
+// Responses groups dotted function names into namespace/toolbox arrays. Walk
+// the actual output tree so a source schema is applied to its own wire tool.
+fn response_tool_schema_path(
+    text: &str,
+    name: &str,
+) -> Result<Option<Vec<oxa_ir::WirePath>>, Error> {
+    fn visit(
+        raw: &str,
+        prefix: &str,
+        name: &str,
+        path: &[oxa_ir::WirePath],
+    ) -> Result<Option<Vec<oxa_ir::WirePath>>, Error> {
+        let items: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(raw).map_err(|e| Error::new(e.to_string()))?;
+        for (index, item) in items.iter().enumerate() {
+            let fields: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_str(item.get()).map_err(|e| Error::new(e.to_string()))?;
+            let kind = fields
+                .get("type")
+                .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                .unwrap_or_default();
+            let local = fields
+                .get("name")
+                .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                .unwrap_or_default();
+            let full = if prefix.is_empty() || local.starts_with(&format!("{prefix}.")) {
+                local
+            } else {
+                format!("{prefix}.{local}")
+            };
+            let mut next = path.to_vec();
+            next.push(oxa_ir::WirePath::Index(index));
+            if kind == "namespace" || kind == "toolbox" {
+                if let Some(children) = fields.get("tools") {
+                    next.push(oxa_ir::WirePath::key("tools"));
+                    if let Some(found) = visit(children.get(), &full, name, &next)? {
+                        return Ok(Some(found));
+                    }
+                }
+            } else if kind == "function" && full == name && fields.contains_key("parameters") {
+                next.push(oxa_ir::WirePath::key("parameters"));
+                return Ok(Some(next));
+            }
+        }
+        Ok(None)
+    }
+    let Some(tools) =
+        oxa_ir::raw_json_at(text, &["tools"]).map_err(|e| Error::new(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    visit(tools, "", name, &[oxa_ir::WirePath::key("tools")])
 }
 
 /// Plans the request for the JSON Schema target, mapping a planning error to
