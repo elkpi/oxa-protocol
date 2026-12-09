@@ -60,5 +60,6 @@ pub use schema_dialect::{
     SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_TARGET_GEMINI,
     SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue, SchemaPlan, SchemaSite, StrictOptions,
     StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
-    response_schema_dialect, schema_loss, tool_schema_dialect, validate_schema_fallback_name,
+    response_schema_dialect, schema_loss, schema_text_matches, tool_schema_dialect,
+    validate_schema_fallback_name,
 };

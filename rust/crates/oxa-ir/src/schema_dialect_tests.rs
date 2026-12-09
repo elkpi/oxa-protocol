@@ -822,3 +822,63 @@ fn plan_strict_request_rejects_a_stale_schema_source_and_a_non_object() {
         .expect_err("array schema");
     assert!(error.contains("JSON object"), "{error}");
 }
+
+/// N-SC-12: 128 levels pass. serde_json's recursion cap is one level tighter,
+/// and must not be reported as invalid JSON.
+#[test]
+fn response_schema_source_uses_the_schema_depth_boundary() {
+    fn nested(containers: usize) -> (serde_json::Map<String, serde_json::Value>, String) {
+        let mut value = serde_json::Value::from(0);
+        let mut raw = "0".to_string();
+        for _ in 1..containers {
+            value = serde_json::Value::Array(vec![value]);
+            raw = format!("[{raw}]");
+        }
+        let mut schema = serde_json::Map::new();
+        schema.insert("default".into(), value);
+        (schema, format!(r#"{{"default":{raw}}}"#))
+    }
+    let base = crate::request_from_json(
+        r#"{
+            "specVersion": "0.3.0",
+            "model": "m",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "params": {"response_format": {"type": "json_schema", "name": "named", "schema": {"type": "object"}}}
+        }"#,
+    )
+    .expect("request");
+    let options = StrictOptions {
+        response_format_name_required: true,
+        ..StrictOptions::default()
+    };
+    for containers in [127, 128] {
+        let (schema, raw) = nested(containers);
+        let mut request = base.clone();
+        if let Some(ResponseFormat::JsonSchema {
+            schema: stored,
+            schema_raw,
+            ..
+        }) = request.params.as_mut().unwrap().response_format.as_mut()
+        {
+            *stored = schema;
+            *schema_raw = Some(raw);
+        }
+        plan_strict_request(&request, SCHEMA_TARGET_JSON_SCHEMA, &options)
+            .unwrap_or_else(|error| panic!("depth {containers}: {error}"));
+    }
+    let (schema, raw) = nested(129);
+    let mut request = base;
+    if let Some(ResponseFormat::JsonSchema {
+        schema: stored,
+        schema_raw,
+        ..
+    }) = request.params.as_mut().unwrap().response_format.as_mut()
+    {
+        *stored = schema;
+        *schema_raw = Some(raw);
+    }
+    let error =
+        plan_strict_request(&request, SCHEMA_TARGET_JSON_SCHEMA, &options).expect_err("129 levels");
+    assert!(error.contains("nesting exceeds"), "{error}");
+    assert!(!error.contains("not valid JSON"), "{error}");
+}

@@ -111,10 +111,11 @@ pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
                 continue;
             };
             let text = match &tool.input_schema_raw {
-                Some(raw) if serde_json::from_str::<Value>(raw).ok().as_ref() == Some(schema) => {
-                    raw.clone()
-                }
-                _ => schema.to_string(),
+                Some(raw) => match schema_source_matches(raw, schema)? {
+                    SourceMatch::Yes => raw.clone(),
+                    SourceMatch::No | SourceMatch::Invalid => schema.to_string(),
+                },
+                None => schema.to_string(),
             };
             sites.push(SchemaSite {
                 path: format!("tools[{index}].input_schema"),
@@ -131,17 +132,17 @@ pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
         .and_then(|params| params.response_format.as_ref())
     {
         let text = match schema_raw {
-            Some(raw) => {
-                let parsed: Value = serde_json::from_str(raw).map_err(|_| {
-                    "ir: response format schema source is not valid JSON".to_string()
-                })?;
-                if parsed != Value::Object(schema.clone()) {
+            Some(raw) => match schema_source_matches(raw, &Value::Object(schema.clone()))? {
+                SourceMatch::Yes => raw.clone(),
+                SourceMatch::No => {
                     return Err(
                         "ir: response format schema source no longer matches its value".to_string(),
                     );
                 }
-                raw.clone()
-            }
+                SourceMatch::Invalid => {
+                    return Err("ir: response format schema source is not valid JSON".to_string());
+                }
+            },
             None => Value::Object(schema.clone()).to_string(),
         };
         sites.push(SchemaSite {
@@ -295,8 +296,6 @@ pub struct StrictRequestPlan {
     pub request: Option<Request>,
     pub sites: Vec<SchemaPlan>,
     pub losses: Vec<Loss>,
-    /// Site paths parallel to `sites`, so host lookup does not reparse schemas.
-    pub paths: Vec<String>,
     /// Host of `tools[i]`, empty when that tool has no schema.
     pub tool_hosts: Vec<String>,
     /// Host of the response format schema, empty when there is none.
@@ -328,7 +327,6 @@ pub fn plan_strict_request(
         validate_schema_fallback_name(&options.schema_fallback_name)?;
     }
     let sites = request_schema_sites(req)?;
-    let paths: Vec<String> = sites.iter().map(|site| site.path.clone()).collect();
     let mut planned = Vec::with_capacity(sites.len());
     let mut losses = Vec::new();
     let mut changed = false;
@@ -368,7 +366,6 @@ pub fn plan_strict_request(
             request: None,
             sites: Vec::new(),
             losses,
-            paths: Vec::new(),
             tool_hosts: Vec::new(),
             response_host: String::new(),
         });
@@ -379,7 +376,6 @@ pub fn plan_strict_request(
             request: Some(req.clone()),
             sites: planned,
             losses: Vec::new(),
-            paths,
             tool_hosts,
             response_host,
         });
@@ -423,7 +419,6 @@ pub fn plan_strict_request(
         request: Some(out),
         sites: planned,
         losses: Vec::new(),
-        paths,
         tool_hosts,
         response_host,
     })
@@ -553,6 +548,82 @@ fn parse_schema_root(raw: &str) -> Result<(Node, String), String> {
         return Err("ir: schema must be a JSON object".to_string());
     }
     Ok((root, text))
+}
+
+enum SourceMatch {
+    Yes,
+    No,
+    Invalid,
+}
+
+/// Compares a schema's retained text with its value. serde_json rejects a
+/// 128-level schema that N-SC-12 still accepts, so that boundary is the
+/// planner's parser; only a deeper schema is a depth error.
+fn classify_schema_source(raw: &str, value: &Value) -> Result<SourceMatch, String> {
+    let node = match parse_schema_root(raw) {
+        Ok((node, _)) => node,
+        Err(error) if error.contains("schema nesting exceeds") => return Err(error),
+        Err(_) => return Ok(SourceMatch::Invalid),
+    };
+    match serde_json::from_str::<Value>(raw) {
+        Ok(parsed) => Ok(if &parsed == value {
+            SourceMatch::Yes
+        } else {
+            SourceMatch::No
+        }),
+        Err(error) if serde_hit_recursion_limit(&error) => {
+            Ok(if node_matches_value(&node, value) {
+                SourceMatch::Yes
+            } else {
+                SourceMatch::No
+            })
+        }
+        Err(_) => Ok(SourceMatch::Invalid),
+    }
+}
+
+fn schema_source_matches(raw: &str, value: &Value) -> Result<SourceMatch, String> {
+    classify_schema_source(raw, value)
+}
+
+/// Reports whether `raw` still describes `value`, using the schema depth
+/// boundary rather than serde_json's recursion cap (N-SC-12, N-SC-13).
+pub fn schema_text_matches(raw: &str, value: &Value) -> bool {
+    matches!(schema_source_matches(raw, value), Ok(SourceMatch::Yes))
+}
+
+fn serde_hit_recursion_limit(error: &serde_json::Error) -> bool {
+    error.is_syntax() && error.to_string().contains("recursion limit exceeded")
+}
+
+fn node_matches_value(node: &Node, value: &Value) -> bool {
+    match (node, value) {
+        (Node::Object { members }, Value::Object(map)) => {
+            members.len() == map.len()
+                && members.iter().all(|(name, _, child)| {
+                    map.get(name)
+                        .is_some_and(|found| node_matches_value(child, found))
+                })
+        }
+        (Node::Array { items }, Value::Array(values)) => {
+            items.len() == values.len()
+                && items
+                    .iter()
+                    .zip(values)
+                    .all(|(item, found)| node_matches_value(item, found))
+        }
+        (Node::Scalar { kind, text, raw }, value) => match kind {
+            ScalarKind::String => matches!(value, Value::String(found) if found == text),
+            ScalarKind::Number => value.as_number().is_some_and(|number| {
+                let spelling = number.to_string();
+                spelling == *raw || (raw == "-0" && spelling == "0")
+            }),
+            ScalarKind::True => matches!(value, Value::Bool(true)),
+            ScalarKind::False => matches!(value, Value::Bool(false)),
+            ScalarKind::Null => value.is_null(),
+        },
+        _ => false,
+    }
 }
 
 struct Parser<'a> {
