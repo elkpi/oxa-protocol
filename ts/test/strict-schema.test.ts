@@ -405,17 +405,54 @@ test("planSchema keeps an uppercase type on the OpenAPI host without repairing i
   );
   assert.equal(kept.host, GEMINI);
   assert.equal(kept.schema, upper);
-  // A mixed-case spelling is not a documented type name of either host, but
-  // the OpenAPI host only ever sees it after R1, which uppercases a single
-  // type name; the fallback host then accepts it.
-  const mixed = plan(JSON_SCHEMA, `{"type":"String"}`, ir.SCHEMA_TARGET_GEMINI);
-  assert.deepEqual(mixed.issues, [], JSON.stringify(mixed.issues));
-  assert.equal(
-    mixed.host,
-    GEMINI,
-    `host mismatch schema=${JSON.stringify(mixed.schema)} canonical=${mixed.schema === undefined ? "none" : canonicalJson(mixed.schema)}`,
+  // R1 only rewrites an already-lowercase type name (spec/23 §6). A mixed-case
+  // spelling is not a documented type name of either host and must be refused,
+  // never repaired by inferring the dialect from its text.
+  for (const spelled of [
+    `"String"`,
+    `"sTrInG"`,
+    "5",
+    "true",
+    "null",
+    "[]",
+    "{}",
+  ]) {
+    const refused = plan(
+      JSON_SCHEMA,
+      `{"type":${spelled}}`,
+      ir.SCHEMA_TARGET_GEMINI,
+    );
+    assert.equal(refused.schema, undefined, spelled);
+    assert.deepEqual(
+      refused.issues.map((i) => [i.pointer, i.keyword, i.detail]),
+      [["/type", "type", invalidValue("type")]],
+      spelled,
+    );
+  }
+});
+
+test("a type array reaches the OpenAPI host only when the JSON Schema host refuses", () => {
+  // N-SC-9 step 2: the JSON Schema host takes the array, so it is written
+  // verbatim and never checked against Table G.
+  const accepted = plan(
+    JSON_SCHEMA,
+    `{"type":["string","null"]}`,
+    ir.SCHEMA_TARGET_GEMINI,
   );
-  assert.equal(canonicalJson(mixed.schema!), '{"type":"STRING"}');
+  assert.equal(accepted.host, GEMINI_JSON_SCHEMA);
+  // `default` is a Table G keyword only, so the plan falls back to the OpenAPI
+  // host, which takes one type name. The hosts share no violation, so the JSON
+  // Schema host's is reported (spec/23 N-SC-9 step 4).
+  const refused = plan(
+    JSON_SCHEMA,
+    `{"type":["string"],"default":1}`,
+    ir.SCHEMA_TARGET_GEMINI,
+  );
+  assert.equal(refused.schema, undefined);
+  assert.deepEqual(
+    refused.issues.map((i) => [i.pointer, i.keyword]),
+    [["/default", "default"]],
+  );
 });
 
 test("planSchema refuses for the Gemini target", () => {

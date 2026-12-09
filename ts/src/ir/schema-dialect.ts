@@ -215,6 +215,7 @@ type Shape =
   | "enum"
   | "enumScalars"
   | "type"
+  | "typeUpper"
   | "schema"
   | "booleanOrSchema"
   | "schemas"
@@ -287,7 +288,7 @@ const SHAPE_JSON_SCHEMA: Readonly<Record<string, Shape>> = {
 /** Table G (spec/23 N-SC-5): the OpenAPI-subset host. A type reaches this
  * table after R1, so it is the single uppercase name the host documents. */
 const SHAPE_GEMINI_SCHEMA: Readonly<Record<string, Shape>> = {
-  type: "type",
+  type: "typeUpper",
   format: "string",
   title: "string",
   description: "string",
@@ -445,6 +446,8 @@ class Planner {
     // Type issues are found first because nullable needs the rewritten type,
     // then emitted when the walk reaches type (N-SC-11 document order).
     let deferredType: SchemaIssue[] = [];
+    // The value Table G validates: R1 may have rewritten a type name.
+    let upperType: JsonValue | undefined;
     if (keys.includes("type")) {
       const typePath = [...path, "type"];
       if (this.rewrite) {
@@ -467,16 +470,14 @@ class Planner {
           typeName = current;
         } else typeState = 2;
       } else if (this.upper) {
-        // R1: a single type name in any letter case becomes the uppercase
-        // spelling the OpenAPI host documents. A type array or anything else
-        // is left for Table G to judge.
+        // R1: only an already-lowercase type name is rewritten; anything else
+        // is left for Table G to judge (spec/23 §6).
         const scalar = object.type;
-        if (
-          isString(scalar) &&
-          TYPE_NAMES.has(scalar.toLowerCase()) &&
-          scalar !== scalar.toUpperCase()
-        )
-          this.edits.push({ path: typePath, value: scalar.toUpperCase() });
+        upperType = scalar;
+        if (isString(scalar) && TYPE_NAMES.has(scalar)) {
+          upperType = scalar.toUpperCase();
+          this.edits.push({ path: typePath, value: upperType });
+        }
       }
     }
     let dropFormat = false;
@@ -484,11 +485,12 @@ class Planner {
     let widenType = false;
     const children: Child[] = [];
     for (const keyword of keys) {
-      const value = object[keyword]!;
+      let value: JsonValue = object[keyword]!;
       const at = [...path, keyword];
       // R1 rewrites a lowercase type to uppercase; Table G validates the
       // rewritten spelling, not the source spelling.
-      if (this.upper && keyword === "type") continue;
+      if (this.upper && keyword === "type" && upperType !== undefined)
+        value = upperType;
       if (this.rewrite) {
         if (keyword === "type") {
           this.issues.push(...deferredType);
@@ -640,6 +642,7 @@ class Planner {
             invalid();
           return [];
         case "type":
+        case "typeUpper":
           // R5 applies to every dialect.
           if (isString(value) && value.toLowerCase() === "type_unspecified") {
             this.issue(path, keyword, TYPE_UNSPECIFIED_DETAIL);
