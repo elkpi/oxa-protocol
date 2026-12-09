@@ -113,7 +113,19 @@ pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
             let text = match &tool.input_schema_raw {
                 Some(raw) => match schema_source_matches(raw, schema)? {
                     SourceMatch::Yes => raw.clone(),
-                    SourceMatch::No | SourceMatch::Invalid => schema.to_string(),
+                    // A retained source that no longer describes the value (or
+                    // is not valid JSON) is a structural error, never silent
+                    // fallback to the value (spec/01 §3.7.1, N-SC-12).
+                    SourceMatch::No => {
+                        return Err(format!(
+                            "ir: tools[{index}].input_schema schema source no longer matches its value"
+                        ));
+                    }
+                    SourceMatch::Invalid => {
+                        return Err(format!(
+                            "ir: tools[{index}].input_schema schema source is not valid JSON"
+                        ));
+                    }
                 },
                 None => schema.to_string(),
             };
@@ -593,7 +605,7 @@ fn schema_source_matches(raw: &str, value: &Value) -> Result<SourceMatch, String
 
 /// Verifies `raw` still describes `value` for a splice back onto the wire.
 /// The error names the reason: mismatch, invalid JSON, or a depth violation.
-pub(crate) fn verify_schema_source(raw: &str, value: &Value) -> Result<(), String> {
+pub fn verify_schema_source(raw: &str, value: &Value) -> Result<(), String> {
     match classify_schema_source(raw, value)? {
         SourceMatch::Yes => Ok(()),
         SourceMatch::No => Err("schema source does not match its value".to_string()),
@@ -670,8 +682,14 @@ fn node_matches_value(node: &Node, value: &Value) -> bool {
         (Node::Scalar { kind, text, raw }, value) => match kind {
             ScalarKind::String => matches!(value, Value::String(found) if found == text),
             ScalarKind::Number => value.as_number().is_some_and(|number| {
-                let spelling = number.to_string();
-                spelling == *raw || (raw == "-0" && spelling == "0")
+                // Numeric equality, not spelling: 1E+2 and 1e+2, or -0 and 0,
+                // are the same number (N-SC-13 keeps the source text, not the
+                // value's spelling).
+                let parsed: Option<f64> = raw.parse().ok();
+                match (number.as_f64(), parsed) {
+                    (Some(left), Some(right)) => left == right,
+                    _ => number.to_string() == *raw,
+                }
             }),
             ScalarKind::True => matches!(value, Value::Bool(true)),
             ScalarKind::False => matches!(value, Value::Bool(false)),
