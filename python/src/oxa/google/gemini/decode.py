@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, compact_json, parse_path
+from oxa._wire import RawDocument, bind_raw_object, compact_json, parse_path
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -506,6 +506,14 @@ def _decode_tools(
                 )
                 if schema_key is not None:
                     schema = _object(decl[schema_key], f"{path}.{schema_key}")
+                    # Bind the schema to its source text so the strict encoder
+                    # re-emits the original number tokens (spec/23 N-SC-13).
+                    schema = bind_raw_object(
+                        document,
+                        ("tools", i, "functionDeclarations", j, schema_key),
+                        schema,
+                        "tool parameters",
+                    )
                     native.append(
                         NativeAnnotation(
                             source="google",

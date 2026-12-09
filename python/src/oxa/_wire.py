@@ -195,6 +195,27 @@ def raw_field(raw: str | RawDocument, path: str) -> str | None:
     return document.field(path)
 
 
+def bind_raw_object(
+    document: RawDocument | None,
+    path: str | tuple[str | int, ...],
+    value: Any,
+    label: str = "JSON object",
+) -> Any:
+    """Wraps `value` in a RawJSONObject built from its source text at `path`,
+    so a re-encode emits the source tokens (spec/01 §3.7.1, spec/23 N-SC-13).
+
+    A schema with no sliced source, or a non-object value, is returned as it
+    is: a value built in memory has no token spelling to keep.
+    """
+    if document is None or not isinstance(value, dict):
+        return value
+    parts = path if isinstance(path, tuple) else parse_path(path)
+    source = document.field(parts)
+    if source is None:
+        return value
+    return RawJSONObject(compact_json(source), label)
+
+
 def _audit(
     wire: dict[str, Any],
     face: str,

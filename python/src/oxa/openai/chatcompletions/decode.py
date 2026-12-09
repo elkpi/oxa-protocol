@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from oxa._metadata import string_metadata
 from oxa._verbosity import decode_verbosity
-from oxa._wire import RawDocument, audit_decode, raw_field
+from oxa._wire import RawDocument, audit_decode, bind_raw_object, raw_field
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -88,6 +88,7 @@ def decode_request(
     table: Table | None = None,
 ) -> tuple[Request, list[Loss]]:
     """Converts a Chat Completions wire request to the IR (face → IR)."""
+    document = raw_text if isinstance(raw_text, RawDocument) else (RawDocument(raw_text) if raw_text else None)
     losses: list[Loss] = []
 
     unmapped_fields = [
@@ -161,11 +162,19 @@ def decode_request(
                 continue
             func = tool.get("function", {})
             desc = func.get("description")
+            # Bind the parameters to their source text so the strict encoder
+            # re-emits the original number tokens (spec/23 N-SC-13).
+            input_schema = bind_raw_object(
+                document,
+                ("tools", index, "function", "parameters"),
+                func.get("parameters", {}),
+                "tool parameters",
+            )
             tools.append(
                 Tool(
                     name=func.get("name", ""),
                     description=desc if desc else None,
-                    input_schema=func.get("parameters", {}),
+                    input_schema=input_schema,
                     strict=func.get("strict"),
                 )
             )

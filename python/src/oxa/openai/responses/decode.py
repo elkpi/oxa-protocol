@@ -8,7 +8,7 @@ from oxa.ir.types import ToolChange, ToolChangeGroup, ToolChangePart
 
 from oxa._metadata import string_metadata
 from oxa._verbosity import decode_verbosity
-from oxa._wire import RawDocument, audit_decode, compact_json, raw_field
+from oxa._wire import RawDocument, audit_decode, bind_raw_object, compact_json, raw_field
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -118,6 +118,7 @@ def decode_request(
     table: Table | None = None,
 ) -> tuple[Request, list[Loss]]:
     """Converts a Responses wire request to the IR (face → IR)."""
+    document = raw_text if isinstance(raw_text, RawDocument) else (RawDocument(raw_text) if raw_text else None)
     losses: list[Loss] = []
 
     text_config = wire.get("text")
@@ -138,7 +139,7 @@ def decode_request(
     seen_names: set[str] = set()
     tools: list[Tool] = []
     for index, tool in enumerate(wire.get("tools", [])):
-        tools.extend(decode_responses_tool_item(tool, [], f"tools[{index}]", seen_names, losses, raw_text))
+        tools.extend(decode_responses_tool_item(tool, [], f"tools[{index}]", seen_names, losses, document))
 
     tool_choice, tc_losses = decode_tool_choice(wire.get("tool_choice"))
     losses.extend(tc_losses)
@@ -244,7 +245,7 @@ def decode_request(
                 raise ValueError(f"responses: input[{marker['index']}].role must be developer")
             group_names: set[str] = set()
             for t_idx, t_entry in enumerate(item_tools):
-                decoded = decode_responses_tool_item(t_entry, [], f"input[{marker['index']}].tools[{t_idx}]", group_names, losses, raw_text)
+                decoded = decode_responses_tool_item(t_entry, [], f"input[{marker['index']}].tools[{t_idx}]", group_names, losses, document)
                 parts.extend(ToolChangePart(type="tool_change", change=ToolChange(op="add", tool=t)) for t in decoded)
             req.tool_change_groups.append(ToolChangeGroup(message_index=marker["message_index"], content_index=marker["content_index"], parts=parts, id=item.get("id"), extra={k: v for k, v in item.items() if k not in {"type", "role", "tools", "id"}} or None))
 
@@ -827,7 +828,7 @@ def decode_responses_tool_item(
     path: str,
     seen_names: set[str],
     losses: list[Loss],
-    raw_text: str = "",
+    document: RawDocument | None = None,
 ) -> list[Tool]:
     kind = tool.get("type", "")
 
@@ -845,7 +846,7 @@ def decode_responses_tool_item(
         new_stack = path_stack + [entry]
         res: list[Tool] = []
         for idx, child in enumerate(child_tools):
-            res.extend(decode_responses_tool_item(child, new_stack, f"{path}.tools[{idx}]", seen_names, losses, raw_text))
+            res.extend(decode_responses_tool_item(child, new_stack, f"{path}.tools[{idx}]", seen_names, losses, document))
         return res
 
     prefix = ".".join(e["name"] for e in path_stack)
@@ -948,11 +949,16 @@ def decode_responses_tool_item(
                 )
 
         desc = tool.get("description")
+        # Bind the parameters to their source text so the strict encoder
+        # re-emits the original number tokens (spec/23 N-SC-13).
+        input_schema = bind_raw_object(
+            document, f"{path}.parameters", tool.get("parameters", {}), "tool parameters"
+        )
         return [
             Tool(
                 name=final_name,
                 description=desc if desc else None,
-                input_schema=tool.get("parameters", {}),
+                input_schema=input_schema,
                 strict=tool.get("strict"),
                 native=tuple(native_ann) if native_ann else (),
             )
@@ -978,7 +984,7 @@ def decode_responses_tool_item(
         raise ValueError(f"responses: duplicate tool name {tool_name!r}")
     seen_names.add(tool_name)
 
-    raw_slice = raw_field(raw_text, path) if raw_text else None
+    raw_slice = raw_field(document, path) if document else None
     if raw_slice:
         definition = compact_json(raw_slice)
     else:
