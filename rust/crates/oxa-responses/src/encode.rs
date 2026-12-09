@@ -52,41 +52,55 @@ pub fn encode_request_json_strict_schema(
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
-    let mut text = text;
     let slots = response_function_slots(&text)?;
+    let mut cursor = 0;
+    let mut sources: Vec<(Vec<oxa_ir::WirePath>, String)> = Vec::new();
     for tool in planned.tools.iter().flatten() {
-        let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
-        else {
+        let Some(schema) = &tool.input_schema else {
             continue;
         };
-        let slot = response_schema_slot(&slots, &text, &tool.name, schema)?.ok_or_else(|| {
-            Error::new(format!(
-                "responses: tool {:?} reached no wire slot for its schema",
-                tool.name
-            ))
-        })?;
-        text = oxa_ir::insert_schema_raw_wire(text, &slot.path, schema, Some(raw))
-            .map_err(|error| Error::new(error.to_string()))?;
+        let raw = tool.input_schema_raw.as_deref();
+        let slot = response_schema_slot(&slots, &text, &tool.name, schema, cursor)?;
+        match slot {
+            Some(index) => {
+                cursor = index + 1;
+                if let Some(raw) = raw {
+                    oxa_ir::verify_schema_source(raw, schema)
+                        .map_err(|error| Error::new(error.to_string()))?;
+                    sources.push((slots[index].path.clone(), raw.to_string()));
+                }
+            }
+            None if raw.is_none() => {}
+            None => {
+                return Err(Error::new(format!(
+                    "responses: tool {:?} reached no wire slot for its schema",
+                    tool.name
+                )));
+            }
+        }
     }
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
-        schema, schema_raw, ..
+        schema,
+        schema_raw: Some(raw),
+        ..
     }) = planned
         .params
         .as_ref()
         .and_then(|params| params.response_format.as_ref())
     {
-        text = oxa_ir::insert_schema_raw_wire(
-            text,
-            &[
+        oxa_ir::verify_schema_source(raw, &serde_json::Value::Object(schema.clone()))
+            .map_err(|error| Error::new(error.to_string()))?;
+        sources.push((
+            vec![
                 oxa_ir::WirePath::key("text"),
                 oxa_ir::WirePath::key("format"),
                 oxa_ir::WirePath::key("schema"),
             ],
-            &serde_json::Value::Object(schema.clone()),
-            schema_raw.as_deref(),
-        )
-        .map_err(|error| Error::new(error.to_string()))?;
+            raw.to_string(),
+        ));
     }
+    let text = oxa_ir::splice_schema_sources_at(text, &sources)
+        .map_err(|error| Error::new(error.to_string()))?;
     Ok((Some(text), losses))
 }
 
@@ -168,15 +182,17 @@ fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error>
 /// matches its IR name exactly, or — when the encoder kept only the last
 /// dotted segment — by that segment under the same container chain. The slot
 /// must currently hold the schema, so grouped or repeated names cannot
-/// capture each other's source.
-fn response_schema_slot<'a>(
-    slots: &'a [ResponseSchemaSlot],
+/// capture each other's source. Scan from `start`; cursor order keeps
+/// equal-valued slots with their own tool.
+fn response_schema_slot(
+    slots: &[ResponseSchemaSlot],
     text: &str,
     name: &str,
     schema: &Value,
-) -> Result<Option<&'a ResponseSchemaSlot>, Error> {
+    start: usize,
+) -> Result<Option<usize>, Error> {
     let last = name.rsplit('.').next().unwrap_or(name);
-    for slot in slots {
+    for (offset, slot) in slots.iter().enumerate().skip(start) {
         let dotted = !slot.prefix.is_empty()
             && name.starts_with(&format!("{}.", slot.prefix))
             && slot.local_name == last
@@ -190,7 +206,7 @@ fn response_schema_slot<'a>(
             continue;
         };
         if oxa_ir::schema_source_matches_value(current, schema) {
-            return Ok(Some(slot));
+            return Ok(Some(offset));
         }
     }
     Ok(None)
@@ -999,19 +1015,31 @@ fn parse_container_path(tool: &oxa_ir::Tool) -> Option<Vec<crate::decode::Contai
 fn build_nested_container(
     path_stack: &[crate::decode::ContainerEntry],
     tools: &[oxa_ir::Tool],
+    depth: usize,
 ) -> Result<ToolDef, Error> {
-    if path_stack.is_empty() {
+    if path_stack.len() <= depth {
         return Err(Error::new("empty path_stack"));
     }
-    let curr = &path_stack[0];
-    if path_stack.len() == 1 {
+    // `depth` counts container segments already consumed. The tool paths stay
+    // absolute, so the level under the current one is path_stack[depth]'s
+    // child: sub_path[depth + 1].
+    let curr = &path_stack[depth];
+    if path_stack.len() - depth == 1 {
+        // The wire keeps only the tool's own last segment, so strip every
+        // container level this recursion decoded.
+        let mut prefix = String::new();
+        for entry in &path_stack[..=depth] {
+            prefix.push_str(&entry.name);
+            prefix.push('.');
+        }
         let mut child_tools = Vec::new();
         for sub_tool in tools {
-            let last_dot = sub_tool.name.rfind('.');
-            let stripped_name = if let Some(idx) = last_dot {
-                &sub_tool.name[idx + 1..]
-            } else {
-                &sub_tool.name
+            let stripped_name = match sub_tool.name.strip_prefix(&prefix) {
+                Some(rest) => rest,
+                None => match sub_tool.name.rfind('.') {
+                    Some(idx) => &sub_tool.name[idx + 1..],
+                    None => &sub_tool.name,
+                },
             };
             let has_defer = sub_tool
                 .native
@@ -1095,24 +1123,28 @@ fn build_nested_container(
     let mut k = 0;
     while k < tools.len() {
         let sub_path = parse_container_path(&tools[k]);
-        if sub_path.as_ref().is_none_or(|p| p.len() < 2) {
+        if sub_path.as_ref().is_none_or(|p| p.len() <= depth + 1) {
             k += 1;
             continue;
         }
-        let next_name = sub_path.as_ref().unwrap()[1].name.clone();
+        let next_name = sub_path.as_ref().unwrap()[depth + 1].name.clone();
         let mut m = k;
         while m < tools.len() {
             let p = parse_container_path(&tools[m]);
-            if p.as_ref().map_or(0, |p| p.len()) < 2 || p.as_ref().unwrap()[1].name != next_name {
+            let matches = p
+                .as_ref()
+                .and_then(|p| p.get(depth + 1))
+                .is_some_and(|entry| entry.name == next_name);
+            if !matches {
                 break;
             }
             m += 1;
         }
-        let group_path = sub_path.as_ref().unwrap();
-        // Each sibling group rebuilds from its own entry: reusing the first
-        // group's stack once named every nested toolbox after `a`.
-        let group_entry = group_path[1].clone();
-        let nested_def = build_nested_container(std::slice::from_ref(&group_entry), &tools[k..m])?;
+        // Recurse with the group's own full path and the next depth: sibling
+        // groups rebuild from their own entries, and deeper levels keep every
+        // segment of the hierarchy (N-R-15).
+        let nested_def =
+            build_nested_container(sub_path.as_ref().unwrap(), &tools[k..m], depth + 1)?;
         if let Some(raw) = nested_def.raw {
             child_tools.push(raw);
         }
@@ -1328,7 +1360,7 @@ fn encode_responses_grouped_tools(
                 }
                 j += 1;
             }
-            out.push(build_nested_container(path_entries, &tools[i..j])?);
+            out.push(build_nested_container(path_entries, &tools[i..j], 0)?);
             i = j;
             continue;
         } else if let Some(idx) = dot_idx {
@@ -1351,7 +1383,7 @@ fn encode_responses_grouped_tools(
                 name: prefix.to_string(),
                 description: None,
             }];
-            out.push(build_nested_container(&synthetic, &tools[i..j])?);
+            out.push(build_nested_container(&synthetic, &tools[i..j], 0)?);
             i = j;
             continue;
         }

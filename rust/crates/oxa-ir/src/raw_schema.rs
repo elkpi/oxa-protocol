@@ -147,7 +147,9 @@ pub enum WireStep<'a> {
 /// name the wire slot. Matching on the tool's own `name` keeps the schema with
 /// its tool, and the slot's current value must equal `schema` before the splice,
 /// so two tools that share a wire name cannot capture each other's text. Scan
-/// candidates from `start`; `Ok(None)` means no such tool reached the wire.
+/// candidates from `start`; `Ok(None)` means no such tool reached the wire. A
+/// tool without source text still occupies its slot: the scan locates it and
+/// returns its index without writing, so later same-name tools start after it.
 pub fn splice_named_tool_schema(
     text: String,
     name: &str,
@@ -157,9 +159,6 @@ pub fn splice_named_tool_schema(
     raw: Option<&str>,
     start: usize,
 ) -> Result<(String, Option<usize>), Error> {
-    let Some(raw) = raw else {
-        return Ok((text, None));
-    };
     let Some(tools_text) = raw_json_at_wire(&text, &[WirePath::key("tools")])? else {
         return Ok((text, None));
     };
@@ -171,14 +170,17 @@ pub fn splice_named_tool_schema(
         if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
             continue;
         }
-        let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
-        path.extend(wire_steps(schema_steps));
         let Some(slot) = raw_json_at_wire(item.get(), &wire_steps(schema_steps))? else {
             continue;
         };
         if !crate::schema_dialect::schema_source_matches_value(slot, schema) {
             continue;
         }
+        let Some(raw) = raw else {
+            return Ok((text, Some(index)));
+        };
+        let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
+        path.extend(wire_steps(schema_steps));
         let text = insert_schema_raw_wire(text, &path, schema, Some(raw))?;
         return Ok((text, Some(index)));
     }
@@ -213,6 +215,38 @@ pub fn insert_schema_raw_wire(
     output.push_str(&text[..start]);
     output.push_str(raw);
     output.push_str(&text[end..]);
+    Ok(output)
+}
+
+/// 一次遍历写入多份 schema 原文。每条路径都在原始文本上解析出字节区间，再
+/// 按起点倒序拼装，避免逐份复制整个文档。调用前需逐份完成原文校验。
+pub fn splice_schema_sources_at(
+    text: String,
+    sources: &[(Vec<WirePath>, String)],
+) -> Result<String, Error> {
+    if sources.is_empty() {
+        return Ok(text);
+    }
+    let mut spans: Vec<(usize, usize, &str)> = Vec::with_capacity(sources.len());
+    for (path, raw) in sources {
+        let Some(existing) = raw_json_at_wire(&text, path)? else {
+            return Err(Error::Custom("schema not found in encoded JSON".into()));
+        };
+        let start = existing.as_ptr() as usize - text.as_ptr() as usize;
+        spans.push((start, start + existing.len(), raw.as_str()));
+    }
+    spans.sort_by_key(|span| span.0);
+    let mut output = String::with_capacity(text.len());
+    let mut position = 0;
+    for (start, end, raw) in spans {
+        if start < position {
+            return Err(Error::Custom("schema splice ranges overlap".into()));
+        }
+        output.push_str(&text[position..start]);
+        output.push_str(raw);
+        position = end;
+    }
+    output.push_str(&text[position..]);
     Ok(output)
 }
 

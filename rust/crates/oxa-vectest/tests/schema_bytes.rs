@@ -226,6 +226,29 @@ fn malformed_tool_source_is_a_structural_error() {
 
 /// A 128-level response schema survives every strict JSON entry, including a
 /// non-canonical leaf token (1E+2), which the source text preserves verbatim.
+/// A three-level container rebuilds every level: the inner namespaces must
+/// survive encode (N-R-15), and the source schema lands on its own tool.
+#[test]
+fn responses_strict_rebuilds_three_level_containers() {
+    let schema = r#"{ "type":"object", "title":"deep" }"#;
+    let wire = format!(
+        r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"outer","tools":[{{"type":"toolbox","name":"mid","tools":[{{"type":"namespace","name":"inner","tools":[{{"type":"function","name":"f","parameters":{schema}}}]}}]}}]}}]}}"#
+    );
+    let (request, _) = oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
+    let (wire, losses) =
+        oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
+            .expect("encode");
+    let wire = wire.expect("document");
+    for level in ["outer", "mid", "inner"] {
+        assert!(
+            wire.contains(&format!("\"{level}\"")),
+            "missing {level}: {wire}"
+        );
+    }
+    assert!(wire.contains(schema), "{wire}");
+    assert!(losses.is_empty(), "{losses:?}");
+}
+
 #[test]
 fn deep_response_schema_survives_every_json_entry() {
     let mut raw = "1E+2".to_string();
