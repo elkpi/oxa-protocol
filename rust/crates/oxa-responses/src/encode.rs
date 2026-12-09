@@ -143,15 +143,6 @@ struct ResponseSchemaSlot {
 }
 
 fn response_function_spans(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error> {
-    fn wire_span(text: &str, path: &[oxa_ir::WirePath]) -> Result<Option<(usize, usize)>, Error> {
-        let Some(existing) =
-            oxa_ir::raw_json_at_wire(text, path).map_err(|error| Error::new(error.to_string()))?
-        else {
-            return Ok(None);
-        };
-        let start = existing.as_ptr() as usize - text.as_ptr() as usize;
-        Ok(Some((start, start + existing.len())))
-    }
     fn visit(
         text: &str,
         raw: &str,
@@ -184,20 +175,21 @@ fn response_function_spans(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error>
                     next.push(oxa_ir::WirePath::key("tools"));
                     visit(text, children.get(), &child_prefix, &next, out)?;
                 }
-            } else if kind == "function" && fields.contains_key("parameters") {
+            } else if kind == "function"
+                && let Some(parameters) = fields.get("parameters")
+            {
                 let full_name = if prefix.is_empty() {
                     local.clone()
                 } else {
                     format!("{prefix}.{local}")
                 };
-                let mut slot_path = next;
-                slot_path.push(oxa_ir::WirePath::key("parameters"));
-                let Some((start, end)) = wire_span(text, &slot_path)? else {
-                    continue;
-                };
+                // The array is already parsed; derive the span from the slice
+                // held here instead of walking the path again.
+                let slice = parameters.get();
+                let start = slice.as_ptr() as usize - text.as_ptr() as usize;
                 out.push(ResponseSchemaSlot {
                     start,
-                    end,
+                    end: start + slice.len(),
                     full_name,
                     prefix: prefix.to_string(),
                     local_name: local,
@@ -1141,14 +1133,16 @@ fn build_nested_container(
             k += 1;
             continue;
         };
-        let next_name = next_entry.name.clone();
         let mut m = k;
         while m < tools.len() {
             let p = parse_container_path(&tools[m]);
+            // Compare the whole entry: two containers may share a name but
+            // differ in type or description, and each keeps its own identity
+            // (N-R-15).
             let matches = p
                 .as_ref()
                 .and_then(|p| p.get(depth + 1))
-                .is_some_and(|entry| entry.name == next_name);
+                .is_some_and(|entry| entry == next_entry);
             if !matches {
                 break;
             }
@@ -1356,7 +1350,6 @@ fn encode_responses_grouped_tools(
         let container_path = parse_container_path(tool);
         let dot_idx = tool.name.find('.');
         if let Some(ref path_entries) = container_path {
-            let top_name = &path_entries[0].name;
             let mut j = i;
             while j < tools.len() {
                 let next_tool = &tools[j];
@@ -1368,7 +1361,7 @@ fn encode_responses_grouped_tools(
                 let next_path = parse_container_path(next_tool);
                 if next_path
                     .as_ref()
-                    .is_none_or(|p| p.is_empty() || &p[0].name != top_name)
+                    .is_none_or(|p| p.is_empty() || p[0] != path_entries[0])
                 {
                     break;
                 }
