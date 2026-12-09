@@ -555,7 +555,17 @@ pub fn encode_request_json(
     request: &Request,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
-    let value = serde_json::to_value(request)?;
+    // Keep the opaque response schema out of the intermediate IR Value. Its
+    // nesting limit is checked separately and its text is restored below.
+    let mut shallow = request.clone();
+    if let Some(ResponseFormat::JsonSchema { schema, .. }) = shallow
+        .params
+        .as_mut()
+        .and_then(|p| p.response_format.as_mut())
+    {
+        schema.clear();
+    }
+    let value = serde_json::to_value(&shallow)?;
     let mut losses = Vec::new();
     let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
@@ -786,11 +796,15 @@ pub fn encode_request_json(
         .as_ref()
         .and_then(|p| p.response_format.as_ref())
     {
-        let text = oxa_ir::insert_schema_raw(
+        let fallback = Value::Object(schema.clone()).to_string();
+        let text = oxa_ir::insert_schema_raw_wire(
             text,
-            &["response_format", "schema"],
-            schema,
-            schema_raw.as_deref(),
+            &[
+                oxa_ir::WirePath::key("response_format"),
+                oxa_ir::WirePath::key("schema"),
+            ],
+            &Value::Object(schema.clone()),
+            Some(schema_raw.as_deref().unwrap_or(&fallback)),
         )
         .map_err(|e| Error::new(e.to_string()))?;
         return Ok((text, losses));
