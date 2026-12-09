@@ -199,7 +199,6 @@ type StrictRequestPlan struct {
 	Request *Request
 	Sites   []SchemaPlan
 	Losses  []Loss
-	paths   []string
 	// toolHosts[i] is the host of tools[i], empty when that tool has no schema.
 	toolHosts    []string
 	responseHost string
@@ -216,10 +215,6 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 	}
 	sites := RequestSchemaSites(req)
 	planned := make([]SchemaPlan, len(sites))
-	paths := make([]string, len(sites))
-	for i, site := range sites {
-		paths[i] = site.Path
-	}
 	var losses []Loss
 	changed := false
 	for i, site := range sites {
@@ -255,7 +250,7 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 	}
 	toolHosts, responseHost := schemaHosts(req, sites, planned)
 	if !changed && !anonymous {
-		return StrictRequestPlan{Request: req, Sites: planned, paths: paths, toolHosts: toolHosts, responseHost: responseHost}, nil
+		return StrictRequestPlan{Request: req, Sites: planned, toolHosts: toolHosts, responseHost: responseHost}, nil
 	}
 	// The plan never edits the caller's request: rewrite into a shallow copy.
 	out := *req
@@ -280,7 +275,7 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 		copied.Name = opts.SchemaFallbackName
 		out.Params.ResponseFormat = &copied
 	}
-	return StrictRequestPlan{Request: &out, Sites: planned, paths: paths, toolHosts: toolHosts, responseHost: responseHost}, nil
+	return StrictRequestPlan{Request: &out, Sites: planned, toolHosts: toolHosts, responseHost: responseHost}, nil
 }
 
 func schemaHosts(req *Request, sites []SchemaSite, planned []SchemaPlan) ([]string, string) {
