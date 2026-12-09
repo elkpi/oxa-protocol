@@ -249,6 +249,67 @@ fn responses_strict_rebuilds_three_level_containers() {
     assert!(losses.is_empty(), "{losses:?}");
 }
 
+/// A namespace mixing a direct function with a nested container keeps both
+/// children, in encounter order, whichever comes first (N-R-15). Each source
+/// schema lands on its own tool.
+#[test]
+fn responses_strict_keeps_mixed_container_children_in_order() {
+    let direct = r#"{ "type":"object", "title":"D" }"#;
+    let deep = r#"{ "type":"object", "title":"N" }"#;
+    let child = |one: &str, two: &str| {
+        format!(
+            r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"outer","tools":[{one},{two}]}}]}}"#
+        )
+    };
+    let direct_tool = format!(r#"{{"type":"function","name":"direct","parameters":{direct}}}"#);
+    let nested_tool = format!(
+        r#"{{"type":"toolbox","name":"inner","tools":[{{"type":"function","name":"deep","parameters":{deep}}}]}}"#
+    );
+    let cfg = oxa_responses::Config::default();
+    // The default encoder reconstructs the hierarchy in both orders.
+    for (one, two) in [
+        (direct_tool.as_str(), nested_tool.as_str()),
+        (nested_tool.as_str(), direct_tool.as_str()),
+    ] {
+        let (request, _) = oxa_responses::decode_request_json(&child(one, two), &cfg).unwrap();
+        let (wire, _) = oxa_responses::encode_request(&request, &cfg).expect("default encode");
+        let text = serde_json::to_string(&wire).unwrap();
+        assert!(text.contains(r#""name":"outer""#), "{text}");
+        assert!(
+            text.contains(r#""name":"direct""#),
+            "direct child lost: {text}"
+        );
+        assert!(
+            text.contains(r#""name":"inner""#) && text.contains(r#""name":"deep""#),
+            "nested container lost: {text}"
+        );
+    }
+    // The strict entry binds each source to its own tool in both orders.
+    for (one, two) in [
+        (direct_tool.as_str(), nested_tool.as_str()),
+        (nested_tool.as_str(), direct_tool.as_str()),
+    ] {
+        let (request, _) = oxa_responses::decode_request_json(&child(one, two), &cfg).unwrap();
+        let (wire, losses) =
+            oxa_responses::encode_request_json_strict_schema(&request, &cfg, "").expect("encode");
+        let wire = wire.expect("document");
+        let at = wire
+            .find(direct)
+            .unwrap_or_else(|| panic!("missing direct source: {wire}"));
+        let bt = wire
+            .find(deep)
+            .unwrap_or_else(|| panic!("missing deep source: {wire}"));
+        let direct_position = wire.find(r#""name":"direct""#).unwrap();
+        let deep_position = wire.find(r#""name":"deep""#).unwrap();
+        assert_eq!(
+            direct_position < deep_position,
+            at < bt,
+            "sources must follow tool order: {wire}"
+        );
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+}
+
 #[test]
 fn deep_response_schema_survives_every_json_entry() {
     let mut raw = "1E+2".to_string();

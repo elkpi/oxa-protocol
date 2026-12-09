@@ -52,65 +52,89 @@ pub fn encode_request_json_strict_schema(
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
-    let slots = response_function_slots(&text)?;
-    let mut cursor = 0;
-    let mut sources: Vec<(Vec<oxa_ir::WirePath>, String)> = Vec::new();
-    for tool in planned.tools.iter().flatten() {
-        let Some(schema) = &tool.input_schema else {
-            continue;
-        };
-        let raw = tool.input_schema_raw.as_deref();
-        let slot = response_schema_slot(&slots, &text, &tool.name, schema, cursor)?;
-        match slot {
-            Some(index) => {
-                cursor = index + 1;
-                if let Some(raw) = raw {
-                    oxa_ir::verify_schema_source(raw, schema)
-                        .map_err(|error| Error::new(error.to_string()))?;
-                    sources.push((slots[index].path.clone(), raw.to_string()));
+    let any_source = planned
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| tool.input_schema_raw.is_some())
+        || matches!(
+            planned
+                .params
+                .as_ref()
+                .and_then(|p| p.response_format.as_ref()),
+            Some(oxa_ir::ResponseFormat::JsonSchema {
+                schema_raw: Some(_),
+                ..
+            })
+        );
+    let mut sources: Vec<(usize, usize, String)> = Vec::new();
+    if any_source {
+        let slots = response_function_spans(&text)?;
+        let mut cursor = 0;
+        for tool in planned.tools.iter().flatten() {
+            let Some(schema) = &tool.input_schema else {
+                continue;
+            };
+            let raw = tool.input_schema_raw.as_deref();
+            let slot = response_schema_slot(&slots, text.as_str(), &tool.name, schema, cursor)?;
+            match slot {
+                Some(index) => {
+                    cursor = index + 1;
+                    if let Some(raw) = raw {
+                        oxa_ir::verify_schema_source(raw, schema)
+                            .map_err(|error| Error::new(error.to_string()))?;
+                        let span = &slots[index];
+                        sources.push((span.start, span.end, raw.to_string()));
+                    }
+                }
+                None if raw.is_none() => {}
+                None => {
+                    return Err(Error::new(format!(
+                        "responses: tool {:?} reached no wire slot for its schema",
+                        tool.name
+                    )));
                 }
             }
-            None if raw.is_none() => {}
-            None => {
-                return Err(Error::new(format!(
-                    "responses: tool {:?} reached no wire slot for its schema",
-                    tool.name
-                )));
-            }
+        }
+        if let Some(oxa_ir::ResponseFormat::JsonSchema {
+            schema,
+            schema_raw: Some(raw),
+            ..
+        }) = planned
+            .params
+            .as_ref()
+            .and_then(|params| params.response_format.as_ref())
+        {
+            oxa_ir::verify_schema_source(raw, &serde_json::Value::Object(schema.clone()))
+                .map_err(|error| Error::new(error.to_string()))?;
+            let span = oxa_ir::raw_json_at_wire(
+                &text,
+                &[
+                    oxa_ir::WirePath::key("text"),
+                    oxa_ir::WirePath::key("format"),
+                    oxa_ir::WirePath::key("schema"),
+                ],
+            )
+            .map_err(|error| Error::new(error.to_string()))?
+            .ok_or_else(|| Error::new("responses: response format schema not found"))?;
+            let start = span.as_ptr() as usize - text.as_ptr() as usize;
+            sources.push((start, start + span.len(), raw.to_string()));
         }
     }
-    if let Some(oxa_ir::ResponseFormat::JsonSchema {
-        schema,
-        schema_raw: Some(raw),
-        ..
-    }) = planned
-        .params
-        .as_ref()
-        .and_then(|params| params.response_format.as_ref())
-    {
-        oxa_ir::verify_schema_source(raw, &serde_json::Value::Object(schema.clone()))
-            .map_err(|error| Error::new(error.to_string()))?;
-        sources.push((
-            vec![
-                oxa_ir::WirePath::key("text"),
-                oxa_ir::WirePath::key("format"),
-                oxa_ir::WirePath::key("schema"),
-            ],
-            raw.to_string(),
-        ));
-    }
-    let text = oxa_ir::splice_schema_sources_at(text, &sources)
+    let text = oxa_ir::splice_schema_spans_at(text, &sources)
         .map_err(|error| Error::new(error.to_string()))?;
     Ok((Some(text), losses))
 }
 
 // Responses groups dotted function names into namespace/toolbox arrays, and a
 // wire name can lose middle segments ("ns.ops.read" is written as "read").
-// Walk the output tree once, then match a schema source to its own wire tool by
-// name and by the slot's current value, so grouped or repeated names cannot
-// capture each other's text.
+// Walk the output tree once, recording each function slot's byte span, then
+// match a schema source to its own wire tool by name and by the slot's current
+// value, so grouped or repeated names cannot capture each other's text.
 struct ResponseSchemaSlot {
-    path: Vec<oxa_ir::WirePath>,
+    /// Byte span of the slot's current JSON text within the document.
+    start: usize,
+    end: usize,
     /// The container chain joined with the wire tool's own name.
     full_name: String,
     /// The container chain the wire tool sits under.
@@ -118,8 +142,18 @@ struct ResponseSchemaSlot {
     local_name: String,
 }
 
-fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error> {
+fn response_function_spans(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error> {
+    fn wire_span(text: &str, path: &[oxa_ir::WirePath]) -> Result<Option<(usize, usize)>, Error> {
+        let Some(existing) =
+            oxa_ir::raw_json_at_wire(text, path).map_err(|error| Error::new(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let start = existing.as_ptr() as usize - text.as_ptr() as usize;
+        Ok(Some((start, start + existing.len())))
+    }
     fn visit(
+        text: &str,
         raw: &str,
         prefix: &str,
         path: &[oxa_ir::WirePath],
@@ -148,7 +182,7 @@ fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error>
                 };
                 if let Some(children) = fields.get("tools") {
                     next.push(oxa_ir::WirePath::key("tools"));
-                    visit(children.get(), &child_prefix, &next, out)?;
+                    visit(text, children.get(), &child_prefix, &next, out)?;
                 }
             } else if kind == "function" && fields.contains_key("parameters") {
                 let full_name = if prefix.is_empty() {
@@ -158,8 +192,12 @@ fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error>
                 };
                 let mut slot_path = next;
                 slot_path.push(oxa_ir::WirePath::key("parameters"));
+                let Some((start, end)) = wire_span(text, &slot_path)? else {
+                    continue;
+                };
                 out.push(ResponseSchemaSlot {
-                    path: slot_path,
+                    start,
+                    end,
                     full_name,
                     prefix: prefix.to_string(),
                     local_name: local,
@@ -174,7 +212,7 @@ fn response_function_slots(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error>
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    visit(tools, "", &[oxa_ir::WirePath::key("tools")], &mut out)?;
+    visit(text, tools, "", &[oxa_ir::WirePath::key("tools")], &mut out)?;
     Ok(out)
 }
 
@@ -200,11 +238,7 @@ fn response_schema_slot(
         if slot.full_name != name && !dotted {
             continue;
         }
-        let Some(current) = oxa_ir::raw_json_at_wire(text, &slot.path)
-            .map_err(|error| Error::new(error.to_string()))?
-        else {
-            continue;
-        };
+        let current = &text[slot.start..slot.end];
         if oxa_ir::schema_source_matches_value(current, schema) {
             return Ok(Some(offset));
         }
@@ -1012,6 +1046,74 @@ fn parse_container_path(tool: &oxa_ir::Tool) -> Option<Vec<crate::decode::Contai
     None
 }
 
+/// Renders one tool as a flat child declaration inside a container. The wire
+/// keeps only the tool's own last segment, so `stripped_name` carries the name
+/// with the container chain removed.
+fn container_child_json(sub_tool: &oxa_ir::Tool, stripped_name: &str) -> serde_json::Value {
+    let has_defer = sub_tool
+        .native
+        .iter()
+        .any(|ann| ann.kind == "defer_loading" && ann.value == "true");
+    let mut m = serde_json::Map::new();
+    if sub_tool.tool_type == Some(ToolType::Custom) {
+        m.insert(
+            "type".into(),
+            serde_json::Value::String(TOOL_TYPE_CUSTOM.into()),
+        );
+    } else {
+        m.insert(
+            "type".into(),
+            serde_json::Value::String(TOOL_TYPE_FUNCTION.into()),
+        );
+    }
+    m.insert(
+        "name".into(),
+        serde_json::Value::String(stripped_name.into()),
+    );
+    if let Some(ref d) = sub_tool.description {
+        m.insert("description".into(), serde_json::Value::String(d.clone()));
+    }
+    if sub_tool.tool_type != Some(ToolType::Custom) {
+        if let Some(ref p) = sub_tool.input_schema {
+            m.insert("parameters".into(), p.clone());
+        }
+        if let Some(strict) = sub_tool.strict {
+            m.insert("strict".into(), serde_json::Value::Bool(strict));
+        }
+    } else if let Some(f) = sub_tool
+        .format
+        .as_ref()
+        .and_then(|f| serde_json::to_value(f).ok())
+    {
+        m.insert("format".into(), f);
+    }
+    if has_defer {
+        m.insert("defer_loading".into(), serde_json::Value::Bool(true));
+    }
+    serde_json::Value::Object(m)
+}
+
+/// The container chain names joined with dots, used to strip a tool's wire
+/// name down to its own segment.
+fn container_prefix(path_stack: &[crate::decode::ContainerEntry], depth: usize) -> String {
+    let mut prefix = String::new();
+    for entry in &path_stack[..=depth] {
+        prefix.push_str(&entry.name);
+        prefix.push('.');
+    }
+    prefix
+}
+
+fn stripped_container_child_name<'a>(tool: &'a oxa_ir::Tool, prefix: &str) -> &'a str {
+    match tool.name.strip_prefix(prefix) {
+        Some(rest) => rest,
+        None => match tool.name.rfind('.') {
+            Some(idx) => &tool.name[idx + 1..],
+            None => &tool.name,
+        },
+    }
+}
+
 fn build_nested_container(
     path_stack: &[crate::decode::ContainerEntry],
     tools: &[oxa_ir::Tool],
@@ -1022,112 +1124,24 @@ fn build_nested_container(
     }
     // `depth` counts container segments already consumed. The tool paths stay
     // absolute, so the level under the current one is path_stack[depth]'s
-    // child: sub_path[depth + 1].
+    // child: sub_path[depth + 1]. Children whose path ends at this level are
+    // direct tools; children sharing a deeper segment form nested containers.
+    // Both render in encounter order (N-R-15).
     let curr = &path_stack[depth];
-    if path_stack.len() - depth == 1 {
-        // The wire keeps only the tool's own last segment, so strip every
-        // container level this recursion decoded.
-        let mut prefix = String::new();
-        for entry in &path_stack[..=depth] {
-            prefix.push_str(&entry.name);
-            prefix.push('.');
-        }
-        let mut child_tools = Vec::new();
-        for sub_tool in tools {
-            let stripped_name = match sub_tool.name.strip_prefix(&prefix) {
-                Some(rest) => rest,
-                None => match sub_tool.name.rfind('.') {
-                    Some(idx) => &sub_tool.name[idx + 1..],
-                    None => &sub_tool.name,
-                },
-            };
-            let has_defer = sub_tool
-                .native
-                .iter()
-                .any(|ann| ann.kind == "defer_loading" && ann.value == "true");
-
-            if sub_tool.tool_type == Some(ToolType::Custom) {
-                let fmt_val = match &sub_tool.format {
-                    Some(f) => serde_json::to_value(f).ok(),
-                    None => None,
-                };
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    "type".into(),
-                    serde_json::Value::String(TOOL_TYPE_CUSTOM.into()),
-                );
-                m.insert(
-                    "name".into(),
-                    serde_json::Value::String(stripped_name.into()),
-                );
-                if let Some(ref d) = sub_tool.description {
-                    m.insert("description".into(), serde_json::Value::String(d.clone()));
-                }
-                if let Some(f) = fmt_val {
-                    m.insert("format".into(), f);
-                }
-                if has_defer {
-                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
-                }
-                child_tools.push(serde_json::Value::Object(m));
-            } else {
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    "type".into(),
-                    serde_json::Value::String(TOOL_TYPE_FUNCTION.into()),
-                );
-                m.insert(
-                    "name".into(),
-                    serde_json::Value::String(stripped_name.into()),
-                );
-                if let Some(ref d) = sub_tool.description {
-                    m.insert("description".into(), serde_json::Value::String(d.clone()));
-                }
-                if let Some(ref p) = sub_tool.input_schema {
-                    m.insert("parameters".into(), p.clone());
-                }
-                if let Some(strict) = sub_tool.strict {
-                    m.insert("strict".into(), serde_json::Value::Bool(strict));
-                }
-                if has_defer {
-                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
-                }
-                child_tools.push(serde_json::Value::Object(m));
-            }
-        }
-        let mut obj = serde_json::Map::new();
-        obj.insert(
-            "type".into(),
-            serde_json::Value::String(curr.r#type.clone()),
-        );
-        obj.insert("name".into(), serde_json::Value::String(curr.name.clone()));
-        if let Some(ref d) = curr.description {
-            obj.insert("description".into(), serde_json::Value::String(d.clone()));
-        }
-        obj.insert(
-            "tools".into(),
-            serde_json::Value::Array(child_tools.clone()),
-        );
-        return Ok(ToolDef {
-            kind: curr.r#type.clone(),
-            name: curr.name.clone(),
-            description: curr.description.clone().unwrap_or_default(),
-            tools: Some(child_tools),
-            raw: Some(serde_json::Value::Object(obj)),
-            ..ToolDef::default()
-        });
-    }
-
-    // Multi-level
+    let prefix = container_prefix(path_stack, depth);
     let mut child_tools = Vec::new();
     let mut k = 0;
     while k < tools.len() {
         let sub_path = parse_container_path(&tools[k]);
-        if sub_path.as_ref().is_none_or(|p| p.len() <= depth + 1) {
+        let Some(next_entry) = sub_path.as_ref().and_then(|p| p.get(depth + 1)) else {
+            child_tools.push(container_child_json(
+                &tools[k],
+                stripped_container_child_name(&tools[k], &prefix),
+            ));
             k += 1;
             continue;
-        }
-        let next_name = sub_path.as_ref().unwrap()[depth + 1].name.clone();
+        };
+        let next_name = next_entry.name.clone();
         let mut m = k;
         while m < tools.len() {
             let p = parse_container_path(&tools[m]);

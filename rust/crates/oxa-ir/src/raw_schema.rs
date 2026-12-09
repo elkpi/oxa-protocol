@@ -164,6 +164,17 @@ pub fn splice_named_tool_schema(
     };
     let items: Vec<&RawValue> = serde_json::from_str(tools_text)?;
     for (index, item) in items.iter().enumerate().skip(start) {
+        // Native declarations restore their bytes verbatim from `definition`
+        // (spec/16); only function-shaped declarations take schema source
+        // text. A top-level string `type` names the shape on every face that
+        // renders one; function declarations either say `function` or carry
+        // no type at all.
+        if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])? {
+            let kind: Value = serde_json::from_str(kind)?;
+            if kind.as_str().is_some_and(|kind| kind != "function") {
+                continue;
+            }
+        }
         let Some(found) = raw_json_at_wire(item.get(), &wire_steps(name_steps))? else {
             continue;
         };
@@ -218,27 +229,23 @@ pub fn insert_schema_raw_wire(
     Ok(output)
 }
 
-/// 一次遍历写入多份 schema 原文。每条路径都在原始文本上解析出字节区间，再
-/// 按起点倒序拼装，避免逐份复制整个文档。调用前需逐份完成原文校验。
-pub fn splice_schema_sources_at(
+/// 按调用方已解析好的字节区间一次遍历写入 schema 原文。区间必须互不重叠且
+/// 都以原始文本为基准；调用前需逐份完成原文校验。
+pub fn splice_schema_spans_at(
     text: String,
-    sources: &[(Vec<WirePath>, String)],
+    spans: &[(usize, usize, String)],
 ) -> Result<String, Error> {
-    if sources.is_empty() {
+    if spans.is_empty() {
         return Ok(text);
     }
-    let mut spans: Vec<(usize, usize, &str)> = Vec::with_capacity(sources.len());
-    for (path, raw) in sources {
-        let Some(existing) = raw_json_at_wire(&text, path)? else {
-            return Err(Error::Custom("schema not found in encoded JSON".into()));
-        };
-        let start = existing.as_ptr() as usize - text.as_ptr() as usize;
-        spans.push((start, start + existing.len(), raw.as_str()));
-    }
-    spans.sort_by_key(|span| span.0);
+    let mut ordered: Vec<(usize, usize, &str)> = spans
+        .iter()
+        .map(|(s, e, raw)| (*s, *e, raw.as_str()))
+        .collect();
+    ordered.sort_by_key(|span| span.0);
     let mut output = String::with_capacity(text.len());
     let mut position = 0;
-    for (start, end, raw) in spans {
+    for (start, end, raw) in ordered {
         if start < position {
             return Err(Error::Custom("schema splice ranges overlap".into()));
         }

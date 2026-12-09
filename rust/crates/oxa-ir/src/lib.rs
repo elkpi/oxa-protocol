@@ -46,7 +46,7 @@ pub use native::{
 pub use raw_schema::{
     WirePath, WireStep, insert_schema_raw, insert_schema_raw_wire, raw_json_at, raw_json_at_wire,
     reject_duplicate_keys, request_from_json, request_to_json, splice_named_tool_schema,
-    splice_schema_sources_at,
+    splice_schema_spans_at,
 };
 pub use request::{
     ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
