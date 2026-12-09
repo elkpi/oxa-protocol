@@ -18,12 +18,17 @@ fn gemini_request() -> oxa_ir::Request {
 #[test]
 fn json_strict_entries_keep_schema_source_bytes() {
     let request = gemini_request();
-    let (text, losses) =
-        chatcompletions::encode_request_json_strict_schema(&request, &chatcompletions::Config::default(), "named")
-            .expect("chatcompletions strict json");
+    let (text, losses) = chatcompletions::encode_request_json_strict_schema(
+        &request,
+        &chatcompletions::Config::default(),
+        "named",
+    )
+    .expect("chatcompletions strict json");
     let text = text.expect("document");
     assert!(
-        text.contains(r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#),
+        text.contains(
+            r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#
+        ),
         "{text}"
     );
     assert!(
@@ -32,12 +37,17 @@ fn json_strict_entries_keep_schema_source_bytes() {
     );
     assert!(losses.is_empty(), "{losses:?}");
 
-    let (text, losses) =
-        responses::encode_request_json_strict_schema(&request, &responses::Config::default(), "named")
-            .expect("responses strict json");
+    let (text, losses) = responses::encode_request_json_strict_schema(
+        &request,
+        &responses::Config::default(),
+        "named",
+    )
+    .expect("responses strict json");
     let text = text.expect("document");
     assert!(
-        text.contains(r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#),
+        text.contains(
+            r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#
+        ),
         "{text}"
     );
     assert!(
@@ -46,18 +56,24 @@ fn json_strict_entries_keep_schema_source_bytes() {
     );
     assert!(losses.is_empty(), "{losses:?}");
 
-    let (text, losses) =
-        gemini::interactions::encode_request_json_strict_schema(&request, &gemini::Config::default())
-            .expect("interactions strict json");
+    let (text, losses) = gemini::interactions::encode_request_json_strict_schema(
+        &request,
+        &gemini::Config::default(),
+    )
+    .expect("interactions strict json");
     let text = text.expect("document");
     assert!(
-        text.contains(r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#),
+        text.contains(
+            r#""parameters":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#
+        ),
         "{text}"
     );
     // Interactions reports one known loss for the response_schema annotation
     // itself; no schema loss may join it.
     assert!(
-        losses.iter().all(|l| l.path == "native[0]" && l.field == "response_schema"),
+        losses
+            .iter()
+            .all(|l| l.path == "native[0]" && l.field == "response_schema"),
         "{losses:?}"
     );
 
@@ -66,7 +82,9 @@ fn json_strict_entries_keep_schema_source_bytes() {
             .expect("anthropic strict json");
     let text = text.expect("document");
     assert!(
-        text.contains(r#""input_schema":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#),
+        text.contains(
+            r#""input_schema":{"type":"number","title":"test","maximum":1E+2,"minimum":-0}"#
+        ),
         "{text}"
     );
     // The google-native source and the missing max_tokens report their own
@@ -82,8 +100,9 @@ fn json_strict_entries_keep_schema_source_bytes() {
 #[test]
 fn duplicate_tool_source_keys_are_structural_errors() {
     let mut request = gemini_request();
-    request.tools.as_mut().unwrap()[0].input_schema_raw =
-        Some(r#"{"type":"NUMBER","title":"old","title":"test","maximum":1E+2,"minimum":-0}"#.into());
+    request.tools.as_mut().unwrap()[0].input_schema_raw = Some(
+        r#"{"type":"NUMBER","title":"old","title":"test","maximum":1E+2,"minimum":-0}"#.into(),
+    );
     let error = chatcompletions::encode_request_strict_schema(
         &request,
         &chatcompletions::Config::default(),
