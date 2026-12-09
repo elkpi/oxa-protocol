@@ -1323,14 +1323,56 @@ pub fn encode_response(
 pub fn encode_request_json_strict_schema(
     request: &oxa_ir::Request,
     config: &Config,
+    schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    match encode_request_strict_schema(request, config, "")? {
+    match encode_request_strict_schema(request, config, schema_fallback_name)? {
         (None, losses) => Ok((None, losses)),
         (Some(wire), losses) => {
             let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+            let raw = splice_tool_schema_text(request, raw)?;
             Ok((Some(raw), losses))
         }
     }
+}
+
+/// Writes each planned tool schema's verified source text back into the
+/// rendered document (N-SC-13). The plan also fixes which member —
+/// `parameters` or `parametersJsonSchema` — the splice targets.
+fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<String, Error> {
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_GEMINI,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+    let Some(planned) = plan.request.clone() else {
+        return Err(Error::new("gemini: strict plan refused without an error"));
+    };
+    let mut raw = raw;
+    for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        let (Some(schema), Some(text)) = (&tool.input_schema, tool.input_schema_raw.as_deref())
+        else {
+            continue;
+        };
+        let member = match plan.tool_host(index) {
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => "parametersJsonSchema",
+            _ => "parameters",
+        };
+        raw = oxa_ir::insert_schema_raw_wire(
+            raw,
+            &[
+                oxa_ir::WirePath::Key("tools"),
+                oxa_ir::WirePath::Index(index),
+                oxa_ir::WirePath::Key("functionDeclarations"),
+                oxa_ir::WirePath::Index(0),
+                oxa_ir::WirePath::Key(member),
+            ],
+            schema,
+            Some(text),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+    }
+    Ok(raw)
 }
 
 pub fn encode_request_json(

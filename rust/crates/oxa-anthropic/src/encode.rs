@@ -369,6 +369,67 @@ pub fn encode_request_strict_schema(
     Ok((Some(wire), losses))
 }
 
+/// [`encode_request_strict_schema`] rendered to JSON text. Tool input schemas
+/// and the response format schema keep their verified source bytes (N-SC-13);
+/// the typed `Request` carries parsed values whose spelling serde normalizes,
+/// so this entry splices each planned schema text back in.
+pub fn encode_request_json_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    let planned = plan
+        .request
+        .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
+    let mut text = text;
+    for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
+            text = oxa_ir::insert_schema_raw_wire(
+                text,
+                &[
+                    oxa_ir::WirePath::Key("tools"),
+                    oxa_ir::WirePath::Index(index),
+                    oxa_ir::WirePath::Key("input_schema"),
+                ],
+                schema,
+                Some(raw),
+            )
+            .map_err(|error| Error::new(error.to_string()))?;
+        }
+    }
+    if let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = planned
+        .params
+        .as_ref()
+        .and_then(|params| params.response_format.as_ref())
+    {
+        text = oxa_ir::insert_schema_raw_wire(
+            text,
+            &[
+                oxa_ir::WirePath::Key("output_config"),
+                oxa_ir::WirePath::Key("format"),
+                oxa_ir::WirePath::Key("schema"),
+            ],
+            &serde_json::Value::Object(schema.clone()),
+            schema_raw.as_deref(),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+    }
+    Ok((Some(text), losses))
+}
+
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {

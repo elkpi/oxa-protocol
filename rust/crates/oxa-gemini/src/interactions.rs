@@ -509,6 +509,8 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
 
 /// [`encode_request_json`] with strict schema handling (spec/23 N-SC-2).
 /// Interactions needs no response format name. A refusal returns no document.
+/// Tool parameters keep their verified source bytes (N-SC-13); the response
+/// format schema already splices through the default JSON encode.
 pub fn encode_request_json_strict_schema(
     request: &Request,
     config: &Config,
@@ -523,7 +525,22 @@ pub fn encode_request_json_strict_schema(
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
-    let (wire, losses) = encode_request_json(&planned, config)?;
+    let (mut wire, losses) = encode_request_json(&planned, config)?;
+    for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        if let (Some(schema), Some(raw)) = (&tool.input_schema, tool.input_schema_raw.as_deref()) {
+            wire = oxa_ir::insert_schema_raw_wire(
+                wire,
+                &[
+                    oxa_ir::WirePath::Key("tools"),
+                    oxa_ir::WirePath::Index(index),
+                    oxa_ir::WirePath::Key("parameters"),
+                ],
+                schema,
+                Some(raw),
+            )
+            .map_err(|error| Error::new(error.to_string()))?;
+        }
+    }
     Ok((Some(wire), losses))
 }
 

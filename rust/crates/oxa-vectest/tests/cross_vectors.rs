@@ -66,13 +66,15 @@ macro_rules! converter {
             converter!(@strict $mode, $provider);
         }
     };
+    // The strict adapter compares rendered JSON text, so every face goes
+    // through its JSON strict entry and keeps schema source bytes (N-SC-13).
     (@strict with_strict, $provider:ident) => {
         fn encode_request_ir_strict(
             &self,
             request: &oxa_ir::Request,
             fallback_name: &str,
         ) -> Result<oxa_vectest::StrictEncode, String> {
-            strict_document($provider::encode_request_strict_schema(
+            strict_document($provider::encode_request_json_strict_schema(
                 request,
                 &self.config,
                 fallback_name,
@@ -82,15 +84,12 @@ macro_rules! converter {
     (@strict without_strict, $provider:ident) => {};
 }
 
-fn strict_document<T: serde::Serialize>(
-    encoded: Result<(Option<T>, Vec<oxa_ir::Loss>), impl ToString>,
+fn strict_document(
+    encoded: Result<(Option<String>, Vec<oxa_ir::Loss>), impl ToString>,
 ) -> Result<oxa_vectest::StrictEncode, String> {
     match encoded.map_err(|err| err.to_string())? {
         (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
-        (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(
-            serde_json::to_string(&wire).map_err(|err| err.to_string())?,
-            losses,
-        )),
+        (Some(text), losses) => Ok(oxa_vectest::StrictEncode::Document(text, losses)),
     }
 }
 
@@ -156,7 +155,7 @@ impl Converter for ChatCompletions {
         request: &oxa_ir::Request,
         fallback_name: &str,
     ) -> Result<oxa_vectest::StrictEncode, String> {
-        strict_document(chatcompletions::encode_request_strict_schema(
+        strict_document(chatcompletions::encode_request_json_strict_schema(
             request,
             &self.live.borrow(),
             fallback_name,
@@ -296,12 +295,10 @@ impl Converter for Interactions {
         request: &oxa_ir::Request,
         _fallback_name: &str,
     ) -> Result<oxa_vectest::StrictEncode, String> {
-        match gemini::interactions::encode_request_json_strict_schema(request, &self.config)
-            .map_err(|err| err.to_string())?
-        {
-            (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
-            (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(wire, losses)),
-        }
+        strict_document(gemini::interactions::encode_request_json_strict_schema(
+            request,
+            &self.config,
+        ))
     }
 
     fn encode_response_ir(
