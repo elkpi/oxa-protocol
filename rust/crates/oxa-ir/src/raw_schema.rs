@@ -134,36 +134,40 @@ pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&
     Ok(Some(current))
 }
 
-/// Whether a wire tool can hold `name`'s schema. Native declarations restore
-/// their bytes verbatim from `definition` (spec/16), so only function-shaped
-/// declarations qualify: a top-level string `type` either says `function` or is
-/// absent, the tool name must equal the IR name, and the schema slot must
-/// currently hold the schema.
-fn tool_holds_schema(
-    item: &RawValue,
+/// The schema slot text of a wire tool that can hold `name`'s schema, or `None`
+/// when the tool does not match. Native declarations restore their bytes
+/// verbatim from `definition` (spec/16), so only function-shaped declarations
+/// qualify: a top-level string `type` either says `function` or is absent, the
+/// tool name must equal the IR name, and the schema slot must currently hold
+/// the schema. Returning the slice lets the caller skip re-resolving the path
+/// when it splices the source back.
+fn matching_schema_slot<'a>(
+    item: &'a RawValue,
     name_steps: &[WirePath],
     schema_steps: &[WirePath],
     name: &str,
     schema: &Value,
-) -> Result<bool, Error> {
+) -> Result<Option<&'a str>, Error> {
     if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])? {
         let kind: Value = serde_json::from_str(kind)?;
         if kind.as_str().is_some_and(|kind| kind != "function") {
-            return Ok(false);
+            return Ok(None);
         }
     }
     let Some(found) = raw_json_at_wire(item.get(), name_steps)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(slot) = raw_json_at_wire(item.get(), schema_steps)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(crate::schema_dialect::schema_source_matches_value(
-        slot, schema,
-    ))
+    if crate::schema_dialect::schema_source_matches_value(slot, schema) {
+        Ok(Some(slot))
+    } else {
+        Ok(None)
+    }
 }
 
 /// One tool's schema source for [`splice_named_tool_schemas`]. `schema_steps`
@@ -211,23 +215,19 @@ pub fn splice_named_tool_schemas(
         let schema_steps = splice.schema_steps;
         let mut found = None;
         for (offset, item) in items.iter().enumerate().skip(cursor) {
-            if tool_holds_schema(item, name_steps, schema_steps, splice.name, splice.schema)
-                .map_err(|error| error.to_string())?
+            if let Some(slot) =
+                matching_schema_slot(item, name_steps, schema_steps, splice.name, splice.schema)
+                    .map_err(|error| error.to_string())?
             {
-                found = Some((offset, item));
+                found = Some((offset, slot));
                 break;
             }
         }
         match found {
-            Some((index, item)) => {
+            Some((index, slot)) => {
                 cursor = index + 1;
                 if let Some(raw) = splice.raw {
                     crate::schema_dialect::verify_schema_source(raw, splice.schema)?;
-                    let slot = raw_json_at_wire(item.get(), schema_steps)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| {
-                            format!("tool {:?} reached no wire slot for its schema", splice.name)
-                        })?;
                     let start = slot.as_ptr() as usize - text.as_ptr() as usize;
                     sources.push((start, start + slot.len(), raw.to_string()));
                 }
