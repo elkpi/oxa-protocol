@@ -1145,11 +1145,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
     return Conversion<json::Value>{std::move(wire), std::move(losses)};
 }
 
-StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request&, const Options&,
-                                                     std::string_view) {
-    return oxa::invalid_argument("jev: no strict-schema encoder");
-}
-
 StatusOr<Conversion<std::string>> encode_request_json(const ir::Request& req,
                                                       const Options& opts) {
     OXA_ASSIGN_OR_RETURN(Conversion<json::Value> converted, encode_request(req, opts));

@@ -156,9 +156,6 @@ public:
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
         return oxa::systemone::jev::encode_request(req);
     }
-    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view fallback) const override {
-        return oxa::systemone::jev::encode_request_strict_schema(req, {}, fallback);
-    }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::systemone::jev::encode_response(resp);
     }
