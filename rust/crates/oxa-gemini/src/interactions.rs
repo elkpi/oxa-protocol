@@ -527,7 +527,8 @@ pub fn encode_request_json_strict_schema(
     };
     let (wire, losses) = encode_request_json(&planned, config)?;
     let mut splices = Vec::new();
-    let schema_steps = [oxa_ir::WireStep::Key("parameters")];
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("parameters")];
     for tool in planned.tools.iter().flatten() {
         let Some(schema) = &tool.input_schema else {
             continue;
@@ -539,7 +540,7 @@ pub fn encode_request_json_strict_schema(
             schema_steps: &schema_steps,
         });
     }
-    let wire = oxa_ir::splice_named_tool_schemas(wire, &[oxa_ir::WireStep::Key("name")], &splices)
+    let wire = oxa_ir::splice_named_tool_schemas(wire, &name_steps, &splices)
         .map_err(|error| Error::new(format!("interactions: {error}")))?;
     Ok((Some(wire), losses))
 }

@@ -134,13 +134,6 @@ pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&
     Ok(Some(current))
 }
 
-/// One relative step into a wire tool object, used by [`splice_named_tool_schema`].
-#[derive(Clone, Copy, Debug)]
-pub enum WireStep<'a> {
-    Key(&'a str),
-    Index(usize),
-}
-
 /// Whether a wire tool can hold `name`'s schema. Native declarations restore
 /// their bytes verbatim from `definition` (spec/16), so only function-shaped
 /// declarations qualify: a top-level string `type` either says `function` or is
@@ -173,63 +166,14 @@ fn tool_holds_schema(
     ))
 }
 
-fn wire_steps(steps: &[WireStep]) -> Vec<WirePath> {
-    steps
-        .iter()
-        .map(|step| match step {
-            WireStep::Key(name) => WirePath::key(name),
-            WireStep::Index(index) => WirePath::Index(*index),
-        })
-        .collect()
-}
-
-/// Splices a tool's verified schema text onto the wire tool of the same name.
-///
-/// The target encoder filters, merges, or groups tools, so an IR index does not
-/// name the wire slot. Matching on the tool's own `name` keeps the schema with
-/// its tool, and the slot's current value must equal `schema` before the splice,
-/// so two tools that share a wire name cannot capture each other's text. Scan
-/// candidates from `start`; `Ok(None)` means no such tool reached the wire. A
-/// tool without source text still occupies its slot: the scan locates it and
-/// returns its index without writing, so later same-name tools start after it.
-pub fn splice_named_tool_schema(
-    text: String,
-    name: &str,
-    name_steps: &[WireStep],
-    schema_steps: &[WireStep],
-    schema: &Value,
-    raw: Option<&str>,
-    start: usize,
-) -> Result<(String, Option<usize>), Error> {
-    let name_steps = wire_steps(name_steps);
-    let schema_steps = wire_steps(schema_steps);
-    let Some(tools_text) = raw_json_at_wire(&text, &[WirePath::key("tools")])? else {
-        return Ok((text, None));
-    };
-    let items: Vec<&RawValue> = serde_json::from_str(tools_text)?;
-    for (index, item) in items.iter().enumerate().skip(start) {
-        if !tool_holds_schema(item, &name_steps, &schema_steps, name, schema)? {
-            continue;
-        }
-        let Some(raw) = raw else {
-            return Ok((text, Some(index)));
-        };
-        let mut path = vec![WirePath::key("tools"), WirePath::Index(index)];
-        path.extend(schema_steps.iter().cloned());
-        let text = insert_schema_raw_wire(text, &path, schema, Some(raw))?;
-        return Ok((text, Some(index)));
-    }
-    Ok((text, None))
-}
-
 /// One tool's schema source for [`splice_named_tool_schemas`]. `schema_steps`
-/// names the tool's schema member (it differs between faces and, for Gemini,
-/// between hosts).
+/// already names the tool's schema member as a wire path (it differs between
+/// faces and, for Gemini, between hosts), so the batch loop never rebuilds it.
 pub struct ToolSchemaSplice<'a> {
     pub name: &'a str,
     pub schema: &'a Value,
     pub raw: Option<&'a str>,
-    pub schema_steps: &'a [WireStep<'a>],
+    pub schema_steps: &'a [WirePath],
 }
 
 /// Locates every tool's schema slot in one pass over the wire `tools` array and
@@ -242,13 +186,12 @@ pub struct ToolSchemaSplice<'a> {
 /// no retained source returns its text untouched without reading the wire.
 pub fn splice_named_tool_schemas(
     text: String,
-    name_steps: &[WireStep],
+    name_steps: &[WirePath],
     splices: &[ToolSchemaSplice],
 ) -> Result<String, String> {
     if splices.iter().all(|splice| splice.raw.is_none()) {
         return Ok(text);
     }
-    let name_steps = wire_steps(name_steps);
     let Some(tools_text) =
         raw_json_at_wire(&text, &[WirePath::key("tools")]).map_err(|error| error.to_string())?
     else {
@@ -265,10 +208,10 @@ pub fn splice_named_tool_schemas(
     let mut cursor = 0;
     let mut sources: Vec<(usize, usize, String)> = Vec::new();
     for splice in splices {
-        let schema_steps = wire_steps(splice.schema_steps);
+        let schema_steps = splice.schema_steps;
         let mut found = None;
         for (offset, item) in items.iter().enumerate().skip(cursor) {
-            if tool_holds_schema(item, &name_steps, &schema_steps, splice.name, splice.schema)
+            if tool_holds_schema(item, name_steps, schema_steps, splice.name, splice.schema)
                 .map_err(|error| error.to_string())?
             {
                 found = Some((offset, item));
@@ -280,7 +223,7 @@ pub fn splice_named_tool_schemas(
                 cursor = index + 1;
                 if let Some(raw) = splice.raw {
                     crate::schema_dialect::verify_schema_source(raw, splice.schema)?;
-                    let slot = raw_json_at_wire(item.get(), &schema_steps)
+                    let slot = raw_json_at_wire(item.get(), schema_steps)
                         .map_err(|error| error.to_string())?
                         .ok_or_else(|| {
                             format!("tool {:?} reached no wire slot for its schema", splice.name)

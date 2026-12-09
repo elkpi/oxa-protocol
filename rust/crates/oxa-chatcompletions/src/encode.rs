@@ -52,9 +52,13 @@ pub fn encode_request_json_strict_schema(
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
     let mut splices = Vec::new();
+    let name_steps = [
+        oxa_ir::WirePath::key("function"),
+        oxa_ir::WirePath::key("name"),
+    ];
     let schema_steps = [
-        oxa_ir::WireStep::Key("function"),
-        oxa_ir::WireStep::Key("parameters"),
+        oxa_ir::WirePath::key("function"),
+        oxa_ir::WirePath::key("parameters"),
     ];
     for tool in planned.tools.iter().flatten() {
         let Some(schema) = &tool.input_schema else {
@@ -67,15 +71,8 @@ pub fn encode_request_json_strict_schema(
             schema_steps: &schema_steps,
         });
     }
-    let mut text = oxa_ir::splice_named_tool_schemas(
-        text,
-        &[
-            oxa_ir::WireStep::Key("function"),
-            oxa_ir::WireStep::Key("name"),
-        ],
-        &splices,
-    )
-    .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
+    let mut text = oxa_ir::splice_named_tool_schemas(text, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
     }) = planned

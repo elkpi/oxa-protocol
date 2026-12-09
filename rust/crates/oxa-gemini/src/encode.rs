@@ -1354,24 +1354,29 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
     };
     let mut splices = Vec::new();
     // The schema member depends on each tool's planned host, so the steps live
-    // in one table and each splice borrows its row.
-    const PARAMETERS: [oxa_ir::WireStep<'static>; 3] = [
-        oxa_ir::WireStep::Key("functionDeclarations"),
-        oxa_ir::WireStep::Index(0),
-        oxa_ir::WireStep::Key("parameters"),
+    // in two prebuilt paths and each splice borrows one.
+    let name_steps = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("name"),
     ];
-    const PARAMETERS_JSON_SCHEMA: [oxa_ir::WireStep<'static>; 3] = [
-        oxa_ir::WireStep::Key("functionDeclarations"),
-        oxa_ir::WireStep::Index(0),
-        oxa_ir::WireStep::Key("parametersJsonSchema"),
+    let parameters = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("parameters"),
+    ];
+    let parameters_json_schema = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("parametersJsonSchema"),
     ];
     for (index, tool) in planned.tools.iter().flatten().enumerate() {
         let Some(schema) = &tool.input_schema else {
             continue;
         };
         let schema_steps = match plan.tool_host(index) {
-            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => &PARAMETERS_JSON_SCHEMA,
-            _ => &PARAMETERS,
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => &parameters_json_schema,
+            _ => &parameters,
         };
         splices.push(oxa_ir::ToolSchemaSplice {
             name: &tool.name,
@@ -1380,16 +1385,8 @@ fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<Str
             schema_steps,
         });
     }
-    oxa_ir::splice_named_tool_schemas(
-        raw,
-        &[
-            oxa_ir::WireStep::Key("functionDeclarations"),
-            oxa_ir::WireStep::Index(0),
-            oxa_ir::WireStep::Key("name"),
-        ],
-        &splices,
-    )
-    .map_err(|error| Error::new(format!("gemini: {error}")))
+    oxa_ir::splice_named_tool_schemas(raw, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("gemini: {error}")))
 }
 
 pub fn encode_request_json(

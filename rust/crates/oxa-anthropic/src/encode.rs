@@ -393,7 +393,8 @@ pub fn encode_request_json_strict_schema(
         .request
         .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
     let mut splices = Vec::new();
-    let schema_steps = [oxa_ir::WireStep::Key("input_schema")];
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("input_schema")];
     for tool in planned.tools.iter().flatten() {
         let Some(schema) = &tool.input_schema else {
             continue;
@@ -405,9 +406,8 @@ pub fn encode_request_json_strict_schema(
             schema_steps: &schema_steps,
         });
     }
-    let mut text =
-        oxa_ir::splice_named_tool_schemas(text, &[oxa_ir::WireStep::Key("name")], &splices)
-            .map_err(|error| Error::new(format!("anthropic: {error}")))?;
+    let mut text = oxa_ir::splice_named_tool_schemas(text, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("anthropic: {error}")))?;
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
     }) = planned

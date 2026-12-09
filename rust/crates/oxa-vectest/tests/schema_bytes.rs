@@ -355,15 +355,15 @@ fn span_splice_rejects_a_non_character_boundary() {
     assert!(error.to_string().contains("character boundary"), "{error}");
 }
 
-/// The batch splice helper validates the source it writes, exactly like the
-/// single-tool helper: a stale, truncated, or repeated-member source is a
-/// structural error (N-SC-12, N-SC-13), never silently written.
+/// The batch splice helper validates the source it writes: a stale,
+/// truncated, or repeated-member source is a structural error (N-SC-12,
+/// N-SC-13), never silently written.
 #[test]
 fn batch_splice_validates_the_source_it_writes() {
     let wire = r#"{"tools":[{"name":"f","parameters":{"type":"object"}}]}"#;
     let schema = serde_json::json!({"type":"object"});
-    let name_steps = [oxa_ir::WireStep::Key("name")];
-    let schema_steps = [oxa_ir::WireStep::Key("parameters")];
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("parameters")];
     for (raw, expected) in [
         (r#"{"type":"string"}"#, "does not match"),
         ("{", "not valid JSON"),
@@ -397,6 +397,34 @@ fn batch_splice_validates_the_source_it_writes() {
     )
     .expect("a verified source is written");
     assert!(kept.contains(r#"{ "type":"object" }"#), "{kept}");
+}
+
+/// With no retained source the batch helper returns the text untouched and
+/// never reads the wire, so a request that carries no schema source avoids the
+/// `tools` walk entirely — even a malformed `tools` value passes through.
+#[test]
+fn batch_splice_without_sources_returns_text_unread() {
+    let schema = serde_json::json!({"type":"object"});
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("parameters")];
+    let splices = [oxa_ir::ToolSchemaSplice {
+        name: "f",
+        schema: &schema,
+        raw: None,
+        schema_steps: &schema_steps,
+    }];
+    for wire in [
+        r#"{"tools":[{"name":"f","parameters":{"type":"object"}}]}"#,
+        r#"{"model":"m"}"#,
+        r#"{"tools":null}"#,
+    ] {
+        let out = oxa_ir::splice_named_tool_schemas(wire.into(), &name_steps, &splices)
+            .expect("no source means nothing to validate");
+        assert_eq!(out, wire, "text must pass through untouched");
+    }
+    let empty = oxa_ir::splice_named_tool_schemas(r#"{"tools":null}"#.into(), &name_steps, &[])
+        .expect("empty plan");
+    assert_eq!(empty, r#"{"tools":null}"#);
 }
 
 #[test]
