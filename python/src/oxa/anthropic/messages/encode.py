@@ -134,12 +134,19 @@ def encode_request_json_strict_schema(
     schema source keeps its bytes on the document (N-SC-13)."""
     from oxa._raw_schema import serialize_json_with_schema
     from oxa._wire import dump_json
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
     wire, losses = encode_request_strict_schema(req, table)
     if wire is None:
         return None, losses
-    fmt = req.params.response_format if req.params else None
-    if isinstance(fmt, ResponseFormatJsonSchema):
+    # The plan rewrites schemas and carries the rewritten text as schema_raw;
+    # read the format off the planned request so the splice never writes back
+    # a source the plan replaced.
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    fmt = plan.request.params.response_format if plan.request and plan.request.params else None
+    if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
         return serialize_json_with_schema(wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw), losses
     return dump_json(wire), losses
 

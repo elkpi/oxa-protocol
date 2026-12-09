@@ -91,11 +91,20 @@ def encode_request_json_strict_schema(
     non-canonical number token such as `-0` survives the strict encode."""
     from oxa._raw_schema import serialize_json_with_schema
     from oxa._wire import dump_json
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
     wire, losses = encode_request_strict_schema(req, table, gemini_compat_output, schema_fallback_name)
     if wire is None:
         return None, losses
-    fmt = req.params.response_format if req.params else None
+    # The plan rewrites schemas and carries the rewritten text as schema_raw;
+    # read the format off the planned request so the splice never writes back
+    # a source the plan replaced.
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=True,
+        schema_fallback_name=schema_fallback_name,
+        anonymous_name_loss_detail="Chat Completions requires a non-empty schema name",
+    ))
+    fmt = plan.request.params.response_format if plan.request and plan.request.params else None
     if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
         return (
             serialize_json_with_schema(
