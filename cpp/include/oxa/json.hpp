@@ -168,9 +168,16 @@ public:
 
     std::shared_ptr<const std::string> source() const noexcept { return source_; }
 
+    // Strict-schema planning sets this on a schema whose verified source slice
+    // should be written back verbatim (N-SC-13). Ordinary parse leaves it unset,
+    // so serialize keeps sorting object keys.
+    void set_replay_source(bool enabled) noexcept { replay_source_ = enabled; }
+    bool replays_source() const noexcept { return replay_source_; }
+
 private:
     Kind kind_ = Kind::Null;
     bool b_ = false;
+    bool replay_source_ = false;
     std::int64_t i_ = 0;
     double d_ = 0.0;
     std::string s_;

@@ -219,6 +219,20 @@ void strict_rewrite_keeps_source_order_and_negative_zero() {
     CHECK(encoded->losses.empty());
 }
 
+void strict_same_face_keeps_unchanged_schema_text() {
+    const auto wire =
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{ "type":"NUMBER", "title":"Z", "minimum":-0, "maximum":1.500 }}]}]})";
+    auto decoded = google::gemini::decode_request(wire);
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto encoded = google::gemini::encode_request_strict_schema(decoded->value);
+    CHECK_MSG(encoded.ok(), encoded.status().to_string());
+    CHECK(encoded->value.has_value());
+    const std::string text = json::serialize(*encoded->value);
+    CHECK(text.find(R"({ "type":"NUMBER", "title":"Z", "minimum":-0, "maximum":1.500 })") !=
+          std::string::npos);
+    CHECK(encoded->losses.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -230,6 +244,7 @@ int main() {
     encode_rejects_invalid_audio();
     audio_validation_tests();
     strict_rewrite_keeps_source_order_and_negative_zero();
+    strict_same_face_keeps_unchanged_schema_text();
     std::printf("test_gemini: all checks passed\n");
     return 0;
 }

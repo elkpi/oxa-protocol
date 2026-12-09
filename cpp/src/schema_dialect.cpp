@@ -685,6 +685,23 @@ void remember_schema_text(json::Value& schema) {
     const std::string text = json::detail::schema_text(schema);
     auto held = std::make_shared<const std::string>(text);
     schema.set_span(0, static_cast<std::uint32_t>(text.size()), std::move(held));
+    schema.set_replay_source(true);
+}
+
+// Mark every schema the strict encoder will write, including one no rule
+// changed, so its verified source slice is emitted verbatim (N-SC-13).
+void arm_schema_replay(Request& req, const std::vector<SchemaSite>& sites) {
+    for (const SchemaSite& site : sites) {
+        if (const auto index = tool_site_index(site.path)) {
+            if (req.tools && *index < req.tools->size()) {
+                (*req.tools)[*index].input_schema.set_replay_source(true);
+            }
+            continue;
+        }
+        if (req.params && req.params->response_format && req.params->response_format->schema) {
+            req.params->response_format->schema->set_replay_source(true);
+        }
+    }
 }
 
 StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target) {
@@ -770,7 +787,9 @@ StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::str
         return plan;
     }
     if (!changed && !(anonymous && !options.schema_fallback_name.empty())) {
-        plan.request = request;
+        Request armed = request;
+        arm_schema_replay(armed, sites);
+        plan.request = std::move(armed);
         return plan;
     }
     Request out = request;
@@ -789,6 +808,7 @@ StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::str
         out.params->response_format) {
         out.params->response_format->name = options.schema_fallback_name;
     }
+    arm_schema_replay(out, sites);
     plan.request = std::move(out);
     return plan;
 }
