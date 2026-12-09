@@ -12,6 +12,14 @@ use oxa_vectest::{Converter, Outcome, run_cross_in};
 
 macro_rules! converter {
     ($name:ident, $face:literal, $provider:ident) => {
+        converter!(@new $name, $face, $provider, with_strict);
+    };
+    // Jev has no strict entry (spec/23 §1). The trait default refuses a strict
+    // vector instead of calling the default encoder.
+    (plain $name:ident, $face:literal, $provider:ident) => {
+        converter!(@new $name, $face, $provider, without_strict);
+    };
+    (@new $name:ident, $face:literal, $provider:ident, $mode:ident) => {
         struct $name {
             config: $provider::Config,
         }
@@ -55,19 +63,23 @@ macro_rules! converter {
                 Ok((wire, losses))
             }
 
-            fn encode_request_ir_strict(
-                &self,
-                request: &oxa_ir::Request,
-                fallback_name: &str,
-            ) -> Result<oxa_vectest::StrictEncode, String> {
-                strict_document($provider::encode_request_strict_schema(
-                    request,
-                    &self.config,
-                    fallback_name,
-                ))
-            }
+            converter!(@strict $mode, $provider);
         }
     };
+    (@strict with_strict, $provider:ident) => {
+        fn encode_request_ir_strict(
+            &self,
+            request: &oxa_ir::Request,
+            fallback_name: &str,
+        ) -> Result<oxa_vectest::StrictEncode, String> {
+            strict_document($provider::encode_request_strict_schema(
+                request,
+                &self.config,
+                fallback_name,
+            ))
+        }
+    };
+    (@strict without_strict, $provider:ident) => {};
 }
 
 fn strict_document<T: serde::Serialize>(
@@ -85,7 +97,7 @@ fn strict_document<T: serde::Serialize>(
 converter!(Anthropic, "anthropic", anthropic);
 converter!(Gemini, "gemini", gemini);
 converter!(Responses, "responses", responses);
-converter!(Jev, "jev", jev);
+converter!(plain Jev, "jev", jev);
 
 /// ChatCompletions supports the N-CC-18 "gemini-compat-encode" vector tag.
 struct ChatCompletions {

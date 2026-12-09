@@ -16,7 +16,7 @@ mod rawjson;
 
 pub use config::Config;
 pub use decode::{WireRequest, WireResponse, WireUsage, decode_request, decode_response};
-pub use encode::{encode_request, encode_request_strict_schema, encode_response};
+pub use encode::{encode_request, encode_response};
 pub use error::Error;
 pub use question::JevQuestion;
 pub use rawjson::{decode_request_json, decode_response_json};
