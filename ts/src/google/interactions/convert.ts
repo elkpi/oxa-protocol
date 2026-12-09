@@ -341,23 +341,17 @@ export function encodeRequestStrictSchema(
   request: Request,
   options: InteractionsOptions = {},
 ): StrictConversionResult<JsonObject> {
-  // N-SC-12: structural errors outrank a schema refusal. The probe omits the
-  // caller's model mapper so a successful strict encode maps the model once.
-  let structural: unknown;
-  try {
-    const { modelMapper: _mapper, ...probeOptions } = options;
-    encodeRequest(request, probeOptions);
-  } catch (error) {
-    structural = error;
-  }
+  // N-SC-12: structural errors outrank a schema refusal. Probe only when the
+  // plan refuses, so a successful strict encode runs once and maps the model
+  // once.
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: false,
   });
   if (!plan.request) {
-    if (structural) throw structural;
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
     return { value: null, losses: plan.losses };
   }
-  if (structural) throw structural;
   return encodeRequest(plan.request, options);
 }
 

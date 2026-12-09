@@ -589,6 +589,15 @@ const anonymous = (): ir.ResponseFormatJsonSchema => ({
   schema: schema(`{"type":"object"}`),
 });
 
+test("a successful strict encode maps the model once", () => {
+  let maps = 0;
+  const encoded = chatcompletions.encodeRequestStrictSchema(request({}), {
+    modelMapper: () => `m-${++maps}`,
+  });
+  assert.equal(maps, 1);
+  assert.equal(encoded.value?.model, "m-1");
+});
+
 test("strict encoders refuse an anonymous format without a fallback name", () => {
   const cc = chatcompletions.encodeRequestStrictSchema(
     request({ responseFormat: anonymous() }),

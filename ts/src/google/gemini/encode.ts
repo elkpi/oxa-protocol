@@ -286,12 +286,15 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
 export function encodeRequestStrictSchema(
   req: Request,
 ): StrictConversionResult<JsonObject> {
-  // N-SC-12: a structural error from the default encoder outranks a schema refusal.
-  encodeRequest(req);
+  // N-SC-12: a structural error from the default encoder outranks a schema
+  // refusal. Probe only when the plan refuses, so a successful encode runs once.
   const plan = planStrictRequest(req, SCHEMA_TARGET_GEMINI, {
     responseFormatNameRequired: false,
   });
-  if (!plan.request) return { value: null, losses: plan.losses };
+  if (!plan.request) {
+    encodeRequest(req);
+    return { value: null, losses: plan.losses };
+  }
   return encodeRequestWithPlan(plan.request, plan);
 }
 

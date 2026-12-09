@@ -901,8 +901,6 @@ export interface StrictRequestPlan {
   readonly request?: Request;
   readonly sites: readonly SchemaPlan[];
   readonly losses: readonly Loss[];
-  /** Site paths parallel to `sites`, so host lookup does not re-walk the request. */
-  readonly paths?: readonly string[];
   /** Host of tools[i], empty when that tool has no schema. */
   readonly toolHosts?: readonly string[];
   /** Host of the response format schema, empty when there is none. */
@@ -965,7 +963,6 @@ export function planStrictRequest(
   const fallback = options.schemaFallbackName ?? "";
   if (fallback !== "") validateSchemaFallbackName(fallback);
   const sites = requestSchemaSites(req);
-  const paths = sites.map((site) => site.path);
   const planned: SchemaPlan[] = [];
   const losses: Loss[] = [];
   let request = req;
@@ -1009,13 +1006,12 @@ export function planStrictRequest(
       responseHost = planned[index]?.host ?? "";
     }
   });
-  if (losses.length > 0) return { sites: [], losses, paths: [] };
+  if (losses.length > 0) return { sites: [], losses };
   if (!changed && !anonymous)
     return {
       request,
       sites: planned,
       losses: [],
-      paths,
       toolHosts,
       responseHost,
     };
@@ -1032,7 +1028,6 @@ export function planStrictRequest(
     request,
     sites: planned,
     losses: [],
-    paths,
     toolHosts,
     responseHost,
   };
