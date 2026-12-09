@@ -229,7 +229,10 @@ fn malformed_tool_source_is_a_structural_error() {
 #[test]
 fn deep_response_schema_survives_every_json_entry() {
     let mut raw = "1E+2".to_string();
-    let mut value = serde_json::Value::from(100);
+    // The in-memory leaf must be the same number the source text names, in its
+    // parsed (normalized) form; the exact source/value comparison rejects a
+    // fixture whose tokens disagree.
+    let mut value: serde_json::Value = serde_json::from_str("1E+2").unwrap();
     for _ in 1..128 {
         raw = format!("[{raw}]");
         value = serde_json::Value::Array(vec![value]);

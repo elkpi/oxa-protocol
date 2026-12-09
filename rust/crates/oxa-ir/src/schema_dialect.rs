@@ -603,6 +603,13 @@ fn schema_source_matches(raw: &str, value: &Value) -> Result<SourceMatch, String
     classify_schema_source(raw, value)
 }
 
+/// Reports whether `text` still describes `value`, at the schema depth
+/// boundary. Used to confirm a wire slot holds the schema a source text
+/// belongs to before splicing (N-SC-13).
+pub fn schema_source_matches_value(text: &str, value: &Value) -> bool {
+    matches!(schema_source_matches(text, value), Ok(SourceMatch::Yes))
+}
+
 /// Verifies `raw` still describes `value` for a splice back onto the wire.
 /// The error names the reason: mismatch, invalid JSON, or a depth violation.
 pub fn verify_schema_source(raw: &str, value: &Value) -> Result<(), String> {
@@ -682,14 +689,13 @@ fn node_matches_value(node: &Node, value: &Value) -> bool {
         (Node::Scalar { kind, text, raw }, value) => match kind {
             ScalarKind::String => matches!(value, Value::String(found) if found == text),
             ScalarKind::Number => value.as_number().is_some_and(|number| {
-                // Numeric equality, not spelling: 1E+2 and 1e+2, or -0 and 0,
-                // are the same number (N-SC-13 keeps the source text, not the
-                // value's spelling).
-                let parsed: Option<f64> = raw.parse().ok();
-                match (number.as_f64(), parsed) {
-                    (Some(left), Some(right)) => left == right,
-                    _ => number.to_string() == *raw,
-                }
+                // Exact equality on the numbers' canonical tokens. Float
+                // rounding would call distinct integers equal (and bless a
+                // stale token); the serde token form also treats 1E+2 and
+                // 1e+2, or -0 and 0, as the same number (N-SC-13).
+                serde_json::from_str::<serde_json::Number>(raw)
+                    .map(|parsed| parsed == *number)
+                    .unwrap_or(false)
             }),
             ScalarKind::True => matches!(value, Value::Bool(true)),
             ScalarKind::False => matches!(value, Value::Bool(false)),
