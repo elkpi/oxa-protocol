@@ -15,6 +15,7 @@ from oxa.google.gemini.decode import (
 from oxa.google.gemini.encode import (
     encode_request,
     encode_request_json,
+    encode_request_json_strict_schema,
     encode_request_strict_schema,
     encode_response,
     encode_response_json,
@@ -30,6 +31,7 @@ __all__ = [
     "decode_response_json",
     "encode_request",
     "encode_request_json",
+    "encode_request_json_strict_schema",
     "encode_request_strict_schema",
     "encode_response",
     "encode_response_json",

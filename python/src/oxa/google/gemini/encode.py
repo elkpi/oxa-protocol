@@ -636,6 +636,18 @@ def encode_request_strict_schema(
     return _encode_request(plan.request, table, hosts, response_format_host(plan))
 
 
+def encode_request_json_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[str | None, list[Any]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Each schema is
+    written on the host the plan chose, and every verified schema source keeps
+    its bytes on the document (N-SC-13)."""
+    wire, losses = encode_request_strict_schema(req, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire), losses
+
+
 def encode_request(
     req: Request, table: Table | None = None, strict_schema: bool = False
 ) -> tuple[dict[str, Any] | None, list[Any]]:

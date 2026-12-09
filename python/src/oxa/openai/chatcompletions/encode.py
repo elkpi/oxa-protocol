@@ -80,6 +80,32 @@ def encode_request_strict_schema(
     return encode_request(plan.request, table, gemini_compat_output)
 
 
+def encode_request_json_strict_schema(
+    req: Request,
+    table: Table | None = None,
+    gemini_compat_output: bool = False,
+    schema_fallback_name: str = "",
+) -> tuple[str | None, list[Loss]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Every verified
+    schema source keeps its bytes on the document (N-SC-13), so a
+    non-canonical number token such as `-0` survives the strict encode."""
+    from oxa._raw_schema import serialize_json_with_schema
+    from oxa._wire import dump_json
+
+    wire, losses = encode_request_strict_schema(req, table, gemini_compat_output, schema_fallback_name)
+    if wire is None:
+        return None, losses
+    fmt = req.params.response_format if req.params else None
+    if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
+        return (
+            serialize_json_with_schema(
+                wire, ("response_format", "json_schema", "schema"), fmt.schema, fmt.schema_raw
+            ),
+            losses,
+        )
+    return dump_json(wire), losses
+
+
 def encode_request(
     req: Request,
     table: Table | None = None,

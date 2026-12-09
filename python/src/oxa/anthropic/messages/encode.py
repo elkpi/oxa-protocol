@@ -126,6 +126,24 @@ def encode_request_strict_schema(
     return encode_request(plan.request, table)
 
 
+def encode_request_json_strict_schema(
+    req: Request,
+    table: Table | None = None,
+) -> tuple[str | None, list[Loss]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Every verified
+    schema source keeps its bytes on the document (N-SC-13)."""
+    from oxa._raw_schema import serialize_json_with_schema
+    from oxa._wire import dump_json
+
+    wire, losses = encode_request_strict_schema(req, table)
+    if wire is None:
+        return None, losses
+    fmt = req.params.response_format if req.params else None
+    if isinstance(fmt, ResponseFormatJsonSchema):
+        return serialize_json_with_schema(wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw), losses
+    return dump_json(wire), losses
+
+
 def encode_request(
     req: Request,
     table: Table | None = None,
