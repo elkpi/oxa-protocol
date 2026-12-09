@@ -1380,7 +1380,8 @@ export function encodeRequestStrictSchema(
   // once.
   // A stale schema source fails before the plan rewrites it (spec/01
   // §3.7.1); otherwise the rewrite would launder the old text.
-  for (const site of requestSchemaSites(request)) assertSourceMatches(site.schema);
+  for (const site of requestSchemaSites(request))
+    assertSourceMatches(site.schema);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: true,
     anonymousNameLossDetail: "Responses requires a non-empty schema name",
