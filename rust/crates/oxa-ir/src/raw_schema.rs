@@ -94,6 +94,60 @@ pub fn insert_schema_raw(
     Ok(output)
 }
 
+/// A segment of a wire JSON path: an array index or a member name.
+#[derive(Clone, Copy, Debug)]
+pub enum WirePath<'a> {
+    Index(usize),
+    Key(&'a str),
+}
+
+use WirePath::{Index, Key};
+
+/// 提取 wire JSON 中带数组下标的路径原文。
+pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&'a str>, Error> {
+    let mut current = text;
+    for segment in path {
+        current = match segment {
+            Key(key) => {
+                let object: BTreeMap<String, &RawValue> = serde_json::from_str(current)?;
+                let Some(value) = object.get(*key) else {
+                    return Ok(None);
+                };
+                value.get()
+            }
+            Index(index) => {
+                let array: Vec<&RawValue> = serde_json::from_str(current)?;
+                let Some(value) = array.get(*index) else {
+                    return Ok(None);
+                };
+                value.get()
+            }
+        };
+    }
+    Ok(Some(current))
+}
+
+/// 仅当原始文本与 IR schema 一致时替换 wire JSON 的对应子串。校验使用
+/// schema 深度边界，serde_json 递归上限之内的 128 层 schema 仍可拼接。
+pub fn insert_schema_raw_wire(
+    text: String,
+    path: &[WirePath],
+    schema: &Value,
+    raw: Option<&str>,
+) -> Result<String, Error> {
+    let Some(raw) = raw else { return Ok(text) };
+    crate::schema_dialect::verify_schema_source(raw, schema).map_err(Error::Custom)?;
+    let existing = raw_json_at_wire(&text, path)?
+        .ok_or_else(|| Error::Custom("schema not found in encoded JSON".into()))?;
+    let start = existing.as_ptr() as usize - text.as_ptr() as usize;
+    let end = start + existing.len();
+    let mut output = String::with_capacity(text.len() - existing.len() + raw.len());
+    output.push_str(&text[..start]);
+    output.push_str(raw);
+    output.push_str(&text[end..]);
+    Ok(output)
+}
+
 /// 解析 IR 请求并保留响应 schema 的原始文本。
 pub fn request_from_json(text: &str) -> Result<Request, Error> {
     reject_duplicate_keys(text).map_err(|error| Error::Custom(format!("IR JSON: {error}")))?;

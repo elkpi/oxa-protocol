@@ -388,9 +388,7 @@ pub fn plan_strict_request(
             && (tool.input_schema.as_ref().map(Value::to_string).as_deref() != Some(&plan.schema)
                 || tool.input_schema_raw.as_deref() != Some(plan.schema.as_str()))
         {
-            tool.input_schema = Some(serde_json::from_str(&plan.schema).map_err(|error| {
-                format!("{}: rewritten schema is not JSON: {error}", site.path)
-            })?);
+            tool.input_schema = Some(schema_value_from_text(&plan.schema, &site.path, "tools")?);
             tool.input_schema_raw = Some(plan.schema.clone());
             continue;
         }
@@ -400,8 +398,8 @@ pub fn plan_strict_request(
             }) = params.response_format.as_mut()
         {
             *schema_raw = Some(plan.schema.clone());
-            let Value::Object(object) = serde_json::from_str(&plan.schema)
-                .map_err(|error| format!("{}: rewritten schema is not JSON: {error}", site.path))?
+            let Value::Object(object) =
+                schema_value_from_text(&plan.schema, &site.path, "response format")?
             else {
                 continue;
             };
@@ -558,11 +556,18 @@ enum SourceMatch {
 
 /// Compares a schema's retained text with its value. serde_json rejects a
 /// 128-level schema that N-SC-12 still accepts, so that boundary is the
-/// planner's parser; only a deeper schema is a depth error.
+/// planner's parser; only a deeper schema is a depth error. A repeated member
+/// name is a structural error too, never a silent fall back to the merged
+/// value.
 fn classify_schema_source(raw: &str, value: &Value) -> Result<SourceMatch, String> {
     let node = match parse_schema_root(raw) {
         Ok((node, _)) => node,
-        Err(error) if error.contains("schema nesting exceeds") => return Err(error),
+        Err(error)
+            if error.contains("schema nesting exceeds")
+                || error.contains("repeats member name") =>
+        {
+            return Err(error);
+        }
         Err(_) => return Ok(SourceMatch::Invalid),
     };
     match serde_json::from_str::<Value>(raw) {
@@ -586,14 +591,64 @@ fn schema_source_matches(raw: &str, value: &Value) -> Result<SourceMatch, String
     classify_schema_source(raw, value)
 }
 
-/// Reports whether `raw` still describes `value`, using the schema depth
-/// boundary rather than serde_json's recursion cap (N-SC-12, N-SC-13).
-pub fn schema_text_matches(raw: &str, value: &Value) -> bool {
-    matches!(schema_source_matches(raw, value), Ok(SourceMatch::Yes))
+/// Verifies `raw` still describes `value` for a splice back onto the wire.
+/// The error names the reason: mismatch, invalid JSON, or a depth violation.
+pub(crate) fn verify_schema_source(raw: &str, value: &Value) -> Result<(), String> {
+    match classify_schema_source(raw, value)? {
+        SourceMatch::Yes => Ok(()),
+        SourceMatch::No => Err("schema source does not match its value".to_string()),
+        SourceMatch::Invalid => Err("schema source is not valid JSON".to_string()),
+    }
 }
 
 fn serde_hit_recursion_limit(error: &serde_json::Error) -> bool {
     error.is_syntax() && error.to_string().contains("recursion limit exceeded")
+}
+
+/// Builds a `Value` from the planner's lossless parse. serde_json's recursion
+/// cap rejects a 128-level document that N-SC-12 accepts, so a rewrite of such
+/// a schema takes its value from this parse instead (N-SC-12, N-SC-13).
+fn node_to_value(node: &Node) -> Option<Value> {
+    match node {
+        Node::Object { members } => {
+            let mut map = serde_json::Map::new();
+            for (name, _, child) in members {
+                map.insert(name.clone(), node_to_value(child)?);
+            }
+            Some(Value::Object(map))
+        }
+        Node::Array { items } => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(node_to_value(item)?);
+            }
+            Some(Value::Array(values))
+        }
+        Node::Scalar { kind, raw, text } => match kind {
+            ScalarKind::String => Some(Value::String(text.clone())),
+            ScalarKind::Number => serde_json::from_str(raw).ok(),
+            ScalarKind::True => Some(Value::Bool(true)),
+            ScalarKind::False => Some(Value::Bool(false)),
+            ScalarKind::Null => Some(Value::Null),
+        },
+    }
+}
+
+/// Parses schema text into a `Value`, falling back to the planner's parser
+/// when serde_json's recursion cap rejects depth the dialect still allows.
+fn schema_value_from_text(text: &str, site_path: &str, what: &str) -> Result<Value, String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) => Ok(value),
+        Err(error) if serde_hit_recursion_limit(&error) => {
+            let (root, _) =
+                parse_schema_root(text).map_err(|error| format!("{site_path}: {what}: {error}"))?;
+            node_to_value(&root)
+                .ok_or_else(|| format!("{site_path}: {what}: the rewritten schema is not JSON"))
+        }
+        Err(error) => Err(format!(
+            "{site_path}: {what}: rewritten schema is not JSON: {error}"
+        )),
+    }
 }
 
 fn node_matches_value(node: &Node, value: &Value) -> bool {
