@@ -292,6 +292,13 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         }
     }
     let mut request: Request = serde_json::from_value(result)?;
+    // Preserve each function tool's parameters source text for JSON-text
+    // callers (spec/01 §3.7.1). The sidecar is in-memory only.
+    if let Some(tools) = request.tools.as_mut() {
+        for (tool, source) in tools.iter_mut().zip(tool_parameter_sources(raw)?) {
+            tool.input_schema_raw = Some(source);
+        }
+    }
     // Preserve the response_format schema source text for JSON-text callers
     // (spec/01 §3.7.1). The sidecar is in-memory only.
     if let Some(ResponseFormat::JsonSchema { schema_raw, .. }) = request
@@ -305,6 +312,31 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     }
     crate::decode::order_json_losses(raw, &mut losses)?;
     Ok((request, losses))
+}
+
+/// The `parameters` source text of every function tool, in wire order
+/// (spec/01 §3.7.1). The decoder drops a non-function tool with a loss; those
+/// are skipped here too so the list stays aligned with the IR tools.
+fn tool_parameter_sources(raw: &str) -> Result<Vec<String>, Error> {
+    let Some(tools) =
+        oxa_ir::raw_json_at(raw, &["tools"]).map_err(|e| Error::new(e.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    let items: Vec<BTreeMap<String, Box<RawValue>>> = serde_json::from_str(tools)?;
+    let mut sources = Vec::new();
+    for item in items {
+        let is_function = item.get("type").is_some_and(|kind| {
+            serde_json::from_str::<String>(kind.get()).ok().as_deref() == Some("function")
+        });
+        if !is_function {
+            continue;
+        }
+        if let Some(parameters) = item.get("parameters") {
+            sources.push(parameters.get().to_owned());
+        }
+    }
+    Ok(sources)
 }
 
 fn citation_loss_at(path: &str) -> Loss {
