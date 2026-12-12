@@ -33,5 +33,5 @@ package oxa
 // v4.0.0 maps the Gemini OpenAI-compatibility tool-call extension
 // extra_content.google.thought_signature to IR tool signatures across all five
 // implementations (spec/10 N-CC-18), with opt-in Gemini-compatible encoding.
-// Every language wave passes the shared 993-vector suite (spec/README).
+// Every language wave passes the shared 998-vector suite (spec/README).
 const Version = "4.0.0"
