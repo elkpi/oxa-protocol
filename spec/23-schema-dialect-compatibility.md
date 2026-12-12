@@ -12,8 +12,9 @@ language, and no loss is introduced solely because the source and target
 dialects differ. Existing face-specific omission and loss rules still apply
 (an anonymous response format, for example, §12). The serialization contract
 is the one each face released, from byte-exact source text to compact text of
-the parsed value; the strict entries of §11 are what write a schema's arrived
-bytes at every site. Providers do not share one schema language. Gemini's `parameters` / `responseSchema` use the
+the parsed value; the strict entries of §11 write a schema's arrived bytes
+whenever its source text was retained and no rule changed it. Providers do not
+share one schema language. Gemini's `parameters` / `responseSchema` use the
 OpenAPI-subset `Schema` object, whose `type` is an uppercase enum name, while
 the OpenAI and Anthropic faces, Interactions, and Gemini's
 `parametersJsonSchema` / `responseJsonSchema` expect JSON Schema. A schema
