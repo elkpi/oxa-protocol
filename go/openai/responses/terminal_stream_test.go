@@ -116,3 +116,46 @@ func TestStreamEncoderWritesRequiresActionAsCompleted(t *testing.T) {
 		t.Fatalf("events = %+v losses = %+v", events, losses)
 	}
 }
+
+func TestStreamDecoderRejectsEventTypeStatusMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		eventType string
+		status    string
+	}{
+		{"response.failed", StatusCompleted},
+		{"response.incomplete", StatusCompleted},
+		{"response.completed", "queued"},
+	} {
+		t.Run(tc.eventType+"/"+tc.status, func(t *testing.T) {
+			d := NewStreamDecoder(WithTerminalFacts())
+			if _, err := d.Feed(streamCreated("s", "m")); err != nil {
+				t.Fatal(err)
+			}
+			_, err := d.Feed(&StreamEvent{Type: tc.eventType, Response: &Response{
+				ID: "s", Object: "response", Status: tc.status, Model: "m", Output: []OutputItem{},
+			}})
+			if err == nil {
+				t.Fatalf("%s with status %q: want a structural error", tc.eventType, tc.status)
+			}
+			if d.Losses() != nil && len(d.Losses()) > 0 {
+				t.Fatalf("rejected terminal must not commit losses: %+v", d.Losses())
+			}
+			// A corrected terminal can still be accepted.
+			good := StatusCompleted
+			if tc.eventType == "response.failed" {
+				good = StatusFailed
+			} else if tc.eventType == "response.incomplete" {
+				good = StatusIncomplete
+			}
+			events, err := d.Feed(&StreamEvent{Type: tc.eventType, Response: &Response{
+				ID: "s", Object: "response", Status: good, Model: "m", Output: []OutputItem{},
+			}})
+			if err != nil {
+				t.Fatalf("corrected retry must succeed: %v", err)
+			}
+			if terminal := events[0].(ir.MessageDelta).Terminal; terminal == nil {
+				t.Fatal("corrected retry must produce a terminal")
+			}
+		})
+	}
+}
