@@ -226,71 +226,82 @@ func parseContainerPath(tool ir.Tool) []ContainerEntry {
 	return nil
 }
 
-// buildNestedContainer builds container ToolDef for a slice of tools that share pathStack.
-func buildNestedContainer(pathStack []ContainerEntry, tools []ir.Tool) (ToolDef, error) {
-	if len(pathStack) == 0 {
+// containerPrefix joins the container chain names up to depth into the dotted
+// prefix the chain removes from a child tool's name.
+func containerPrefix(pathStack []ContainerEntry, depth int) string {
+	var names []string
+	for _, entry := range pathStack[:depth+1] {
+		names = append(names, entry.Name)
+	}
+	return strings.Join(names, ".") + "."
+}
+
+// containerChild renders one tool as a flat child declaration inside a
+// container; the wire name keeps the segment the container chain removes,
+// falling back to the last dotted segment (N-R-15).
+func containerChild(subTool ir.Tool, prefix string) (json.RawMessage, error) {
+	strippedName := subTool.Name
+	if rest, ok := strings.CutPrefix(strippedName, prefix); ok {
+		strippedName = rest
+	} else if dotIdx := strings.LastIndex(strippedName, "."); dotIdx >= 0 {
+		strippedName = strippedName[dotIdx+1:]
+	}
+	subDef := ToolDef{
+		Type:        ToolTypeFunction,
+		Name:        strippedName,
+		Description: subTool.Description,
+		Parameters:  subTool.InputSchema,
+		Strict:      subTool.Strict,
+	}
+	if subTool.Type == ir.ToolTypeCustom {
+		subDef.Type = ToolTypeCustom
+		subDef.Parameters = nil
+		subDef.Format = encodeCustomFormat(subTool.Format)
+	}
+	for _, ann := range subTool.Native {
+		if ann.Kind == ir.NativeKindDeferLoading && ann.Value == "true" {
+			t := true
+			subDef.DeferLoading = &t
+		}
+	}
+	return json.Marshal(subDef)
+}
+
+// buildNestedContainer builds the container ToolDef for the tools that share
+// pathStack[depth]. Grouping compares whole path entries, never the name
+// alone: a tool whose path ends at this level renders as a direct child of
+// it, and tools sharing the next entry recurse into a nested container built
+// from their full path. Every tool renders exactly once, in encounter order
+// (N-R-15).
+func buildNestedContainer(pathStack []ContainerEntry, tools []ir.Tool, depth int) (ToolDef, error) {
+	if depth >= len(pathStack) {
 		return ToolDef{}, fmt.Errorf("empty pathStack")
 	}
-	curr := pathStack[0]
-	if len(pathStack) == 1 {
-		// Leaf container: tools are direct children
-		var childRaw []json.RawMessage
-		for _, subTool := range tools {
-			strippedName := subTool.Name
-			if dotIdx := strings.LastIndex(strippedName, "."); dotIdx >= 0 {
-				strippedName = strippedName[dotIdx+1:]
-			}
-			subDef := ToolDef{
-				Type:        ToolTypeFunction,
-				Name:        strippedName,
-				Description: subTool.Description,
-				Parameters:  subTool.InputSchema,
-				Strict:      subTool.Strict,
-			}
-			if subTool.Type == ir.ToolTypeCustom {
-				subDef.Type = ToolTypeCustom
-				subDef.Parameters = nil
-				subDef.Format = encodeCustomFormat(subTool.Format)
-			}
-			for _, ann := range subTool.Native {
-				if ann.Kind == ir.NativeKindDeferLoading && ann.Value == "true" {
-					t := true
-					subDef.DeferLoading = &t
-				}
-			}
-			b, err := json.Marshal(subDef)
-			if err != nil {
-				return ToolDef{}, err
-			}
-			childRaw = append(childRaw, b)
-		}
-		return ToolDef{
-			Type:        curr.Type,
-			Name:        curr.Name,
-			Description: curr.Description,
-			Tools:       childRaw,
-		}, nil
-	}
-
-	// Multi-level: group children by pathStack[1].Name
+	curr := pathStack[depth]
+	prefix := containerPrefix(pathStack, depth)
 	var childRaw []json.RawMessage
 	k := 0
 	for k < len(tools) {
 		subPath := parseContainerPath(tools[k])
-		if len(subPath) < 2 {
+		if len(subPath) <= depth+1 {
+			b, err := containerChild(tools[k], prefix)
+			if err != nil {
+				return ToolDef{}, err
+			}
+			childRaw = append(childRaw, b)
 			k++
 			continue
 		}
-		nextName := subPath[1].Name
+		nextEntry := subPath[depth+1]
 		m := k
 		for m < len(tools) {
 			p := parseContainerPath(tools[m])
-			if len(p) < 2 || p[1].Name != nextName {
+			if len(p) <= depth+1 || p[depth+1] != nextEntry {
 				break
 			}
 			m++
 		}
-		nestedDef, err := buildNestedContainer(pathStack[1:], tools[k:m])
+		nestedDef, err := buildNestedContainer(subPath, tools[k:m], depth+1)
 		if err != nil {
 			return ToolDef{}, err
 		}
@@ -351,12 +362,12 @@ func encodeGroupedTools(tools []ir.Tool) ([]ToolDef, []ir.Loss, error) {
 					break
 				}
 				p := parseContainerPath(subTool)
-				if len(p) == 0 || p[0].Name != root.Name {
+				if len(p) == 0 || p[0] != root {
 					break
 				}
 				j++
 			}
-			cDef, err := buildNestedContainer(rootAndDesc(root, cPath), tools[i:j])
+			cDef, err := buildNestedContainer(rootAndDesc(root, cPath), tools[i:j], 0)
 			if err != nil {
 				return nil, nil, err
 			}
