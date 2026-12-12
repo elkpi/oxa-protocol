@@ -330,22 +330,21 @@ DEFAULT_EXPECTED = {
 }
 
 
-def _source_request(source: str):
+def _wire_request(source: str, wires: dict[str, str], ir_wire: str):
     if source == "ir":
-        return load_request(IR_WIRE)
-    raw = SOURCE_WIRES[source]
+        return load_request(ir_wire)
+    raw = wires[source]
     if source == "interactions":
         return interactions_decode(json.loads(raw), raw)[0]
     return DECODERS[source](raw)[0]
+
+
+def _source_request(source: str):
+    return _wire_request(source, SOURCE_WIRES, IR_WIRE)
 
 
 def _format_request(source: str):
-    if source == "ir":
-        return load_request(IR_FORMAT_WIRE)
-    raw = FORMAT_WIRES[source]
-    if source == "interactions":
-        return interactions_decode(json.loads(raw), raw)[0]
-    return DECODERS[source](raw)[0]
+    return _wire_request(source, FORMAT_WIRES, IR_FORMAT_WIRE)
 
 
 def _format_schema_at(text: str) -> str | None:
@@ -361,6 +360,29 @@ def _format_schema_at(text: str) -> str | None:
     if "response_format" in data:
         return document.field(("response_format", "schema"))
     return document.field(("params", "response_format", "schema"))
+
+
+def _tool_schema_at(text: str) -> str | None:
+    """The tool schema of an encoded request, whatever its face's path."""
+    document = RawDocument(text)
+    tool = document.data["tools"][0]
+    if "functionDeclarations" in tool:
+        return _gemini_default_schema(text)
+    if "function" in tool:
+        return document.field(("tools", 0, "function", "parameters"))
+    if "input_schema" in tool:
+        return document.field(("tools", 0, "input_schema"))
+    return document.field(("tools", 0, "parameters"))
+
+
+def _format_schema_losses(losses) -> list[tuple[str, str]]:
+    """Losses that name the response-format schema site itself, not the
+    unrelated name, max_tokens or native-annotation losses."""
+    return [
+        (loss.path, loss.field)
+        for loss in losses
+        if loss.path.startswith("params.response_format.schema")
+    ]
 
 
 def _schema_losses(losses) -> list[tuple[str, str]]:
@@ -393,26 +415,17 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
             with self.subTest(source=source, target="anthropic"):
                 text, losses = anthropic_json(request)
                 self.assertEqual(_schema_losses(losses), [])
-                self.assertEqual(
-                    RawDocument(text).field(("tools", 0, "input_schema")), expected
-                )
+                self.assertEqual(_tool_schema_at(text), expected)
             with self.subTest(source=source, target="gemini"):
                 text, losses = gemini_json(request)
                 self.assertEqual(_schema_losses(losses), [])
-                self.assertEqual(_gemini_default_schema(text), expected)
+                self.assertEqual(_tool_schema_at(text), expected)
             with self.subTest(source=source, target="interactions"):
                 text, losses = interactions_json(request)
                 self.assertEqual(_schema_losses(losses), [])
-                self.assertEqual(
-                    RawDocument(text).field(("tools", 0, "parameters")), expected
-                )
+                self.assertEqual(_tool_schema_at(text), expected)
             with self.subTest(source=source, target="ir"):
-                self.assertEqual(
-                    RawDocument(dump_request_json(request)).field(
-                        ("tools", 0, "input_schema")
-                    ),
-                    expected,
-                )
+                self.assertEqual(_tool_schema_at(dump_request_json(request)), expected)
 
     def test_strict_entries_write_the_arrived_bytes(self):
         for source in DEFAULT_EXPECTED:
@@ -421,31 +434,33 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
                 with self.subTest(source=source, target=target):
                     text, losses = entry(request)
                     self.assertEqual(_schema_losses(losses), [])
-                    if target == "gemini":
-                        # Table GJ rejects `default`, so the plan rewrites for
-                        # the gemini-schema host (N-SC-9 step 3).
-                        self.assertIn('"parameters":' + REWRITTEN_GEMINI_SCHEMA, text)
-                    else:
-                        self.assertIn(DEFAULT_SCHEMA, text)
+                    # Table GJ rejects `default`, so the plan rewrites for the
+                    # gemini-schema host (N-SC-9 step 3); every other target
+                    # writes the arrived bytes.
+                    expected = (
+                        REWRITTEN_GEMINI_SCHEMA if target == "gemini" else DEFAULT_SCHEMA
+                    )
+                    self.assertEqual(_tool_schema_at(text), expected)
 
     def test_default_entries_keep_the_format_source_bytes(self):
         # The response format is the other schema site of spec/23 §2. A
-        # default entry writes its source bytes from every source and to
-        # every target.
-        for source in FORMAT_WIRES:
+        # default entry writes its source bytes from every source, the IR
+        # JSON document included, and to every target.
+        targets = {
+            "anthropic": anthropic_json,
+            "gemini": gemini_json,
+            "interactions": interactions_json,
+            "ir": None,
+        }
+        for source in [*FORMAT_WIRES, "ir"]:
             request = _format_request(source)
-            targets = {
-                "anthropic": anthropic_json,
-                "gemini": gemini_json,
-                "interactions": interactions_json,
-                "ir": None,
-            }
             for target, encode in targets.items():
                 with self.subTest(source=source, target=target):
                     if encode is None:
                         text = dump_request_json(request)
                     else:
-                        text, _ = encode(request)
+                        text, losses = encode(request)
+                        self.assertEqual(_format_schema_losses(losses), [])
                     self.assertEqual(_format_schema_at(text), DEFAULT_SCHEMA)
 
 
