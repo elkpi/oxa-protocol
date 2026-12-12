@@ -204,6 +204,28 @@ A `requires_action` response with no retained function call, or a
 `completed` response whose only retained action is a function call, is a
 structural error.
 
+**Extended terminal entries.** `DecodeResponseJSONWithTerminal` returns the
+same IR response and losses plus a `Terminal` whose category is the native
+status for `completed`, `requires_action`, `failed`, `cancelled`,
+`budget_exceeded`, and `incomplete`, with `Native` equal to that status.
+An unknown status keeps the existing `other` + `unmapped-value` behavior and
+returns no companion; `in_progress` and `queued` remain structural errors.
+`EncodeResponseJSONWithTerminal` writes the same status token for those six
+categories; `refusal` has no Interactions equivalent and is refused with one
+`unsupported-semantic` loss at `response.status` and no document. For
+`requires_action`, Interactions retains only `function_call` steps: a
+response with no call block at all is a structural error, and a response
+whose call blocks are all unrepresentable (custom or apply_patch) is refused
+with one `response.status` loss and no document instead of a success
+status. The default entries and their losses are unchanged.
+
+The official streaming documentation currently locks only `completed` and
+`requires_action` as `interaction.completed.interaction.status` values.
+The streaming carriers for `failed`, `cancelled`, `budget_exceeded`, and
+`incomplete` are not yet verified item by item; the Go reference currently
+writes them on `interaction.completed`, and another language MUST re-check
+the official event stream before porting that branch.
+
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer
 type is a structural error. `total_thought_tokens` reports one
@@ -353,7 +375,12 @@ corrected completion can close the step and report its losses once. Usage on thi
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
-`incomplete`. For a tool block, an encoder MUST synthesize one full
+`incomplete`. A streaming decoder opened with `WithTerminalFacts` attaches
+the terminal companion to the final `MessageDelta`; a default decoder does
+not. A streaming encoder opened with `WithTerminalFacts` writes the
+completion status from the companion; on refusal it emits no completion
+event and one `response.status` loss, and the subsequent `MessageDone`
+emits nothing. For a tool block, an encoder MUST synthesize one full
 `arguments_delta` from the block input when no fragments were supplied;
 when fragments are supplied, their exact concatenation MUST equal the
 block input or encoding fails structurally. Native step indexes identify

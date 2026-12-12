@@ -374,6 +374,31 @@ duplicated in the group list.
 the escape hatch for face-native stop reasons with no IR equivalent, and
 mapping a value to `other` MUST record a loss (document [02](02-loss-policy.md)).
 
+**Terminal companion (explicit entries only).** An explicit
+response-conversion entry MAY return a `Terminal` as non-document companion
+data: the native terminal state the source carried. It is not an IR field,
+never appears in IR JSON, and `specVersion` is unchanged. `Terminal` has a
+closed `Category` — `completed`, `requires_action`, `incomplete`, `failed`,
+`cancelled`, `budget_exceeded`, `refusal` — and `Native`, the recognized
+source token (`max_output_tokens` or `content_filter` for a Responses
+incomplete reason, `refusal` for a refusal signal, otherwise the native
+status; empty when no token is recognized). `Native` identifies the
+recognized source token, not a second terminal axis: when one native state
+has several signals, the mapping document fixes which token is carried.
+`Category` MUST agree with `StopReason`: `completed` with `end_turn`,
+`requires_action` with `tool_use`, `refusal` with `refusal`, `incomplete`
+with `max_tokens` or `other` (a recognized `Native` reason also agrees:
+`max_output_tokens` with `max_tokens`, `content_filter` with `other`), and
+the remaining categories with `other`; disagreement is a structural error.
+A `requires_action` companion MUST be backed by at least one retained
+tool-use call: content with no call block at all is a structural error for
+an explicit entry, and a target that cannot retain any call MUST refuse the
+companion under [02](02-loss-policy.md) §4.2 instead of writing a success
+terminal. A default entry neither returns nor infers a companion, and a
+default streaming encoder ignores one supplied on its input. The explicit
+entries are named in [11](11-mapping-openai-responses.md) and
+[22](22-mapping-gemini-interactions.md).
+
 `stop_sequence` is permitted but not required when `stop_reason` is
 `stop_sequence`: Anthropic Messages names the matched sequence when it
 stops on one, but Chat Completions reports only `finish_reason: "stop"`
@@ -427,6 +452,9 @@ JSON `type` property:
 
 `MessageDelta` occurs exactly once, immediately before `MessageDone`
 (INV-5); its `StopReason` and `Usage` are the final values of the stream.
+An explicit streaming entry MAY attach the same non-document `Terminal` to
+the final `MessageDelta`; it is not serialized and adds no event. Default
+streaming entries leave it absent.
 
 ### 5.2 Delta
 

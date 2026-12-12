@@ -27,6 +27,10 @@ type StreamEncoder struct {
 	openCustom       bool
 	openThinking     bool
 	openRedacted     bool
+	terminalFacts    bool
+	terminalRefused  bool
+	toolSeen         bool // a retained ordinary or custom call started
+	callBlocksSeen   bool // any call block, including ones the filter drops
 	openOmitted      bool
 	omitted          int
 	toolInput        string
@@ -49,7 +53,7 @@ type StreamEncoder struct {
 // envelope Model).
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models}
+	return &StreamEncoder{models: o.models, terminalFacts: o.terminalFacts}
 }
 
 // MarshalJSON keeps message_delta's envelope form free of a zero delta type and
@@ -188,6 +192,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openCustom = false
 			e.openThinking = false
 			e.openIndex = event.Index
+			e.toolSeen = true
 			e.toolInput = string(input)
 			e.toolParts = nil
 			start := []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
@@ -216,6 +221,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openCustom = true
 			e.openThinking = false
 			e.openIndex = event.Index
+			e.toolSeen = true
 			e.toolInput = inputStr
 			e.toolParts = nil
 			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{

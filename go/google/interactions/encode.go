@@ -114,6 +114,14 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 
 // EncodeResponseJSON converts an IR response into an Interactions resource.
 func EncodeResponseJSON(resp *ir.Response, opts ...Option) (json.RawMessage, []ir.Loss, error) {
+	return encodeResponseJSONWithStatus(resp, "", opts...)
+}
+
+// encodeResponseJSONWithStatus converts an IR response into an Interactions
+// resource. When statusOverride is non-empty it replaces the status derived
+// from resp.StopReason, so callers can write a non-default terminal token
+// without re-serializing the already-encoded wire (INV-1).
+func encodeResponseJSONWithStatus(resp *ir.Response, statusOverride string, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if resp == nil || resp.ID == "" || resp.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: response id and model are required")
 	}
@@ -121,6 +129,9 @@ func EncodeResponseJSON(resp *ir.Response, opts ...Option) (json.RawMessage, []i
 	status, err := encodeStatus(resp.StopReason)
 	if err != nil {
 		return nil, nil, err
+	}
+	if statusOverride != "" {
+		status = statusOverride
 	}
 	enc := &encoder{}
 	steps, err := enc.responseSteps(resp.Content)

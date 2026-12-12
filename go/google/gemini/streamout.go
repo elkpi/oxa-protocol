@@ -18,6 +18,7 @@ type StreamEncoder struct {
 
 	activeKind         string
 	activeTool         *ir.ToolUseBlock
+	toolSeen           bool
 	activeIndex        int
 	nextIndex          int
 	signature          string
@@ -77,6 +78,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			e.activeKind = "tool"
 			call := b
 			e.activeTool = &call
+			e.toolSeen = true
 			e.signature = b.Signature
 		default:
 			return nil, nil, fmt.Errorf("gemini: unsupported stream block %T", v.Block)
@@ -170,6 +172,21 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 	case ir.MessageDelta:
 		if e.activeKind != "" {
 			return nil, nil, fmt.Errorf("gemini: message_delta with an open block")
+		}
+		if e.o != nil && e.o.terminalFacts && v.Terminal != nil {
+			if err := ir.ValidateTerminal(v.Terminal, v.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch v.Terminal.Category {
+			case ir.TerminalCompleted, ir.TerminalRefusal:
+			case ir.TerminalRequiresAction:
+				if !e.toolSeen {
+					return nil, nil, fmt.Errorf("gemini: requires_action terminal has no retained call")
+				}
+			default:
+				e.finished = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(v.Terminal)}, nil
+			}
 		}
 		reason, losses, err := encodeFinishReason(v.StopReason, v.StopSequence)
 		if err != nil {

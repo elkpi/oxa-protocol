@@ -62,7 +62,9 @@ type streamEncodeBlock struct {
 // lifecycle: consecutive text parts share a message item, while every ToolUse
 // block creates and completes its own function_call item.
 type StreamEncoder struct {
-	models modelmap.Table
+	models        modelmap.Table
+	terminalFacts bool
+	toolCalls     int
 
 	id      string
 	model   string
@@ -89,7 +91,7 @@ type StreamEncoder struct {
 // response.created and the terminal response envelope.
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models}
+	return &StreamEncoder{models: o.models, terminalFacts: o.terminalFacts}
 }
 
 // Apply pushes one IR event and emits its corresponding Responses event or
@@ -311,6 +313,10 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.eventOrdinal--
 			return nil, nil, err
 		}
+		if terminal == nil {
+			e.delta = true
+			return nil, losses, nil
+		}
 		var out []*StreamEvent
 		if e.activeItem != nil {
 			switch e.activeItem.kind {
@@ -469,6 +475,7 @@ func (e *StreamEncoder) startFunctionCallBlock(index int, block ir.ToolUseBlock)
 	e.activeBlock = &streamEncodeBlock{
 		index: index, kind: streamFunctionCallOutputItem, toolInput: input,
 	}
+	e.toolCalls++
 	if block.Signature != "" {
 		e.activeBlock.partSignatureLossSeen = true
 		return append(out, added), []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", e.eventOrdinal-1))}, nil
@@ -672,6 +679,29 @@ func (e *StreamEncoder) terminal(delta ir.MessageDelta) (*StreamEvent, []ir.Loss
 	response := &Response{
 		ID: e.id, Object: ObjectResponse, Model: e.model, Output: []OutputItem{},
 		Usage: usage,
+	}
+	if e.terminalFacts && delta.Terminal != nil {
+		if err := ir.ValidateTerminal(delta.Terminal, delta.StopReason); err != nil {
+			return nil, nil, err
+		}
+		switch delta.Terminal.Category {
+		case ir.TerminalRequiresAction:
+			if e.toolCalls == 0 {
+				return nil, nil, fmt.Errorf("responses: requires_action terminal has no retained call")
+			}
+		case ir.TerminalIncomplete:
+			if delta.Terminal.Native != "max_output_tokens" && delta.Terminal.Native != "content_filter" {
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
+			}
+			response.Status = StatusIncomplete
+			response.IncompleteDetails = &IncompleteWire{Reason: delta.Terminal.Native}
+			return &StreamEvent{Type: EventTypeResponseIncomplete, Response: response}, nil, nil
+		case ir.TerminalFailed:
+			response.Status = StatusFailed
+			return &StreamEvent{Type: EventTypeResponseFailed, Response: response}, nil, nil
+		case ir.TerminalCancelled, ir.TerminalBudgetExceeded:
+			return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
+		}
 	}
 	switch delta.StopReason {
 	case ir.StopEndTurn, ir.StopToolUse:

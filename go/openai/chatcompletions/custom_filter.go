@@ -136,6 +136,41 @@ func (f *customStreamFilter) filter(ev ir.Event) (ir.Event, []ir.Loss, error) {
 }
 
 func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
+	if e.terminalRefused {
+		if _, ok := ev.(ir.MessageDone); ok {
+			e.done = true
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("chatcompletions: event after a refused terminal")
+	}
+	if start, ok := ev.(ir.ContentBlockStart); ok {
+		if ir.ClassifyToolCalls([]ir.Block{start.Block}).Any {
+			e.callBlocksSeen = true
+		}
+	}
+	// Validate the terminal companion before the custom filter advances its
+	// phase, so a rejected terminal can be retried (spec/20 §2.2).
+	if e.terminalFacts {
+		if delta, ok := ev.(ir.MessageDelta); ok && delta.Terminal != nil {
+			if err := ir.ValidateTerminal(delta.Terminal, delta.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch delta.Terminal.Category {
+			case ir.TerminalCompleted, ir.TerminalRefusal:
+			case ir.TerminalRequiresAction:
+				if !e.callBlocksSeen {
+					return nil, nil, fmt.Errorf("chatcompletions: requires_action terminal has no call block")
+				}
+				if !e.toolSeen {
+					e.terminalRefused = true
+					return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
+				}
+			default:
+				e.terminalRefused = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
+			}
+		}
+	}
 	// Loss paths use the source event ordinal: the filter may drop whole
 	// events, so the encoder's own counter cannot stand in for it.
 	ordinal := e.customFilter.eventNumber

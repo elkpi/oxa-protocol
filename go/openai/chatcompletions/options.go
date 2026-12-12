@@ -17,10 +17,19 @@ type options struct {
 	// schemaFallbackName names an anonymous response format. Only the
 	// strict-schema entry point reads it (spec/23 N-SC-17).
 	schemaFallbackName string
+	// terminalFacts enables the non-document terminal companion on streaming
+	// encoding.
+	terminalFacts bool
 }
 
 // Option configures a converter.
 type Option func(*options)
+
+// WithTerminalFacts enables the non-document terminal companion on streaming
+// encoding. It adds no serialized field and is off by default.
+func WithTerminalFacts() Option {
+	return func(o *options) { o.terminalFacts = true }
+}
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 s2).
 // Lookup is exact-match with identity fallback; the table applies on both

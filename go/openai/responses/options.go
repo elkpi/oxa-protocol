@@ -14,10 +14,20 @@ type options struct {
 	// officialAudioOutput opts request encoding into rendering plain wav/mp3
 	// inline audio as the nested input_audio object (spec/19 N-AUD-2).
 	officialAudioOutput bool
+	// terminalFacts enables the non-document terminal companion on streaming
+	// entries (spec/11 N-R-11 extension).
+	terminalFacts bool
 }
 
 // Option configures a converter.
 type Option func(*options)
+
+// WithTerminalFacts enables the non-document terminal companion on the
+// streaming decoder and encoder (spec/11 N-R-11 extension). It adds no
+// serialized field and is off by default.
+func WithTerminalFacts() Option {
+	return func(o *options) { o.terminalFacts = true }
+}
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 s2).
 // Lookup is exact-match with identity fallback; the table applies on both

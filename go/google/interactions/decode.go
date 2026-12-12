@@ -120,31 +120,43 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 
 // DecodeResponseJSON converts an Interactions resource into an IR response.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	resp, _, losses, err := decodeResponseJSON(raw, opts...)
+	return resp, losses, err
+}
+
+// DecodeResponseJSONWithTerminal is DecodeResponseJSON with the native
+// terminal companion (spec/22 N-IX-13 extension). The companion comes from
+// the same exact-name status the decoder validated.
+func DecodeResponseJSONWithTerminal(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
+	return decodeResponseJSON(raw, opts...)
+}
+
+func decodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
 	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, nil, fmt.Errorf("interactions: response: %w", err)
+		return nil, nil, nil, fmt.Errorf("interactions: response: %w", err)
 	}
 	d := &decoder{}
 	o := newOptions(opts...)
 	id, ok, err := jsonString(obj["id"])
 	if err != nil || !ok || id == "" {
-		return nil, nil, fmt.Errorf("interactions: response id is required")
+		return nil, nil, nil, fmt.Errorf("interactions: response id is required")
 	}
 	model, ok, err := jsonString(obj["model"])
 	if err != nil || !ok || model == "" {
-		return nil, nil, fmt.Errorf("interactions: response model is required")
+		return nil, nil, nil, fmt.Errorf("interactions: response model is required")
 	}
 	status, ok, err := jsonString(obj["status"])
 	if err != nil || !ok || status == "" {
-		return nil, nil, fmt.Errorf("interactions: response status is required")
+		return nil, nil, nil, fmt.Errorf("interactions: response status is required")
 	}
 	var steps []json.RawMessage
 	if rawSteps, ok := obj["steps"]; ok {
 		if err := json.Unmarshal(rawSteps, &steps); err != nil {
-			return nil, nil, fmt.Errorf("interactions: steps must be an array")
+			return nil, nil, nil, fmt.Errorf("interactions: steps must be an array")
 		}
 	}
 	var content []ir.Block
@@ -152,18 +164,18 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	for i, step := range steps {
 		blocks, n, err := d.responseStep(step, fmt.Sprintf("steps[%d]", i))
 		if err != nil {
-			return nil, d.losses, err
+			return nil, nil, d.losses, err
 		}
 		content = append(content, blocks...)
 		calls += n
 	}
 	stop, err := d.status(status, calls)
 	if err != nil {
-		return nil, d.losses, err
+		return nil, nil, d.losses, err
 	}
 	usage, err := d.usage(obj["usage"])
 	if err != nil {
-		return nil, d.losses, err
+		return nil, nil, d.losses, err
 	}
 	for _, key := range sortedKeys(obj) {
 		switch key {
@@ -173,7 +185,7 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 		}
 	}
 	ir.OrderJSONLosses(raw, d.losses)
-	return &ir.Response{ID: id, Model: o.models.Map(model), Content: content, StopReason: stop, Usage: usage}, d.losses, nil
+	return &ir.Response{ID: id, Model: o.models.Map(model), Content: content, StopReason: stop, Usage: usage}, decodeTerminalStatus(status), d.losses, nil
 }
 
 func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
@@ -751,6 +763,27 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 		d.loss("response_format.mime_type", "mime_type", ir.LossUnmappedValue, "Interactions response MIME type has no IR equivalent")
 		return nil, nil
 	}
+}
+
+// decodeTerminalStatus maps a recognized Interactions status to the
+// non-document terminal companion (spec/22 N-IX-13 extension). Unknown
+// statuses keep their existing loss and return nil.
+func decodeTerminalStatus(status string) *ir.Terminal {
+	switch status {
+	case "completed":
+		return &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}
+	case "requires_action":
+		return &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}
+	case "failed":
+		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	case "cancelled":
+		return &ir.Terminal{Category: ir.TerminalCancelled, Native: "cancelled"}
+	case "budget_exceeded":
+		return &ir.Terminal{Category: ir.TerminalBudgetExceeded, Native: "budget_exceeded"}
+	case "incomplete":
+		return &ir.Terminal{Category: ir.TerminalIncomplete, Native: "incomplete"}
+	}
+	return nil
 }
 
 func (d *decoder) status(status string, calls int) (ir.StopReason, error) {
