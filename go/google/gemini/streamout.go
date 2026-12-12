@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // StreamEncoder converts IR events into Gemini stream chunks (spec/18 §7).

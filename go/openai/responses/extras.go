@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // canonicalizeOpaqueJSON renders opaque JSON as canonical compact text:

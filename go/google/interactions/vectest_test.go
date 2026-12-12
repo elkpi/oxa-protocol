@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/internal/vectest"
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/internal/vectest"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 type vectorConverter struct {

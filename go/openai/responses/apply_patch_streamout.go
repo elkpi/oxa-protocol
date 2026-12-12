@@ -3,7 +3,7 @@ package responses
 import (
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func (e *StreamEncoder) startApplyPatchCallBlock(index int, block ir.ApplyPatchToolUseBlock) ([]*StreamEvent, []ir.Loss, error) {

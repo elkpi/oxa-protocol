@@ -1,6 +1,6 @@
 # oxa Go module
 
-Module path: `github.com/elkpi/oxa-protocol/go/v3`.
+Module path: `github.com/elkpi/oxa-protocol/go/v4`.
 
 Go reference implementation of oxa pure protocol-conversion library.
 

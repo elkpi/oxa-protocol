@@ -45,9 +45,9 @@ IR EventStream
 
 ```go
 import (
-    "github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
-    "github.com/elkpi/oxa-protocol/go/v3/ir"
-    "github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
+    "github.com/elkpi/oxa-protocol/go/v4/anthropic/messages"
+    "github.com/elkpi/oxa-protocol/go/v4/ir"
+    "github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
 )
 
 // AN wire → IR → CC wire；两条 loss 列表拼接后按 (path, field, reason) 决策。

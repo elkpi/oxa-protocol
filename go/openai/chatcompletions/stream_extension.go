@@ -3,7 +3,7 @@ package chatcompletions
 import (
 	"strings"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // toolExtensionOccurrence anchors one staged extension in the loss slice. The

@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/elkpi/oxa-protocol/go/v3/google/gemini"
-	"github.com/elkpi/oxa-protocol/go/v3/google/interactions"
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
+	"github.com/elkpi/oxa-protocol/go/v4/google/gemini"
+	"github.com/elkpi/oxa-protocol/go/v4/google/interactions"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
 )
 
 func stringPtr(value string) *string { return &value }

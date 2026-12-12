@@ -21,7 +21,7 @@ run_go_consumer() {
     command -v go >/dev/null
     local proxy="$TMP/go-proxy"
     local consumer="$TMP/go-consumer"
-    mkdir -p "$proxy/github.com/elkpi/oxa-protocol/go/v3/@v" "$consumer"
+    mkdir -p "$proxy/github.com/elkpi/oxa-protocol/go/v4/@v" "$consumer"
     python3 - "$ROOT" "$proxy" "$VERSION" <<'PY'
 import json
 import pathlib
@@ -34,16 +34,16 @@ proxy = pathlib.Path(sys.argv[2])
 version = sys.argv[3]
 if not version.startswith("v"):
     version = "v" + version
-module = "github.com/elkpi/oxa-protocol/go/v3"
+module = "github.com/elkpi/oxa-protocol/go/v4"
 files = subprocess.check_output(
     ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "go"], text=True
 ).splitlines()
 mod = (root / "go/go.mod").read_bytes()
-(proxy / "github.com/elkpi/oxa-protocol/go/v3/@v" / f"{version}.mod").write_bytes(mod)
-(proxy / "github.com/elkpi/oxa-protocol/go/v3/@v" / f"{version}.info").write_text(
+(proxy / "github.com/elkpi/oxa-protocol/go/v4/@v" / f"{version}.mod").write_bytes(mod)
+(proxy / "github.com/elkpi/oxa-protocol/go/v4/@v" / f"{version}.info").write_text(
     json.dumps({"Version": version, "Time": "2026-09-06T00:00:00Z"})
 )
-zip_path = proxy / "github.com/elkpi/oxa-protocol/go/v3/@v" / f"{version}.zip"
+zip_path = proxy / "github.com/elkpi/oxa-protocol/go/v4/@v" / f"{version}.zip"
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
     prefix = f"{module}@{version}/"
     for file_name in files:
@@ -55,7 +55,7 @@ PY
         cd "$consumer"
         go mod init oxa-consumer
         GOPROXY="file://${proxy}|https://proxy.golang.org" GOSUMDB=off GOPATH="$TMP/gopath" \
-            go get "github.com/elkpi/oxa-protocol/go/v3@v${VERSION#v}"
+            go get "github.com/elkpi/oxa-protocol/go/v4@v${VERSION#v}"
         GOPROXY="file://${proxy}|https://proxy.golang.org" GOSUMDB=off GOPATH="$TMP/gopath" \
             go run .
     )

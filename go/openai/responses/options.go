@@ -1,6 +1,6 @@
 package responses
 
-import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
+import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 
 // options carries per-converter configuration. The package-level conversion
 // functions accept variadic Options; with none supplied the model table

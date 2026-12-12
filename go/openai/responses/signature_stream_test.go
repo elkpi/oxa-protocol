@@ -3,7 +3,7 @@ package responses
 import (
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func collectStreamLosses(t *testing.T, e *StreamEncoder, events ...ir.Event) []ir.Loss {

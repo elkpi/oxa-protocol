@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
-	gemini "github.com/elkpi/oxa-protocol/go/v3/google/gemini"
-	interactions "github.com/elkpi/oxa-protocol/go/v3/google/interactions"
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/responses"
-	jev "github.com/elkpi/oxa-protocol/go/v3/systemone/jev"
+	"github.com/elkpi/oxa-protocol/go/v4/anthropic/messages"
+	gemini "github.com/elkpi/oxa-protocol/go/v4/google/gemini"
+	interactions "github.com/elkpi/oxa-protocol/go/v4/google/interactions"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/responses"
+	jev "github.com/elkpi/oxa-protocol/go/v4/systemone/jev"
 )
 
 // fakeCrossConverter is a programmable Converter for harness tests.

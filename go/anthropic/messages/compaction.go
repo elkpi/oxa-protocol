@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func decodeCompaction(w BlockWire, path string, losses *[]ir.Loss) (ir.CompactionBlock, error) {
