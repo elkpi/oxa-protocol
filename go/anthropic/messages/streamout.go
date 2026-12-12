@@ -29,6 +29,7 @@ type StreamEncoder struct {
 	openRedacted     bool
 	terminalFacts    bool
 	terminalRefused  bool
+	toolSeen         bool
 	openOmitted      bool
 	omitted          int
 	toolInput        string
@@ -190,6 +191,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openCustom = false
 			e.openThinking = false
 			e.openIndex = event.Index
+			e.toolSeen = true
 			e.toolInput = string(input)
 			e.toolParts = nil
 			start := []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
@@ -218,6 +220,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.openCustom = true
 			e.openThinking = false
 			e.openIndex = event.Index
+			e.toolSeen = true
 			e.toolInput = inputStr
 			e.toolParts = nil
 			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
@@ -427,9 +430,6 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			return nil, nil, fmt.Errorf("anthropic: MessageDone out of grammar order")
 		}
 		e.done = true
-		if e.terminalRefused {
-			return nil, nil, nil
-		}
 		return []*StreamEvent{{Type: EventTypeMessageStop}}, nil, nil
 	default:
 		return nil, nil, fmt.Errorf("anthropic: unknown event %T", ev)

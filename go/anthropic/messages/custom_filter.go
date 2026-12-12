@@ -144,6 +144,13 @@ func (f *customStreamFilter) filter(ev ir.Event) (ir.Event, []ir.Loss, error) {
 }
 
 func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
+	if e.terminalRefused {
+		if _, ok := ev.(ir.MessageDone); ok {
+			e.done = true
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("messages: event after a refused terminal")
+	}
 	// Validate the terminal companion before the custom filter advances its
 	// phase, so a rejected terminal can be retried (spec/20 §2.2).
 	if e.terminalFacts {
@@ -152,8 +159,13 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 				return nil, nil, err
 			}
 			switch delta.Terminal.Category {
-			case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
+			case ir.TerminalCompleted, ir.TerminalRefusal:
+			case ir.TerminalRequiresAction:
+				if !e.toolSeen {
+					return nil, nil, fmt.Errorf("messages: requires_action terminal has no retained call")
+				}
 			default:
+				e.terminalRefused = true
 				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
 			}
 		}

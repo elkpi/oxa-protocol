@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -33,6 +34,40 @@ func TestEncodeResponseWithTerminalOnAnthropic(t *testing.T) {
 	want := ir.TerminalNotEncodableLoss(failedTerminal)
 	if len(losses) != 1 || losses[0] != want {
 		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+}
+
+func TestEncodeResponseWithTerminalRequiresRetainedCallOnAnthropic(t *testing.T) {
+	terminal := &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}
+
+	noCall := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.TextBlock{Text: "no calls"}}}
+	if _, _, err := EncodeResponseWithTerminal(noCall, terminal); err == nil {
+		t.Fatal("requires_action without a call block must be a structural error")
+	}
+
+	applyPatch := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.ApplyPatchToolUseBlock{ID: "p", Status: ir.ApplyPatchCallCompleted,
+			Operation: ir.ApplyPatchDeleteFileOperation{Path: "a"}}}}
+	out, losses, err := EncodeResponseWithTerminal(applyPatch, terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil {
+		t.Fatalf("out = %+v, want nil", out)
+	}
+	if want := ir.TerminalNotEncodableLoss(terminal); len(losses) != 1 || losses[0] != want {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+
+	withCall := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.ToolUseBlock{ID: "c", Name: "f", Input: json.RawMessage(`"{}"`)}}}
+	out, losses, err = EncodeResponseWithTerminal(withCall, terminal)
+	if err != nil || out == nil || len(losses) != 0 {
+		t.Fatalf("with call: out=%+v losses=%+v err=%v", out, losses, err)
+	}
+	if out.StopReason != StopReasonToolUse {
+		t.Fatalf("stop_reason = %q", out.StopReason)
 	}
 }
 

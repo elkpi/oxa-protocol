@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -23,12 +24,68 @@ func TestStreamEncoderWithTerminalFactsRefusesFailedOnmessages(t *testing.T) {
 	if len(losses) != 1 || losses[0] != want {
 		t.Fatalf("losses = %+v, want %+v", losses, want)
 	}
-	// MessageDone after a refused terminal is out of grammar order because
-	// no valid delta was committed; the caller must retry with a corrected
-	// terminal first.
-	_, _, err = e.Apply(ir.MessageDone{})
-	if err == nil {
-		t.Fatal("MessageDone after refused terminal must fail (no delta committed)")
+	// MessageDone after a refused terminal consumes the refusal and emits no
+	// message_stop (spec/02 §4.2).
+	done, doneLosses, err := e.Apply(ir.MessageDone{})
+	if err != nil || len(done) != 0 || len(doneLosses) != 0 {
+		t.Fatalf("MessageDone after refusal: %+v %+v %v", done, doneLosses, err)
+	}
+}
+
+func TestStreamEncoderRejectsRequiresActionWithoutCallOnAnthropic(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"},
+	}
+	if _, _, err := e.Apply(bad); err == nil {
+		t.Fatal("requires_action without a retained call must be a structural error")
+	}
+	events, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopEndTurn,
+		Terminal:   &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"},
+	})
+	if err != nil || len(events) == 0 || len(losses) != 0 {
+		t.Fatalf("corrected retry: events=%+v losses=%+v err=%v", events, losses, err)
+	}
+}
+
+func TestStreamEncoderWritesRequiresActionWithCallOnAnthropic(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
+		ID: "c", Name: "f", Input: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{
+		PartialJSON: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStop{Index: 0}); err != nil {
+		t.Fatal(err)
+	}
+	events, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"},
+	})
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("events=%+v losses=%+v err=%v", events, losses, err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type == EventTypeMessageDelta && event.Delta != nil && event.Delta.StopReason == StopReasonToolUse {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events = %+v, want message_delta stop_reason tool_use", events)
 	}
 }
 
