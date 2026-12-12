@@ -5,14 +5,19 @@ pinned by golden vectors and the five implementations. This document adds
 opt-in entry points; it changes no default conversion and no IR document
 shape. The IR contract stays `0.3.0`. Rule IDs use `N-SC-*`.
 
-Default request encoding carries every schema verbatim: a function tool's
-`input_schema` and `Params.ResponseFormat.Schema` are written to the target
-face byte for byte and report no loss. Providers do not share one schema
-language. Gemini's `parameters` / `responseSchema` use the OpenAPI-subset
-`Schema` object, whose `type` is an uppercase enum name, while the OpenAI and
-Anthropic faces, Interactions, and Gemini's `parametersJsonSchema` /
-`responseJsonSchema` expect JSON Schema. A schema that one provider accepts
-can therefore be rejected by another after a lossless-looking conversion.
+Default request encoding carries every schema without dialect rewriting: a
+function tool's `input_schema` and `Params.ResponseFormat.Schema` are written
+to the target face with no loss record. The serialization contract is the one
+each face released: an implementation that carries schemas as source text
+keeps those bytes (the Anthropic response format, tool changes, the OpenAI
+faces' `json.RawMessage` fields), one that marshals a typed value serializes
+compactly (the Anthropic top-level tool schema in Go). Providers do not share
+one schema language. Gemini's `parameters` / `responseSchema` use the
+OpenAPI-subset `Schema` object, whose `type` is an uppercase enum name, while
+the OpenAI and Anthropic faces, Interactions, and Gemini's
+`parametersJsonSchema` / `responseJsonSchema` expect JSON Schema. A schema
+that one provider accepts can therefore be rejected by another after a
+lossless-looking conversion.
 
 This document defines **strict-schema encoding**: an explicit way to encode a
 request in which each schema is either carried verbatim, rewritten only by a
@@ -345,7 +350,11 @@ and is ignored by the default ones.
 ## 13. Compatibility
 
 - No default entry point changes. Every vector that predates this document
-  keeps its expected output and losses.
+  keeps its expected output and losses. The default encoders keep the
+  serialization each face released, including the byte-level details above;
+  this document adds opt-in entries only. Where a released face did not
+  preserve a schema's source bytes, the byte-for-byte promise of N-SC-13 is
+  carried by the face's strict entry (§11), not by a default-encoder change.
 - No IR document changes. `specVersion` stays `0.3.0` and no IR type gains a
   serialized member.
 - No new loss reason, and no change to an existing loss anchor. The new
