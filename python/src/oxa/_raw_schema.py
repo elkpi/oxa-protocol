@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from oxa._wire import CarrierMode
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -32,7 +35,7 @@ def serialize_json_with_schema(
     schema: dict[str, Any],
     raw: str | None,
     *,
-    carriers: str | None = None,
+    carriers: CarrierMode | None = None,
 ) -> str:
     from oxa._wire import dump_json
 

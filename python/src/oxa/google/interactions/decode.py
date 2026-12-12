@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, RawJSONObject, parse_path
+from oxa._wire import CarrierMode, RawDocument, RawJSONObject, parse_path
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
@@ -53,7 +53,7 @@ def _step_like(value: Any) -> bool:
 
 class _RawObject(RawJSONObject):
     def __init__(
-        self, raw: str, label: str = "tool arguments", *, default_mode: str = "verbatim"
+        self, raw: str, label: str = "tool arguments", *, default_mode: CarrierMode = "verbatim"
     ) -> None:
         try:
             super().__init__(raw, "interactions: " + label, default_mode=default_mode)

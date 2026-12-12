@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from functools import wraps
-from typing import Any
+from typing import Any, Literal
 
 from oxa.ir import Loss
 from oxa.ir.constants import LOSS_UNMAPPED_STANDARD_FIELD
@@ -112,6 +112,15 @@ class RawDocument:
         return None if token is None else self.text[token[0]:token[1]]
 
 
+CarrierMode = Literal["verbatim", "compact", "value"]
+_CARRIER_MODES = ("verbatim", "compact", "value")
+
+
+def _check_carrier_mode(mode: str) -> None:
+    if mode not in _CARRIER_MODES:
+        raise ValueError(f"unknown carrier mode {mode!r}")
+
+
 class RawJSONObject(dict):
     """A parsed JSON object that remembers its source text so opaque members
     (notably JSON-Schema numbers) survive re-encoding without float rounding.
@@ -124,8 +133,9 @@ class RawJSONObject(dict):
     """
 
     def __init__(
-        self, raw: str, label: str = "JSON object", *, default_mode: str = "verbatim"
+        self, raw: str, label: str = "JSON object", *, default_mode: CarrierMode = "verbatim"
     ) -> None:
+        _check_carrier_mode(default_mode)
         try:
             value = json.loads(raw, parse_constant=_reject_constant)
         except (ValueError, TypeError) as exc:
@@ -137,7 +147,7 @@ class RawJSONObject(dict):
         self.default_mode = default_mode
 
 
-def dump_json(value: Any, *, carriers: str | None = None) -> str:
+def dump_json(value: Any, *, carriers: CarrierMode | None = None) -> str:
     """Serialize JSON, emitting raw-JSON carrier objects per `carriers`.
 
     A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
@@ -150,8 +160,8 @@ def dump_json(value: Any, *, carriers: str | None = None) -> str:
     face released (spec/23 §13). A plain dict or an unrelated dict subclass
     is serialized as an ordinary value.
     """
-    if carriers not in (None, "verbatim", "compact", "value"):
-        raise ValueError(f"unknown carrier mode {carriers!r}")
+    if carriers is not None:
+        _check_carrier_mode(carriers)
     replacements: list[tuple[tuple, str]] = []
 
     def prepare(item: Any, path: tuple) -> Any:
@@ -221,7 +231,7 @@ def bind_raw_object(
     value: Any,
     label: str = "JSON object",
     *,
-    default_mode: str = "verbatim",
+    default_mode: CarrierMode = "verbatim",
 ) -> Any:
     """Wraps `value` in a RawJSONObject built from its source text at `path`,
     so a re-encode emits the source tokens (spec/01 §3.7.1, spec/23 N-SC-13).
@@ -230,7 +240,9 @@ def bind_raw_object(
     source text no longer describes it, the disagreement is a structural error
     (spec/01 §3.7.1), never a silent fall back to the stale text. The source is
     kept verbatim, whitespace included, so an unrewritten schema is written
-    exactly as it arrived (spec/23 N-SC-13). A schema with no sliced source, or
+    exactly as it arrived (spec/23 N-SC-13); `default_mode` records the
+    serialization a default JSON entry writes for it (spec/23 §13). A schema
+    with no sliced source, or
     a non-object value, is returned as it is: a value built in memory has no
     token spelling to keep.
     """

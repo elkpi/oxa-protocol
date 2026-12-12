@@ -70,3 +70,20 @@ class RawJSONTest(unittest.TestCase):
         request, losses = anthropic.decode_request(json.loads(raw), raw_text=raw)
         self.assertEqual(request.messages[1].content[0].input, raw_input)
         self.assertEqual(losses, [])
+
+
+class RawCarrierModeTest(unittest.TestCase):
+    """A raw carrier's serialization mode is a closed set; a typo must fail
+    instead of silently selecting another mode (spec/23 §13)."""
+
+    def test_unknown_default_mode_is_rejected(self):
+        from oxa._wire import RawJSONObject
+
+        with self.assertRaisesRegex(ValueError, "unknown carrier mode"):
+            RawJSONObject('{"n":1}', default_mode="verbatmi")
+
+    def test_unknown_carrier_override_is_rejected(self):
+        from oxa._wire import RawJSONObject, dump_json
+
+        with self.assertRaisesRegex(ValueError, "unknown carrier mode"):
+            dump_json({"schema": RawJSONObject('{"n":1}')}, carriers="verbatmi")

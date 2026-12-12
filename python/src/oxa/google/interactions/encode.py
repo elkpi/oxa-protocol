@@ -23,11 +23,11 @@ from oxa.ir.types import (
 from oxa.modelmap import Table
 
 from oxa._raw_schema import _same_value
-from oxa._wire import _reject_constant, dump_json
+from oxa._wire import CarrierMode, _reject_constant, dump_json
 from oxa.google.interactions.decode import InteractionsError, _RawObject
 
 
-def _dump_wire(value: Any, *, carriers: str | None = None) -> str:
+def _dump_wire(value: Any, *, carriers: CarrierMode | None = None) -> str:
     try:
         return dump_json(value, carriers=carriers)
     except ValueError as exc:
