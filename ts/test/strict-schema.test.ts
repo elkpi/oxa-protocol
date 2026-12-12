@@ -945,3 +945,17 @@ test("Anthropic and Interactions strict encodes rewrite Gemini schemas", () => {
     null,
   );
 });
+
+test("a rewrite keeps a __proto__ property", () => {
+  const source = schema(
+    '{"type":"OBJECT","properties":{"__proto__":{"type":"STRING"},"z":{"type":"NUMBER"}}}',
+  );
+  const result = ir.planSchema(
+    { path: "tools[0].input_schema", schema: source, source: GEMINI },
+    ir.SCHEMA_TARGET_JSON_SCHEMA,
+  );
+  assert.deepEqual(result.issues, []);
+  const properties = (result.schema!.properties ?? {}) as JsonObject;
+  assert.equal(Object.hasOwn(properties, "__proto__"), true);
+  assert.deepEqual(Object.keys(properties), ["__proto__", "z"]);
+});

@@ -773,9 +773,16 @@ function setMember(
   const keys = sourceKeysOf(object).filter(
     (name) => update !== undefined || name !== key,
   );
-  const copy: Record<string, JsonValue> = {};
+  // A null prototype and defineProperty: assigning "__proto__" would hit the
+  // ordinary object's setter and drop the property (N-SC-13).
+  const copy = Object.create(null) as Record<string, JsonValue>;
   for (const name of keys)
-    copy[name] = name === key ? update!(object[name]!) : object[name]!;
+    Object.defineProperty(copy, name, {
+      value: name === key ? update!(object[name]!) : object[name]!,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   return withSourceText(
     withSourceKeys(copy as JsonObject, keys),
     jsonText(serialize(copy as JsonObject)),
