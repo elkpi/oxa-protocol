@@ -1,0 +1,73 @@
+{
+  "name": "cross.nonstream.responses-to-responses-same-name-distinct-containers",
+  "description": "Round-trip: two sibling containers that share a name but differ in type and description stay distinct; grouping compares whole path entries, never the name alone (N-R-15).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "responses" },
+  "target": { "protocol": "responses" },
+  "input": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Same name.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "n",
+        "description": "namespace description",
+        "tools": [
+          {
+            "type": "function",
+            "name": "a",
+            "parameters": { "type": "object", "title": "A" }
+          }
+        ]
+      },
+      {
+        "type": "toolbox",
+        "name": "n",
+        "description": "toolbox description",
+        "tools": [
+          {
+            "type": "function",
+            "name": "b",
+            "parameters": { "type": "object", "title": "B" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Same name.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "n",
+        "description": "namespace description",
+        "tools": [
+          {
+            "type": "function",
+            "name": "a",
+            "parameters": { "type": "object", "title": "A" }
+          }
+        ]
+      },
+      {
+        "type": "toolbox",
+        "name": "n",
+        "description": "toolbox description",
+        "tools": [
+          {
+            "type": "function",
+            "name": "b",
+            "parameters": { "type": "object", "title": "B" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "container", "namespace", "toolbox", "N-R-15"]
+}

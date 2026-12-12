@@ -5803,6 +5803,45 @@
       "sha256": "223c84aa9ebfe4e05b2aaa686e43496a0e72121c2d5f19ef15540c0259614bd5"
     },
     {
+      "name": "cross.nonstream.responses-to-responses-container-mixed-direct-first",
+      "file": "cross/nonstream/responses-to-responses-container-mixed-direct-first.json",
+      "tags": [
+        "cross",
+        "request",
+        "container",
+        "namespace",
+        "toolbox",
+        "N-R-15"
+      ],
+      "sha256": "42de33f7a8af2989b62b58dc53992f17906380bbf9fef9e51887b5a4c1d04dff"
+    },
+    {
+      "name": "cross.nonstream.responses-to-responses-container-mixed-nested-first",
+      "file": "cross/nonstream/responses-to-responses-container-mixed-nested-first.json",
+      "tags": [
+        "cross",
+        "request",
+        "container",
+        "namespace",
+        "toolbox",
+        "N-R-15"
+      ],
+      "sha256": "ffc994bd2e2af0b9b4f9e880ae76c75f17c20a6ab710ee0c0badf1f57de6079b"
+    },
+    {
+      "name": "cross.nonstream.responses-to-responses-same-name-distinct-containers",
+      "file": "cross/nonstream/responses-to-responses-same-name-distinct-containers.json",
+      "tags": [
+        "cross",
+        "request",
+        "container",
+        "namespace",
+        "toolbox",
+        "N-R-15"
+      ],
+      "sha256": "24c5213d871ffc068b804dcfc1f9bf6e05153625548be6137df037242ddd3dcc"
+    },
+    {
       "name": "cross.nonstream.responses-to-responses-web-search-extra-request",
       "file": "cross/nonstream/responses-to-responses-web-search-extra-request.json",
       "tags": [
