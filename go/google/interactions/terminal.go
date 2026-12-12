@@ -25,27 +25,18 @@ func EncodeResponseJSONWithTerminal(resp *ir.Response, terminal *ir.Terminal, op
 	case ir.TerminalCompleted, ir.TerminalRequiresAction:
 		return EncodeResponseJSON(resp, opts...)
 	case ir.TerminalFailed, ir.TerminalCancelled, ir.TerminalBudgetExceeded, ir.TerminalIncomplete:
+		// Call encodeResponseJSONWithStatus directly so the argument text
+		// already encoded in the steps is written once and never re-parsed
+		// (INV-1). The stop-reason to status validation still runs because
+		// the shared function derives it from the stop reason, but the final
+		// status token comes from the companion.
 		planned := *resp
 		if hasToolUseBlock(resp.Content) {
 			planned.StopReason = ir.StopToolUse
 		} else {
 			planned.StopReason = ir.StopEndTurn
 		}
-		raw, losses, err := EncodeResponseJSON(&planned, opts...)
-		if err != nil {
-			return nil, nil, err
-		}
-		var wire map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &wire); err != nil {
-			return nil, nil, err
-		}
-		status, err := json.Marshal(string(terminal.Category))
-		if err != nil {
-			return nil, nil, err
-		}
-		wire["status"] = status
-		out, err := json.Marshal(wire)
-		return out, losses, err
+		return encodeResponseJSONWithStatus(&planned, string(terminal.Category), opts...)
 	}
 	loss := ir.TerminalNotEncodableLoss(terminal)
 	return nil, []ir.Loss{loss}, nil

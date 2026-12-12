@@ -84,3 +84,51 @@ func TestLegacyEncodeResponseJSONIgnoresTerminal(t *testing.T) {
 		t.Fatalf("status = %q losses = %+v", got, losses)
 	}
 }
+
+func TestEncodeResponseJSONWithTerminalPreservesArgumentBytes(t *testing.T) {
+	// The exact argument bytes survive (INV-1) even when the terminal
+	// companion overrides the status token on the encoded wire.
+	arg := json.RawMessage(`"{\"q\":\"<x>&\",\"n\":1.00}" `)
+	for _, tc := range []struct {
+		category ir.TerminalCategory
+		stop     ir.StopReason
+	}{
+		{ir.TerminalFailed, ir.StopOther},
+		{ir.TerminalCancelled, ir.StopOther},
+		{ir.TerminalIncomplete, ir.StopMaxTokens},
+		{ir.TerminalBudgetExceeded, ir.StopOther},
+	} {
+		t.Run(string(tc.category), func(t *testing.T) {
+			resp := &ir.Response{ID: "r", Model: "m", StopReason: tc.stop,
+				Content: []ir.Block{ir.ToolUseBlock{ID: "c", Name: "f", Input: arg}},
+			}
+			terminal := &ir.Terminal{Category: tc.category, Native: string(tc.category)}
+			raw, _, err := EncodeResponseJSONWithTerminal(resp, terminal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj struct {
+				Steps []struct {
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"steps"`
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj.Status != string(tc.category) {
+				t.Fatalf("status = %q, want %q", obj.Status, tc.category)
+			}
+			if len(obj.Steps) == 0 || obj.Steps[0].Arguments == nil {
+				t.Fatalf("steps = %+v", obj.Steps)
+			}
+			// The exact raw argument bytes from the IR must survive the
+			// encode without re-escaping (INV-1).
+			want := `{"q":"<x>&","n":1.00}`
+			got := string(obj.Steps[0].Arguments)
+			if got != want {
+				t.Fatalf("argument bytes changed: got %s (%x), want %s (%x)", got, got, want, want)
+			}
+		})
+	}
+}
