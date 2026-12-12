@@ -61,7 +61,47 @@ func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []i
 	if err != nil {
 		return nil, nil, err
 	}
+	raw, err = spliceToolSchemas(raw, wire)
+	if err != nil {
+		return nil, nil, err
+	}
 	return raw, losses, nil
+}
+
+// spliceToolSchemas writes each function tool's schema source into the encoded
+// tools array. json.Marshal compacts a json.RawMessage field, so a schema no
+// rule changed would otherwise lose the bytes it arrived with (N-SC-13).
+func spliceToolSchemas(data []byte, wire *Request) ([]byte, error) {
+	if len(wire.toolSchemaSources) == 0 {
+		return data, nil
+	}
+	root, err := parseRawJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	tools := rawField(root, "tools")
+	type replacement struct {
+		node *rawJSONNode
+		raw  []byte
+	}
+	replacements := make([]replacement, 0, len(wire.toolSchemaSources))
+	for index, schema := range wire.toolSchemaSources {
+		var node *rawJSONNode
+		if tools != nil && index < len(tools.items) {
+			node = rawField(tools.items[index], "input_schema")
+		}
+		if node == nil {
+			return nil, fmt.Errorf("anthropic: encoded tool schema not found")
+		}
+		replacements = append(replacements, replacement{node, schema})
+	}
+	sort.Slice(replacements, func(i, j int) bool { return replacements[i].node.start > replacements[j].node.start })
+	for _, r := range replacements {
+		result := append([]byte(nil), data[:r.node.start]...)
+		result = append(result, r.raw...)
+		data = append(result, data[r.node.end:]...)
+	}
+	return data, nil
 }
 
 // planStrictSchema plans the schemas of req for the JSON Schema target. The

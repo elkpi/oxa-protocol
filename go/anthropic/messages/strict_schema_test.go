@@ -93,3 +93,43 @@ func TestStrictSchemaRejectsNonObjectSchema(t *testing.T) {
 		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want an error", raw)
 	}
 }
+
+// N-SC-13: a tool schema no rule changed is written exactly as it arrived,
+// whitespace inside the outer braces included. A custom tool ahead of it takes
+// the wrapper schema, so the function tool's source must still land on it.
+func TestStrictSchemaJSONKeepsAnUnrewrittenToolSchemaVerbatim(t *testing.T) {
+	schema := "{\n  \"type\" : \"object\",\n  \"maximum\" : 1.00,\n  \"default\" : -0\n}"
+	wire := `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"name":"c","input_schema":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}},` +
+		`{"name":"f","input_schema":` + schema + `}]}`
+	req, _, err := DecodeRequestJSON([]byte(wire))
+	if err != nil {
+		t.Fatalf("DecodeRequestJSON() error = %v", err)
+	}
+	raw, losses, err := EncodeRequestJSONStrictSchema(req)
+	if err != nil {
+		t.Fatalf("EncodeRequestJSONStrictSchema() error = %v", err)
+	}
+	if len(losses) != 0 {
+		t.Fatalf("EncodeRequestJSONStrictSchema() losses = %+v, want none", losses)
+	}
+	if !bytes.Contains(raw, []byte(schema)) {
+		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want it to contain %s", raw, schema)
+	}
+}
+
+// N-SC-13: a rewritten tool schema is the compact serialization of its source,
+// so the JSON entry writes the planned text, never the caller's original.
+func TestStrictSchemaJSONWritesThePlannedToolSchema(t *testing.T) {
+	req := strictSchemaRequest([]ir.Tool{geminiSchemaTool("{\n  \"type\" : \"OBJECT\",\n  \"maximum\" : 1.50\n}")}, nil)
+	raw, _, err := EncodeRequestJSONStrictSchema(req)
+	if err != nil {
+		t.Fatalf("EncodeRequestJSONStrictSchema() error = %v", err)
+	}
+	if !bytes.Contains(raw, []byte(`"input_schema":{"type":"object","maximum":1.50}`)) {
+		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want the compact rewritten schema", raw)
+	}
+	if bytes.Contains(raw, []byte("OBJECT")) {
+		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want no source spelling", raw)
+	}
+}
