@@ -97,6 +97,14 @@ is part of that validation. For CC, final usage may arrive before or with the fi
 chunk; the last observed usage is final. Absent final usage is the zero
 `Usage` envelope default and records no loss.
 
+An explicit response entry may carry the non-document `Terminal` of
+[01](01-intermediate-representation.md) §4.1. In a stream it rides on the
+final `MessageDelta`, adds no event, and `MessageDone` never repeats it. A
+decoder not opened for companions leaves it absent, so an encoder without
+the matching option sees exactly the old stream. A native stream that ends
+early remains the `Flush` structural error above and is neither a terminal
+success nor a failure.
+
 ### 2.3 Index ownership and compaction — N-S-2
 
 IR block indexes are owned by the IR, not by a provider. Every emitted IR
@@ -199,14 +207,7 @@ role and remains structural. A missing finish reason at `Flush` is structural.
 The inverse encoder emits an assistant-role chunk for `MessageStart`; consumes
 the one text block's start/stop without native events; emits a CC content
 chunk for every `TextDelta`; and emits a finish/usage chunk for
-`MessageDelta`. `MessageDone` emits no chunk. An explicit response entry
-may carry the non-document `Terminal` of
-[01](01-intermediate-representation.md) §4.1: in a stream it rides on the
-final `MessageDelta`, adds no event, and `MessageDone` never repeats it. A
-decoder not opened for companions leaves it absent, so an encoder without
-the matching option sees exactly the old stream. A native stream that ends
-early remains the `Flush` structural error of §2.2 and is neither a terminal
-success nor a failure. A valid general IR stream with
+`MessageDelta`. `MessageDone` emits no chunk. A valid general IR stream with
 multiple text blocks is outside this flattened CC M6 profile and MUST be
 rejected by this encoder rather than given fictitious native boundaries.
 
