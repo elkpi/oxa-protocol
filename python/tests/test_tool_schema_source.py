@@ -5,7 +5,7 @@ planner judges the tokens that arrived and the encoder writes them back
 import json
 import unittest
 
-from oxa._wire import dump_json
+from oxa._wire import RawDocument, dump_json
 from oxa.anthropic.messages import decode_request_json as anthropic_decode
 from oxa.anthropic.messages import encode_request_json_strict_schema as anthropic_entry
 from oxa.google.gemini import decode_request_json as gemini_decode
@@ -234,7 +234,14 @@ class JsonStrictEntryTest(unittest.TestCase):
         )
         request, _ = gemini_decode(raw)
         text, _ = anthropic_entry(request)
-        self.assertIn('"input_schema":{"type":"object","maximum":1.50}', text)
-        self.assertIn(kept_tool, text)
-        self.assertIn(kept_format, text)
-        self.assertNotIn("OBJECT", text)
+        # Bound to the path, not the whole document: a splice that lands on the
+        # wrong tool fails here.
+        document = RawDocument(text)
+        self.assertEqual(
+            document.field(("tools", 0, "input_schema")),
+            '{"type":"object","maximum":1.50}',
+        )
+        self.assertEqual(document.field(("tools", 1, "input_schema")), kept_tool)
+        self.assertEqual(
+            document.field(("output_config", "format", "schema")), kept_format
+        )

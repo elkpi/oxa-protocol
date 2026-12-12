@@ -1254,6 +1254,18 @@ class ResponsesStrictFlagTest(unittest.TestCase):
             encode_request(self._request(), None, False, False, "named")
 
     def test_keyword_strict_flag_still_selects_the_strict_encoder(self) -> None:
-        wire, losses = encode_request(self._request(), None, False, strict_schema=True)
-        self.assertEqual(losses, [])
-        self.assertEqual(wire["model"], "m")
+        # A schema the strict encoder must refuse. The default encoder writes
+        # it, so the assertion fails if the flag is ignored.
+        raw = (
+            '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+            '"parameters":{"maxLength":1e2}}]}'
+        )
+        request, _ = decode_request_json(raw)
+        document, _ = encode_request(request)
+        self.assertIsNotNone(document)
+        refused, losses = encode_request(request, strict_schema=True)
+        self.assertIsNone(refused)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tools[0].input_schema/maxLength", "maxLength")],
+        )
