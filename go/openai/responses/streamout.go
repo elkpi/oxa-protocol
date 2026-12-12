@@ -64,7 +64,7 @@ type streamEncodeBlock struct {
 type StreamEncoder struct {
 	models          modelmap.Table
 	terminalFacts   bool
-	terminalRefused bool
+	toolCalls       int
 
 	id      string
 	model   string
@@ -315,7 +315,6 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		}
 		if terminal == nil {
 			e.delta = true
-			e.terminalRefused = true
 			return nil, losses, nil
 		}
 		var out []*StreamEvent
@@ -476,6 +475,7 @@ func (e *StreamEncoder) startFunctionCallBlock(index int, block ir.ToolUseBlock)
 	e.activeBlock = &streamEncodeBlock{
 		index: index, kind: streamFunctionCallOutputItem, toolInput: input,
 	}
+	e.toolCalls++
 	if block.Signature != "" {
 		e.activeBlock.partSignatureLossSeen = true
 		return append(out, added), []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", e.eventOrdinal-1))}, nil
@@ -685,6 +685,10 @@ func (e *StreamEncoder) terminal(delta ir.MessageDelta) (*StreamEvent, []ir.Loss
 			return nil, nil, err
 		}
 		switch delta.Terminal.Category {
+		case ir.TerminalRequiresAction:
+			if e.toolCalls == 0 {
+				return nil, nil, fmt.Errorf("responses: requires_action terminal has no retained call")
+			}
 		case ir.TerminalIncomplete:
 			if delta.Terminal.Native != "max_output_tokens" && delta.Terminal.Native != "content_filter" {
 				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil

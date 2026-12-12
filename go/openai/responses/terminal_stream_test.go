@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -100,9 +101,22 @@ func TestStreamEncoderLegacyIgnoresTerminal(t *testing.T) {
 	}
 }
 
-func TestStreamEncoderWritesRequiresActionAsCompleted(t *testing.T) {
+func TestStreamEncoderWritesRequiresActionWithCall(t *testing.T) {
 	e := NewStreamEncoder(WithTerminalFacts())
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
+		ID: "c", Name: "f", Input: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{
+		PartialJSON: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStop{Index: 0}); err != nil {
 		t.Fatal(err)
 	}
 	events, losses, err := e.Apply(ir.MessageDelta{
@@ -114,6 +128,51 @@ func TestStreamEncoderWritesRequiresActionAsCompleted(t *testing.T) {
 	}
 	if len(losses) != 0 || len(events) != 1 || events[0].Type != EventTypeResponseCompleted {
 		t.Fatalf("events = %+v losses = %+v", events, losses)
+	}
+}
+
+func TestStreamEncoderRejectsRequiresActionWithoutCall(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "completed"},
+	}
+	if _, _, err := e.Apply(bad); err == nil {
+		t.Fatal("requires_action without a retained call must be a structural error")
+	}
+	// The rejected delta leaves the stream position unchanged for retry.
+	events, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopEndTurn,
+		Terminal:   &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"},
+	})
+	if err != nil {
+		t.Fatalf("corrected retry: %v", err)
+	}
+	if len(losses) != 0 || len(events) != 1 || events[0].Type != EventTypeResponseCompleted {
+		t.Fatalf("events = %+v losses = %+v", events, losses)
+	}
+}
+
+func TestStreamDecoderDefaultKeepsLegacyStatusProjection(t *testing.T) {
+	d := NewStreamDecoder()
+	if _, err := d.Feed(streamCreated("s", "m")); err != nil {
+		t.Fatal(err)
+	}
+	events, err := d.Feed(&StreamEvent{Type: EventTypeResponseFailed, Response: &Response{
+		ID: "s", Object: "response", Status: StatusCompleted, Model: "m", Output: []OutputItem{},
+	}})
+	if err != nil {
+		t.Fatalf("default decoder must keep the legacy projection: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want MessageDelta and MessageDone", events)
+	}
+	delta, ok := events[0].(ir.MessageDelta)
+	if !ok || delta.StopReason != ir.StopEndTurn || delta.Terminal != nil {
+		t.Fatalf("delta = %+v", events[0])
 	}
 }
 

@@ -89,21 +89,13 @@ func TestLegacyEncodeResponse(t *testing.T) {
 	}
 }
 
-func TestEncodeResponseWithTerminalRefusesRequiresActionWithoutCalls(t *testing.T) {
-	// requires_action promises the caller a tool call to handle. Without any
-	// retained call the terminal is refused rather than written as a success.
+func TestEncodeResponseWithTerminalRejectsRequiresActionWithoutCalls(t *testing.T) {
+	// requires_action promises the caller a tool call to handle. An IR
+	// response with no call block at all is structurally invalid.
 	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
 		Content: []ir.Block{ir.TextBlock{Text: "no calls"}}}
 	terminal := &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "completed"}
-	out, losses, err := EncodeResponseWithTerminal(resp, terminal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out != nil {
-		t.Fatalf("out = %+v, want nil", out)
-	}
-	want := ir.TerminalNotEncodableLoss(terminal)
-	if len(losses) != 1 || losses[0] != want {
-		t.Fatalf("losses = %+v, want %+v", losses, want)
+	if _, _, err := EncodeResponseWithTerminal(resp, terminal); err == nil {
+		t.Fatal("requires_action without a call block must be a structural error")
 	}
 }

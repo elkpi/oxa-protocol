@@ -22,15 +22,8 @@ func EncodeResponseWithTerminal(resp *ir.Response, terminal *ir.Terminal, opts .
 	}
 	switch terminal.Category {
 	case ir.TerminalRequiresAction:
-		hasToolCall := false
-		for _, b := range resp.Content {
-			switch b.(type) {
-			case ir.ToolUseBlock, ir.CustomToolUseBlock, ir.ApplyPatchToolUseBlock:
-				hasToolCall = true
-			}
-		}
-		if !hasToolCall {
-			break
+		if !ir.ClassifyToolCalls(resp.Content).Any {
+			return nil, nil, fmt.Errorf("responses: requires_action terminal has no tool call block")
 		}
 		return EncodeResponse(resp, opts...)
 	case ir.TerminalCompleted, ir.TerminalRefusal:

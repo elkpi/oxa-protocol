@@ -42,6 +42,7 @@ func (e *StreamEncoder) startApplyPatchCallBlock(index int, block ir.ApplyPatchT
 		kind:           streamApplyPatchCallOutputItem,
 		applyPatchCall: &bCopy,
 	}
+	e.toolCalls++
 	added := &StreamEvent{
 		Type:        EventTypeResponseOutputItemAdded,
 		OutputIndex: outputIndex,

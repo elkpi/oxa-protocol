@@ -605,7 +605,7 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		if d.itemOpen || d.blockOpen || d.skippedPart {
 			return nil, fmt.Errorf("responses: %s before output lifecycle completed", ev.Type)
 		}
-		if ev.Response != nil && ev.Response.Status != "" {
+		if d.terminalFacts && ev.Response != nil && ev.Response.Status != "" {
 			valid := map[string]bool{
 				EventTypeResponseCompleted:  ev.Response.Status == StatusCompleted,
 				EventTypeResponseIncomplete: ev.Response.Status == StatusIncomplete,
