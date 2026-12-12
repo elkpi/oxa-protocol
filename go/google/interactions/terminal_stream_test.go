@@ -79,3 +79,29 @@ func TestStreamEncoderLegacyIgnoresTerminalOnInteractions(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+func TestStreamEncoderTerminalValidatesUsage(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := ir.MessageDelta{
+		StopReason: ir.StopOther,
+		Terminal:   &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"},
+		Usage:      ir.Usage{InputTokens: -1},
+	}
+	_, losses, err := e.Apply(bad)
+	if err == nil {
+		t.Fatalf("negative usage must be a structural error, got losses %+v", losses)
+	}
+	// After the error the encoder must still accept a corrected retry.
+	good := bad
+	good.Usage = ir.Usage{InputTokens: 3, OutputTokens: 4}
+	events, losses, err := e.Apply(good)
+	if err != nil {
+		t.Fatalf("corrected retry must succeed: %v", err)
+	}
+	if len(losses) != 0 || len(events) != 1 {
+		t.Fatalf("events = %+v losses = %+v", events, losses)
+	}
+}

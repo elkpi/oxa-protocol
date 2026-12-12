@@ -691,6 +691,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			}
 			switch event.Terminal.Category {
 			case ir.TerminalFailed, ir.TerminalCancelled, ir.TerminalBudgetExceeded, ir.TerminalIncomplete:
+				if event.Usage.InputTokens < 0 || event.Usage.OutputTokens < 0 {
+					return nil, nil, fmt.Errorf("interactions: usage token counts must be non-negative")
+				}
 				e.finished = true
 				return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": string(event.Terminal.Category), "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, usageLosses(event.Usage), nil
 			case ir.TerminalRefusal:
