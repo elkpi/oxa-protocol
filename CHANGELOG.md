@@ -14,10 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. Default encoders keep their released serialization. The shared
-  suite is 993 vectors.
+  suite is 998 vectors.
 
 ### Changed
 
+- Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
+  whose nested container came before a direct child used to drop the child
+  with no loss. Grouped children now render in encounter order, two
+  containers that share a name but differ in type or description stay
+  distinct, and a child name keeps the segment the container chain removes,
+  so `ns` › `ops.read` round-trips as `ops.read`.
 - Python `encode_request` on each request face is typed as
   `(wire | None, losses)`. The strict-schema flag can refuse the request and
   return no wire; calling it without that flag still returns one.
