@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword. Default encoders keep their released serialization. The shared
   suite is 993 vectors.
 
+### Changed
+
+- Python `encode_request` on each request face is typed as
+  `(wire | None, losses)`. The strict-schema flag can refuse the request and
+  return no wire; calling it without that flag still returns one.
+- Rust `oxa_ir::Tool` gains `input_schema_raw`. It is not part of the IR JSON.
+  A struct literal needs the field, or `..Tool::default()`.
+
 ## [v4.0.0] - 2026-12-12
 
 ### Changed
