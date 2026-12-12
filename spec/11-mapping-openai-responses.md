@@ -432,10 +432,12 @@ Each rule has a stable ID usable as a vector tag.
        - Unrecognized tool types lacking `name` or `server_label` (e.g. `{"type": "unsupported_tool"}`) record an `unsupported-semantic` loss: `Responses tool type <type> has no IR equivalent`.
 
   4. Encoding (IR → RE):
-     - All tools in `req.Tools` render in the request top-level `tools[]`.
+     - All tools in `req.Tools` render in the request top-level `tools[]`. Every ordinary or custom tool renders exactly once; an encoder MUST NOT drop a tool.
      - Native tools (`Type == "native"`) are restored verbatim from their `definition` text onto top-level `tools[]`. Native tools MUST NOT be swallowed into reconstructed containers even if their names share a prefix with a container.
      - Ordinary and custom tools:
        - Consecutive tools sharing a container `NativeAnnotation` path or dotted prefix `<prefix>.<subname>` are grouped into container objects reconstructing their path hierarchy and descriptions. If no container annotation is present, dotted names default to `type: "namespace"`.
+       - Grouping compares whole path entries, not names alone: two containers that share a `name` but differ in `type` or `description` are distinct containers and each renders with its own declaration. A tool whose container path ends at the current level is a direct child of that container and renders as a child declaration under it (its name stripped to the segment the container chain removes); a tool whose path continues below the current level groups with the tools sharing the same next entry and recurses into a nested container built from its full path.
+       - Grouped children render in encounter order: direct children and nested containers interleave in the order the tools appear in `req.Tools`, in both groupings a mixed level produces.
        - Standalone tools without container prefix render as flat tool declarations.
        - Tools with `defer_loading: true` annotation render `"defer_loading": true`.
      - For `function_call` and `custom_tool_call` items, if the tool name contains a dot (`<ns>.<subname>`), the encoder renders `namespace: "<ns>"` and `name: "<subname>"`.
