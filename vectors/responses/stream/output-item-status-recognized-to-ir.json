@@ -1,0 +1,39 @@
+{
+  "name": "responses.stream.output-item-status-recognized-to-ir",
+  "description": "A protocol status on streamed reasoning and custom_tool_call output items is recognized protocol metadata the IR does not carry, so it is dropped with no loss (spec/11 N-R-13, spec/13 N-C-4).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type": "response.created", "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "status": "in_progress", "summary": []}},
+    {"type": "response.output_item.done", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "status": "completed", "summary": [], "encrypted_content": "ENC"}},
+    {"type": "response.output_item.added", "output_index": 1, "item": {"type": "custom_tool_call", "id": "ct_1", "status": "in_progress", "call_id": "cc1", "name": "cf", "input": ""}},
+    {"type": "response.custom_tool_call_input.delta", "output_index": 1, "item_id": "ct_1", "delta": "x"},
+    {"type": "response.custom_tool_call_input.done", "output_index": 1, "item_id": "ct_1", "input": "x"},
+    {"type": "response.output_item.done", "output_index": 1, "item": {"type": "custom_tool_call", "id": "ct_1", "status": "completed", "call_id": "cc1", "name": "cf", "input": "x"}},
+    {"type": "response.output_item.added", "output_index": 2, "item": {"type": "message", "id": "msg_1", "status": "in_progress", "role": "assistant", "content": []}},
+    {"type": "response.content_part.added", "output_index": 2, "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": ""}},
+    {"type": "response.output_text.delta", "output_index": 2, "item_id": "msg_1", "content_index": 0, "delta": "Answer."},
+    {"type": "response.output_text.done", "output_index": 2, "item_id": "msg_1", "content_index": 0, "text": "Answer."},
+    {"type": "response.content_part.done", "output_index": 2, "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": "Answer."}},
+    {"type": "response.output_item.done", "output_index": 2, "item": {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Answer."}]}},
+    {"type": "response.completed", "response": {"id": "r", "object": "response", "status": "completed", "model": "m", "output": [], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "r", "model": "m"},
+    {"type": "content_block_start", "index": 0, "block": {"type": "encrypted_content", "data": "ENC"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "content_block_start", "index": 1, "block": {"type": "custom_tool_use", "id": "cc1", "name": "cf", "input": "x"}},
+    {"type": "content_block_delta", "index": 1, "delta": {"type": "custom_tool_input_delta", "text": "x"}},
+    {"type": "content_block_stop", "index": 1},
+    {"type": "content_block_start", "index": 2, "block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "Answer."}},
+    {"type": "content_block_stop", "index": 2},
+    {"type": "message_delta", "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "n-r-13", "custom-tools"]
+}

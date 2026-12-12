@@ -69,6 +69,7 @@ from oxa.openai.responses.constants import (
     TOOL_TYPE_FUNCTION,
     TOOL_TYPE_CUSTOM,
 )
+from oxa.openai.responses.decode import _derived_total
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
     encode_assistant_message,
@@ -251,8 +252,14 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
 def encode_request(
     req: Request,
     table: Table | None = None,
+    official_audio_output: bool = False,
 ) -> tuple[dict[str, Any], list[Loss]]:
-    """Converts an IR request to a Responses wire request (IR → face)."""
+    """Converts an IR request to a Responses wire request (IR → face).
+
+    ``official_audio_output`` opts plain wav/mp3 inline audio into the nested
+    ``input_audio`` object (spec/19 N-AUD-2); by default inline audio is a
+    data URL.
+    """
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     losses: list[Loss] = []
@@ -354,7 +361,7 @@ def encode_request(
 
     def emit_segment(message: Any, index: int, start: int, end: int) -> None:
         if message.role == IR_ROLE_USER:
-            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]", offset=start)
+            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]", offset=start, official_audio_output=official_audio_output)
         elif message.role == IR_ROLE_ASSISTANT:
             msg_items, msg_losses = encode_assistant_message(message.content[start:end], f"messages[{index}].content")
         else:
@@ -838,14 +845,16 @@ def encode_response(
     usage: dict[str, Any] = {
         "input_tokens": resp.usage.input_tokens,
         "output_tokens": resp.usage.output_tokens,
-        "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens,
+        "total_tokens": _derived_total(
+            resp.usage.input_tokens, resp.usage.output_tokens
+        ),
     }
     if resp.usage.input_tokens_details is not None:
-        usage["input_token_details"] = {
+        usage["input_tokens_details"] = {
             "cached_tokens": resp.usage.input_tokens_details.cached_tokens
         }
     if resp.usage.output_tokens_details is not None:
-        usage["output_token_details"] = {
+        usage["output_tokens_details"] = {
             "reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens
         }
 

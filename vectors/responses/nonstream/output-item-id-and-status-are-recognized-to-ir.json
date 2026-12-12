@@ -1,0 +1,36 @@
+{
+  "name": "responses.nonstream.output-item-id-and-status-are-recognized-to-ir",
+  "description": "A protocol id or status on a response output item — including custom_tool_call and custom_tool_call_output — is recognized protocol metadata the IR does not carry, so it is dropped with no loss, and a response custom_tool_call_output decodes to a custom_tool_result block (spec/11 N-R-13, spec/13 N-C-3).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {
+    "id": "r",
+    "object": "response",
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {"type": "custom_tool_call", "id": "ct_1", "status": "completed", "call_id": "cc1", "name": "cf", "input": "x"},
+      {"type": "reasoning", "id": "rs_1", "status": "completed", "summary": [{"type": "summary_text", "text": "Thinking."}]},
+      {"type": "custom_tool_call_output", "id": "cta_1", "status": "completed", "call_id": "cc1", "output": "done"},
+      {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Answer.", "annotations": []}]}
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [
+      {"type": "thinking", "thinking": "Thinking."},
+      {"type": "text", "text": "Answer."},
+      {"type": "custom_tool_use", "id": "cc1", "name": "cf", "input": "x"},
+      {"type": "custom_tool_result", "tool_use_id": "cc1", "output": "done"}
+    ],
+    "stop_reason": "tool_use",
+    "usage": {"input_tokens": 1, "output_tokens": 1}
+  },
+  "expected_losses": [],
+  "tags": ["response", "n-r-13", "custom-tools"]
+}

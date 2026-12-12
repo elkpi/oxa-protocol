@@ -8,6 +8,7 @@
 #include "oxa/systemone/jev.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
+#include "vector_count.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -113,6 +114,11 @@ public:
 class ResponsesConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "responses"; }
+    // spec/19 N-AUD-2: the "official-audio-encode" tag opts a vector into the
+    // nested input_audio shape.
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        official_audio_ = std::find(tags.begin(), tags.end(), "official-audio-encode") != tags.end();
+    }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
         return oxa::openai::responses::decode_request(wire);
     }
@@ -120,11 +126,16 @@ public:
         return oxa::openai::responses::decode_response(wire);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
-        return oxa::openai::responses::encode_request(req);
+        oxa::openai::responses::Options opts;
+        opts.official_audio_output = official_audio_;
+        return oxa::openai::responses::encode_request(req, opts);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::openai::responses::encode_response(resp);
     }
+
+private:
+    mutable bool official_audio_ = false;
 };
 
 class JevConverter : public oxa::vectest::Converter {
@@ -377,7 +388,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 95);
+        CHECK(r->executed == 99);
     }
 
     // 2. Anthropic nonstream
@@ -403,7 +414,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 221);
+        CHECK(r->executed == vector_file_count("responses", "nonstream"));
     }
 
     // 4. SystemOne Jev nonstream
@@ -446,7 +457,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 197); // includes Gemini and Interactions cross vectors
+        CHECK(r->executed == 199); // includes Gemini and Interactions cross vectors
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 

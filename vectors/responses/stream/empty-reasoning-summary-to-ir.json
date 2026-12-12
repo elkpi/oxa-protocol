@@ -1,0 +1,23 @@
+{
+  "name": "responses.stream.empty-reasoning-summary-to-ir",
+  "description": "A reasoning item that closes with no summary part and no encrypted_content records the same unsupported-semantic loss as the non-streaming response (spec/11 N-R-13, spec/20 N-S-11).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type": "response.created", "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "summary": []}},
+    {"type": "response.output_item.done", "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "summary": []}},
+    {"type": "response.completed", "response": {"id": "r", "object": "response", "status": "completed", "model": "m", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0, "total_tokens": 1}}}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "r", "model": "m"},
+    {"type": "message_delta", "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 0}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [
+    {"path": "output[0]", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["stream", "reasoning", "loss", "n-r-13"]
+}

@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -13,10 +14,20 @@ import (
 const audioLossDetail = "audio input has no representation on the target face"
 
 func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, error) {
+	hasNested := part.inputAudioPresent || len(bytes.TrimSpace(part.InputAudio)) > 0
 	hasURL := part.AudioURL != nil || part.audioURLPresent
 	hasFile := part.FileID != nil || part.fileIDPresent
-	if hasURL == hasFile {
+	count := 0
+	for _, present := range []bool{hasNested, hasURL, hasFile} {
+		if present {
+			count++
+		}
+	}
+	if count != 1 {
 		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s input_audio requires exactly one source", path)
+	}
+	if hasNested {
+		return decodeNestedAudio(part, path)
 	}
 	if hasFile {
 		if part.FileID == nil {
@@ -49,6 +60,30 @@ func decodeAudioPart(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, er
 		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
 	}
 	return ir.AudioBlock{Source: s}, nil, nil
+}
+
+// decodeNestedAudio maps the nested {"data","format"} input-audio object.
+// wav -> audio/wav and mp3 -> audio/mpeg; an unsupported format is a
+// whole-block unsupported-semantic loss, matching the Chat Completions face.
+func decodeNestedAudio(part ContentPart, path string) (ir.AudioBlock, *ir.Loss, error) {
+	nested, present, err := part.decodeNestedAudio()
+	if err != nil {
+		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s.%s", path, err)
+	}
+	if !present {
+		return ir.AudioBlock{}, nil, fmt.Errorf("responses: %s input_audio requires exactly one source", path)
+	}
+	media := ""
+	switch nested.Format {
+	case "wav":
+		media = "audio/wav"
+	case "mp3":
+		media = "audio/mpeg"
+	}
+	if media == "" {
+		return ir.AudioBlock{}, ptrLoss(loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)), nil
+	}
+	return ir.AudioBlock{Source: ir.AudioSource{Type: "inline", MediaType: media, Data: nested.Data}}, nil, nil
 }
 
 func decodeFunctionOutputParts(value any, path string) ([]ir.Block, []ir.Loss, error) {
@@ -165,8 +200,31 @@ func escapeAudioMIME(mime string) string {
 	return encoded.String()
 }
 
-func encodeAudioPart(block ir.AudioBlock, path string) (ContentPart, []ir.Loss) {
+// inlineAudioNestedFormat returns the official nested format token ("wav" or
+// "mp3") when mediaType is a plain wav/mp3 MIME with no parameters. MIME with
+// parameters or other audio/* types stay on the data-URL extension so their
+// full MIME is preserved.
+func inlineAudioNestedFormat(mediaType string) (string, bool) {
+	switch strings.ToLower(mediaType) {
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return "wav", true
+	case "audio/mpeg", "audio/mp3":
+		return "mp3", true
+	}
+	return "", false
+}
+
+func encodeAudioPart(block ir.AudioBlock, path string, o *options) (ContentPart, []ir.Loss) {
 	if block.Source.Type == "inline" {
+		if o.officialAudioOutput {
+			if format, ok := inlineAudioNestedFormat(block.Source.MediaType); ok {
+				nested, err := json.Marshal(AudioInputWire{Data: block.Source.Data, Format: format})
+				if err != nil {
+					return ContentPart{}, []ir.Loss{loss(path, "type", ir.LossUnsupportedSemantic, audioLossDetail)}
+				}
+				return ContentPart{Type: "input_audio", InputAudio: nested}, nil
+			}
+		}
 		audioURL := "data:" + escapeAudioMIME(block.Source.MediaType) + ";base64," + block.Source.Data
 		return ContentPart{Type: "input_audio", AudioURL: &audioURL}, nil
 	}

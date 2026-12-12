@@ -146,6 +146,7 @@ inline constexpr std::string_view DELTA_TYPE_CUSTOM_TOOL_INPUT_DELTA = "custom_t
 inline constexpr std::string_view DELTA_TYPE_CITATION_DELTA = "citation_delta";
 
 inline constexpr std::string_view LOSS_UNMAPPED_FIELD = "unmapped-field";
+inline constexpr std::string_view LOSS_UNMAPPED_STANDARD_FIELD = "unmapped-standard-field";
 inline constexpr std::string_view LOSS_UNMAPPED_VALUE = "unmapped-value";
 inline constexpr std::string_view LOSS_UNSUPPORTED_SEMANTIC = "unsupported-semantic";
 inline constexpr std::string_view LOSS_DEGRADED = "degraded";

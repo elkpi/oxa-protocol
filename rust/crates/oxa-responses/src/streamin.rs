@@ -1,8 +1,8 @@
 //! OpenAI Responses streaming decoder: converts Responses streaming events into IR events (face → IR).
 
-use oxa_ir::{
-    Block, Delta, Event, InputTokensDetails, Loss, LossReason, OutputTokensDetails, Usage,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+use oxa_ir::{Block, Delta, Event, Loss, LossReason};
 
 use crate::config::Config;
 use crate::decode::decode_status;
@@ -21,7 +21,8 @@ use crate::types::{
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE, ITEM_TYPE_CUSTOM_TOOL_CALL,
     ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT, ITEM_TYPE_MESSAGE,
-    ITEM_TYPE_REASONING, OutputValue, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT, StreamEvent,
+    ITEM_TYPE_REASONING, OutputItem, OutputValue, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT,
+    StreamEvent,
 };
 
 struct StreamFunctionCall {
@@ -36,7 +37,7 @@ struct StreamFunctionCall {
 /// Incrementally converts an OpenAI Responses event stream into IR events.
 #[derive(Clone)]
 struct CompletedCustomCall {
-    _item_id: String,
+    item_id: String,
     call_id: String,
     name: String,
     input: String,
@@ -74,9 +75,32 @@ pub struct StreamDecoder {
     encrypted_content_loss_recorded: bool,
     block_open: bool,
     skipped_part: bool,
+    /// "content" or "summary" while a skipped part is open, so only the
+    /// matching done event can close it (spec/20 N-S-3).
+    open_skipped_member: String,
+    /// Streamed item identities let a terminal snapshot be matched by id and
+    /// type rather than array position. Skipped items and parts are keyed by
+    /// output index; a skipped part also remembers its native type so a
+    /// reused snapshot position is not absorbed (spec/20 N-S-3).
+    item_identities: BTreeMap<i64, (String, String)>,
+    skipped_items: BTreeSet<i64>,
+    skipped_parts: BTreeMap<i64, BTreeMap<i64, (&'static str, String)>>,
     block_index: i64,
     content_index: i64,
     text_done: bool,
+}
+
+/// Reads the native type of a snapshot part at index.
+fn snapshot_part_type<'a>(item: &'a OutputItem, member: &str, index: i64) -> Option<&'a str> {
+    if index < 0 {
+        return None;
+    }
+    let parts = match member {
+        "content" => &item.content,
+        "summary" => &item.summary,
+        _ => return None,
+    };
+    parts.get(index as usize).map(|part| part.kind.as_str())
 }
 
 impl StreamDecoder {
@@ -89,10 +113,140 @@ impl StreamDecoder {
             serde_json::from_str(&cleaned).map_err(|error| Error::new(error.to_string()))?;
         let before = self.losses.len();
         let events = self.feed(&event)?;
+        let absorbed = self.absorbed_event_paths(&event);
         let native_losses = self.losses.split_off(before);
-        self.losses
-            .extend(crate::audit::audit_losses(raw, "event", native_losses)?);
+        self.losses.extend(crate::audit::audit_losses(
+            raw,
+            "event",
+            native_losses,
+            &absorbed,
+        )?);
         Ok(events)
+    }
+
+    /// Source members of already-dropped units that this event carries, so the
+    /// raw audit does not report their unmodeled members again (spec/20
+    /// N-S-3). Absorption is scoped to the unit's own payload and verified
+    /// against the snapshot identity and part type: a reused position, a later
+    /// supported part, or an event-level extension still reports its losses.
+    fn absorbed_event_paths(&self, ev: &StreamEvent) -> Vec<String> {
+        let output_index = ev.output_index.unwrap_or(-1);
+        let mut paths = Vec::new();
+        match ev.kind.as_str() {
+            EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED | EVENT_TYPE_RESPONSE_OUTPUT_ITEM_DONE => {
+                if self.skipped_items.contains(&output_index) {
+                    paths.push("item".to_string());
+                    return paths;
+                }
+                if let (Some(item), Some(parts)) = (&ev.item, self.skipped_parts.get(&output_index))
+                {
+                    for (index, (member, part_type)) in parts {
+                        if snapshot_part_type(item, member, *index) == Some(part_type.as_str()) {
+                            paths.push(format!("item.{member}[{index}]"));
+                        }
+                    }
+                }
+            }
+            EVENT_TYPE_RESPONSE_CONTENT_PART_ADDED
+            | EVENT_TYPE_RESPONSE_CONTENT_PART_DONE
+            | EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED
+            | EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE => {
+                if self.skipped_items.contains(&output_index) {
+                    paths.push("part".to_string());
+                    return paths;
+                }
+                let content_index = ev.content_index.unwrap_or(-1);
+                let record = self
+                    .skipped_parts
+                    .get(&output_index)
+                    .and_then(|parts| parts.get(&content_index));
+                if record.is_some_and(|(_, part_type)| {
+                    ev.part.as_ref().is_some_and(|part| part.kind == *part_type)
+                }) {
+                    paths.push("part".to_string());
+                }
+            }
+            EVENT_TYPE_RESPONSE_COMPLETED
+            | EVENT_TYPE_RESPONSE_INCOMPLETE
+            | EVENT_TYPE_RESPONSE_FAILED => {
+                if self.skipped_items.is_empty() && self.skipped_parts.is_empty() {
+                    return paths;
+                }
+                let Some(response) = &ev.response else {
+                    return paths;
+                };
+                let identities = self.streamed_identities();
+                let mut snapshot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+                for item in &response.output {
+                    if item.id.is_empty() {
+                        continue;
+                    }
+                    *snapshot_counts
+                        .entry((item.id.clone(), item.kind.clone()))
+                        .or_default() += 1;
+                }
+                for (position, item) in response.output.iter().enumerate() {
+                    let position = position as i64;
+                    let Some(streamed) =
+                        Self::streamed_output_index(&identities, &snapshot_counts, item)
+                    else {
+                        continue;
+                    };
+                    if self.skipped_items.contains(&streamed) {
+                        paths.push(format!("response.output[{position}]"));
+                        continue;
+                    }
+                    if let Some(parts) = self.skipped_parts.get(&streamed) {
+                        for (index, (member, part_type)) in parts {
+                            if snapshot_part_type(item, member, *index) == Some(part_type.as_str())
+                            {
+                                paths
+                                    .push(format!("response.output[{position}].{member}[{index}]"));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        paths
+    }
+
+    /// Groups the streamed output indexes by native identity so a terminal
+    /// snapshot entry is absorbed only when that identity is unique.
+    fn streamed_identities(&self) -> BTreeMap<(String, String), Vec<i64>> {
+        let mut identities: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+        for index in 0..self.next_output_index {
+            if let Some((id, kind)) = self.item_identities.get(&index) {
+                if id.is_empty() {
+                    continue;
+                }
+                identities
+                    .entry((id.clone(), kind.clone()))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        identities
+    }
+
+    /// Matches a terminal snapshot entry to the output index the stream
+    /// assigned to that item. A missing or duplicated identity is ambiguous
+    /// and is not absorbed; the snapshot member is audited normally.
+    fn streamed_output_index(
+        identities: &BTreeMap<(String, String), Vec<i64>>,
+        snapshot_counts: &BTreeMap<(String, String), usize>,
+        item: &OutputItem,
+    ) -> Option<i64> {
+        if item.id.is_empty() {
+            return None;
+        }
+        let key = (item.id.clone(), item.kind.clone());
+        let matches = identities.get(&key)?;
+        if matches.len() != 1 || snapshot_counts.get(&key).copied() != Some(1) {
+            return None;
+        }
+        Some(matches[0])
     }
 
     /// Creates a new decoder for a Responses event stream.
@@ -121,6 +275,10 @@ impl StreamDecoder {
             encrypted_content_loss_recorded: false,
             block_open: false,
             skipped_part: false,
+            open_skipped_member: String::new(),
+            item_identities: BTreeMap::new(),
+            skipped_items: BTreeSet::new(),
+            skipped_parts: BTreeMap::new(),
             block_index: 0,
             content_index: 0,
             text_done: false,
@@ -186,6 +344,8 @@ impl StreamDecoder {
                 self.item_type = item.kind.clone();
                 self.output_index = output_index;
                 self.item_id = item.id.clone();
+                self.item_identities
+                    .insert(output_index, (item.id.clone(), item.kind.clone()));
                 self.skipped_call_id.clear();
                 self.next_content_index = 0;
                 self.function_call = None;
@@ -281,6 +441,10 @@ impl StreamDecoder {
                 }
 
                 self.skipped_item = true;
+                // The skipped item is carried as the event's `item` member;
+                // its snapshot stays absorbed for the whole lifecycle
+                // (spec/20 N-S-3).
+                self.skipped_items.insert(output_index);
                 if item.kind == ITEM_TYPE_FUNCTION_CALL_OUTPUT {
                     self.skipped_call_id = item.call_id.clone();
                 }
@@ -316,10 +480,20 @@ impl StreamDecoder {
                 };
                 if self.skipped_item {
                     self.skipped_part = true;
+                    self.open_skipped_member = "content".to_string();
                     return Ok(Vec::new());
                 }
                 if part.kind != PART_TYPE_OUTPUT_TEXT {
                     self.skipped_part = true;
+                    self.open_skipped_member = "content".to_string();
+                    // The part is carried as the event's `part` member and,
+                    // on the item snapshot, as `item.content[i]`; both absorb
+                    // the unit's unmodeled members across its lifecycle
+                    // (spec/20 N-S-3).
+                    self.skipped_parts
+                        .entry(ev.output_index.unwrap_or(-1))
+                        .or_default()
+                        .insert(content_index, ("content", part.kind.clone()));
                     self.losses.push(loss(
                         format!(
                             "output[{}].content[{}]",
@@ -523,6 +697,7 @@ impl StreamDecoder {
                     self.next_content_index += 1;
                     self.content_index = content_index;
                     self.skipped_part = true;
+                    self.open_skipped_member = "summary".to_string();
                     return Ok(Vec::new());
                 }
                 if self.block_open || self.skipped_part {
@@ -544,8 +719,15 @@ impl StreamDecoder {
                         "responses: reasoning_summary_part.added without part",
                     ));
                 };
-                if part.kind != PART_TYPE_OUTPUT_TEXT {
+                if part.kind != PART_TYPE_OUTPUT_TEXT && part.kind != "summary_text" {
                     self.skipped_part = true;
+                    self.open_skipped_member = "summary".to_string();
+                    // The summary part is carried as the event's `part`
+                    // member and, on the item snapshot, as `item.summary[i]`.
+                    self.skipped_parts
+                        .entry(self.output_index)
+                        .or_default()
+                        .insert(content_index, ("summary", part.kind.clone()));
                     self.losses.push(loss(
                         format!(
                             "output[{}].summary[{}]",
@@ -637,7 +819,12 @@ impl StreamDecoder {
                     ));
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                if self.skipped_item || self.skipped_part {
+                if self.skipped_part {
+                    if self.open_skipped_member != "summary" {
+                        return Err(Error::new(
+                            "responses: reasoning_summary_part.done does not match the open content part",
+                        ));
+                    }
                     if content_index != self.content_index {
                         return Err(Error::new(format!(
                             "responses: reasoning_summary_part.done content_index {} does not match the skipped part",
@@ -645,6 +832,7 @@ impl StreamDecoder {
                         )));
                     }
                     self.skipped_part = false;
+                    self.open_skipped_member.clear();
                     return Ok(Vec::new());
                 }
                 if !self.block_open || content_index != self.content_index {
@@ -670,7 +858,12 @@ impl StreamDecoder {
                     ));
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                if self.skipped_item || self.skipped_part {
+                if self.skipped_part {
+                    if self.open_skipped_member != "content" {
+                        return Err(Error::new(
+                            "responses: content_part.done does not match the open content part",
+                        ));
+                    }
                     if content_index != self.content_index {
                         return Err(Error::new(format!(
                             "responses: content_part.done content_index {} does not match the skipped part",
@@ -678,6 +871,7 @@ impl StreamDecoder {
                         )));
                     }
                     self.skipped_part = false;
+                    self.open_skipped_member.clear();
                     return Ok(Vec::new());
                 }
                 if !self.block_open || content_index != self.content_index {
@@ -714,17 +908,29 @@ impl StreamDecoder {
                     ));
                 }
                 let mut events = Vec::new();
-                if self.item_type == ITEM_TYPE_REASONING && !item.encrypted_content.is_empty() {
-                    let index = self.next_block_index;
-                    self.next_block_index += 1;
-                    events.push(Event::ContentBlockStart {
-                        index,
-                        block: Block::EncryptedContent {
-                            data: item.encrypted_content.clone(),
-                            native: Vec::new(),
-                        },
-                    });
-                    events.push(Event::ContentBlockStop { index });
+                if self.item_type == ITEM_TYPE_REASONING {
+                    if item.encrypted_content.is_empty() && self.next_content_index == 0 {
+                        // No summary part and no ciphertext: the same loss as
+                        // the non-streaming response (spec/11 N-R-13, spec/20
+                        // N-S-11).
+                        self.losses.push(loss(
+                            format!("output[{output_index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "Responses reasoning output item with empty summary carries no convertible content",
+                        ));
+                    } else if !item.encrypted_content.is_empty() {
+                        let index = self.next_block_index;
+                        self.next_block_index += 1;
+                        events.push(Event::ContentBlockStart {
+                            index,
+                            block: Block::EncryptedContent {
+                                data: item.encrypted_content.clone(),
+                                native: Vec::new(),
+                            },
+                        });
+                        events.push(Event::ContentBlockStop { index });
+                    }
                 }
                 if self.item_type == crate::types::ITEM_TYPE_COMPACTION {
                     if item.encrypted_content.is_empty() {
@@ -900,7 +1106,7 @@ impl StreamDecoder {
                             ));
                         }
                         self.completed_custom_calls.push(CompletedCustomCall {
-                            _item_id: item.id.clone(),
+                            item_id: item.id.clone(),
                             call_id: fc.call_id.clone(),
                             name: fc.name.clone(),
                             input: input.clone(),
@@ -1021,27 +1227,13 @@ impl StreamDecoder {
                         }
                     }
                 }
-                let (stop, status_losses) = decode_status(response, self.tool_use_seen)?;
+                let (stop, status_losses) =
+                    decode_status(response, self.tool_use_seen, "response.")?;
+                // The terminal state and its losses commit only after usage
+                // validates, so a rejected terminal event can be retried.
+                let usage = crate::decode::decode_usage(response.usage.as_ref())?;
                 self.losses.extend(status_losses);
                 self.terminated = true;
-                let usage = response
-                    .usage
-                    .map(|u| Usage {
-                        input_tokens: u.input_tokens,
-                        output_tokens: u.output_tokens,
-                        input_tokens_details: u.input_token_details.map(|details| {
-                            InputTokensDetails {
-                                cached_tokens: details.cached_tokens,
-                            }
-                        }),
-                        output_tokens_details: u.output_token_details.map(|details| {
-                            OutputTokensDetails {
-                                reasoning_tokens: details.reasoning_tokens,
-                            }
-                        }),
-                        ..Usage::default()
-                    })
-                    .unwrap_or_default();
                 Ok(vec![
                     Event::MessageDelta {
                         stop_reason: stop,
@@ -1190,17 +1382,31 @@ fn validate_custom_terminal(
     response: &crate::types::Response,
     expected: &[CompletedCustomCall],
 ) -> Result<(), Error> {
-    let got: Vec<_> = response
+    for item in response
         .output
         .iter()
         .filter(|item| item.kind == ITEM_TYPE_CUSTOM_TOOL_CALL)
-        .collect();
-    if got.len() != expected.len() {
-        return Err(Error::new(
-            "responses: terminal output custom_tool_call snapshot count does not match completed items",
-        ));
-    }
-    for (item, saved) in got.iter().zip(expected.iter()) {
+    {
+        // A terminal snapshot may repeat only some streamed items, in any
+        // order (spec/20). Each repeated entry is matched by its native id,
+        // falling back to a unique call_id when the id is absent.
+        let mut matches = expected.iter().filter(|saved| {
+            if item.id.is_empty() {
+                saved.call_id == item.call_id
+            } else {
+                saved.item_id == item.id
+            }
+        });
+        let Some(saved) = matches.next() else {
+            return Err(Error::new(
+                "responses: terminal custom_tool_call snapshot does not match a completed item",
+            ));
+        };
+        if matches.next().is_some() {
+            return Err(Error::new(
+                "responses: terminal custom_tool_call snapshot identity is ambiguous",
+            ));
+        }
         let input = item.input.as_ref().ok_or_else(|| {
             Error::new("responses: terminal custom_tool_call snapshot is missing input")
         })?;

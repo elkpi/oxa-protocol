@@ -1,0 +1,19 @@
+{
+  "name": "chatcompletions.stream.standard-members-to-ir",
+  "description": "Standard stream response members and an unknown extension retain their distinct loss reasons in source order.",
+  "spec_version": "0.1.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol":"chatcompletions"},
+  "input": {"events": [
+    {"id":"r","object":"chat.completion.chunk","created":0,"model":"m","service_tier":"default","vendor_extra":null,"choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":null,"finish_reason":null}]},
+    {"id":"r","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+  ]},
+  "expected_ir": {"specVersion":"0.1.0","events":[{"type":"message_start","id":"r","model":"m"},{"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},{"type":"message_done"}]},
+  "expected_losses": [
+    {"path":"service_tier","field":"service_tier","reason":"unmapped-standard-field"},
+    {"path":"vendor_extra","field":"vendor_extra","reason":"unmapped-field"},
+    {"path":"choices[0].logprobs","field":"logprobs","reason":"unmapped-standard-field"}
+  ],
+  "tags": ["stream", "loss", "standard-unmapped"]
+}

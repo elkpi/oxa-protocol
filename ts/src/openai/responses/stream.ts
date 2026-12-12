@@ -31,6 +31,7 @@ import {
 import { decodeWebSearchCall } from "./nonstream.js";
 import type {
   ApplyPatchOperationWire,
+  ResponsesOutputContentPart,
   ResponsesOutputItem,
   ResponsesOutputTextPart,
   ResponsesResponse,
@@ -87,6 +88,17 @@ type SkippedUnit =
     };
 
 /** Incrementally converts Responses event objects to IR stream events. */
+// A token count inside a usage detail object; a present value that is not an
+// integer is a structural error (spec/11 §4).
+function usageDetailInteger(value: bigint | JsonValue, path: string): bigint {
+  if (typeof value !== "bigint" && !isJsonNumber(value))
+    throw new OxaError(
+      "type-violation",
+      `responses: ${path} must be an integer`,
+    );
+  return parseUsageInteger(value, path);
+}
+
 export class ResponsesStreamDecoder {
   readonly #modelMapper: ModelMapper | undefined;
   #losses: Loss[] = [];
@@ -97,6 +109,21 @@ export class ResponsesStreamDecoder {
   #nextBlockIndex = 0;
   #itemOpen = false;
   #skipped: SkippedUnit | undefined;
+  // Streamed item identities let a terminal snapshot be matched by id and
+  // type rather than array position, and skipped parts remember their native
+  // type so a reused snapshot position is not absorbed (spec/20 N-S-3).
+  readonly #itemIdentities = new Map<
+    number,
+    { readonly id: string; readonly kind: string }
+  >();
+  readonly #skippedItems = new Set<number>();
+  readonly #skippedParts = new Map<
+    number,
+    Map<
+      number,
+      { readonly member: "content" | "summary"; readonly partType: string }
+    >
+  >();
   #itemType = "";
   #itemId = "";
   #skippedCallId = "";
@@ -125,7 +152,12 @@ export class ResponsesStreamDecoder {
     const before = this.#losses.length;
     const events = this.#feed(event);
     const added = this.#losses.slice(before);
-    const audit = auditWire(event, RESPONSES_STREAM_EVENT, droppedUnits(added));
+    const dropped = droppedUnits(added);
+    // A skipped unit stays open across its done and snapshot events; absorb
+    // its source members wherever this event carries them, without absorbing
+    // a later supported part (spec/20 N-S-3).
+    dropped.push(...this.#absorbedEventPaths(event));
+    const audit = auditWire(event, RESPONSES_STREAM_EVENT, dropped);
     const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
     return events;
@@ -250,6 +282,10 @@ export class ResponsesStreamDecoder {
     this.#itemType = event.item.type;
     this.#itemId = event.item.id ?? event.item_id ?? "";
     this.#outputIndex = index;
+    this.#itemIdentities.set(index, {
+      id: this.#itemId,
+      kind: event.item.type,
+    });
     this.#skipped = undefined;
     this.#skippedCallId = "";
     this.#nextContentIndex = 0;
@@ -361,6 +397,7 @@ export class ResponsesStreamDecoder {
       outputIndex: index,
       itemId: this.#itemId,
     };
+    this.#skippedItems.add(index);
     if (event.item.type === "function_call_output")
       this.#skippedCallId = event.item.call_id ?? "";
     this.#losses.push(this.#unsupportedItemLoss(index, event.item.type));
@@ -370,7 +407,11 @@ export class ResponsesStreamDecoder {
   #reasoningPartAdded(event: ResponsesStreamEvent): readonly Event[] {
     this.#requireReasoningItem(event);
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#blockOpen || this.#skipped?.kind === "part")
+    if (
+      this.#blockOpen ||
+      this.#skipped?.kind === "part" ||
+      this.#reasoningSkippedIndex !== undefined
+    )
       this.#lifecycle("reasoning_summary_part.added with a part still open");
     if (contentIndex !== this.#nextContentIndex)
       this.#lifecycle(
@@ -381,10 +422,14 @@ export class ResponsesStreamDecoder {
     this.#nextContentIndex += 1;
     this.#contentIndex = contentIndex;
     this.#reasoningTextDoneSeen = false;
-    if (event.part.type !== "output_text") {
+    if (
+      event.part.type !== "output_text" &&
+      event.part.type !== "summary_text"
+    ) {
       this.#reasoningSkippedIndex = contentIndex;
+      this.#markSkippedPart(contentIndex, "summary", event.part.type);
       this.#losses.push({
-        path: `output[${this.#outputIndex}].content[${contentIndex}]`,
+        path: `output[${this.#outputIndex}].summary[${contentIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
         detail: `Responses reasoning summary part type ${JSON.stringify(event.part.type)} is not decoded in the Responses stream profile`,
@@ -560,6 +605,10 @@ export class ResponsesStreamDecoder {
         itemId: this.#itemId,
         contentIndex,
       };
+      // The part is carried as the event's `part` member and, on the item
+      // snapshot, as `item.content[i]`; both absorb the unit's unmodeled
+      // members across its lifecycle (spec/20 N-S-3).
+      this.#markSkippedPart(contentIndex, "content", event.part.type);
       this.#losses.push({
         path: `output[${this.#outputIndex}].content[${contentIndex}]`,
         field: "type",
@@ -667,7 +716,11 @@ export class ResponsesStreamDecoder {
       );
     if (this.#skipped?.kind === "item")
       this.#requireSkippedDescendant(event, this.#skipped);
-    if (this.#blockOpen || this.#skipped?.kind === "part")
+    if (
+      this.#blockOpen ||
+      this.#skipped?.kind === "part" ||
+      this.#reasoningSkippedIndex !== undefined
+    )
       this.#lifecycle(
         "response.output_item.done with a content part still open",
       );
@@ -895,10 +948,13 @@ export class ResponsesStreamDecoder {
     if (this.#itemType === "reasoning") {
       if (!this.#reasoningOpen)
         this.#lifecycle("reasoning item closed without being opened");
+      const cipher = event.item.encrypted_content;
+      if (cipher !== undefined && cipher !== null && typeof cipher !== "string")
+        this.#lifecycle("output encrypted_content must be a string");
       if (
         this.#reasoningSummaryCount === 0 &&
-        this.#reasoningSkippedIndex === undefined &&
-        event.item.encrypted_content === undefined
+        (this.#skippedParts.get(index)?.size ?? 0) === 0 &&
+        (cipher === undefined || cipher === null || cipher === "")
       )
         this.#losses.push({
           path: `output[${index}]`,
@@ -910,10 +966,7 @@ export class ResponsesStreamDecoder {
       this.#reasoningOpen = false;
       this.#reasoningSummaryCount = 0;
       this.#reasoningSkippedIndex = undefined;
-      if (
-        typeof event.item.encrypted_content === "string" &&
-        event.item.encrypted_content !== ""
-      ) {
+      if (typeof cipher === "string" && cipher !== "") {
         const blockIndex = this.#nextBlockIndex;
         this.#nextBlockIndex += 1;
         events = [
@@ -923,7 +976,7 @@ export class ResponsesStreamDecoder {
             index: blockIndex,
             block: {
               type: "encrypted_content",
-              data: event.item.encrypted_content,
+              data: cipher,
             },
           },
           { type: "content_block_stop", index: blockIndex },
@@ -993,42 +1046,90 @@ export class ResponsesStreamDecoder {
     }
 
     const [stopReason, losses] = this.#decodeStatus(event.response);
-    this.#losses.push(...losses);
-    this.#terminated = true;
-    const nativeUsage = event.response.usage;
+    // A null usage member is absent.
+    // The usage member is absent, null, or an object; any other shape is a
+    // structural error (spec/11 §4).
+    const nativeUsage = event.response.usage ?? undefined;
+    if (
+      nativeUsage !== undefined &&
+      (typeof nativeUsage !== "object" ||
+        Array.isArray(nativeUsage) ||
+        isJsonNumber(nativeUsage))
+    )
+      throw new OxaError(
+        "type-violation",
+        "responses: usage must be an object",
+      );
+    if (nativeUsage !== undefined) {
+      // Two non-null spellings for one detail are ambiguous (spec/11 §4).
+      if (
+        nativeUsage.input_tokens_details != null &&
+        nativeUsage.input_token_details != null
+      )
+        throw new OxaError(
+          "type-violation",
+          "responses: usage has both input_tokens_details and input_token_details",
+        );
+      if (
+        nativeUsage.output_tokens_details != null &&
+        nativeUsage.output_token_details != null
+      )
+        throw new OxaError(
+          "type-violation",
+          "responses: usage has both output_tokens_details and output_token_details",
+        );
+    }
+    const inputDetails =
+      nativeUsage?.input_tokens_details ??
+      nativeUsage?.input_token_details ??
+      undefined;
+    const outputDetails =
+      nativeUsage?.output_tokens_details ??
+      nativeUsage?.output_token_details ??
+      undefined;
     const usage: Usage =
       nativeUsage === undefined
         ? { input_tokens: 0n, output_tokens: 0n }
         : {
-            input_tokens: parseUsageInteger(
-              nativeUsage.input_tokens,
-              "response.usage.input_tokens",
-            ),
-            output_tokens: parseUsageInteger(
-              nativeUsage.output_tokens,
-              "response.usage.output_tokens",
-            ),
-            ...(nativeUsage.input_token_details === undefined
+            input_tokens:
+              nativeUsage.input_tokens === undefined
+                ? 0n
+                : usageDetailInteger(
+                    nativeUsage.input_tokens,
+                    "response.usage.input_tokens",
+                  ),
+            output_tokens:
+              nativeUsage.output_tokens === undefined
+                ? 0n
+                : usageDetailInteger(
+                    nativeUsage.output_tokens,
+                    "response.usage.output_tokens",
+                  ),
+            ...(inputDetails === undefined
               ? {}
               : {
                   input_tokens_details: {
-                    cached_tokens: parseUsageInteger(
-                      nativeUsage.input_token_details.cached_tokens,
-                      "response.usage.input_token_details.cached_tokens",
+                    cached_tokens: usageDetailInteger(
+                      inputDetails.cached_tokens,
+                      "response.usage.input_tokens_details.cached_tokens",
                     ),
                   },
                 }),
-            ...(nativeUsage.output_token_details === undefined
+            ...(outputDetails === undefined
               ? {}
               : {
                   output_tokens_details: {
-                    reasoning_tokens: parseUsageInteger(
-                      nativeUsage.output_token_details.reasoning_tokens,
-                      "response.usage.output_token_details.reasoning_tokens",
+                    reasoning_tokens: usageDetailInteger(
+                      outputDetails.reasoning_tokens,
+                      "response.usage.output_tokens_details.reasoning_tokens",
                     ),
                   },
                 }),
           };
+    // The terminal state and its losses commit only after the usage payload
+    // validates, so a rejected event can be retried.
+    this.#losses.push(...losses);
+    this.#terminated = true;
     return [
       { type: "message_delta", stop_reason: stopReason, usage },
       { type: "message_done" },
@@ -1038,15 +1139,28 @@ export class ResponsesStreamDecoder {
   #decodeStatus(
     response: ResponsesResponse,
   ): readonly [StopReason, readonly Loss[]] {
-    if (response.error !== undefined || response.status === "failed")
+    if (response.error?.code === "refusal") return ["refusal", []];
+    if (response.error != null)
       return [
         "other",
         [
           {
-            path: "status",
-            field: "status",
+            path: "response.error",
+            field: "error",
             reason: "unsupported-semantic",
-            detail: `Responses response failed${response.error?.code === undefined ? "" : ` with ${JSON.stringify(response.error.code)}`}`,
+            detail: `Responses response failed${response.error.code === undefined ? "" : ` with ${JSON.stringify(response.error.code)}`}`,
+          },
+        ],
+      ];
+    if (response.status === "failed")
+      return [
+        "other",
+        [
+          {
+            path: "response.error",
+            field: "error",
+            reason: "unsupported-semantic",
+            detail: "Responses response failed",
           },
         ],
       ];
@@ -1059,7 +1173,7 @@ export class ResponsesStreamDecoder {
         "other",
         [
           {
-            path: "incomplete_details.reason",
+            path: "response.incomplete_details.reason",
             field: "reason",
             reason: "unmapped-value",
             detail:
@@ -1089,7 +1203,7 @@ export class ResponsesStreamDecoder {
       !this.#itemOpen ||
       this.#outputIndexOf(event) !== this.#outputIndex ||
       (this.#itemId === ""
-        ? event.item_id === undefined || event.item_id === ""
+        ? event.item_id !== undefined && event.item_id !== ""
         : event.item_id !== this.#itemId)
     )
       this.#lifecycle(`${event.type} does not match the open output item`);
@@ -1107,6 +1221,139 @@ export class ResponsesStreamDecoder {
     if (this.#functionCall === undefined)
       this.#lifecycle(`${event.type} without an active function_call item`);
     return this.#functionCall;
+  }
+
+  #markSkippedPart(
+    contentIndex: number,
+    member: "content" | "summary",
+    partType: string,
+  ): void {
+    let parts = this.#skippedParts.get(this.#outputIndex);
+    if (parts === undefined) {
+      parts = new Map();
+      this.#skippedParts.set(this.#outputIndex, parts);
+    }
+    parts.set(contentIndex, { member, partType });
+  }
+
+  #partAt(
+    item: ResponsesOutputItem | undefined,
+    member: "content" | "summary",
+    index: number,
+  ): ResponsesOutputContentPart | undefined {
+    if (item === undefined || index < 0) return undefined;
+    const parts = member === "content" ? item.content : item.summary;
+    return parts?.[index];
+  }
+
+  // Groups the streamed output indexes by native identity so a terminal
+  // snapshot entry is absorbed only when that identity is unique.
+  #streamedIdentities(): Map<string, number[]> {
+    const identities = new Map<string, number[]>();
+    for (let index = 0; index < this.#nextOutputIndex; index += 1) {
+      const identity = this.#itemIdentities.get(index);
+      if (identity === undefined || identity.id === "") continue;
+      const key = `${identity.kind}\u0000${identity.id}`;
+      const matches = identities.get(key);
+      if (matches === undefined) identities.set(key, [index]);
+      else matches.push(index);
+    }
+    return identities;
+  }
+
+  // Matches a terminal snapshot entry to the output index the stream assigned
+  // to that item. A missing or duplicated identity is ambiguous and is not
+  // absorbed; the snapshot member is audited normally.
+  #streamedOutputIndex(
+    identities: ReadonlyMap<string, readonly number[]>,
+    snapshotCounts: ReadonlyMap<string, number>,
+    item: ResponsesOutputItem,
+  ): number | undefined {
+    const id = item.id ?? "";
+    if (id === "") return undefined;
+    const key = `${item.type}\u0000${id}`;
+    const matches = identities.get(key);
+    if (matches?.length !== 1 || snapshotCounts.get(key) !== 1)
+      return undefined;
+    return matches[0];
+  }
+
+  // Source members of already-dropped units that this event carries, so the
+  // raw audit does not report their unmodeled members again (spec/20 N-S-3).
+  // Absorption is scoped to the unit's own payload and verified against the
+  // snapshot identity and part type: a reused position or an event-level
+  // extension still reports its own losses.
+  #absorbedEventPaths(event: ResponsesStreamEvent): string[] {
+    switch (event.type) {
+      case "response.output_item.added":
+      case "response.output_item.done": {
+        const outputIndex = this.#outputIndexOf(event);
+        if (this.#skippedItems.has(outputIndex)) return ["item"];
+        const parts = this.#skippedParts.get(outputIndex);
+        if (parts === undefined) return [];
+        const paths: string[] = [];
+        for (const [index, part] of parts) {
+          if (
+            this.#partAt(event.item, part.member, index)?.type === part.partType
+          )
+            paths.push(`item.${part.member}[${index}]`);
+        }
+        return paths;
+      }
+      case "response.content_part.added":
+      case "response.content_part.done":
+      case "response.reasoning_summary_part.added":
+      case "response.reasoning_summary_part.done": {
+        const outputIndex = this.#outputIndexOf(event);
+        if (this.#skippedItems.has(outputIndex)) return ["part"];
+        const contentIndex = this.#contentIndexOf(event);
+        const part = this.#skippedParts.get(outputIndex)?.get(contentIndex);
+        return part !== undefined && event.part?.type === part.partType
+          ? ["part"]
+          : [];
+      }
+      case "response.completed":
+      case "response.incomplete":
+      case "response.failed": {
+        const response = event.response;
+        if (
+          response === undefined ||
+          (this.#skippedItems.size === 0 && this.#skippedParts.size === 0)
+        )
+          return [];
+        const identities = this.#streamedIdentities();
+        const snapshotCounts = new Map<string, number>();
+        for (const item of response.output) {
+          const id = item.id ?? "";
+          if (id === "") continue;
+          const key = `${item.type}\u0000${id}`;
+          snapshotCounts.set(key, (snapshotCounts.get(key) ?? 0) + 1);
+        }
+        const paths: string[] = [];
+        response.output.forEach((item, position) => {
+          const outputIndex = this.#streamedOutputIndex(
+            identities,
+            snapshotCounts,
+            item,
+          );
+          if (outputIndex === undefined) return;
+          if (this.#skippedItems.has(outputIndex)) {
+            paths.push(`response.output[${position}]`);
+            return;
+          }
+          for (const [index, part] of this.#skippedParts.get(outputIndex) ??
+            []) {
+            if (this.#partAt(item, part.member, index)?.type === part.partType)
+              paths.push(
+                `response.output[${position}].${part.member}[${index}]`,
+              );
+          }
+        });
+        return paths;
+      }
+      default:
+        return [];
+    }
   }
 
   #outputIndexOf(event: ResponsesStreamEvent): number {
@@ -2247,22 +2494,31 @@ export class ResponsesStreamEncoder {
     stopReason: StopReason,
     usage: Usage,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
-    if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
-      this.#lifecycle("message_delta out of grammar order");
-    const events: ResponsesStreamEvent[] = [];
-    if (this.#activeItem !== undefined) {
-      if (this.#activeItem.kind === "message") {
-        events.push(this.#closeMessageItem());
-      } else if (this.#activeItem.kind === "reasoning") {
-        events.push(this.#closeReasoningItem());
-      } else {
-        this.#lifecycle("message_delta with an uncompleted item");
+    try {
+      // Build and fully validate the terminal event before mutating any
+      // state, so a rejected event — grammar order, usage shape, counts,
+      // derived total, or stop reason — leaves no partial output, rolls the
+      // loss ordinal back, and can be retried (spec/20 §2.2).
+      if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
+        this.#lifecycle("message_delta out of grammar order");
+      const result = this.#terminalEvent(stopReason, usage);
+      const events: ResponsesStreamEvent[] = [];
+      if (this.#activeItem !== undefined) {
+        if (this.#activeItem.kind === "message") {
+          events.push(this.#closeMessageItem());
+        } else if (this.#activeItem.kind === "reasoning") {
+          events.push(this.#closeReasoningItem());
+        } else {
+          this.#lifecycle("message_delta with an uncompleted item");
+        }
       }
+      events.push(result.value);
+      this.#terminal = true;
+      return { value: events, losses: result.losses };
+    } catch (error) {
+      this.#eventOrdinal--;
+      throw error;
     }
-    const result = this.#terminalEvent(stopReason, usage);
-    events.push(result.value);
-    this.#terminal = true;
-    return { value: events, losses: result.losses };
   }
 
   #openMessageItem(): Extract<EncoderItem, { kind: "message" }> {
@@ -2402,20 +2658,20 @@ export class ResponsesStreamEncoder {
             ...(usage.input_tokens_details === undefined
               ? {}
               : {
-                  input_token_details: {
+                  input_tokens_details: {
                     cached_tokens: encodeUsageInteger(
                       usage.input_tokens_details.cached_tokens,
-                      "usage.input_token_details.cached_tokens",
+                      "usage.input_tokens_details.cached_tokens",
                     ),
                   },
                 }),
             ...(usage.output_tokens_details === undefined
               ? {}
               : {
-                  output_token_details: {
+                  output_tokens_details: {
                     reasoning_tokens: encodeUsageInteger(
                       usage.output_tokens_details.reasoning_tokens,
-                      "usage.output_token_details.reasoning_tokens",
+                      "usage.output_tokens_details.reasoning_tokens",
                     ),
                   },
                 }),
@@ -2432,17 +2688,19 @@ export class ResponsesStreamEncoder {
             usage: {
               input_tokens: encodedUsage.input_tokens,
               output_tokens: encodedUsage.output_tokens,
-              total_tokens:
+              total_tokens: encodeUsageInteger(
                 encodedUsage.input_tokens + encodedUsage.output_tokens,
-              ...(encodedUsage.input_token_details === undefined
+                "usage.total_tokens",
+              ),
+              ...(encodedUsage.input_tokens_details === undefined
                 ? {}
                 : {
-                    input_token_details: encodedUsage.input_token_details,
+                    input_tokens_details: encodedUsage.input_tokens_details,
                   }),
-              ...(encodedUsage.output_token_details === undefined
+              ...(encodedUsage.output_tokens_details === undefined
                 ? {}
                 : {
-                    output_token_details: encodedUsage.output_token_details,
+                    output_tokens_details: encodedUsage.output_tokens_details,
                   }),
             },
           }),

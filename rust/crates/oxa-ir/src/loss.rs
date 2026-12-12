@@ -12,6 +12,10 @@ pub enum LossReason {
     /// field is dropped.
     #[serde(rename = "unmapped-field")]
     UnmappedField,
+    /// A standard member of the face's own protocol that the IR does not
+    /// model; the field is dropped (spec/02 §4.1). Response payloads only.
+    #[serde(rename = "unmapped-standard-field")]
+    UnmappedStandardField,
     /// The field exists on both sides, but this specific value has no
     /// mapping.
     #[serde(rename = "unmapped-value")]
@@ -29,6 +33,7 @@ impl LossReason {
     pub fn as_str(&self) -> &'static str {
         match self {
             LossReason::UnmappedField => "unmapped-field",
+            LossReason::UnmappedStandardField => "unmapped-standard-field",
             LossReason::UnmappedValue => "unmapped-value",
             LossReason::UnsupportedSemantic => "unsupported-semantic",
             LossReason::Degraded => "degraded",

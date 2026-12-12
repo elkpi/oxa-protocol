@@ -8,6 +8,9 @@ import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
 // spec/03 s2).
 type options struct {
 	models modelmap.Table
+	// officialAudioOutput opts request encoding into rendering plain wav/mp3
+	// inline audio as the nested input_audio object (spec/19 N-AUD-2).
+	officialAudioOutput bool
 }
 
 // Option configures a converter.
@@ -19,6 +22,17 @@ type Option func(*options)
 func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) {
 		o.models = t
+	}
+}
+
+// WithOfficialAudioOutput opts request encoding into writing a plain wav/mp3
+// inline audio block as the nested {"data","format"} input_audio object
+// (spec/19 N-AUD-2). Without it inline audio is encoded as an audio_url data
+// URL, which is the only inline shape the Codex content model defines. It
+// applies to user messages and to ordinary and custom tool results.
+func WithOfficialAudioOutput() Option {
+	return func(o *options) {
+		o.officialAudioOutput = true
 	}
 }
 

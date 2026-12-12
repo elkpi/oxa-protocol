@@ -3,10 +3,23 @@ package responses
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v3/ir"
 )
+
+// derivedTotalTokens recomputes usage.total_tokens and rejects a value outside
+// the signed 64-bit range (spec/11 §5).
+func derivedTotalTokens(input, output int64) (int64, error) {
+	if input < 0 || output < 0 {
+		return 0, fmt.Errorf("responses: usage tokens must be non-negative")
+	}
+	if input > math.MaxInt64-output {
+		return 0, fmt.Errorf("responses: derived total_tokens exceeds int64")
+	}
+	return input + output, nil
+}
 
 // EncodeRequest converts an IR request to a Responses wire request (IR ->
 // face). System content renders as the instructions string; a conversation
@@ -112,7 +125,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 				}
 				if end > start {
 					part := ir.Message{Role: message.Role, Content: message.Content[start:end]}
-					partLosses, err := encodeAdditionalSegment(&items, part, fmt.Sprintf("messages[%d]", i))
+					partLosses, err := encodeAdditionalSegment(&items, part, fmt.Sprintf("messages[%d]", i), o)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -127,7 +140,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 			}
 			if start < len(message.Content) {
 				part := ir.Message{Role: message.Role, Content: message.Content[start:]}
-				partLosses, err := encodeAdditionalSegment(&items, part, fmt.Sprintf("messages[%d]", i))
+				partLosses, err := encodeAdditionalSegment(&items, part, fmt.Sprintf("messages[%d]", i), o)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -146,7 +159,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 			}
 			losses = append(losses, messageLosses...)
 		case ir.RoleUser:
-			messageLosses, err := encodeUserMessage(&items, message, fmt.Sprintf("messages[%d]", i))
+			messageLosses, err := encodeUserMessage(&items, message, fmt.Sprintf("messages[%d]", i), o)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -283,7 +296,7 @@ func encodeTextFormat(rf *ir.ResponseFormat) *TextFormatWire {
 // a message item (N-R-3). When ordinary content precedes a tool result in
 // the source turn, that hoisting does not preserve the source order and
 // records a degraded loss (N-R-10).
-func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]ir.Loss, error) {
+func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *options) ([]ir.Loss, error) {
 	var losses []ir.Loss
 	var normal []ir.Block
 	var results []ir.Block
@@ -324,7 +337,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 			continue
 		}
 		if custom, ok := resultBlock.(ir.CustomToolResultBlock); ok {
-			output, outputLosses, err := encodeCustomOutput(custom.Output, fmt.Sprintf("%s.content[%d].output", path, j))
+			output, outputLosses, err := encodeCustomOutput(custom.Output, fmt.Sprintf("%s.content[%d].output", path, j), o)
 			if err != nil {
 				return nil, err
 			}
@@ -345,7 +358,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
 				}
 			case ir.AudioBlock:
-				part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k))
+				part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), o)
 				losses = append(losses, audioLosses...)
 				if len(audioLosses) > 0 && part.Type == "" {
 					continue
@@ -372,7 +385,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 		*items = append(*items, InputItem{Type: ItemTypeFunctionCallOutput, CallID: result.ToolUseID, Output: output})
 	}
 	if len(normal) > 0 || len(results) == 0 {
-		content, contentLosses := encodeUserContent(normal, normalIndexes, path+".content")
+		content, contentLosses := encodeUserContent(normal, normalIndexes, path+".content", o)
 		*items = append(*items, InputItem{Role: RoleUser, Content: content})
 		losses = append(losses, contentLosses...)
 	}
@@ -381,7 +394,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string) ([]i
 
 // encodeUserContent renders ordinary user content as a string when it is
 // exactly one text block and as a parts array otherwise (N-R-3, N-R-4).
-func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir.Loss) {
+func encodeUserContent(blocks []ir.Block, indexes []int, path string, o *options) (any, []ir.Loss) {
 	parts := make([]ContentPart, 0, len(blocks))
 	text := ""
 	textBlocks := 0
@@ -461,7 +474,7 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 			}
 			parts = append(parts, part)
 		case ir.AudioBlock:
-			part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i))
+			part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s[%d]", path, i), o)
 			losses = append(losses, audioLosses...)
 			if part.Type == "" {
 				continue
@@ -879,8 +892,12 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	usage := &UsageWire{
 		InputTokens:  resp.Usage.InputTokens,
 		OutputTokens: resp.Usage.OutputTokens,
-		TotalTokens:  resp.Usage.InputTokens + resp.Usage.OutputTokens,
 	}
+	totalTokens, err := derivedTotalTokens(resp.Usage.InputTokens, resp.Usage.OutputTokens)
+	if err != nil {
+		return nil, nil, err
+	}
+	usage.TotalTokens = totalTokens
 	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
 		usage.InputTokenDetails = &InputTokenDetailsWire{
 			CachedTokens: *resp.Usage.InputTokensDetails.CachedTokens,

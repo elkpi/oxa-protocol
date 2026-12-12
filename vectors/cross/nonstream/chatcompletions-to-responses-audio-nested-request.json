@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-responses-audio-nested-request",
+  "description": "With official_audio_output enabled on the Responses target, Chat nested audio becomes the same nested input_audio object on Responses.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Listen"},{"type":"input_audio","input_audio":{"data":"QUJD","format":"wav"}},{"type":"text","text":"Explain"}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"Listen"},{"type":"input_audio","input_audio":{"data":"QUJD","format":"wav"}},{"type":"input_text","text":"Explain"}]}]},
+  "expected_losses": [],
+  "tags": ["audio","cross","request","n-aud-2","official-audio-encode"]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "responses.stream.reasoning-summary-text-to-ir",
+  "description": "A reasoning summary part of type summary_text decodes as thinking text, the same as the legacy output_text summary part (spec/11 N-R-13, spec/20 N-S-11).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "input": {"events":[
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}},
+    {"type":"response.reasoning_summary_part.added","sequence_number":2,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"summary_text","text":""}},
+    {"type":"response.reasoning_summary_text.delta","sequence_number":3,"output_index":0,"item_id":"rs_1","content_index":0,"delta":"Thinking."},
+    {"type":"response.reasoning_summary_text.done","sequence_number":4,"output_index":0,"item_id":"rs_1","content_index":0,"text":"Thinking."},
+    {"type":"response.reasoning_summary_part.done","sequence_number":5,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"summary_text","text":"Thinking."}},
+    {"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Thinking."}]}},
+    {"type":"response.completed","sequence_number":7,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"thinking","thinking":""}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","text":"Thinking."}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "reasoning", "n-r-13"]
+}

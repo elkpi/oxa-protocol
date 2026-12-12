@@ -36,6 +36,9 @@ from oxa.ir import (
     CitationDelta,
     ToolUseBlock,
     CompactionItemBlock,
+    InputTokensDetails,
+    OutputTokensDetails,
+    Usage,
     WebSearchCallBlock,
 )
 from oxa.modelmap import Table
@@ -71,6 +74,7 @@ from oxa.openai.responses.constants import (
     STATUS_IN_PROGRESS,
     STATUS_INCOMPLETE,
 )
+from oxa.openai.responses.decode import _derived_total
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
     loss,
@@ -126,6 +130,54 @@ def _part_signature_loss(block: object, ordinal: int) -> Loss | None:
     return loss(
         f"events[{ordinal}].block", "signature", LOSS_UNMAPPED_FIELD, _PART_SIGNATURE_DETAIL
     )
+
+
+def _terminal_stop_reason(stop_reason: str) -> None:
+    """A terminal stop reason without a Responses equivalent is structural and
+    must fail before any state changes (spec/11 §4, spec/20 §2.2)."""
+    if stop_reason not in (
+        STOP_END_TURN,
+        STOP_TOOL_USE,
+        STOP_MAX_TOKENS,
+        STOP_REFUSAL,
+        STOP_STOP_SEQUENCE,
+    ):
+        raise ValueError(
+            f"responses: stop reason {stop_reason!r} has no Responses equivalent"
+        )
+
+
+def _terminal_usage(usage: Usage) -> None:
+    """Terminal usage must satisfy the IR contract before any state changes
+    (spec/01 §4.2, spec/20 §2.2)."""
+    # A wrongly shaped usage must fail as a structural TypeError so the
+    # terminal rollback applies, not as an attribute error.
+    if not isinstance(usage, Usage):
+        raise TypeError("responses: usage must be a Usage value")
+    for details, expected, name, path in (
+        (
+            usage.input_tokens_details,
+            InputTokensDetails,
+            "cached_tokens",
+            "usage.input_tokens_details.cached_tokens",
+        ),
+        (
+            usage.output_tokens_details,
+            OutputTokensDetails,
+            "reasoning_tokens",
+            "usage.output_tokens_details.reasoning_tokens",
+        ),
+    ):
+        if details is None:
+            continue
+        # A wrongly shaped detail must fail as a structural TypeError so the
+        # terminal rollback applies, not as an attribute error.
+        if not isinstance(details, expected):
+            raise TypeError(f"responses: {path.rsplit('.', 1)[0]} must be a detail object")
+        value = getattr(details, name)
+        if type(value) is not int or value < 0 or value > 2**63 - 1:
+            raise TypeError(f"responses: {path} must be a non-negative integer")
+    _derived_total(usage.input_tokens, usage.output_tokens)
 
 
 class StreamEncoder:
@@ -387,26 +439,39 @@ class StreamEncoder:
             return self._stop_function_call_block()
 
         if isinstance(ev, MessageDelta):
-            if not self._started or self._active_block is not None or self._delta:
-                raise ValueError("responses: MessageDelta out of grammar order")
-            out: list[dict[str, Any]] = []
-            if self._active_item is not None:
-                if self._active_item.kind == "message":
-                    out.append(self._close_message_item())
-                elif self._active_item.kind == "reasoning":
-                    out.append(self._close_reasoning_item())
-                else:
-                    raise ValueError(
-                        "responses: MessageDelta with an uncompleted function_call item"
-                    )
+            try:
+                # Build and fully validate the terminal event before mutating
+                # any state, so a rejected event — grammar order, usage shape,
+                # counts, derived total, or stop reason — leaves no partial
+                # output, rolls the loss ordinal back, and can be retried
+                # (spec/20 §2.2).
+                if (
+                    not self._started
+                    or self._active_block is not None
+                    or self._delta
+                ):
+                    raise ValueError("responses: MessageDelta out of grammar order")
+                terminal, losses = self._terminal(ev)
+                out: list[dict[str, Any]] = []
+                if self._active_item is not None:
+                    if self._active_item.kind == "message":
+                        out.append(self._close_message_item())
+                    elif self._active_item.kind == "reasoning":
+                        out.append(self._close_reasoning_item())
+                    else:
+                        raise ValueError(
+                            "responses: MessageDelta with an uncompleted function_call item"
+                        )
 
-            terminal, losses = self._terminal(ev)
-            resp = terminal.get("response")
-            if isinstance(resp, dict):
-                resp["output"] = list(self._completed)
-            self._delta = True
-            out.append(terminal)
-            return out, losses
+                resp = terminal.get("response")
+                if isinstance(resp, dict):
+                    resp["output"] = list(self._completed)
+                self._delta = True
+                out.append(terminal)
+                return out, losses
+            except (TypeError, ValueError):
+                self._event_ordinal -= 1
+                raise
 
         if isinstance(ev, MessageDone):
             if not self._delta:
@@ -926,17 +991,21 @@ class StreamEncoder:
         return event
 
     def _terminal(self, delta: MessageDelta) -> tuple[dict[str, Any], list[Loss]]:
+        _terminal_stop_reason(delta.stop_reason)
+        _terminal_usage(delta.usage)
         usage: dict[str, Any] = {
             "input_tokens": delta.usage.input_tokens,
             "output_tokens": delta.usage.output_tokens,
-            "total_tokens": delta.usage.input_tokens + delta.usage.output_tokens,
+            "total_tokens": _derived_total(
+                delta.usage.input_tokens, delta.usage.output_tokens
+            ),
         }
         if delta.usage.input_tokens_details is not None:
-            usage["input_token_details"] = {
+            usage["input_tokens_details"] = {
                 "cached_tokens": delta.usage.input_tokens_details.cached_tokens
             }
         if delta.usage.output_tokens_details is not None:
-            usage["output_token_details"] = {
+            usage["output_tokens_details"] = {
                 "reasoning_tokens": delta.usage.output_tokens_details.reasoning_tokens
             }
         resp: dict[str, Any] = {
@@ -975,7 +1044,7 @@ class StreamEncoder:
                 )
             ]
 
-        raise ValueError("responses: stop reason 'other' has no Responses equivalent")
+        raise AssertionError("unreachable: stop reason validated")
 
     def _start_encrypted_content_block(
         self, index: int, block: EncryptedContentBlock

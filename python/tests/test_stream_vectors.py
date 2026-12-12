@@ -1,5 +1,6 @@
 """Runs all shared golden vectors for streaming across all faces against the Python implementation."""
 
+import json
 import unittest
 
 from dataclasses import replace
@@ -95,7 +96,13 @@ class StreamVectorsTest(unittest.TestCase):
                         encoder_factory=enc_factory,
                     )
 
-        self.assertEqual(total_vectors, 94, "expected 91 total stream vectors across all faces")
+        manifest = json.loads((root / "vectors" / "manifest.json").read_text())
+        expected = sum(
+            1
+            for item in manifest["vectors"]
+            if item["file"].split("/")[0] in FACES and "/stream/" in item["file"]
+        )
+        self.assertEqual(total_vectors, expected)
 
     def test_all_cross_stream_vectors(self) -> None:
         root = find_repo_root()

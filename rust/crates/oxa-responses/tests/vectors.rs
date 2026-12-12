@@ -8,11 +8,24 @@ use oxa_responses::{
 
 struct VectorConverter {
     config: Config,
+    // Encode options implied by the current vector's tags. The harness holds
+    // &dyn Converter, so the encode config is switched through interior
+    // mutability.
+    encode_config: std::cell::RefCell<Config>,
 }
 
 impl oxa_vectest::Converter for VectorConverter {
     fn face(&self) -> &'static str {
         "responses"
+    }
+
+    fn set_vector_tags(&self, tags: &[String]) {
+        // spec/19 N-AUD-2: "official-audio-encode" opts into the nested shape.
+        let config = Config {
+            official_audio_output: tags.iter().any(|tag| tag == "official-audio-encode"),
+            ..self.config.clone()
+        };
+        *self.encode_config.borrow_mut() = config;
     }
 
     fn decode_request_wire(
@@ -33,7 +46,8 @@ impl oxa_vectest::Converter for VectorConverter {
         &self,
         req: &oxa_ir::Request,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        let (wire, losses) = encode_request(req, &self.config).map_err(|err| err.to_string())?;
+        let (wire, losses) =
+            encode_request(req, &self.encode_config.borrow()).map_err(|err| err.to_string())?;
         let out = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((out, losses))
     }
@@ -42,7 +56,8 @@ impl oxa_vectest::Converter for VectorConverter {
         &self,
         resp: &oxa_ir::Response,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        let (wire, losses) = encode_response(resp, &self.config).map_err(|err| err.to_string())?;
+        let (wire, losses) =
+            encode_response(resp, &self.encode_config.borrow()).map_err(|err| err.to_string())?;
         let out = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((out, losses))
     }
@@ -55,6 +70,7 @@ fn vectors() {
         manifest_dir,
         &VectorConverter {
             config: Config::default(),
+            encode_config: std::cell::RefCell::new(Config::default()),
         },
     ) {
         Ok(oxa_vectest::Outcome::Skipped) => {

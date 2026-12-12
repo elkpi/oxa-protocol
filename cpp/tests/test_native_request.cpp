@@ -122,6 +122,19 @@ void test_validate_native_request() {
     CHECK(!st3.ok());
 }
 
+void test_native_omission_reason_is_request_side() {
+    oxa::ir::Request request;
+    request.model = "model";
+    request.messages.push_back(oxa::ir::Message{std::string(oxa::ir::ROLE_USER), {oxa::ir::TextBlock{"hi"}}});
+    oxa::ir::NativeAnnotation ann;
+    ann.source = "anthropic";
+    ann.kind = "thinking_mode";
+    ann.value = "\"enabled\"";
+    ann.omission = oxa::ir::NativeOmission{"thinking", std::string(oxa::ir::LOSS_UNMAPPED_STANDARD_FIELD), std::nullopt};
+    request.native.push_back(ann);
+    CHECK(!oxa::ir::validate_native_request(request).ok());
+}
+
 void test_native_thinking_combinations() {
     // 1. Adaptive thinking
     auto wire_adaptive = oxa::json::parse(
@@ -801,6 +814,7 @@ int main() {
     test_positional_native_validation();
     test_native_portable_round_trip();
     test_validate_native_request();
+    test_native_omission_reason_is_request_side();
     test_native_thinking_combinations();
     test_native_edited_effort_wins();
     test_native_unknown_enum_drops_unit();

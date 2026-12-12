@@ -7,6 +7,167 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Responses audio input decodes the nested
+  `{"type":"input_audio","input_audio":{"data","format":"wav"|"mp3"}}` content
+  part — the shape Chat Completions uses — alongside the Codex-compatible
+  `audio_url` data URL and `file_id` forms (spec/19 N-AUD-2), across all five
+  implementations. The three sources are mutually exclusive; zero or multiple
+  is a structural error, and an unsupported `format` is a whole-block
+  `unsupported-semantic` loss. Chat and Responses now decode the same nested
+  audio input to the same inline `AudioBlock`.
+- Responses encode has an opt-in `official_audio_output` option (Go
+  `WithOfficialAudioOutput`, Rust `Config::official_audio_output`, TypeScript
+  `officialAudioOutput`, Python `official_audio_output`, C++
+  `Options.official_audio_output`), default off. It renders plain `wav`/`mp3`
+  inline audio as the nested `input_audio` object in user messages and in
+  ordinary and custom tool results.
+
+### Fixed
+
+- Responses audio at a position that is not a request audio input (for
+  example an assistant message) no longer fails the conversion when its
+  payload is malformed; it is dropped with its `unsupported-semantic` loss.
+- Chat and Responses response decoding no longer report standard protocol
+  members as `unmapped-field` (spec/02 §4.1). `service_tier`,
+  `system_fingerprint`, `choices[].logprobs` and the unmapped usage detail
+  counts are reported with the new `unmapped-standard-field` reason, so a
+  caller can admit them by reason and keep every `unmapped-field` loss fatal.
+  The members are still dropped. This changes previously emitted loss reasons
+  and requires a major release under spec/21 §8. Callers matching reasons or
+  `(path, field, reason)` tuples must update their policies.
+- Responses decoding now maps the protocol's usage detail members
+  `usage.input_tokens_details` and `usage.output_tokens_details` (spec/11 §4).
+  Decoding them previously dropped `cached_tokens` and `reasoning_tokens` and
+  reported the whole object as unknown. Encoders emit the protocol's
+  spelling; the earlier `input_token_details` and `output_token_details`
+  spellings still decode without a loss.
+
+### Changed
+
+- Standard unmapped response members are classified by their actual JSON
+  position, not by a reconstructed path string: a literal member name that
+  spells a nested path stays `unmapped-field` (spec/02 §4.1 rule 6).
+- Responses usage detail members follow one rule across the implementations
+  (spec/11 §4): `null` is absent, a non-object member or non-integer detail is
+  a structural error, and two non-null spellings for one detail are a
+  structural error.
+- Rust migration: `ContentPart` gains `input_audio` and `input_audio_present`,
+  and `Config` gains `official_audio_output`. A downstream struct literal must
+  list the new fields or end with `..Default::default()`. `AudioInputWire` is
+  re-exported from the crate root.
+- A terminal streaming Responses event whose usage payload fails validation no
+  longer commits terminal state or losses, so the event can be retried
+  (spec/20 §2.2). Its terminal status losses are rooted at the event's
+  `response` member (`response.error`, `response.incomplete_details.reason`),
+  so a literal root extension with the same name cannot disturb their order
+  (spec/11 §4).
+- Streaming Responses decoding treats a `null` `error` member as absent
+  instead of a failed response, so `completed` and `incomplete` terminal
+  events keep their stop reasons.
+- Responses streaming encoders validate every rejectable terminal value —
+  usage shape, counts, derived total, and the stop reason — before closing
+  output items or committing terminal state, so any rejected terminal event
+  can be retried without losing `response.output_item.done` (spec/20 §2.2).
+- Go streaming Responses decoding filters a known event to its declared
+  members before typed decoding, and keeps a skipped item's lifecycle
+  identity (`id`, `call_id`) through the filter so descendant matching still
+  validates it. A case-variant member such as
+  `Input_Tokens_Details` is audited as `unmapped-field` and can no longer
+  override the protocol's `input_tokens_details` or fail the decode. An
+  unknown event is reduced to its exact-spelling lifecycle envelope, so a
+  `"Type"` case variant cannot redirect it to a terminal event and end the
+  stream early.
+- Python streaming Responses encoding rejects a wrongly shaped terminal
+  `usage` or usage detail as a structural error, so the loss ordinal rolls
+  back and the event can be retried.
+- A skipped Responses streaming unit stays absorbed for its whole lifecycle
+  in every implementation, scoped to its own payload (spec/02 §4, spec/20
+  N-S-3): unmodeled fields inside a skipped part are absorbed on
+  `response.content_part.done` and on the `response.output_item.done` and
+  terminal `response.output[i]` snapshots, and a skipped output item's
+  snapshot is absorbed the same way. A later supported part is audited
+  normally, and a root-level event extension keeps its own `unmapped-field`
+  loss. Absorption matches a terminal snapshot entry to its streamed item by
+  id and type rather than array position and verifies the snapshot part's
+  native type; an identity that is missing, duplicated, or otherwise
+  ambiguous is audited normally, so a snapshot that repeats only some items,
+  shifts them, or reuses a skipped position cannot hide a loss. A skipped
+  reasoning summary keeps its `summary[i]` path, is anchored at the event's
+  `part` member, must close before another part or the item, and does not add
+  an empty-summary item loss; Go now follows the same skip lifecycle.
+  Python validates a stream index only on event shapes that declare it, so an
+  extension such as `output_index` on `response.created` is an
+  `unmapped-field` loss, and still rejects a string, boolean, or fractional
+  index as a structural error. TypeScript accepts an empty item id on
+  descendant events. The shared suite pins the combined lifecycle.
+- Go streaming Responses decoding keeps only the exact-spelling lifecycle
+  members of an unknown event, so a `"Type"` case variant cannot redirect it
+  to a terminal event and end the stream early.
+- A streamed reasoning item that closes with no summary part and no
+  `encrypted_content` records the same `unsupported-semantic` loss as the
+  non-streaming response, in every implementation (spec/20 N-S-11). A JSON
+  `null` `encrypted_content` is absent on a request, a response, and a
+  streaming snapshot, and any other non-string on a reasoning item is a
+  structural error on every implementation; a non-string on a non-reasoning
+  item is that item's `unmapped-field` loss (spec/11 N-R-13). A request `id`
+  or `status` on a `message`, `function_call`, `function_call_output`,
+  `reasoning`, `custom_tool_call`, or `custom_tool_call_output` item — in a
+  request, a response, or a streamed output-item event — is recognized and
+  dropped with no loss. A response `custom_tool_call_output` decodes to a
+  `custom_tool_result` block in every implementation (spec/13 N-C-3); a
+  response whose only recognized item is such a result keeps `end_turn`,
+  because a result is not a tool call. A streaming terminal snapshot may
+  repeat only some streamed `custom_tool_call` items, in any order. In Go the
+  exported `OutputItem.Output` field changes from `*string` to `any` so it can
+  carry a custom-tool content list; the terminal apply-patch comparison still
+  rejects a wrong JSON type and accepts the typed `*string` form. A terminal
+  stream snapshot is not decoded for `custom_tool_call_output` entries, so a
+  malformed `output` member there does not fail the stream; the non-streaming
+  decoder still rejects it. A non-object element in a custom or function tool
+  output content list is a structural error in every implementation; only an
+  object element that cannot be expressed records a per-item
+  `unsupported-semantic` loss. Rust's public `OutputValue` enum gains an `Other(Value)` variant,
+  which is a source break for exhaustive matches.
+- C++ Responses auditing keys object-member and array-element positions by
+  parent and member name, so a literal root key that spells a nested path
+  cannot steal a semantic loss's source position in either a request,
+  response, or streaming event document.
+- TypeScript streaming Responses decoding maps `error.code: "refusal"` to the
+  `refusal` stop reason without a loss, so a refusal stream can round-trip on
+  the same face. The public `ResponsesResponse.error` type also accepts
+  `null`.
+- Rust Responses auditing keys node positions by parent object and member
+  name, so a literal root key that spells a nested block path cannot steal a
+  dropped block's semantic loss position. Array elements are registered under
+  their parent path and bracket key, so the same holds for a literal root key
+  that spells an element path. Stream part losses resolve their source
+  position through the part_event alias in every implementation, so a literal
+  root key that spells the logical `output[i].content[j]` path cannot reorder
+  them against sibling extensions (spec/02 §4.1 rule 6).
+- Rust Chat Completions decoding defers `input_audio` payload validation to a
+  recognized user audio position. A malformed payload in an assistant,
+  system, or developer message is dropped with its loss instead of failing
+  the request (spec/19 N-AUD-1).
+- Usage detail member rules are consistent across the implementations: `null`
+  is absent, two non-null spellings are a structural error, and a present count
+  must be a non-negative integer under either spelling. A present detail object
+  without its count is a structural error, an explicit zero is preserved, and
+  a null usage object is absent.
+- A derived `usage.total_tokens` outside the signed 64-bit range is a
+  structural error on both Responses encoding entrypoints (spec/11 §5).
+  Streaming encoders build the terminal event before mutating any state, so a
+  rejected terminal event — usage shape, counts, derived total, or stop
+  reason — leaves no partial output, does not advance the loss ordinal, and
+  can be retried (spec/20 §2.2). A streaming detail count must also be an
+  in-range integer under the IR contract, not merely non-negative.
+- Rust Responses audit positions are keyed by parent object and member name,
+  so a literal root key that spells a nested path cannot steal a terminal
+  semantic loss's source position.
+- The shared suite carries 970 vectors. Responses encoding is unchanged by
+  default: inline audio still renders as a data URL.
+
 ## [v3.7.0] - 2026-12-07
 
 ### Added

@@ -1,0 +1,37 @@
+{
+  "name": "responses.nonstream.request-item-id-and-status-are-recognized-to-ir",
+  "description": "A protocol id or status on a request message, function_call, function_call_output, reasoning, custom_tool_call, or custom_tool_call_output item is recognized protocol metadata the IR does not carry, so it is dropped with no loss (spec/11 N-R-13).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {
+    "model": "m",
+    "input": [
+      {"type": "message", "id": "msg_1", "status": "completed", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+      {"type": "reasoning", "id": "rs", "status": "completed", "summary": [{"type": "summary_text", "text": "t"}]},
+      {"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "c", "name": "f", "arguments": "{}"},
+      {"type": "function_call_output", "id": "fco_1", "status": "completed", "call_id": "c", "output": "ok"},
+      {"type": "custom_tool_call", "id": "ct_1", "status": "completed", "call_id": "cc", "name": "cf", "input": "x"},
+      {"type": "custom_tool_call_output", "id": "cto_1", "status": "completed", "call_id": "cc", "output": "ok"},
+      {"type": "message", "id": "msg_2", "role": "user", "content": "next"}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+      {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "t"},
+        {"type": "tool_use", "id": "c", "name": "f", "input": "{}"}
+      ]},
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": [{"type": "text", "text": "ok"}]}]},
+      {"role": "assistant", "content": [{"type": "custom_tool_use", "id": "cc", "name": "cf", "input": "x"}]},
+      {"role": "user", "content": [{"type": "custom_tool_result", "tool_use_id": "cc", "output": "ok"}]},
+      {"role": "user", "content": [{"type": "text", "text": "next"}]}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["request", "n-r-13", "custom-tools"]
+}

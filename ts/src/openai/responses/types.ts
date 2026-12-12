@@ -4,8 +4,16 @@ export interface ResponsesUsage {
   readonly input_tokens: bigint | JsonNumber;
   readonly output_tokens: bigint | JsonNumber;
   readonly total_tokens: bigint | JsonNumber;
+  /** The protocol's spelling (spec/11 §4). */
+  readonly input_tokens_details?: {
+    readonly cached_tokens: bigint | JsonNumber;
+  };
+  /** The earlier spelling this mapping once used; still decoded. */
   readonly input_token_details?: {
     readonly cached_tokens: bigint | JsonNumber;
+  };
+  readonly output_tokens_details?: {
+    readonly reasoning_tokens: bigint | JsonNumber;
   };
   readonly output_token_details?: {
     readonly reasoning_tokens: bigint | JsonNumber;
@@ -14,6 +22,11 @@ export interface ResponsesUsage {
 
 export interface ResponsesOutputTextPart {
   readonly type: "output_text";
+  readonly text: string;
+  readonly annotations?: readonly unknown[];
+}
+export interface ResponsesSummaryTextPart {
+  readonly type: "summary_text";
   readonly text: string;
   readonly annotations?: readonly unknown[];
 }
@@ -35,6 +48,7 @@ export interface ResponsesUnknownContentPart {
 
 export type ResponsesOutputContentPart =
   | ResponsesOutputTextPart
+  | ResponsesSummaryTextPart
   | ResponsesInputTextPart
   | ResponsesInputImagePart
   | ResponsesUnknownContentPart;
@@ -53,8 +67,8 @@ export interface ResponsesOutputItem {
   readonly content?: readonly ResponsesOutputContentPart[];
   /** Summary text parts for reasoning output items (N-R-13). */
   readonly summary?: readonly ResponsesOutputContentPart[];
-  /** Opaque provider integrity token; dropped with an unmapped-field loss. */
-  readonly encrypted_content?: string;
+  /** Opaque provider integrity token; `null` is absent (N-R-13). */
+  readonly encrypted_content?: string | null;
   readonly created_by?: string;
   readonly call_id?: string;
   readonly name?: string;
@@ -75,7 +89,7 @@ export interface ResponsesResponse {
   readonly output: readonly ResponsesOutputItem[];
   readonly usage?: ResponsesUsage;
   readonly incomplete_details?: { readonly reason?: string };
-  readonly error?: { readonly code?: string; readonly message?: string };
+  readonly error?: { readonly code?: string; readonly message?: string } | null;
 }
 
 /** A typed Responses streaming event envelope. */

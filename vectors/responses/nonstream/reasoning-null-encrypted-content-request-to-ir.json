@@ -1,0 +1,25 @@
+{
+  "name": "responses.nonstream.reasoning-null-encrypted-content-request-to-ir",
+  "description": "A JSON null encrypted_content on a request reasoning item is absent and does not drop the summary or fail the decode (spec/11 N-R-13).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {
+    "model": "m",
+    "input": [
+      {"type": "message", "role": "user", "content": "go"},
+      {"type": "reasoning", "id": "rs", "summary": [{"type": "summary_text", "text": "t"}], "encrypted_content": null}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "go"}]},
+      {"role": "assistant", "content": [{"type": "thinking", "thinking": "t"}]}
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["request", "reasoning", "n-r-13"]
+}

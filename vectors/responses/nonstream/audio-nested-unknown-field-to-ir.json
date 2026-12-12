@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-nested-unknown-field-to-ir",
+  "description": "An unknown field inside the surviving nested input_audio object is audited while the audio maps.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"model": "m", "input": [{"role": "user", "content": [{"type": "input_text", "text": "go"}, {"type": "input_audio", "input_audio": {"data": "QQ==", "format": "wav", "extra": false}}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "m", "messages": [{"role": "user", "content": [{"type": "text", "text": "go"}, {"type": "audio", "source": {"type": "inline", "media_type": "audio/wav", "data": "QQ=="}}]}]},
+  "expected_losses": [{"path": "input[0].content[1].input_audio.extra", "field": "extra", "reason": "unmapped-field"}],
+  "tags": ["audio", "request", "audit", "n-aud-2"]
+}

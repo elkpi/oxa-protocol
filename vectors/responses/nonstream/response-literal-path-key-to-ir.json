@@ -1,0 +1,15 @@
+{
+  "name": "responses.nonstream.response-literal-path-key-to-ir",
+  "description": "A literal member name that spells a nested usage path is not at that position: it stays unmapped-field, while the real service_tier is unmapped-standard-field (spec/02 s4.1 rule 6).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","service_tier":"default","usage.input_tokens_details.cache_write_tokens":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+  "expected_losses": [
+    {"path":"service_tier","field":"service_tier","reason":"unmapped-standard-field"},
+    {"path":"usage.input_tokens_details.cache_write_tokens","field":"usage.input_tokens_details.cache_write_tokens","reason":"unmapped-field"}
+  ],
+  "tags": ["response", "loss", "standard-unmapped"]
+}

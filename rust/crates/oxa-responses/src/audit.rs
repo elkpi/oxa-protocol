@@ -41,6 +41,12 @@ fn tag<'a>(object: &'a RawObject<'a>, key: &str) -> Option<String> {
 struct Audit {
     losses: Vec<(Loss, usize)>,
     positions: BTreeMap<String, usize>,
+    // Object member positions keyed by parent path and exact key, so a literal
+    // root key that spells a nested path cannot collide with it. `blocks` holds
+    // the same key for every visited node, so a dropped block's semantic loss
+    // (whose field is `type`, not the member name) resolves through the same
+    // collision-free lookup.
+    fields: BTreeMap<(String, String), usize>,
 }
 
 fn join(path: &str, key: &str) -> String {
@@ -73,6 +79,13 @@ fn walk(
             let items: Vec<&RawValue> =
                 serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
             for (index, item) in items.iter().enumerate() {
+                // Register the element under its parent path and bracket key,
+                // so a literal member name that spells the element path cannot
+                // steal its position (spec/02 §4.1 rule 6).
+                audit.fields.insert(
+                    (path.to_owned(), format!("[{index}]")),
+                    item.get().as_ptr() as usize - base,
+                );
                 walk(
                     item,
                     item_kind,
@@ -97,16 +110,25 @@ fn walk(
         let field_path = join(path, key);
         let position = value.get().as_ptr() as usize - base;
         audit.positions.insert(field_path.clone(), position);
+        audit
+            .fields
+            .insert((path.to_owned(), key.clone()), position);
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
             walk(value, child, &field_path, base, audit, dropped)?;
         } else if !(name == "input_item"
             && tag(&object, "type").as_deref() == Some("additional_tools"))
         {
+            let reason =
+                if standard_members(name).is_some_and(|names| names.contains(&key.as_str())) {
+                    LossReason::UnmappedStandardField
+                } else {
+                    LossReason::UnmappedField
+                };
             audit.losses.push((
                 Loss {
                     path: field_path,
                     field: key.clone(),
-                    reason: LossReason::UnmappedField,
+                    reason,
                     detail: String::new(),
                 },
                 position,
@@ -116,43 +138,95 @@ fn walk(
     Ok(())
 }
 
-fn source_path(path: &str, positions: &BTreeMap<String, usize>) -> String {
-    if positions.contains_key(path) {
-        return path.to_owned();
-    }
-    let response = join("response", path);
-    if positions.contains_key(&response) {
-        return response;
-    }
-    let delta = join("delta", path);
-    if positions.contains_key(&delta) {
-        return delta;
-    }
-    if path.starts_with("output[")
-        && let Some(close) = path.find(']')
-    {
-        let tail = &path[close + 1..];
-        let item = format!("item{tail}");
-        if positions.contains_key(&item) {
-            return item;
-        }
+/// Lists the source-document paths a logical loss path may anchor at: the
+/// path itself, its nested response/delta spellings, and the item/part
+/// remappings streaming events use (spec/02 §7).
+fn source_path_candidates(path: &str) -> Vec<String> {
+    let mut candidates = vec![path.to_owned(), join("response", path), join("delta", path)];
+    if let Some(close) = path.strip_prefix("output[").and_then(|rest| rest.find(']')) {
+        let tail = &path["output[".len() + close + 1..];
+        candidates.push(format!("item{tail}"));
         if let Some(after) = tail
             .strip_prefix(".content[")
+            .or_else(|| tail.strip_prefix(".summary["))
             .and_then(|value| value.find(']').map(|close| &value[close + 1..]))
         {
-            let part = format!("part{after}");
-            if positions.contains_key(&part) {
-                return part;
-            }
+            candidates.push(format!("part{after}"));
         }
     }
     if let Some((_, tail)) = path.split_once(".content_block") {
-        let block = format!("content_block{tail}");
-        if positions.contains_key(&block) {
-            return block;
+        candidates.push(format!("content_block{tail}"));
+    }
+    candidates
+}
+
+/// Maps a logical `output[i].content[j]` or `output[i].summary[j]` path to the
+/// event's `part` member.
+fn part_source_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("output[")?;
+    let close = rest.find(']')?;
+    let tail = &rest[close + 1..];
+    let after = tail
+        .strip_prefix(".content[")
+        .or_else(|| tail.strip_prefix(".summary["))?;
+    let part_close = after.find(']')?;
+    Some(format!("part{}", &after[part_close + 1..]))
+}
+
+fn node_position_key(path: &str) -> Option<(String, String)> {
+    if path.ends_with(']') {
+        path.rsplit_once('[').map(|(parent, index)| {
+            (
+                parent.to_owned(),
+                format!("[{}]", index.trim_end_matches(']')),
+            )
+        })
+    } else if let Some((parent, member)) = path.rsplit_once('.') {
+        Some((parent.to_owned(), member.to_owned()))
+    } else if !path.is_empty() {
+        // A single-segment path is a root member (for example a streaming
+        // event's `part`); key it under the empty parent so a literal root key
+        // that spells the alias cannot collide with it.
+        Some((String::new(), path.to_owned()))
+    } else {
+        None
+    }
+}
+
+/// Resolves a loss's source position. `path` is the normalized loss path and
+/// `field` its field. Structured `(parent, member)` lookups run over every
+/// candidate first — they are collision-free, since a literal key lands under
+/// its own parent tuple. The string-position fallback tries mapped aliases
+/// before the raw path, because a literal root key that spells a nested path
+/// overwrites the raw entry (spec/02 §4.1 rule 6).
+fn loss_position(path: &str, field: &str, audit: &Audit) -> usize {
+    let candidates = source_path_candidates(path);
+    for candidate in &candidates {
+        let structured = if candidate == field {
+            Some((String::new(), field.to_string()))
+        } else {
+            candidate
+                .strip_suffix(&format!(".{field}"))
+                .map(|parent| (parent.to_string(), field.to_string()))
+        };
+        if let Some(position) = structured.and_then(|key| audit.fields.get(&key)) {
+            return *position;
+        }
+        if let Some(position) = node_position_key(candidate).and_then(|key| audit.fields.get(&key))
+        {
+            return *position;
         }
     }
-    path.to_owned()
+    for candidate in candidates.iter().skip(1) {
+        if let Some(position) = audit.positions.get(candidate) {
+            return *position;
+        }
+    }
+    audit
+        .positions
+        .get(candidates[0].as_str())
+        .copied()
+        .unwrap_or(usize::MAX)
 }
 
 pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
@@ -255,15 +329,32 @@ pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
     Ok(out)
 }
 
-pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<Vec<Loss>, Error> {
+pub(crate) fn audit_losses(
+    raw: &str,
+    name: &str,
+    losses: Vec<Loss>,
+    absorbed: &[String],
+) -> Result<Vec<Loss>, Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
     let mut audit = Audit::default();
-    let dropped: BTreeSet<String> = losses
+    let mut dropped: BTreeSet<String> = losses
         .iter()
         .filter(|loss| loss.reason == LossReason::UnsupportedSemantic)
         .map(|loss| loss.path.clone())
         .collect();
+    // A skipped part is carried as the event's `part` member; absorb its
+    // children so an unmodeled field inside the dropped unit does not produce
+    // a second loss (spec/02 §4, spec/20 N-S-3).
+    let part_sources: Vec<String> = dropped
+        .iter()
+        .filter_map(|path| part_source_path(path))
+        .collect();
+    dropped.extend(part_sources);
+    // A skipped unit stays open across its done and snapshot events; absorb
+    // its source members for as long as the decoder holds that state
+    // (spec/20 N-S-3).
+    dropped.extend(absorbed.iter().cloned());
     walk(
         root,
         name,
@@ -285,17 +376,7 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     let mut entries: Vec<_> = losses
         .into_iter()
         .map(|loss| {
-            let path = source_path(&loss.path, &audit.positions);
-            let position = if loss.reason == LossReason::UnsupportedSemantic {
-                audit.positions.get(&path).copied()
-            } else {
-                audit
-                    .positions
-                    .get(&join(&path, &loss.field))
-                    .or_else(|| audit.positions.get(&path))
-                    .copied()
-            }
-            .unwrap_or(usize::MAX);
+            let position = loss_position(&loss.path, &loss.field, &audit);
             (loss, position)
         })
         .collect();
@@ -310,6 +391,16 @@ pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<V
     }
     entries.sort_by_key(|(_, position)| *position);
     Ok(entries.into_iter().map(|(loss, _)| loss).collect())
+}
+
+/// Members that are standard for this position but that the IR does not
+/// model; they report unmapped-standard-field (spec/02 §4.1).
+fn standard_members(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "response" => Some(&["service_tier"]),
+        "input_detail" => Some(&["cache_write_tokens", "cache_write_tokens_details"]),
+        _ => None,
+    }
 }
 
 fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, &'static str)]> {
@@ -402,14 +493,19 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
         "custom_tool_call" => Some(&[
             ("type", ""),
             ("id", ""),
+            ("status", ""),
             ("call_id", ""),
             ("name", ""),
             ("namespace", ""),
             ("input", ""),
         ]),
-        "custom_tool_output" => {
-            Some(&[("type", ""), ("call_id", ""), ("output", "custom_output[]")])
-        }
+        "custom_tool_output" => Some(&[
+            ("type", ""),
+            ("id", ""),
+            ("status", ""),
+            ("call_id", ""),
+            ("output", "custom_output[]"),
+        ]),
         "custom_output" => match tag(object, "type").as_deref() {
             Some("input_text") => Some(&[("type", ""), ("text", "")]),
             Some("input_image") => Some(&[
@@ -418,7 +514,12 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
                 ("file_id", ""),
                 ("detail", ""),
             ]),
-            Some("input_audio") => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
+            Some("input_audio") => Some(&[
+                ("type", ""),
+                ("audio_url", ""),
+                ("file_id", ""),
+                ("input_audio", "input_audio_payload"),
+            ]),
             _ => None,
         },
         "function_output" => Some(&[
@@ -430,7 +531,12 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
         ]),
         "function_output_part" => match tag(object, "type").as_deref() {
             Some("input_text") => Some(&[("type", ""), ("text", "")]),
-            Some("input_audio") => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
+            Some("input_audio") => Some(&[
+                ("type", ""),
+                ("audio_url", ""),
+                ("file_id", ""),
+                ("input_audio", "input_audio_payload"),
+            ]),
             _ => None,
         },
         "apply_patch_call" => Some(&[
@@ -495,7 +601,13 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("detail", ""),
             ("prompt_cache_breakpoint", "prompt_cache_breakpoint_def"),
         ]),
-        "input_audio" => Some(&[("type", ""), ("audio_url", ""), ("file_id", "")]),
+        "input_audio" => Some(&[
+            ("type", ""),
+            ("audio_url", ""),
+            ("file_id", ""),
+            ("input_audio", "input_audio_payload"),
+        ]),
+        "input_audio_payload" => Some(&[("data", ""), ("format", "")]),
         "summary_part" => match tag(object, "type") {
             Some(value) => match value.as_str() {
                 "summary_text" => shape("plain_part", object),
@@ -517,6 +629,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
                 "message" => shape("output_message", object),
                 "function_call" => shape("function_call", object),
                 "custom_tool_call" => shape("custom_tool_call", object),
+                "custom_tool_call_output" => shape("custom_tool_output", object),
                 "apply_patch_call" => shape("apply_patch_call", object),
                 "apply_patch_call_output" => shape("apply_patch_call_output", object),
                 "reasoning" => shape("reasoning_item", object),
@@ -603,10 +716,12 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("input_tokens", ""),
             ("output_tokens", ""),
             ("total_tokens", ""),
-            ("input_token_details", "input_detail"),
+            ("input_tokens_details", "input_detail"),
+            ("input_token_details", "legacy_input_detail"),
+            ("output_tokens_details", "output_detail"),
             ("output_token_details", "output_detail"),
         ]),
-        "input_detail" => Some(&[("cached_tokens", "")]),
+        "input_detail" | "legacy_input_detail" => Some(&[("cached_tokens", "")]),
         "output_detail" => Some(&[("reasoning_tokens", "")]),
         "incomplete" => Some(&[("reason", "")]),
         "event" => match tag(object, "type") {

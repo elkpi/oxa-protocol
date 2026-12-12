@@ -61,6 +61,7 @@ const INPUT_PART: WireAuditSpec = {
           type: undefined,
           audio_url: undefined,
           file_id: undefined,
+          input_audio: { fields: { data: undefined, format: undefined } },
         },
       };
     if (part.type === "input_file")
@@ -93,6 +94,7 @@ const FUNCTION_OUTPUT_PART: WireAuditSpec = {
           type: undefined,
           audio_url: undefined,
           file_id: undefined,
+          input_audio: { fields: { data: undefined, format: undefined } },
         },
       };
     return undefined;
@@ -113,6 +115,7 @@ const CUSTOM_OUTPUT_PART: WireAuditSpec = {
           type: undefined,
           audio_url: undefined,
           file_id: undefined,
+          input_audio: { fields: { data: undefined, format: undefined } },
         },
       };
     return undefined;
@@ -150,7 +153,13 @@ const INPUT_ITEM: WireAuditSpec = {
     switch (type) {
       case "message":
         return {
-          fields: { type: undefined, role: undefined, content: INPUT_CONTENT },
+          fields: {
+            type: undefined,
+            id: undefined,
+            status: undefined,
+            role: undefined,
+            content: INPUT_CONTENT,
+          },
         };
       case "apply_patch_call":
         return {
@@ -198,6 +207,8 @@ const INPUT_ITEM: WireAuditSpec = {
         return {
           fields: {
             type: undefined,
+            id: undefined,
+            status: undefined,
             call_id: undefined,
             name: undefined,
             namespace: undefined,
@@ -208,6 +219,8 @@ const INPUT_ITEM: WireAuditSpec = {
         return {
           fields: {
             type: undefined,
+            id: undefined,
+            status: undefined,
             call_id: undefined,
             output: { items: CUSTOM_OUTPUT_PART },
           },
@@ -424,6 +437,7 @@ const OUTPUT_ITEM: WireAuditSpec = {
           fields: {
             type: undefined,
             id: undefined,
+            status: undefined,
             call_id: undefined,
             name: undefined,
             namespace: undefined,
@@ -435,6 +449,7 @@ const OUTPUT_ITEM: WireAuditSpec = {
           fields: {
             type: undefined,
             id: undefined,
+            status: undefined,
             call_id: undefined,
             output: { items: CUSTOM_OUTPUT_PART },
           },
@@ -473,13 +488,24 @@ const OUTPUT_ITEM: WireAuditSpec = {
   },
 };
 
+const CACHED_DETAILS: WireAuditSpec = {
+  fields: { cached_tokens: undefined },
+  standard: ["cache_write_tokens", "cache_write_tokens_details"],
+};
+const REASONING_DETAILS: WireAuditSpec = {
+  fields: { reasoning_tokens: undefined },
+};
+
 const USAGE: WireAuditSpec = {
   fields: {
     input_tokens: undefined,
     output_tokens: undefined,
     total_tokens: undefined,
+    // The protocol's spelling and the earlier one this mapping once used.
+    input_tokens_details: CACHED_DETAILS,
     input_token_details: { fields: { cached_tokens: undefined } },
-    output_token_details: { fields: { reasoning_tokens: undefined } },
+    output_tokens_details: REASONING_DETAILS,
+    output_token_details: REASONING_DETAILS,
   },
 };
 
@@ -494,6 +520,7 @@ const RESPONSE: WireAuditSpec = {
     incomplete_details: { fields: { reason: undefined } },
     error: { fields: { code: undefined, message: undefined } },
   },
+  standard: ["service_tier"],
 };
 
 export const RESPONSES_REQUEST: WireAuditSpec = {

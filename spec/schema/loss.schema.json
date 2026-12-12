@@ -17,11 +17,12 @@
     "reason": {
       "enum": [
         "unmapped-field",
+        "unmapped-standard-field",
         "unmapped-value",
         "unsupported-semantic",
         "degraded"
       ],
-      "description": "Every loss carries a reason code (spec/02 s3). degraded is reserved for best-effort carry with known distortion, never for drops."
+      "description": "Every loss carries a reason code (spec/02 s3). unmapped-standard-field marks a response member the face's own protocol declares that the IR does not model (spec/02 s4.1). degraded is reserved for best-effort carry with known distortion, never for drops."
     },
     "detail": {
       "type": "string",

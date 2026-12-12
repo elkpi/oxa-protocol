@@ -8,6 +8,8 @@ import {
   decodeRequest,
   decodeRequestJSON,
   decodeResponse,
+  decodeResponseJSON,
+  ResponsesStreamDecoder,
   encodeRequest,
   encodeResponse,
 } from "../src/openai/responses/index.js";
@@ -92,6 +94,102 @@ test("literal root keys do not steal a dropped unit's position", () => {
   );
 });
 
+test("reasoning ciphertext type rules", () => {
+  const resp = (cipher: unknown) =>
+    JSON.stringify({
+      id: "r",
+      object: "response",
+      status: "completed",
+      model: "m",
+      output: [
+        { type: "reasoning", id: "rs", summary: [], encrypted_content: cipher },
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Answer." }],
+        },
+      ],
+    });
+  const nulled = decodeResponseJSON(resp(null));
+  assert.deepEqual(
+    (nulled.losses ?? []).map((loss) => [loss.path, loss.reason]),
+    [["output[0]", "unsupported-semantic"]],
+  );
+  assert.throws(() => decodeResponseJSON(resp(5)));
+  const message = decodeResponseJSON(
+    JSON.stringify({
+      id: "r",
+      object: "response",
+      status: "completed",
+      model: "m",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "a" }],
+          encrypted_content: 5,
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    (message.losses ?? []).map((loss) => [loss.path, loss.reason]),
+    [["output[0].encrypted_content", "unmapped-field"]],
+  );
+  // The request entrypoint rejects a non-string reasoning ciphertext too.
+  assert.throws(() =>
+    decodeRequestJSON(
+      JSON.stringify({
+        model: "m",
+        input: [
+          { type: "message", role: "user", content: "go" },
+          {
+            type: "reasoning",
+            id: "rs",
+            summary: [{ type: "summary_text", text: "t" }],
+            encrypted_content: 5,
+          },
+        ],
+      }),
+    ),
+  );
+  // The stream snapshot entrypoint rejects it as well.
+  const decoder = new ResponsesStreamDecoder();
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.created",
+      response: {
+        id: "r",
+        object: "response",
+        status: "in_progress",
+        model: "m",
+        output: [],
+      },
+    }),
+  );
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "reasoning", id: "rs", summary: [] },
+    }),
+  );
+  assert.throws(() =>
+    decoder.feedJSON(
+      JSON.stringify({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          type: "reasoning",
+          id: "rs",
+          summary: [],
+          encrypted_content: 5,
+        },
+      }),
+    ),
+  );
+});
+
 test("dropped audio keeps its source position ahead of later fields", () => {
   const chat = chatcompletions.decodeRequestJSON(
     JSON.stringify({
@@ -141,6 +239,7 @@ import {
   parseJson,
   stringifyJson,
   type JsonObject,
+  type JsonValue,
 } from "../src/json/index.js";
 import { runNonstreamVectors } from "./nonstream-vector-runner.js";
 import {
@@ -806,6 +905,126 @@ test("rejects explicit null audio sources", () => {
   }
 });
 
+test("nested input_audio plus an extension source is a structural error", () => {
+  for (const extra of [
+    '"audio_url":"data:audio/wav;base64,QQ=="',
+    '"file_id":"f"',
+  ]) {
+    assert.throws(
+      () =>
+        decodeRequestJSON(
+          `{"model":"m","input":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"},${extra}}]}]}`,
+        ),
+      /exactly one source/,
+    );
+  }
+});
+
+// Responses encoding is unchanged by default: inline audio stays a data URL
+// (spec/19 N-AUD-2).
+test("audio encodes as a data URL by default and nested with officialAudioOutput", () => {
+  const decoded = chatcompletions.decodeRequestJSON(
+    JSON.stringify({
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Listen" },
+            {
+              type: "input_audio",
+              input_audio: { data: "QUJD", format: "mp3" },
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const audioOf = (options?: { officialAudioOutput: boolean }) => {
+    const message = (
+      encodeRequest(decoded.value, options).value.input as readonly JsonObject[]
+    )[0];
+    return (message?.content as readonly JsonObject[] | undefined)?.[1];
+  };
+  assert.deepEqual(audioOf(), {
+    type: "input_audio",
+    audio_url: "data:audio/mpeg;base64,QUJD",
+  });
+  assert.deepEqual(audioOf({ officialAudioOutput: true }), {
+    type: "input_audio",
+    input_audio: { data: "QUJD", format: "mp3" },
+  });
+  // Other inline MIME and file references keep their existing shapes.
+  const mixed = encodeRequest(
+    {
+      model: "m",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "audio",
+              source: {
+                type: "inline",
+                media_type: "audio/ogg",
+                data: "QQ==",
+              },
+            },
+          ],
+        },
+      ],
+    },
+    { officialAudioOutput: true },
+  ).value;
+  assert.deepEqual(
+    (
+      (mixed.input as readonly JsonObject[])[0]?.content as
+        | readonly JsonObject[]
+        | undefined
+    )?.[0],
+    {
+      type: "input_audio",
+      audio_url: "data:audio/ogg;base64,QQ==",
+    },
+  );
+});
+
+// Audio at a position that is not a request audio input is dropped with its
+// loss; its payload is not validated (spec/19 N-AUD-2).
+test("audio in assistant history is dropped without validating its payload", () => {
+  for (const source of [
+    42,
+    null,
+    ["QQ==", "wav"],
+    { data: "QQ==", format: "wav" },
+  ]) {
+    const { value, losses } = decodeRequest({
+      model: "m",
+      input: [
+        { role: "user", content: "go" },
+        {
+          role: "assistant",
+          content: [
+            { type: "output_text", text: "keep" },
+            { type: "input_audio", input_audio: source },
+          ] as JsonValue,
+        },
+      ],
+    });
+    assert.deepEqual(value.messages[1]?.content, [
+      { type: "text", text: "keep" },
+    ]);
+    assert.deepEqual(losses, [
+      {
+        path: "input[1].content[1]",
+        field: "type",
+        reason: "unsupported-semantic",
+        detail: "audio input has no representation on the target face",
+      },
+    ]);
+  }
+});
+
 test("response custom output rejects request-only audio", () => {
   const decoded = decodeResponse({
     id: "resp_audio",
@@ -1144,4 +1363,74 @@ test("audio native annotations follow target support", () => {
     ).length,
     0,
   );
+});
+
+test("usage detail legacy spelling follows the protocol spelling's rules", () => {
+  const base = {
+    id: "r",
+    object: "response",
+    status: "completed",
+    model: "m",
+    output: [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "OK" }],
+      },
+    ],
+    usage: {
+      input_tokens: integer(1n),
+      output_tokens: integer(1n),
+      total_tokens: integer(2n),
+    },
+  };
+  const body = (extra: Record<string, unknown>) =>
+    ({
+      ...base,
+      usage: { ...base.usage, ...extra },
+    }) as unknown as JsonObject;
+  assert.throws(() => decodeResponse(body({ input_token_details: "bad" })));
+  assert.equal(
+    decodeResponse(body({ input_token_details: null })).value.usage
+      .input_tokens_details,
+    undefined,
+  );
+  assert.throws(() =>
+    decodeResponse(
+      body({
+        input_tokens_details: { cached_tokens: 1 },
+        input_token_details: { cached_tokens: 2 },
+      }),
+    ),
+  );
+});
+
+test("a present usage detail requires its count", () => {
+  const base = {
+    id: "r",
+    object: "response",
+    status: "completed",
+    model: "m",
+    output: [],
+    usage: {
+      input_tokens: integer(1n),
+      output_tokens: integer(1n),
+      total_tokens: integer(2n),
+    },
+  };
+  for (const name of ["input_tokens_details", "input_token_details"]) {
+    assert.throws(() =>
+      decodeResponse({
+        ...base,
+        usage: { ...base.usage, [name]: {} },
+      } as unknown as JsonObject),
+    );
+    for (const bad of [-1n, 9_223_372_036_854_775_808n])
+      assert.throws(() =>
+        decodeResponse({
+          ...base,
+          usage: { ...base.usage, [name]: { cached_tokens: bad } },
+        } as unknown as JsonObject),
+      );
+  }
 });

@@ -508,9 +508,12 @@ fn decode_custom_output(
     output: &OutputValue,
     item_index: usize,
     losses: &mut Vec<Loss>,
-) -> CustomToolOutput {
+) -> Result<CustomToolOutput, Error> {
     match output {
-        OutputValue::Text(s) => CustomToolOutput::Text(s.clone()),
+        OutputValue::Text(s) => Ok(CustomToolOutput::Text(s.clone())),
+        OutputValue::Other(_) => Err(Error::new(format!(
+            "responses: output[{item_index}].output must be a string or content list"
+        ))),
         OutputValue::Parts(parts) => {
             let mut blocks = Vec::new();
             for (i, p) in parts.iter().enumerate() {
@@ -574,7 +577,7 @@ fn decode_custom_output(
                     )),
                 }
             }
-            CustomToolOutput::Content(blocks)
+            Ok(CustomToolOutput::Content(blocks))
         }
     }
 }
@@ -1079,7 +1082,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
                 let output=item.output.as_ref().ok_or_else(||Error::new(format!("responses: output[{item_index}].output is required for custom_tool_call_output")))?;
                 calls.push(Block::CustomToolResult {
                     tool_use_id: item.call_id.clone(),
-                    output: decode_custom_output(output, item_index, &mut losses),
+                    output: decode_custom_output(output, item_index, &mut losses)?,
                     native: Vec::new(),
                 });
             }
@@ -1103,7 +1106,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
             )),
         }
     }
-    let (mut stop_reason, status_losses) = decode_status(wire, has_tool_use)?;
+    let (mut stop_reason, status_losses) = decode_status(wire, has_tool_use, "")?;
     losses.extend(status_losses);
     let mut content = compactions;
     content.extend(thinkings);
@@ -1500,7 +1503,7 @@ fn decode_responses_tool_item(
     Ok(Vec::new())
 }
 
-fn decode_usage(wire: Option<&UsageWire>) -> Result<Usage, Error> {
+pub(crate) fn decode_usage(wire: Option<&UsageWire>) -> Result<Usage, Error> {
     let Some(wire) = wire else {
         return Ok(Usage::default());
     };
@@ -1512,7 +1515,7 @@ fn decode_usage(wire: Option<&UsageWire>) -> Result<Usage, Error> {
             .map(|details| {
                 nonnegative_usage(
                     details.cached_tokens,
-                    "usage.input_token_details.cached_tokens",
+                    "usage.input_tokens_details.cached_tokens",
                 )
                 .map(|cached_tokens| InputTokensDetails { cached_tokens })
             })
@@ -1522,7 +1525,7 @@ fn decode_usage(wire: Option<&UsageWire>) -> Result<Usage, Error> {
             .map(|details| {
                 nonnegative_usage(
                     details.reasoning_tokens,
-                    "usage.output_token_details.reasoning_tokens",
+                    "usage.output_tokens_details.reasoning_tokens",
                 )
                 .map(|reasoning_tokens| OutputTokensDetails { reasoning_tokens })
             })
@@ -1543,6 +1546,7 @@ fn nonnegative_usage(value: i64, path: &str) -> Result<i64, Error> {
 pub(crate) fn decode_status(
     wire: &Response,
     has_tool_use: bool,
+    prefix: &str,
 ) -> Result<(StopReason, Vec<Loss>), Error> {
     if let Some(error) = &wire.error {
         if error.code == "refusal" {
@@ -1551,7 +1555,7 @@ pub(crate) fn decode_status(
         return Ok((
             StopReason::Other,
             vec![loss(
-                "error",
+                format!("{prefix}error"),
                 "error",
                 LossReason::UnsupportedSemantic,
                 format!(
@@ -1582,7 +1586,7 @@ pub(crate) fn decode_status(
                 Ok((
                     StopReason::Other,
                     vec![loss(
-                        "incomplete_details.reason",
+                        format!("{prefix}incomplete_details.reason"),
                         "reason",
                         LossReason::UnmappedValue,
                         format!(
@@ -1595,7 +1599,7 @@ pub(crate) fn decode_status(
         STATUS_FAILED => Ok((
             StopReason::Other,
             vec![loss(
-                "error",
+                format!("{prefix}error"),
                 "error",
                 LossReason::UnsupportedSemantic,
                 "failed Responses response carries no error object",

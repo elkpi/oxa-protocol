@@ -20,6 +20,7 @@ import type { ConversionResult, Loss, LossReason } from "../../loss.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
+  encodeUsageInteger,
   parseUsageInteger,
   validateCitation,
   validateRequest,
@@ -117,6 +118,10 @@ export function decodeWebSearchCall(
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** spec/19 N-AUD-2: opts request encoding into rendering plain wav/mp3
+   * inline audio as the nested input_audio object; default off (inline audio
+   * then stays an audio_url data URL). */
+  readonly officialAudioOutput?: boolean;
 }
 
 export function decodeRequest(
@@ -344,7 +349,10 @@ function decodeRequestObject(
               if (text !== "")
                 thinking.push({ type: "thinking", thinking: text });
             }
-            if (current.encrypted_content !== undefined) {
+            if (
+              current.encrypted_content !== undefined &&
+              current.encrypted_content !== null
+            ) {
               const cipher = string(
                 current.encrypted_content,
                 `input[${index}].encrypted_content`,
@@ -1126,7 +1134,11 @@ function decodeResponseObject(
           thinking: string(part.text, `${partPath}.text`),
         });
       }
-      if (parts.length === 0 && item.encrypted_content === undefined)
+      if (
+        parts.length === 0 &&
+        (item.encrypted_content === undefined ||
+          item.encrypted_content === null)
+      )
         losses.push({
           path: `output[${index}]`,
           field: "type",
@@ -1134,7 +1146,10 @@ function decodeResponseObject(
           detail:
             "Responses reasoning output item with empty summary carries no convertible content",
         });
-      if (item.encrypted_content !== undefined) {
+      if (
+        item.encrypted_content !== undefined &&
+        item.encrypted_content !== null
+      ) {
         const cipher = string(
           item.encrypted_content,
           `output[${index}].encrypted_content`,
@@ -1288,22 +1303,53 @@ function decodeResponseObject(
       ? { input_tokens: 0n, output_tokens: 0n }
       : (() => {
           const value = object(wire.usage, "usage");
-          const inputDetails = value.input_token_details;
-          const outputDetails = value.output_token_details;
+          // Two non-null spellings for one detail are ambiguous (spec/11 §4).
+          if (
+            value.input_tokens_details != null &&
+            value.input_token_details != null
+          )
+            throw new OxaError(
+              "type-violation",
+              "responses: usage has both input_tokens_details and input_token_details",
+            );
+          if (
+            value.output_tokens_details != null &&
+            value.output_token_details != null
+          )
+            throw new OxaError(
+              "type-violation",
+              "responses: usage has both output_tokens_details and output_token_details",
+            );
+          const inputDetails =
+            value.input_tokens_details ?? value.input_token_details;
+          const outputDetails =
+            value.output_tokens_details ?? value.output_token_details;
           return {
-            input_tokens: whole(value.input_tokens, "usage.input_tokens"),
-            output_tokens: whole(value.output_tokens, "usage.output_tokens"),
+            // Totals share the detail counts' non-negative int64 range
+            // (spec/01 §4.2).
+            input_tokens: parseUsageInteger(
+              value.input_tokens === undefined
+                ? 0n
+                : whole(value.input_tokens, "usage.input_tokens"),
+              "usage.input_tokens",
+            ),
+            output_tokens: parseUsageInteger(
+              value.output_tokens === undefined
+                ? 0n
+                : whole(value.output_tokens, "usage.output_tokens"),
+              "usage.output_tokens",
+            ),
             ...(inputDetails === undefined || inputDetails === null
               ? {}
               : {
                   input_tokens_details: {
                     cached_tokens: parseUsageInteger(
                       whole(
-                        object(inputDetails, "usage.input_token_details")
+                        object(inputDetails, "usage.input_tokens_details")
                           .cached_tokens,
-                        "usage.input_token_details.cached_tokens",
+                        "usage.input_tokens_details.cached_tokens",
                       ),
-                      "usage.input_token_details.cached_tokens",
+                      "usage.input_tokens_details.cached_tokens",
                     ),
                   },
                 }),
@@ -1313,11 +1359,11 @@ function decodeResponseObject(
                   output_tokens_details: {
                     reasoning_tokens: parseUsageInteger(
                       whole(
-                        object(outputDetails, "usage.output_token_details")
+                        object(outputDetails, "usage.output_tokens_details")
                           .reasoning_tokens,
-                        "usage.output_token_details.reasoning_tokens",
+                        "usage.output_tokens_details.reasoning_tokens",
                       ),
-                      "usage.output_token_details.reasoning_tokens",
+                      "usage.output_tokens_details.reasoning_tokens",
                     ),
                   },
                 }),
@@ -1362,6 +1408,7 @@ export function encodeRequest(
   validateRequest(request);
   const losses: Loss[] = [];
   const items: JsonValue[] = [];
+  const officialAudioOutput = options.officialAudioOutput === true;
   const emitGroups = (
     messageIndex: number,
     contentIndex: number,
@@ -1683,7 +1730,7 @@ export function encodeRequest(
       ),
     ].sort((a, b) => a - b);
     if (boundaries.length === 0)
-      encodeUserMessage(items, message, index, losses);
+      encodeUserMessage(items, message, index, losses, 0, officialAudioOutput);
     else {
       let start = 0;
       for (const boundary of boundaries) {
@@ -1696,6 +1743,7 @@ export function encodeRequest(
             index,
             losses,
             start,
+            officialAudioOutput,
           );
         emitGroups(index, boundary, items);
         start = boundary;
@@ -1707,6 +1755,7 @@ export function encodeRequest(
           index,
           losses,
           start,
+          officialAudioOutput,
         );
     }
     appendCompactionItems(items, request, index);
@@ -2146,12 +2195,15 @@ export function encodeResponse(
         input_tokens: integer(response.usage.input_tokens),
         output_tokens: integer(response.usage.output_tokens),
         total_tokens: integer(
-          response.usage.input_tokens + response.usage.output_tokens,
+          encodeUsageInteger(
+            response.usage.input_tokens + response.usage.output_tokens,
+            "usage.total_tokens",
+          ),
         ),
         ...(response.usage.input_tokens_details === undefined
           ? {}
           : {
-              input_token_details: {
+              input_tokens_details: {
                 cached_tokens: integer(
                   response.usage.input_tokens_details.cached_tokens,
                 ),
@@ -2160,7 +2212,7 @@ export function encodeResponse(
         ...(response.usage.output_tokens_details === undefined
           ? {}
           : {
-              output_token_details: {
+              output_tokens_details: {
                 reasoning_tokens: integer(
                   response.usage.output_tokens_details.reasoning_tokens,
                 ),
@@ -2178,6 +2230,7 @@ function encodeUserMessage(
   messageIndex: number,
   losses: Loss[],
   offset = 0,
+  officialAudioOutput = false,
 ): void {
   const normal: { block: Block; index: number }[] = [];
   const results: {
@@ -2225,6 +2278,8 @@ function encodeUserMessage(
           result.block.output,
           `messages[${messageIndex}].content[${result.index}].output`,
           losses,
+          true,
+          officialAudioOutput,
         ),
       });
       continue;
@@ -2250,6 +2305,7 @@ function encodeUserMessage(
           block,
           `messages[${messageIndex}].content[${result.index}].content[${index}]`,
           losses,
+          officialAudioOutput,
         );
         if (encoded !== undefined) {
           hasNonText = true;
@@ -2285,6 +2341,7 @@ function encodeUserMessage(
         normal,
         `messages[${messageIndex}].content`,
         losses,
+        officialAudioOutput,
       ),
     });
 }
@@ -2383,12 +2440,18 @@ function encodeCustomOutput(
   path: string,
   losses: Loss[],
   allowAudio = true,
+  officialAudioOutput = false,
 ): JsonValue {
   if (typeof value === "string") return value;
   return value.flatMap<JsonValue>((part, i) => {
     if (part.type === "text") return [{ type: "input_text", text: part.text }];
     if (part.type === "audio" && allowAudio) {
-      const encoded = encodeResponsesAudio(part, `${path}[${i}]`, losses);
+      const encoded = encodeResponsesAudio(
+        part,
+        `${path}[${i}]`,
+        losses,
+        officialAudioOutput,
+      );
       return encoded === undefined ? [] : [encoded];
     }
     if (part.type === "audio") {
@@ -2605,6 +2668,7 @@ function encodeUserContent(
   blocks: readonly { block: Block; index: number }[],
   path: string,
   losses: Loss[],
+  officialAudioOutput: boolean,
 ): JsonValue {
   let text = "";
   let textBlocks = 0;
@@ -2706,7 +2770,12 @@ function encodeUserContent(
         });
       }
     } else if (block.type === "audio") {
-      const encoded = encodeResponsesAudio(block, `${path}[${index}]`, losses);
+      const encoded = encodeResponsesAudio(
+        block,
+        `${path}[${index}]`,
+        losses,
+        officialAudioOutput,
+      );
       if (encoded !== undefined) {
         otherBlocks += 1;
         parts.push(encoded);
@@ -3658,13 +3727,43 @@ function decodeResponsesAudio(
   readonly block?: Extract<Block, { type: "audio" }>;
   readonly loss?: Loss;
 } {
+  const hasNested = part.input_audio !== undefined;
   const hasURL = part.audio_url !== undefined;
   const hasFile = part.file_id !== undefined;
-  if (hasURL === hasFile)
+  const sourceCount =
+    (hasNested ? 1 : 0) + (hasURL ? 1 : 0) + (hasFile ? 1 : 0);
+  if (sourceCount !== 1)
     throw new OxaError(
       "type-violation",
       `responses: ${path}: input_audio requires exactly one source`,
     );
+  if (hasNested) {
+    const nested = object(part.input_audio, `${path}.input_audio`);
+    const data = string(nested.data, `${path}.input_audio.data`);
+    const format = string(nested.format, `${path}.input_audio.format`);
+    if (data.length === 0 || format.length === 0)
+      throw new OxaError(
+        "type-violation",
+        `responses: ${path}: input_audio requires data and format`,
+      );
+    let media: string;
+    switch (format) {
+      case "wav":
+        media = "audio/wav";
+        break;
+      case "mp3":
+        media = "audio/mpeg";
+        break;
+      default:
+        return { loss: audioLoss(path) };
+    }
+    return {
+      block: {
+        type: "audio",
+        source: { type: "inline", media_type: media, data },
+      },
+    };
+  }
   if (hasFile) {
     const id = nonEmptyString(
       string(part.file_id, `${path}.file_id`),
@@ -3767,12 +3866,36 @@ function escapeAudioMime(mime: string): string {
   return encoded.join(";");
 }
 
+function inlineAudioNestedFormat(mediaType: string): "wav" | "mp3" | undefined {
+  switch (mediaType.toLowerCase()) {
+    case "audio/wav":
+    case "audio/x-wav":
+    case "audio/wave":
+    case "audio/vnd.wave":
+      return "wav";
+    case "audio/mpeg":
+    case "audio/mp3":
+      return "mp3";
+    default:
+      return undefined;
+  }
+}
+
 function encodeResponsesAudio(
   block: Extract<Block, { type: "audio" }>,
   path: string,
   losses: Loss[],
+  officialAudioOutput: boolean,
 ): JsonValue | undefined {
   if (block.source.type === "inline") {
+    const format = officialAudioOutput
+      ? inlineAudioNestedFormat(block.source.media_type)
+      : undefined;
+    if (format !== undefined)
+      return {
+        type: "input_audio",
+        input_audio: { data: block.source.data, format },
+      };
     const media = escapeAudioMime(block.source.media_type);
     return {
       type: "input_audio",

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -78,6 +80,10 @@ inline constexpr std::string_view EVENT_TYPE_RESPONSE_FAILED = "response.failed"
 
 struct Options {
     modelmap::Table model_map;
+    // spec/19 N-AUD-2: opts request encoding into rendering plain wav/mp3
+    // inline audio as the nested input_audio {data, format} object; default
+    // off, so inline audio stays an audio_url data URL.
+    bool official_audio_output = false;
 };
 
 // Non-streaming converters (spec/11 §4).
@@ -139,6 +145,24 @@ private:
 
     bool block_open_ = false;
     bool skipped_part_ = false;
+    // "content" or "summary" while a skipped part is open, so only the
+    // matching done event can close it (spec/20 N-S-3).
+    std::string open_skipped_member_;
+    // Streamed item identities let a terminal snapshot be matched by id and
+    // type rather than array position. Skipped items and parts are keyed by
+    // output index; a skipped part also remembers its native type so a reused
+    // snapshot position is not absorbed (spec/20 N-S-3).
+    struct OutputItemIdentity {
+        std::string id;
+        std::string kind;
+    };
+    struct SkippedPartRecord {
+        std::string member;
+        std::string part_type;
+    };
+    std::map<std::int64_t, OutputItemIdentity> item_identities_;
+    std::set<std::int64_t> skipped_items_;
+    std::map<std::int64_t, std::map<std::int64_t, SkippedPartRecord>> skipped_parts_;
     std::int64_t block_index_ = 0;
     std::int64_t content_index_ = 0;
     bool text_done_ = false;
@@ -146,6 +170,7 @@ private:
     Status require_started(std::string_view event_type);
     Status require_active_item(const json::Value& ev, std::string_view event_type);
     Status require_function_call(const json::Value& ev, std::string_view event_type);
+    std::vector<std::string> absorbed_event_paths(const json::Value& event) const;
     ir::Loss unsupported_item_loss(std::int64_t output_index, std::string_view item_type);
     StatusOr<std::vector<ir::Event>> replay_function_call(const StreamFunctionCall& call);
     struct StreamCustomToolCall {

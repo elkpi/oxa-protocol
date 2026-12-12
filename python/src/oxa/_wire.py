@@ -6,6 +6,7 @@ from functools import wraps
 from typing import Any
 
 from oxa.ir import Loss
+from oxa.ir.constants import LOSS_UNMAPPED_STANDARD_FIELD
 from oxa._wire_fields import PROFILES
 
 
@@ -195,6 +196,22 @@ def raw_field(raw: str | RawDocument, path: str) -> str | None:
     return document.field(path)
 
 
+def part_source_path(path: str) -> str | None:
+    """Map an output item's content or summary member path to its part source path."""
+    if not path.startswith("output["):
+        return None
+    close = path.find("]")
+    if close < 0:
+        return None
+    tail = path[close + 1 :]
+    if not (tail.startswith(".content[") or tail.startswith(".summary[")):
+        return None
+    part_close = tail.find("]")
+    if part_close < 0:
+        return None
+    return "part" + tail[part_close + 1 :]
+
+
 def _audit(
     wire: dict[str, Any],
     face: str,
@@ -217,6 +234,13 @@ def _audit(
         for loss in existing
         if loss.field == "extra_content"
     )
+    # A skipped part is carried as the event's `part` member; absorb its
+    # children so an unmodeled field inside the dropped unit does not produce
+    # a second loss (spec/02 §4, spec/20 N-S-3).
+    for path in list(dropped):
+        part_source = part_source_path(path)
+        if part_source is not None:
+            dropped.add(part_source)
     # Chunk array positions of native units already reported unsupported are
     # absorbed too, so their later deltas add no audit losses (spec/20 N-S-10).
     for path in absorbed_paths:
@@ -272,10 +296,23 @@ def _audit(
             child_path = path + (key,)
             if child_path not in positions:
                 positions[child_path] = len(positions)
+            if key == "$standard":
+                # Positional tool-change extras are retained, not dropped.
+                if shape == "additional_tools_item":
+                    continue
+                losses.append(
+                    Loss(path=format_path(child_path), field=key, reason="unmapped-field")
+                )
+                continue
             if key in fields:
                 visit(child, fields[key], child_path)
             elif shape != "additional_tools_item":
-                losses.append(Loss(path=format_path(child_path), field=key, reason="unmapped-field"))
+                reason = (
+                    LOSS_UNMAPPED_STANDARD_FIELD
+                    if key in fields.get("$standard", ())
+                    else "unmapped-field"
+                )
+                losses.append(Loss(path=format_path(child_path), field=key, reason=reason))
 
     visit(wire, kind, ())
     return losses, positions
@@ -295,7 +332,7 @@ def _source_path_tuple(p_tuple: tuple[str | int, ...], positions: dict[tuple[str
         item = ("item", *tail)
         if item in positions:
             return item
-        if len(tail) >= 2 and tail[0] == "content" and isinstance(tail[1], int):
+        if len(tail) >= 2 and tail[0] in ("content", "summary") and isinstance(tail[1], int):
             part = ("part", *tail[2:])
             if part in positions:
                 return part
@@ -379,18 +416,19 @@ def audit_feed(face: str):
             skipped_indexes = getattr(self, "_skipped", ())
             idx = wire.get("index")
             is_skipped = idx in skipped_indexes if idx is not None else False
-            if not is_skipped and getattr(self, "_skipped_item", False):
-                is_skipped = True
             before = len(self._losses)
             try:
                 events = function(self, wire, document or "")
+                absorbed = tuple(getattr(self, "_skipped_tool_positions", ()))
+                if hasattr(self, "_absorbed_event_paths"):
+                    absorbed += tuple(self._absorbed_event_paths(wire))
                 audited, positions = _audit(
                     wire,
                     face,
                     "event",
                     document,
                     self._losses[before:],
-                    absorbed_paths=tuple(getattr(self, "_skipped_tool_positions", ())),
+                    absorbed_paths=absorbed,
                     shape_overrides=getattr(self, "_tool_call_shapes", None),
                 )
                 if is_skipped:

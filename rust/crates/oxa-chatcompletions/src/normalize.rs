@@ -175,6 +175,11 @@ fn decode_content_part(
                     "chatcompletions: {path}[{index}].input_audio is required"
                 )));
             };
+            if audio.invalid {
+                return Err(Error::new(format!(
+                    "chatcompletions: {path}[{index}].input_audio must be an object with string data and format"
+                )));
+            }
             if audio.data.is_empty() || audio.format.is_empty() {
                 return Err(Error::new(format!(
                     "chatcompletions: {path}[{index}].input_audio requires data and format"
@@ -874,6 +879,7 @@ pub(crate) fn encode_user_content(
                             input_audio: Some(InputAudioWire {
                                 data: data.clone(),
                                 format: format.into(),
+                                invalid: false,
                             }),
                             ..Default::default()
                         });

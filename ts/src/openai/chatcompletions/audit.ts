@@ -204,13 +204,30 @@ const USAGE: WireAuditSpec = {
     prompt_tokens: undefined,
     completion_tokens: undefined,
     total_tokens: undefined,
-    prompt_tokens_details: { fields: { cached_tokens: undefined } },
-    completion_tokens_details: { fields: { reasoning_tokens: undefined } },
+    prompt_tokens_details: {
+      fields: { cached_tokens: undefined },
+      standard: [
+        "audio_tokens",
+        "cache_write_tokens",
+        "image_tokens",
+        "text_tokens",
+      ],
+    },
+    completion_tokens_details: {
+      fields: { reasoning_tokens: undefined },
+      standard: [
+        "accepted_prediction_tokens",
+        "audio_tokens",
+        "rejected_prediction_tokens",
+        "text_tokens",
+      ],
+    },
   },
 };
 
 const CHOICE: WireAuditSpec = {
   fields: { index: undefined, message: MESSAGE, finish_reason: undefined },
+  standard: ["logprobs"],
 };
 
 const STREAM_OPTIONS: WireAuditSpec = {
@@ -255,6 +272,7 @@ export const CHAT_RESPONSE: WireAuditSpec = {
     choices: { items: CHOICE },
     usage: USAGE,
   },
+  standard: ["service_tier", "system_fingerprint"],
 };
 
 const FUNCTION_TOOL_DELTA: WireAuditSpec = {
@@ -299,6 +317,7 @@ const DELTA: WireAuditSpec = {
 
 const CHOICE_DELTA: WireAuditSpec = {
   fields: { index: undefined, delta: DELTA, finish_reason: undefined },
+  standard: ["logprobs"],
 };
 
 export const CHAT_CHUNK: WireAuditSpec = {
@@ -310,4 +329,5 @@ export const CHAT_CHUNK: WireAuditSpec = {
     choices: { items: CHOICE_DELTA },
     usage: USAGE,
   },
+  standard: ["service_tier", "system_fingerprint"],
 };

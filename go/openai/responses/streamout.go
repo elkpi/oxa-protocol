@@ -298,8 +298,18 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		}
 
 	case ir.MessageDelta:
+		// Build and fully validate the terminal event before mutating any
+		// state, so a rejected event — grammar order, usage shape, counts,
+		// derived total, or stop reason — leaves no partial output, rolls the
+		// loss ordinal back, and can be retried (spec/20 §2.2).
 		if !e.started || e.activeBlock != nil || e.delta {
+			e.eventOrdinal--
 			return nil, nil, fmt.Errorf("responses: MessageDelta out of grammar order")
+		}
+		terminal, losses, err := e.terminal(event)
+		if err != nil {
+			e.eventOrdinal--
+			return nil, nil, err
 		}
 		var out []*StreamEvent
 		if e.activeItem != nil {
@@ -309,16 +319,15 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			case streamReasoningOutputItem:
 				out = append(out, e.closeReasoningItem())
 			case streamWebSearchBlock:
+				e.eventOrdinal--
 				return nil, nil, fmt.Errorf("responses: MessageDelta before web_search_call block stop")
 			case streamCompactionBlock:
+				e.eventOrdinal--
 				return nil, nil, fmt.Errorf("responses: MessageDelta before compaction block stop")
 			default:
+				e.eventOrdinal--
 				return nil, nil, fmt.Errorf("responses: MessageDelta with an uncompleted function_call item")
 			}
-		}
-		terminal, losses, err := e.terminal(event)
-		if err != nil {
-			return nil, nil, err
 		}
 		terminal.Response.Output = make([]OutputItem, len(e.completed))
 		copy(terminal.Response.Output, e.completed)
@@ -636,9 +645,19 @@ func unwrapStreamIRString(raw json.RawMessage) (string, error) {
 }
 
 func (e *StreamEncoder) terminal(delta ir.MessageDelta) (*StreamEvent, []ir.Loss, error) {
+	totalTokens, err := derivedTotalTokens(delta.Usage.InputTokens, delta.Usage.OutputTokens)
+	if err != nil {
+		return nil, nil, err
+	}
+	if delta.Usage.InputTokensDetails != nil && delta.Usage.InputTokensDetails.CachedTokens != nil && *delta.Usage.InputTokensDetails.CachedTokens < 0 {
+		return nil, nil, fmt.Errorf("responses: usage.input_tokens_details.cached_tokens must be a non-negative integer")
+	}
+	if delta.Usage.OutputTokensDetails != nil && delta.Usage.OutputTokensDetails.ReasoningTokens != nil && *delta.Usage.OutputTokensDetails.ReasoningTokens < 0 {
+		return nil, nil, fmt.Errorf("responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer")
+	}
 	usage := &UsageWire{
 		InputTokens: delta.Usage.InputTokens, OutputTokens: delta.Usage.OutputTokens,
-		TotalTokens: delta.Usage.InputTokens + delta.Usage.OutputTokens,
+		TotalTokens: totalTokens,
 	}
 	if delta.Usage.InputTokensDetails != nil && delta.Usage.InputTokensDetails.CachedTokens != nil {
 		usage.InputTokenDetails = &InputTokenDetailsWire{

@@ -17,6 +17,7 @@ export type {
   ResponsesOutputContentPart,
   ResponsesOutputItem,
   ResponsesOutputTextPart,
+  ResponsesSummaryTextPart,
   ResponsesUnknownContentPart,
   ResponsesResponse,
   ResponsesStreamEvent,

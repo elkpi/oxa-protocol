@@ -1,0 +1,15 @@
+{
+  "name": "chatcompletions.nonstream.response-unknown-member-to-ir",
+  "description": "A response member no protocol schema declares stays unmapped-field, so a caller can keep it fatal while admitting unmapped-standard-field (spec/02 s4.1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "chatcompletions"},
+  "input": {"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m","service_tier":"default","vendor_extension":{"load_bearing":true},"choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}},
+  "expected_ir": {"specVersion":"0.3.0","id":"chatcmpl-1","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3}},
+  "expected_losses": [
+    {"path":"service_tier","field":"service_tier","reason":"unmapped-standard-field"},
+    {"path":"vendor_extension","field":"vendor_extension","reason":"unmapped-field"}
+  ],
+  "tags": ["response", "loss", "standard-unmapped"]
+}

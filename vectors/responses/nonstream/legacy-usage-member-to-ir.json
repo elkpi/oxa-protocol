@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.legacy-usage-member-to-ir",
+  "description": "The legacy usage detail spelling maps the known count, while its other fields remain unmapped extensions.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":0,"input_token_details":{"cached_tokens":0,"cache_write_tokens":2}}},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}},
+  "expected_losses": [{"path":"usage.input_token_details.cache_write_tokens","field":"cache_write_tokens","reason":"unmapped-field"}],
+  "tags": ["response", "usage", "loss"]
+}

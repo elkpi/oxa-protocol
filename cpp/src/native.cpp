@@ -34,6 +34,13 @@ Status validate_annotations(const std::vector<NativeAnnotation>& annotations,
         if (ann.omission.has_value() && ann.omission->field.empty()) {
             return invalid_argument(std::string(path) + ".native[" + std::to_string(i) + "]: omission field cannot be empty");
         }
+        if (ann.omission.has_value() && ann.omission->reason != std::string(LOSS_UNMAPPED_FIELD) &&
+            ann.omission->reason != std::string(LOSS_UNMAPPED_VALUE) &&
+            ann.omission->reason != std::string(LOSS_UNSUPPORTED_SEMANTIC) &&
+            ann.omission->reason != std::string(LOSS_DEGRADED)) {
+            return invalid_argument(std::string(path) + ".native[" + std::to_string(i) +
+                                    "]: omission reason is not one of the four request reasons");
+        }
         std::string key = ann.source + ":" + ann.kind;
         if (!seen.insert(key).second) {
             return invalid_argument(std::string(path) + ": duplicate native annotation for " + key);

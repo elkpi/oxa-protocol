@@ -113,7 +113,7 @@ class CrossVectorsTest(unittest.TestCase):
             return
 
         vectors = load_cross_vectors(root)
-        self.assertEqual(len(vectors), 197, "expected 197 cross nonstream vectors")
+        self.assertEqual(len(vectors), 199, "expected 199 cross nonstream vectors")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):

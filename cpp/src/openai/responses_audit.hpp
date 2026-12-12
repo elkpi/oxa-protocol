@@ -4,7 +4,8 @@
 
 namespace oxa::openai::responses {
 inline const detail::AuditProfile& wire_profile() {
-    static const detail::AuditProfile profile{
+    static const detail::AuditProfile profile = [] {
+        detail::AuditProfile p{
         {{"request", {{"model", ""}, {"input", "input_item[]"}, {"instructions", ""}, {"temperature", ""}, {"top_p", ""}, {"max_output_tokens", ""}, {"tools", "tool[]"}, {"tool_choice", "tool_choice"}, {"parallel_tool_calls", ""}, {"prompt_cache_key", ""}, {"prompt_cache_options", "prompt_cache_options_def"}, {"context_management", "context_management_entry[]"}, {"text", "text_params"}, {"reasoning", "reasoning"}, {"top_logprobs", ""}, {"metadata", ""}}},
          {"prompt_cache_options_def", {{"mode", ""}, {"ttl", ""}}},
          {"context_management_compaction", {{"type", ""}, {"compact_threshold", ""}}},
@@ -13,8 +14,8 @@ inline const detail::AuditProfile& wire_profile() {
          {"input_message", {{"type", ""}, {"id", ""}, {"status", ""}, {"role", ""}, {"content", "input_part[]"}}},
          {"additional_tools_item", {{"type", ""}, {"role", ""}, {"id", ""}, {"status", ""}, {"tools", "tool[]"}}},
          {"function_call", {{"type", ""}, {"id", ""}, {"status", ""}, {"call_id", ""}, {"name", ""}, {"namespace", ""}, {"arguments", ""}}},
-         {"custom_call", {{"type", ""}, {"id", ""}, {"call_id", ""}, {"name", ""}, {"namespace", ""}, {"input", ""}}},
-         {"custom_output", {{"type", ""}, {"id", ""}, {"call_id", ""}, {"output", "custom_output_part[]"}}},
+         {"custom_call", {{"type", ""}, {"id", ""}, {"status", ""}, {"call_id", ""}, {"name", ""}, {"namespace", ""}, {"input", ""}}},
+         {"custom_output", {{"type", ""}, {"id", ""}, {"status", ""}, {"call_id", ""}, {"output", "custom_output_part[]"}}},
          {"function_output", {{"type", ""}, {"id", ""}, {"status", ""}, {"call_id", ""}, {"output", "function_output_part[]"}}},
          {"reasoning_item", {{"type", ""}, {"id", ""}, {"status", ""}, {"summary", "summary_part[]"}, {"encrypted_content", ""}}},
          {"web_search_call", {{"type", ""}, {"id", ""}, {"status", ""}, {"action", ""}}},
@@ -22,8 +23,9 @@ inline const detail::AuditProfile& wire_profile() {
          {"plain_part", {{"type", ""}, {"text", ""}, {"annotations", ""}, {"prompt_cache_breakpoint", "prompt_cache_breakpoint_def"}}},
          {"input_image", {{"type", ""}, {"image_url", ""}, {"prompt_cache_breakpoint", "prompt_cache_breakpoint_def"}}},
          {"input_file", {{"type", ""}, {"file_id", ""}, {"file_url", ""}, {"file_data", ""}, {"filename", ""}, {"detail", ""}, {"prompt_cache_breakpoint", "prompt_cache_breakpoint_def"}}},
-         {"input_audio", {{"type", ""}, {"audio_url", ""}, {"file_id", ""}}},
-         {"function_output_part", {{"type", ""}, {"text", ""}, {"audio_url", ""}, {"file_id", ""}}},
+         {"input_audio", {{"type", ""}, {"audio_url", ""}, {"file_id", ""}, {"input_audio", "input_audio_payload"}}},
+         {"function_output_text_part", {{"type", ""}, {"text", ""}}},
+         {"input_audio_payload", {{"data", ""}, {"format", ""}}},
          {"refusal_part", {{"type", ""}, {"refusal", ""}}},
          {"output_message", {{"type", ""}, {"id", ""}, {"status", ""}, {"role", ""}, {"content", "output_part[]"}}},
          {"container_tool", {{"type", ""}, {"name", ""}, {"description", ""}, {"tools", "tool[]"}}},
@@ -36,8 +38,9 @@ inline const detail::AuditProfile& wire_profile() {
          {"schema_format", {{"type", ""}, {"name", ""}, {"description", ""}, {"schema", ""}, {"strict", ""}}},
          {"custom_grammar_format", {{"type", ""}, {"syntax", ""}, {"definition", ""}}},
          {"reasoning", {{"effort", ""}, {"summary", ""}}},
-         {"usage", {{"input_tokens", ""}, {"output_tokens", ""}, {"total_tokens", ""}, {"input_token_details", "input_detail"}, {"output_token_details", "output_detail"}}},
+         {"usage", {{"input_tokens", ""}, {"output_tokens", ""}, {"total_tokens", ""}, {"input_tokens_details", "input_detail"}, {"input_token_details", "legacy_input_detail"}, {"output_tokens_details", "output_detail"}, {"output_token_details", "output_detail"}}},
          {"input_detail", {{"cached_tokens", ""}}},
+         {"legacy_input_detail", {{"cached_tokens", ""}}},
          {"output_detail", {{"reasoning_tokens", ""}}},
          {"incomplete", {{"reason", ""}}},
          {"response_event", {{"type", ""}, {"response", "response"}, {"sequence_number", ""}}},
@@ -74,6 +77,8 @@ inline const detail::AuditProfile& wire_profile() {
                                   {PART_TYPE_INPUT_FILE, "input_file"},
                                   {"input_audio", "input_audio"},
                                   {"refusal", "refusal_part"}}, ""}},
+         {"function_output_part", {"type", {{PART_TYPE_INPUT_TEXT, "function_output_text_part"},
+                                             {"input_audio", "input_audio"}}, ""}},
          {"custom_output_part", {"type", {{PART_TYPE_INPUT_TEXT, "plain_part"},
                                           {PART_TYPE_INPUT_IMAGE, "input_image"},
                                           {"input_audio", "input_audio"}}, ""}},
@@ -116,7 +121,14 @@ inline const detail::AuditProfile& wire_profile() {
                              {EVENT_TYPE_RESPONSE_FUNCTION_CALL_ARGS_DONE, "args_done_event"},
                              {EVENT_TYPE_RESPONSE_CUSTOM_TOOL_INPUT_DELTA, "custom_input_delta_event"},
                              {EVENT_TYPE_RESPONSE_CUSTOM_TOOL_INPUT_DONE, "custom_input_done_event"}}, ""}}}
-    };
+        };
+        p.standard = {
+            {"response", {"service_tier"}},
+            {"input_detail", {"cache_write_tokens", "cache_write_tokens_details"}},
+        };
+        return p;
+    }();
     return profile;
 }
+
 }

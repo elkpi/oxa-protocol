@@ -1,0 +1,31 @@
+{
+  "name": "responses.nonstream.reasoning-null-encrypted-content-response-to-ir",
+  "description": "A JSON null encrypted_content on a response reasoning item is absent, so an empty summary still records the unsupported-semantic loss and does not fail the decode (spec/11 N-R-13).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {
+    "id": "r",
+    "object": "response",
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {"type": "reasoning", "id": "rs", "summary": [], "encrypted_content": null},
+      {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Answer.", "annotations": []}]}
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [{"type": "text", "text": "Answer."}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 1}
+  },
+  "expected_losses": [
+    {"path": "output[0]", "field": "type", "reason": "unsupported-semantic"}
+  ],
+  "tags": ["response", "reasoning", "loss", "n-r-13"]
+}

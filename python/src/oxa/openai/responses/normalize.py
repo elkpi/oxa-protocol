@@ -593,8 +593,11 @@ def decode_assistant_run(
                             f"Responses reasoning summary type {part_type!r} has no IR equivalent",
                         )
                     )
-            if item.get("encrypted_content"):
-                thinkings.append(EncryptedContentBlock(data=item["encrypted_content"]))
+            enc = item.get("encrypted_content")
+            if enc is not None and not isinstance(enc, str):
+                raise ValueError(f"responses: input[{index}].encrypted_content must be a string")
+            if enc:
+                thinkings.append(EncryptedContentBlock(data=enc))
             index += 1
             continue
         if kind == "apply_patch_call":
@@ -678,8 +681,7 @@ def decode_output_run(
                 for part_index, part in enumerate(raw_output):
                     path = f"input[{index}].output[{part_index}]"
                     if not isinstance(part, dict):
-                        losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC))
-                        continue
+                        raise ValueError(f"responses: {path} must be an object")
                     ptype = part.get("type", "")
                     if ptype == PART_TYPE_INPUT_TEXT:
                         blocks.append(TextBlock(text=part.get("text", "")))
@@ -703,8 +705,7 @@ def decode_output_run(
                 for part_index, part in enumerate(output):
                     path = f"input[{index}].output[{part_index}]"
                     if not isinstance(part, dict):
-                        losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "custom tool output content is not supported"))
-                        continue
+                        raise ValueError(f"responses: {path} must be an object")
                     ptype = part.get("type", "")
                     if ptype == PART_TYPE_INPUT_TEXT:
                         mapped.append(TextBlock(text=part.get("text", "")))
@@ -848,7 +849,9 @@ def encode_image_block(
     )
 
 
-def encode_user_content(blocks: list[Block], positions: list[int], path: str) -> tuple[Any, list[Loss]]:
+def encode_user_content(
+    blocks: list[Block], positions: list[int], path: str, official_audio_output: bool = False
+) -> tuple[Any, list[Loss]]:
     parts: list[dict[str, Any]] = []
     text_chunks: list[str] = []
     has_image = False
@@ -948,7 +951,9 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
                         break
                 parts.append(part)
         elif isinstance(block, AudioBlock):
-            encoded_audio = _encode_audio_part(block, f"{path}[{index}]", losses)
+            encoded_audio = _encode_audio_part(
+                block, f"{path}[{index}]", losses, official_audio_output
+            )
             if encoded_audio is not None:
                 other_blocks += 1
                 parts.append(encoded_audio)
@@ -1011,6 +1016,7 @@ def encode_user_message(
     message: IrMessage,
     path: str,
     offset: int = 0,
+    official_audio_output: bool = False,
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
     normal: list[Block] = []
     normal_positions: list[int] = []
@@ -1066,7 +1072,12 @@ def encode_user_message(
                         if img_loss is not None: losses.append(img_loss)
                         elif part is not None: output.append(part)
                     elif isinstance(inner, AudioBlock):
-                        encoded_audio = _encode_audio_part(inner, f"{path}.content[{index}].output[{c_idx}]", losses)
+                        encoded_audio = _encode_audio_part(
+                            inner,
+                            f"{path}.content[{index}].output[{c_idx}]",
+                            losses,
+                            official_audio_output,
+                        )
                         if encoded_audio is not None:
                             output.append(encoded_audio)
                     else:
@@ -1095,6 +1106,7 @@ def encode_user_message(
                     inner,
                     f"{path}.content[{index}].content[{c_idx}]",
                     losses,
+                    official_audio_output,
                 )
                 if encoded_audio is not None:
                     has_non_text = True
@@ -1126,7 +1138,9 @@ def encode_user_message(
         )
 
     if normal or not results:
-        content, c_losses = encode_user_content(normal, normal_positions, f"{path}.content")
+        content, c_losses = encode_user_content(
+            normal, normal_positions, f"{path}.content", official_audio_output
+        )
         items.append(
             {
                 "role": ROLE_USER,
@@ -1348,10 +1362,25 @@ def content_system(blocks: list[Block], path: str) -> tuple[list[SystemBlock], l
 def _decode_audio_part(
     part: dict[str, Any], path: str
 ) -> tuple[list[Block], list[Loss]]:
+    has_nested = "input_audio" in part
     has_url = "audio_url" in part
     has_file = "file_id" in part
-    if has_url == has_file:
+    if (1 if has_nested else 0) + (1 if has_url else 0) + (1 if has_file else 0) != 1:
         raise ValueError(f"responses: {path}: input_audio requires exactly one source")
+    if has_nested:
+        nested = part["input_audio"]
+        if not isinstance(nested, dict):
+            raise TypeError(f"{path}.input_audio must be an object")
+        data = nested.get("data")
+        fmt = nested.get("format")
+        if not isinstance(data, str) or not isinstance(fmt, str) or not data or not fmt:
+            raise TypeError(f"{path}.input_audio requires data and format")
+        media = {"wav": "audio/wav", "mp3": "audio/mpeg"}.get(fmt)
+        if media is None:
+            return [], [
+                loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "audio input has no representation on the target face")
+            ]
+        return [AudioBlock(source=AudioSource(type="inline", media_type=media, data=data))], []
     if has_file:
         fid = part["file_id"]
         if not isinstance(fid, str) or not fid:
@@ -1445,10 +1474,29 @@ def _escape_audio_mime(mime: str) -> str:
     return ";".join(encoded)
 
 
+def _inline_audio_nested_format(media_type: str) -> str | None:
+    key = media_type.lower()
+    if key in ("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"):
+        return "wav"
+    if key in ("audio/mpeg", "audio/mp3"):
+        return "mp3"
+    return None
+
+
 def _encode_audio_part(
-    block: AudioBlock, path: str, losses: list[Loss]
+    block: AudioBlock, path: str, losses: list[Loss], official_audio_output: bool = False
 ) -> dict[str, Any] | None:
     if block.source.type == "inline":
+        fmt = (
+            _inline_audio_nested_format(block.source.media_type)
+            if official_audio_output
+            else None
+        )
+        if fmt is not None:
+            return {
+                "type": "input_audio",
+                "input_audio": {"data": block.source.data, "format": fmt},
+            }
         media = _escape_audio_mime(block.source.media_type)
         return {
             "type": "input_audio",

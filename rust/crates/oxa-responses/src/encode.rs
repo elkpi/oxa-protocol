@@ -183,7 +183,15 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 .any(|group| group.message_index == index && group.content_index == pos as isize)
             {
                 if start < pos {
-                    encode_message_segment(message, start, pos, index, &mut items, &mut losses);
+                    encode_message_segment(
+                        message,
+                        start,
+                        pos,
+                        index,
+                        &mut items,
+                        &mut losses,
+                        config.official_audio_output,
+                    );
                 }
                 append_tool_groups(req, index, pos as isize, &mut items, &mut losses)?;
                 start = pos;
@@ -197,6 +205,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 index,
                 &mut items,
                 &mut losses,
+                config.official_audio_output,
             );
         }
         append_compaction_items(&mut items, req, index as isize);
@@ -959,13 +968,19 @@ fn encode_message_segment(
     index: usize,
     items: &mut Vec<InputItem>,
     losses: &mut Vec<Loss>,
+    official_audio_output: bool,
 ) {
     let segment = oxa_ir::Message {
         role: message.role,
         content: message.content[start..end].to_vec(),
     };
     let (output, new_losses) = match message.role {
-        oxa_ir::Role::User => encode_user_message(&segment, &format!("messages[{index}]"), start),
+        oxa_ir::Role::User => encode_user_message(
+            &segment,
+            &format!("messages[{index}]"),
+            start,
+            official_audio_output,
+        ),
         oxa_ir::Role::Assistant => {
             encode_assistant_message(&segment.content, &format!("messages[{index}].content"))
         }

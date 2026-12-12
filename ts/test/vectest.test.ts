@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { resolve } from "node:path";
 
@@ -249,10 +250,20 @@ test("finds and loads repository vectors without native JSON coercion", () => {
   const vectors = loadVectors(root);
   // SystemOne Jev vectors are Go-only until that face joins the TypeScript
   // wave (spec/17); the loader walks the whole vectors/ tree.
-  assert.equal(vectors.length, 927);
+  const manifest = JSON.parse(
+    readFileSync(resolve(root, "vectors/manifest.json"), "utf8"),
+  ) as { vectors: readonly { file: string }[] };
+  assert.equal(vectors.length, manifest.vectors.length);
   assert.equal(
     vectors.filter((vector) => vector.document.spec_version === "0.2.0").length,
-    420,
+    manifest.vectors.filter(
+      (entry) =>
+        (
+          JSON.parse(
+            readFileSync(resolve(root, "vectors", entry.file), "utf8"),
+          ) as { spec_version: string }
+        ).spec_version === "0.2.0",
+    ).length,
   );
   assert.ok(
     vectors.some(

@@ -43,15 +43,12 @@ pub fn run_cross_in(
     let executed = matched.len();
     let mut report = Report::default();
     for vector in &matched {
-        // Cross vectors whose target is chatcompletions run the target encoder
-        // with Gemini-compatible output when the vector opts in (N-CC-18).
-        if vector.target.protocol == "chatcompletions"
-            && vector.tags.iter().any(|tag| tag == "gemini-compat-encode")
-        {
-            target.set_vector_tags(&["gemini-compat-encode".to_string()]);
-        } else {
-            target.set_vector_tags(&[]);
-        }
+        // A vector's tags carry the target encoder's encode options: the
+        // target turns on the options it recognizes (the N-CC-18
+        // "gemini-compat-encode" tag on a Chat target, the N-AUD-2
+        // "official-audio-encode" tag on a Responses target) and ignores the
+        // rest.
+        target.set_vector_tags(&vector.tags);
         run_cross_vector(source, target, vector, &mut report);
         target.set_vector_tags(&[]);
     }
