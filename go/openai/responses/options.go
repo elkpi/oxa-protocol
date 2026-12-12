@@ -1,6 +1,6 @@
 package responses
 
-import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
+import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 
 // options carries per-converter configuration. The package-level conversion
 // functions accept variadic Options; with none supplied the model table
@@ -11,6 +11,9 @@ type options struct {
 	// schemaFallbackName names an anonymous response format. Only the
 	// strict-schema entry point reads it (spec/23 N-SC-17).
 	schemaFallbackName string
+	// officialAudioOutput opts request encoding into rendering plain wav/mp3
+	// inline audio as the nested input_audio object (spec/19 N-AUD-2).
+	officialAudioOutput bool
 }
 
 // Option configures a converter.
@@ -31,6 +34,17 @@ func WithModelMap(t modelmap.Table) Option {
 func WithSchemaFallbackName(name string) Option {
 	return func(o *options) {
 		o.schemaFallbackName = name
+	}
+}
+
+// WithOfficialAudioOutput opts request encoding into writing a plain wav/mp3
+// inline audio block as the nested {"data","format"} input_audio object
+// (spec/19 N-AUD-2). Without it inline audio is encoded as an audio_url data
+// URL, which is the only inline shape the Codex content model defines. It
+// applies to user messages and to ordinary and custom tool results.
+func WithOfficialAudioOutput() Option {
+	return func(o *options) {
+		o.officialAudioOutput = true
 	}
 }
 

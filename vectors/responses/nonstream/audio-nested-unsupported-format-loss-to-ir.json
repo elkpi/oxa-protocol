@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-nested-unsupported-format-loss-to-ir",
+  "description": "An unsupported nested audio format is a whole-block loss that absorbs unknown fields on the dropped part and input_audio object.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"model": "m", "input": [{"role": "user", "content": [{"type": "input_text", "text": "go"}, {"type": "input_audio", "input_audio": {"data": "QQ==", "format": "ogg", "extra": false}, "partExtra": null}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "m", "messages": [{"role": "user", "content": [{"type": "text", "text": "go"}]}]},
+  "expected_losses": [{"path": "input[0].content[1]", "field": "type", "reason": "unsupported-semantic", "detail": "audio input has no representation on the target face"}],
+  "tags": ["audio", "request", "n-aud-2", "loss"]
+}

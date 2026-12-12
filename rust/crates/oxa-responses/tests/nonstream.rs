@@ -1,10 +1,12 @@
 use oxa_ir::{
-    Block, InputTokensDetails, LossReason, Message, OutputTokensDetails, Params, ReasoningEffort,
-    Request as IrRequest, Response as IrResponse, Role, StopReason, Usage,
+    AudioSource, Block, CustomToolOutput, InputTokensDetails, LossReason, Message,
+    OutputTokensDetails, Params, ReasoningEffort, Request as IrRequest, Response as IrResponse,
+    Role, StopReason, Usage,
 };
 use oxa_responses::{
-    Config, ContentValue, Input, InputItem, OutputItem, OutputPart, Request, Response, UsageWire,
-    decode_request, decode_response, encode_request, encode_response,
+    Config, ContentValue, Input, InputItem, OutputItem, OutputPart, Request, Response,
+    StreamDecoder, UsageWire, decode_request, decode_request_json, decode_response,
+    decode_response_json, encode_request, encode_response,
 };
 
 #[test]
@@ -305,6 +307,44 @@ fn decodes_reasoning_output_encrypted_content_and_usage_details() {
 }
 
 #[test]
+fn reasoning_ciphertext_type_rules() {
+    let resp = |cipher: &str| {
+        format!(
+            r#"{{"id":"r","object":"response","status":"completed","model":"m","output":[{{"type":"reasoning","id":"rs","summary":[],"encrypted_content":{cipher}}},{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Answer."}}]}}]}}"#
+        )
+    };
+    let (_, losses) = decode_response_json(&resp("null"), &Config::default()).unwrap();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "output[0]");
+    assert_eq!(losses[0].reason.to_string(), "unsupported-semantic");
+    assert!(decode_response_json(&resp("5"), &Config::default()).is_err());
+    let (_, losses) = decode_response_json(
+        r#"{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"a"}],"encrypted_content":5}]}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "output[0].encrypted_content");
+    assert_eq!(losses[0].reason.to_string(), "unmapped-field");
+
+    // The request entrypoint rejects a non-string reasoning ciphertext too.
+    let request = r#"{"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"t"}],"encrypted_content":5}]}"#;
+    assert!(decode_request_json(request, &Config::default()).is_err());
+
+    // The stream snapshot entrypoint rejects it as well.
+    let mut decoder = StreamDecoder::new(&Config::default());
+    decoder
+        .feed_json(r#"{"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}}"#)
+        .unwrap();
+    decoder
+        .feed_json(r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}"#)
+        .unwrap();
+    assert!(decoder
+        .feed_json(r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[],"encrypted_content":5}}"#)
+        .is_err());
+}
+
+#[test]
 fn encodes_reasoning_summary_and_usage_details() {
     let response = IrResponse {
         id: "resp_reasoning".to_string(),
@@ -538,6 +578,264 @@ fn explicit_null_audio_sources_are_rejected_with_path_context() {
 }
 
 #[test]
+fn nested_audio_plus_extension_source_is_a_structural_error() {
+    for extra in [
+        r#""audio_url":"data:audio/wav;base64,QQ==""#,
+        r#""file_id":"f""#,
+    ] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio","input_audio":{{"data":"QQ==","format":"wav"}},{extra}}}]}}]}}"#
+        );
+        let error = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect_err("accepted an ambiguous audio source")
+            .to_string();
+        assert!(
+            error.contains("input[0].content[0]") && error.contains("exactly one source"),
+            "unexpected error: {error}"
+        );
+    }
+}
+
+#[test]
+fn wrong_typed_audio_source_is_a_structural_error_in_a_user_message() {
+    for source in [r#""audio_url":42"#, r#""file_id":42"#] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio",{source}}}]}}]}}"#
+        );
+        let error = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect_err("accepted a wrong-typed audio source")
+            .to_string();
+        assert!(
+            error.contains("input[0].content[0]"),
+            "unexpected error: {error}"
+        );
+    }
+}
+
+#[test]
+fn non_object_nested_audio_is_a_structural_error() {
+    for source in [
+        r#"["QQ==","wav"]"#,
+        r#""wav""#,
+        r#"42"#,
+        r#"true"#,
+        r#"{"data":"QQ==","format":["wav"]}"#,
+        r#"{"data":42,"format":"wav"}"#,
+        r#"{"format":"wav"}"#,
+    ] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":[{{"type":"input_audio","input_audio":{source}}}]}}]}}"#
+        );
+        let error = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect_err("accepted a malformed nested audio object")
+            .to_string();
+        assert!(
+            error.contains("input[0].content[0].input_audio"),
+            "unexpected error: {error}"
+        );
+    }
+}
+
+#[test]
+fn audio_in_assistant_history_is_dropped_without_validating_its_payload() {
+    for source in [
+        r#""input_audio":42"#,
+        r#""input_audio":null"#,
+        r#""input_audio":["QQ==","wav"]"#,
+        r#""input_audio":{"data":"QQ==","format":"wav"}"#,
+        r#""audio_url":42"#,
+        r#""audio_url":null"#,
+        r#""file_id":42"#,
+        r#""file_id":null"#,
+    ] {
+        let raw = format!(
+            r#"{{"model":"gpt-4o","input":[{{"role":"user","content":"go"}},{{"role":"assistant","content":[{{"type":"output_text","text":"keep"}},{{"type":"input_audio",{source}}}]}}]}}"#
+        );
+        let (request, losses) = oxa_responses::decode_request_json(&raw, &Config::default())
+            .expect("assistant history audio is a loss, not a structural error");
+        assert_eq!(request.messages[1].content.len(), 1);
+        assert_eq!(losses.len(), 1, "{source}");
+        assert_eq!(losses[0].path, "input[1].content[1]", "{source}");
+        assert_eq!(
+            losses[0].reason,
+            LossReason::UnsupportedSemantic,
+            "{source}"
+        );
+    }
+}
+
+// The IR a Chat nested input_audio {"data":"QUJD","format":"mp3"} decodes to.
+fn chat_audio_request() -> IrRequest {
+    IrRequest {
+        model: "m".to_string(),
+        system: Vec::new(),
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![
+                Block::Text {
+                    logprobs: None,
+                    text: "Listen".to_string(),
+                    citations: None,
+                    native: Vec::new(),
+                    signature: None,
+                },
+                Block::Audio {
+                    source: AudioSource::Inline {
+                        media_type: "audio/mpeg".to_string(),
+                        data: "QUJD".to_string(),
+                    },
+                    native: Vec::new(),
+                },
+            ],
+        }],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    }
+}
+
+fn config_with_official_audio_output() -> Config {
+    Config {
+        official_audio_output: true,
+        ..Config::default()
+    }
+}
+
+fn encoded_audio(wire: &IrRequest, config: &Config) -> serde_json::Value {
+    let (out, losses) = encode_request(wire, config).expect("encode");
+    assert!(losses.is_empty(), "{losses:?}");
+    serde_json::to_value(out).expect("serialize")
+}
+
+// Encoding is unchanged by default: inline audio stays a data URL
+// (spec/19 N-AUD-2).
+#[test]
+fn audio_encodes_as_a_data_url_by_default() {
+    let wire = encoded_audio(&chat_audio_request(), &Config::default());
+    assert_eq!(
+        wire["input"][0]["content"][1],
+        serde_json::json!({"type":"input_audio","audio_url":"data:audio/mpeg;base64,QUJD"})
+    );
+}
+
+#[test]
+fn audio_encodes_nested_with_official_audio_output() {
+    let config = Config {
+        official_audio_output: true,
+        ..Config::default()
+    };
+    let wire = encoded_audio(&chat_audio_request(), &config);
+    assert_eq!(
+        wire["input"][0]["content"][1],
+        serde_json::json!({"type":"input_audio","input_audio":{"data":"QUJD","format":"mp3"}})
+    );
+}
+
+// The option covers every audio position; other inline MIME keeps the data
+// URL and file references keep file_id.
+#[test]
+fn official_audio_output_covers_tool_results() {
+    let inline = |media: &str, data: &str| Block::Audio {
+        source: AudioSource::Inline {
+            media_type: media.to_string(),
+            data: data.to_string(),
+        },
+        native: Vec::new(),
+    };
+    let text = |value: &str| Block::Text {
+        logprobs: None,
+        text: value.to_string(),
+        citations: None,
+        native: Vec::new(),
+        signature: None,
+    };
+    let request = IrRequest {
+        model: "m".to_string(),
+        system: Vec::new(),
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![text("go")],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    Block::ToolUse {
+                        id: "f".to_string(),
+                        name: "rec".to_string(),
+                        input: "{}".to_string(),
+                        native: Vec::new(),
+                        signature: None,
+                    },
+                    Block::CustomToolUse {
+                        id: "c".to_string(),
+                        name: "run".to_string(),
+                        input: "\"play\"".to_string(),
+                        native: Vec::new(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    Block::ToolResult {
+                        tool_use_id: "f".to_string(),
+                        content: vec![text("keep"), inline("audio/wav", "QQ==")],
+                        is_error: None,
+                        native: Vec::new(),
+                    },
+                    Block::CustomToolResult {
+                        tool_use_id: "c".to_string(),
+                        output: CustomToolOutput::Content(vec![
+                            inline("audio/ogg", "QQ=="),
+                            inline("audio/wav; rate=2", "QQ=="),
+                            inline("audio/mp3", "QUJD"),
+                        ]),
+                        native: Vec::new(),
+                    },
+                ],
+            },
+        ],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    };
+    let wire = encoded_audio(&request, &config_with_official_audio_output());
+    let output = |kind: &str| -> serde_json::Value {
+        wire["input"]
+            .as_array()
+            .expect("input array")
+            .iter()
+            .find(|item| item["type"] == kind)
+            .unwrap_or_else(|| panic!("missing {kind}"))["output"]
+            .clone()
+    };
+    assert_eq!(
+        output("function_call_output"),
+        serde_json::json!([
+            {"type":"input_text","text":"keep"},
+            {"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}
+        ])
+    );
+    assert_eq!(
+        output("custom_tool_call_output"),
+        serde_json::json!([
+            {"type":"input_audio","audio_url":"data:audio/ogg;base64,QQ=="},
+            {"type":"input_audio","audio_url":"data:audio/wav;rate=2;base64,QQ=="},
+            {"type":"input_audio","input_audio":{"data":"QUJD","format":"mp3"}}
+        ])
+    );
+}
+
+#[test]
 fn explicit_null_file_id_stays_absent_for_input_file() {
     let raw = r#"{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_file","file_id":null,"file_url":"https://example.test/a.pdf"}]}]}"#;
     let (request, losses) = oxa_responses::decode_request_json(raw, &Config::default())
@@ -577,4 +875,177 @@ fn system_breakpoint_emits_items_not_instructions() {
         );
     };
     assert!(parts[0].prompt_cache_breakpoint.is_some());
+}
+
+#[test]
+fn usage_detail_two_spellings_are_ambiguous_and_null_is_absent() {
+    let raw = |usage: &str| {
+        format!(
+            r#"{{"id":"r","object":"response","status":"completed","model":"m","output":[{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"OK"}}]}}],"usage":{{"input_tokens":1,"output_tokens":1,"total_tokens":2,{usage}}}}}"#
+        )
+    };
+    oxa_responses::decode_response_json(&raw(r#""input_token_details":"bad""#), &Config::default())
+        .expect_err("legacy non-object accepted");
+    let (response, losses) = oxa_responses::decode_response_json(
+        &raw(r#""input_token_details":null"#),
+        &Config::default(),
+    )
+    .expect("legacy null is absent");
+    assert!(losses.is_empty());
+    assert!(response.usage.input_tokens_details.is_none());
+    oxa_responses::decode_response_json(
+        &raw(r#""input_tokens_details":{"cached_tokens":1},"input_token_details":{"cached_tokens":2}"#),
+        &Config::default(),
+    )
+    .expect_err("two spellings accepted");
+    // A null protocol spelling defers to a non-null legacy value, and two
+    // null spellings are absent.
+    let (response, losses) = oxa_responses::decode_response_json(
+        &raw(r#""input_tokens_details":null,"input_token_details":{"cached_tokens":2}"#),
+        &Config::default(),
+    )
+    .expect("null protocol spelling");
+    assert!(losses.is_empty());
+    assert_eq!(
+        response.usage.input_tokens_details.map(|d| d.cached_tokens),
+        Some(2)
+    );
+    let (response, losses) = oxa_responses::decode_response_json(
+        &raw(r#""input_tokens_details":null,"input_token_details":null"#),
+        &Config::default(),
+    )
+    .expect("two null spellings");
+    assert!(losses.is_empty());
+    assert!(response.usage.input_tokens_details.is_none());
+    for usage in [
+        r#""input_token_details":[]"#,
+        r#""input_tokens_details":{"cached_tokens":null}"#,
+        r#""input_token_details":{"cached_tokens":1.5}"#,
+    ] {
+        oxa_responses::decode_response_json(&raw(usage), &Config::default())
+            .expect_err("malformed usage detail accepted");
+    }
+}
+
+// A typed request encoded with the option decodes back through the typed API:
+// the nested member itself marks the source as present.
+#[test]
+fn official_audio_output_typed_round_trip() {
+    let config = Config {
+        official_audio_output: true,
+        ..Config::default()
+    };
+    let request = IrRequest {
+        model: "m".to_string(),
+        system: Vec::new(),
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![Block::Audio {
+                source: AudioSource::Inline {
+                    media_type: "audio/wav".to_string(),
+                    data: "QQ==".to_string(),
+                },
+                native: Vec::new(),
+            }],
+        }],
+        tools: None,
+        tool_choice: None,
+        params: None,
+        metadata: None,
+        native: Vec::new(),
+        tool_change_groups: Vec::new(),
+        compaction_items: Vec::new(),
+    };
+    let (wire, _) = encode_request(&request, &config).expect("encode");
+    let (decoded, _) = decode_request(&wire, &Config::default()).expect("decode");
+    assert_eq!(
+        decoded.messages[0].content,
+        vec![Block::Audio {
+            source: AudioSource::Inline {
+                media_type: "audio/wav".to_string(),
+                data: "QQ==".to_string(),
+            },
+            native: Vec::new(),
+        }]
+    );
+}
+
+// The documented migration path for the added public fields: a struct literal
+// ends with ..Default::default(), and the nested audio type is nameable.
+#[test]
+fn content_part_and_config_struct_literals_use_default_tail() {
+    let part = oxa_responses::ContentPart {
+        kind: "input_text".to_string(),
+        text: "x".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(part.kind, "input_text");
+    let audio = oxa_responses::AudioInputWire {
+        data: "QQ==".to_string(),
+        format: "wav".to_string(),
+    };
+    assert_eq!(audio.format, "wav");
+    let config = Config {
+        official_audio_output: false,
+        ..Config::default()
+    };
+    assert!(!config.official_audio_output);
+}
+
+#[test]
+fn usage_member_shapes() {
+    let raw = |usage: &str| {
+        format!(
+            r#"{{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{usage}}}"#
+        )
+    };
+    // A null usage member is absent; a non-object shape is a structural error.
+    let (response, losses) =
+        oxa_responses::decode_response_json(&raw("null"), &Config::default()).expect("null usage");
+    assert!(losses.is_empty());
+    assert_eq!(response.usage.input_tokens, 0);
+    for usage in [r#"[]"#, r#"false"#, r#""usage""#] {
+        oxa_responses::decode_response_json(&raw(usage), &Config::default())
+            .expect_err("accepted a non-object usage member");
+    }
+    // Negative totals are structural errors through the raw entrypoint.
+    oxa_responses::decode_response_json(
+        &raw(r#"{"input_tokens":-1,"output_tokens":0,"total_tokens":-1}"#),
+        &Config::default(),
+    )
+    .expect_err("accepted a negative usage total");
+}
+
+#[test]
+fn usage_detail_requires_a_non_negative_count() {
+    let raw = |usage: &str| {
+        format!(
+            r#"{{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{{"input_tokens":1,"output_tokens":1,"total_tokens":2,{usage}}}}}"#
+        )
+    };
+    for usage in [
+        r#""input_tokens_details":{}"#,
+        r#""input_token_details":{}"#,
+        r#""input_tokens_details":{"cached_tokens":-1}"#,
+        r#""output_tokens_details":{"reasoning_tokens":-1}"#,
+        r#""input_tokens_details":{"cached_tokens":9223372036854775808}"#,
+    ] {
+        oxa_responses::decode_response_json(&raw(usage), &Config::default())
+            .expect_err("accepted an invalid usage detail count");
+    }
+}
+
+// A custom or function tool output must be a string or a content list of
+// objects; a non-string scalar and a non-object element are structural errors
+// (spec/13 N-C-2).
+#[test]
+fn request_tool_output_must_be_string_or_content_list() {
+    let config = Config::default();
+    for raw in [
+        r#"{"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"custom_tool_call","call_id":"c","name":"f","input":"x"},{"type":"custom_tool_call_output","call_id":"c","output":5}]}"#,
+        r#"{"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":5}]}"#,
+        r#"{"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"custom_tool_call","call_id":"c","name":"f","input":"x"},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_text","text":"a"},5]}]}"#,
+    ] {
+        assert!(decode_request_json(raw, &config).is_err(), "accepted {raw}");
+    }
 }

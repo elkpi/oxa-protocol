@@ -4,10 +4,48 @@
 #include "oxa/openai/chatcompletions.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
 #include <string>
+#include <vector>
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
+#include "vector_count.hpp"
+
+// Reads the input events of a shared stream vector so the ordered-loss
+// regression tests exercise the same source document as the golden set.
+static std::vector<oxa::json::Value> load_stream_vector_events(const std::string& name) {
+    const auto root = oxa::vectest::find_repo_root();
+    if (!root) {
+        std::fprintf(stderr, "repository root not found\n");
+        std::exit(1);
+    }
+    std::ifstream input(*root / "vectors" / "responses" / "stream" / (name + ".json"));
+    if (!input) {
+        std::fprintf(stderr, "cannot read stream vector %s\n", name.c_str());
+        std::exit(1);
+    }
+    const std::string text((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    auto parsed = oxa::json::parse(text);
+    if (!parsed.ok()) {
+        std::fprintf(stderr, "cannot parse stream vector %s\n", name.c_str());
+        std::exit(1);
+    }
+    const auto* events = parsed->find("input") != nullptr
+                             ? parsed->find("input")->find("events")
+                             : nullptr;
+    if (events == nullptr || !events->is_array()) {
+        std::fprintf(stderr, "stream vector %s has no input events\n", name.c_str());
+        std::exit(1);
+    }
+    return events->as_array();
+}
 
 class ChatCompletionsStreamConverter : public oxa::vectest::StreamConverter {
 public:
@@ -229,7 +267,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 32);
+        CHECK(r->executed == vector_file_count("chatcompletions", "stream"));
         std::printf("test_stream (chatcompletions): all %zu vectors passed\n", r->executed);
     }
 
@@ -244,7 +282,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 14);
+        CHECK(r->executed == vector_file_count("anthropic", "stream"));
         std::printf("test_stream (anthropic): all %zu vectors passed\n", r->executed);
     }
 
@@ -259,7 +297,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 32);
+        CHECK(r->executed == vector_file_count("responses", "stream"));
         std::printf("test_stream (responses): all %zu vectors passed\n", r->executed);
     }
 
@@ -274,7 +312,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 6);
+        CHECK(r->executed == vector_file_count("gemini", "stream"));
     }
 
     {
@@ -287,7 +325,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 10);
+        CHECK(r->executed == vector_file_count("interactions", "stream"));
     }
 
     // 4. Cross stream lane: source native events -> IR -> target native events
@@ -595,6 +633,301 @@ int main() {
                 auto decoded = decoder.feed(chunk);
                 CHECK_MSG(decoded.ok(), decoded.status().to_string());
             }
+        }
+    }
+
+    // Terminal status losses are rooted at the event's response member.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"failed","model":"m","error":{"code":"server_error","message":"boom"},"service_tier":"default","output":[]},"vendor_extra":null})json")).ok());
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 3);
+        if (losses.size() == 3) {
+            CHECK(losses[0].path == "response.error");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "response.service_tier");
+            CHECK(losses[2].path == "vendor_extra");
+        }
+    }
+
+    // A derived total outside int64 is a structural error on both entrypoints.
+    {
+        oxa::ir::Response resp;
+        resp.model = "m";
+        resp.stop_reason = oxa::ir::STOP_END_TURN;
+        resp.usage.input_tokens = std::numeric_limits<std::int64_t>::max();
+        resp.usage.output_tokens = 1;
+        CHECK(!oxa::openai::responses::encode_response(resp).ok());
+
+        oxa::openai::responses::StreamEncoder encoder;
+        oxa::openai::responses::StreamDecoder decoder;
+        const auto apply = [&](const oxa::ir::Event& event) {
+            auto chunks = encoder.apply(event);
+            CHECK_MSG(chunks.ok(), chunks.status().to_string());
+            for (const auto& chunk : chunks->value) {
+                CHECK_MSG(decoder.feed(chunk).ok(), "downstream decode");
+            }
+            return chunks->value;
+        };
+        apply(oxa::ir::MessageStart{"r", "m"});
+        apply(oxa::ir::ContentBlockStart{0, oxa::ir::TextBlock{"ok"}});
+        // A terminal event submitted while a block is still open is a grammar
+        // rejection; it must roll the loss ordinal back as well (spec/20 §2.2).
+        CHECK(!encoder.apply(oxa::ir::MessageDelta{"end_turn", std::nullopt, {1, 1}}).ok());
+        apply(oxa::ir::ContentBlockStop{0});
+        CHECK(!encoder.apply(oxa::ir::MessageDelta{"end_turn", std::nullopt,
+                                                   {std::numeric_limits<std::int64_t>::max(), 1}}).ok());
+        CHECK(!encoder.apply(oxa::ir::MessageDelta{"other", std::nullopt, {1, 1}}).ok());
+        {
+            oxa::ir::Usage negative{1, 1};
+            negative.input_tokens_details = oxa::ir::InputTokensDetails{-1};
+            CHECK(!encoder.apply(oxa::ir::MessageDelta{"end_turn", std::nullopt, negative}).ok());
+        }
+        // A rejected event must not advance the loss ordinal (spec/20 §2.2).
+        oxa::ir::TextBlock signed_block{"more"};
+        signed_block.signature = "sig";
+        auto signed_start = encoder.apply(oxa::ir::ContentBlockStart{1, signed_block});
+        CHECK(signed_start.ok());
+        CHECK(signed_start->losses.size() == 1);
+        if (signed_start->losses.size() == 1) {
+            CHECK(signed_start->losses[0].path == "events[3].block");
+        }
+        for (const auto& chunk : signed_start->value) {
+            CHECK_MSG(decoder.feed(chunk).ok(), "downstream decode");
+        }
+        auto signed_stop = encoder.apply(oxa::ir::ContentBlockStop{1});
+        CHECK(signed_stop.ok());
+        for (const auto& chunk : signed_stop->value) {
+            CHECK_MSG(decoder.feed(chunk).ok(), "downstream decode");
+        }
+        // The rejected event leaves the active item open, so the retry closes
+        // it instead of dropping response.output_item.done (spec/20 §2.2).
+        auto chunks = apply(oxa::ir::MessageDelta{"end_turn", std::nullopt, {1, 1}});
+        CHECK(chunks.size() == 2);
+        if (chunks.size() == 2) {
+            CHECK(chunks[0].find("type")->as_string() == "response.output_item.done");
+            CHECK(chunks[1].find("type")->as_string() == "response.completed");
+            const auto* response = chunks[1].find("response");
+            CHECK(response != nullptr && response->is_object());
+            if (response != nullptr && response->is_object()) {
+                const auto* output = response->find("output");
+                CHECK(output != nullptr && output->is_array());
+                if (output != nullptr && output->is_array()) {
+                    CHECK(output->as_array().size() == 1);
+                }
+            }
+        }
+        CHECK(decoder.flush().ok());
+    }
+
+    // A streamed unsupported part anchors its semantic loss at the part's
+    // source position; a literal root key that spells the logical path cannot
+    // steal it (spec/02 §4.1 rule 6).
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_image"},"vendor_extra":null,"output[0].content[0]":null})json")).ok());
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 3);
+        if (losses.size() == 3) {
+            CHECK(losses[0].path == "output[0].content[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_extra");
+            CHECK(losses[2].path == "output[0].content[0]");
+            CHECK(losses[2].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // A skipped part's whole-block loss absorbs unmodeled fields inside that
+    // part across its added/done and item snapshot events; a root extension
+    // keeps its own loss (spec/02 §4, spec/20 N-S-3).
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no","vendor_detail":null},"vendor_added":null})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.content_part.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no","vendor_done":null}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no","vendor_detail":null}]}})json")).ok());
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0].content[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_added");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // A skipped unit absorbs only its own payload: two skipped parts do not
+    // hide each other's snapshot members, a later supported part is audited
+    // again, an event-level extension keeps its loss, and the terminal
+    // snapshot does not repeat a skipped unit's members (spec/02 §4,
+    // spec/20 N-S-3).
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        for (const auto& event : load_stream_vector_events("skipped-unit-absorption-to-ir")) {
+            CHECK(decoder.feed(event).ok());
+        }
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 7);
+        if (losses.size() == 7) {
+            CHECK(losses[0].path == "output[0].content[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_event");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+            CHECK(losses[2].path == "output[0].content[1]");
+            CHECK(losses[2].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[3].path == "part.vendor_added");
+            CHECK(losses[4].path == "part.vendor_done");
+            CHECK(losses[5].path == "item.content[2].vendor_out");
+            CHECK(losses[6].path == "response.output[0].content[2].vendor_term_out");
+        }
+    }
+
+    // A skipped item keeps its snapshot absorbed but not an extension on the
+    // event root.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done","vendor_item":null}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done","vendor_snap":null},"vendor_event":null})json")).ok());
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_event");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+
+    // The terminal snapshot is matched by item id and type, not array
+    // position: omitting the skipped first item must not absorb the message
+    // that shifts into its place.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        for (const std::string_view raw : {
+            R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json",
+            R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done"}})json",
+            R"json({"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done"}})json",
+            R"json({"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}})json",
+            R"json({"type":"response.content_part.added","sequence_number":4,"output_index":1,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":""}})json",
+            R"json({"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"msg_1","content_index":0,"delta":"ok"})json",
+            R"json({"type":"response.output_text.done","sequence_number":6,"output_index":1,"item_id":"msg_1","content_index":0,"text":"ok"})json",
+            R"json({"type":"response.content_part.done","sequence_number":7,"output_index":1,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"ok"}})json",
+            R"json({"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}})json",
+            R"json({"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}})json",
+        }) {
+            CHECK(decoder.feed(raw).ok());
+        }
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "response.output[0].content[0].vendor_term");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // A snapshot part that no longer matches the dropped part's native type
+    // is not inside the dropped unit.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        for (const std::string_view raw : {
+            R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json",
+            R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}})json",
+            R"json({"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"a","vendor_a":null}})json",
+            R"json({"type":"response.content_part.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"a"}})json",
+            R"json({"type":"response.content_part.added","sequence_number":4,"output_index":0,"item_id":"msg_1","content_index":1,"part":{"type":"output_text","text":""}})json",
+            R"json({"type":"response.output_text.delta","sequence_number":5,"output_index":0,"item_id":"msg_1","content_index":1,"delta":"ok"})json",
+            R"json({"type":"response.output_text.done","sequence_number":6,"output_index":0,"item_id":"msg_1","content_index":1,"text":"ok"})json",
+            R"json({"type":"response.content_part.done","sequence_number":7,"output_index":0,"item_id":"msg_1","content_index":1,"part":{"type":"output_text","text":"ok"}})json",
+            R"json({"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"replaced","vendor_snap":null},{"type":"output_text","text":"ok"}]}})json",
+            R"json({"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}})json",
+        }) {
+            CHECK(decoder.feed(raw).ok());
+        }
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0].content[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "item.content[0].vendor_snap");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // A skipped reasoning summary part keeps its `summary[i]` path and is
+    // anchored at the event's `part` member; it does not add an empty-summary
+    // item loss on top.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        for (const std::string_view raw : {
+            R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json",
+            R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"reason","summary":[]}})json",
+            R"json({"type":"response.reasoning_summary_part.added","sequence_number":2,"output_index":0,"item_id":"reason","content_index":0,"part":{"type":"vendor_summary","text":"x"},"vendor_after_part":null})json",
+            R"json({"type":"response.reasoning_summary_part.done","sequence_number":3,"output_index":0,"item_id":"reason","content_index":0,"part":{"type":"vendor_summary","text":"x"}})json",
+            R"json({"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"reasoning","id":"reason","status":"completed","summary":[{"type":"vendor_summary","text":"x","vendor_snap":null}]}})json",
+            R"json({"type":"response.completed","sequence_number":5,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}})json",
+        }) {
+            CHECK(decoder.feed(raw).ok());
+        }
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0].summary[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_after_part");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // An empty item id cannot identify a snapshot entry when another streamed
+    // item has the same empty id and type: the message keeps its loss.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        for (const std::string_view raw : {
+            R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json",
+            R"json({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"in_progress","content":[]}})json",
+            R"json({"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"completed","content":[]}})json",
+            R"json({"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"message","id":"","role":"assistant","status":"in_progress","content":[]}})json",
+            R"json({"type":"response.content_part.added","sequence_number":4,"output_index":1,"item_id":"","content_index":0,"part":{"type":"output_text","text":""}})json",
+            R"json({"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"","content_index":0,"delta":"ok"})json",
+            R"json({"type":"response.output_text.done","sequence_number":6,"output_index":1,"item_id":"","content_index":0,"text":"ok"})json",
+            R"json({"type":"response.content_part.done","sequence_number":7,"output_index":1,"item_id":"","content_index":0,"part":{"type":"output_text","text":"ok"}})json",
+            R"json({"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"type":"message","id":"","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}})json",
+            R"json({"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}})json",
+        }) {
+            CHECK(decoder.feed(raw).ok());
+        }
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 2);
+        if (losses.size() == 2) {
+            CHECK(losses[0].path == "output[0]");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "response.output[0].content[0].vendor_term");
+            CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // A literal key spelling the double-prefixed alias cannot steal the
+    // terminal error loss position (spec/02 §4.1 rule 6).
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"failed","model":"m","error":{"code":"server_error","message":"boom"},"output":[]},"vendor_extra":null,"response.response.error":null})json")).ok());
+        const auto& losses = decoder.losses();
+        CHECK(losses.size() == 3);
+        if (losses.size() == 3) {
+            CHECK(losses[0].path == "response.error");
+            CHECK(losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(losses[1].path == "vendor_extra");
+            CHECK(losses[2].path == "response.response.error");
+            CHECK(losses[2].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
         }
     }
 

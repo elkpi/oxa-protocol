@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func TestCompactionToolDefinitionReportsDecodeLoss(t *testing.T) {

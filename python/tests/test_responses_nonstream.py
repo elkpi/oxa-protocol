@@ -12,12 +12,18 @@ from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
     ROLE_ASSISTANT,
     ROLE_USER,
+    STOP_END_TURN,
+    STOP_TOOL_USE,
     STOP_OTHER,
     STOP_REFUSAL,
     CustomToolFormatGrammar,
     CustomToolResultBlock,
     CustomToolUseBlock,
+    ContentBlockStart,
+    ContentBlockStop,
     Message,
+    MessageDelta,
+    MessageStart,
     Params,
     Request,
     Response,
@@ -26,12 +32,15 @@ from oxa.ir import (
     ToolChoice,
     ToolResultBlock,
     ToolUseBlock,
+    InputTokensDetails,
     Usage,
 )
 from oxa.openai.chatcompletions import decode_request as cc_decode_request
 from oxa.openai.chatcompletions import encode_request as cc_encode_request
 from oxa.openai.chatcompletions import encode_response as cc_encode_response
 from oxa.openai.responses import (
+    StreamDecoder,
+    StreamEncoder,
     decode_request,
     decode_request_json,
     decode_response,
@@ -41,6 +50,497 @@ from oxa.openai.responses import (
 
 
 class ResponsesNonstreamTest(unittest.TestCase):
+    def test_additional_tools_literal_standard_is_retained_without_loss(self) -> None:
+        item = {"type": "additional_tools", "role": "developer", "tools": [], "$standard": {"value": 1}}
+        request, losses = decode_request({"model": "m", "input": [
+            {"role": "user", "content": "go"}, item,
+        ]})
+        self.assertEqual(losses, [])
+        encoded, _ = encode_request(request)
+        self.assertEqual(encoded["input"][-1]["$standard"], {"value": 1})
+
+    def test_stream_terminal_losses_anchor_at_response(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed({"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress", "model": "m", "output": [],
+        }})
+        decoder.feed({"type": "response.failed", "response": {
+            "id": "r", "object": "response", "status": "failed", "model": "m",
+            "error": {"code": "server_error", "message": "boom"},
+            "service_tier": "default", "output": [],
+        }, "vendor_extra": None})
+        self.assertEqual(
+            [loss.path for loss in decoder.losses()],
+            ["response.error", "response.service_tier", "vendor_extra"],
+        )
+
+    def test_derived_total_overflow_is_structural(self) -> None:
+        usage = Usage(input_tokens=2**63 - 1, output_tokens=1)
+        with self.assertRaises(TypeError):
+            encode_response(Response(
+                id="r", model="m", content=[], stop_reason=STOP_END_TURN, usage=usage,
+            ))
+        encoder = StreamEncoder()
+        decoder = StreamDecoder()
+
+        def apply(event):
+            chunks, _ = encoder.apply(event)
+            for chunk in chunks:
+                decoder.feed(chunk)
+            return chunks
+
+        apply(MessageStart(id="r", model="m"))
+        apply(ContentBlockStart(index=0, block=TextBlock(text="ok")))
+        apply(ContentBlockStop(index=0))
+        with self.assertRaises(TypeError):
+            encoder.apply(MessageDelta(stop_reason=STOP_END_TURN, usage=usage))
+        for leaf in (True, 1.5, 2**63):
+            with self.assertRaises(TypeError):
+                encoder.apply(MessageDelta(
+                    stop_reason=STOP_END_TURN,
+                    usage=Usage(
+                        input_tokens=1,
+                        output_tokens=1,
+                        input_tokens_details=InputTokensDetails(cached_tokens=leaf),
+                    ),
+                ))
+        with self.assertRaises(TypeError):
+            encoder.apply(MessageDelta(
+                stop_reason=STOP_END_TURN,
+                usage=Usage(
+                    input_tokens=1,
+                    output_tokens=1,
+                    input_tokens_details=InputTokensDetails(cached_tokens=-1),
+                ),
+            ))
+        # A rejected event must not advance the loss ordinal: the next
+        # signature loss still anchors at this event's ordinal (spec/20 s2.2).
+        signature_chunks, signature_losses = encoder.apply(ContentBlockStart(
+            index=1, block=TextBlock(text="more", signature="sig"),
+        ))
+        self.assertEqual([loss.path for loss in signature_losses], ["events[3].block"])
+        for chunk in signature_chunks:
+            decoder.feed(chunk)
+        for chunk in encoder.apply(ContentBlockStop(index=1))[0]:
+            decoder.feed(chunk)
+        chunks = apply(MessageDelta(
+            stop_reason=STOP_END_TURN,
+            usage=Usage(input_tokens=1, output_tokens=1),
+        ))
+        self.assertEqual(
+            [chunk["type"] for chunk in chunks],
+            ["response.output_item.done", "response.completed"],
+        )
+        decoder.flush()
+
+    def test_stream_part_loss_absorbs_part_members(self) -> None:
+        import json as jsonlib
+        decoder = StreamDecoder()
+        decoder.feed({"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress", "model": "m", "output": [],
+        }}, raw_text=jsonlib.dumps({"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress", "model": "m", "output": [],
+        }}))
+        added = {"type": "response.output_item.added", "output_index": 0,
+                 "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                          "status": "in_progress", "content": []}}
+        decoder.feed(added, raw_text=jsonlib.dumps(added))
+        part = {"type": "refusal", "refusal": "no", "vendor_detail": None}
+        ident = {"output_index": 0, "item_id": "msg_1", "content_index": 0, "part": part}
+        added = {"type": "response.content_part.added", **ident, "vendor_added": None}
+        decoder.feed(added, raw_text=jsonlib.dumps(added))
+        done = {"type": "response.content_part.done", **ident,
+                "part": {**part, "vendor_done": None}}
+        decoder.feed(done, raw_text=jsonlib.dumps(done))
+        decoder.feed({"type": "response.output_item.done", "output_index": 0,
+                      "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                               "status": "completed", "content": [part]}})
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in decoder.losses()],
+            [
+                ("output[0].content[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("vendor_added", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+    def test_stream_skipped_units_absorb_only_their_own_payload(self) -> None:
+        import json as jsonlib
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        events = jsonlib.loads(
+            (root / "vectors" / "responses" / "stream" /
+             "skipped-unit-absorption-to-ir.json").read_text()
+        )["input"]["events"]
+        decoder = StreamDecoder()
+        for event in events:
+            decoder.feed_json(jsonlib.dumps(event))
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in decoder.losses()],
+            [
+                ("output[0].content[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("vendor_event", LOSS_UNMAPPED_FIELD),
+                ("output[0].content[1]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("part.vendor_added", LOSS_UNMAPPED_FIELD),
+                ("part.vendor_done", LOSS_UNMAPPED_FIELD),
+                ("item.content[2].vendor_out", LOSS_UNMAPPED_FIELD),
+                ("response.output[0].content[2].vendor_term_out", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        skipped = StreamDecoder()
+        skipped.feed_json(jsonlib.dumps({
+            "type": "response.created",
+            "response": {"id": "r", "object": "response", "status": "in_progress",
+                         "model": "m", "output": []},
+        }))
+        output = {"type": "function_call_output", "id": "out_1", "call_id": "c",
+                  "output": "done"}
+        skipped.feed_json(jsonlib.dumps({
+            "type": "response.output_item.added", "output_index": 0,
+            "item": {**output, "vendor_item": None},
+        }))
+        skipped.feed_json(jsonlib.dumps({
+            "type": "response.output_item.done", "output_index": 0,
+            "item": {**output, "vendor_snap": None}, "vendor_event": None,
+        }))
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in skipped.losses()],
+            [
+                ("output[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("vendor_event", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        created = {"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress",
+            "model": "m", "output": []}}
+
+        def run(events: list[dict]) -> StreamDecoder:
+            stream = StreamDecoder()
+            for event in events:
+                stream.feed_json(jsonlib.dumps(event))
+            return stream
+
+        # The terminal snapshot is matched by item id and type, not array
+        # position: omitting the skipped first item must not absorb the
+        # message that shifts into its place.
+        shifted = run([
+            created,
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "function_call_output", "id": "out_1",
+                      "call_id": "c", "output": "done"}},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "function_call_output", "id": "out_1",
+                      "call_id": "c", "output": "done"}},
+            {"type": "response.output_item.added", "output_index": 1,
+             "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "in_progress", "content": []}},
+            {"type": "response.content_part.added", "output_index": 1,
+             "item_id": "msg_1", "content_index": 0,
+             "part": {"type": "output_text", "text": ""}},
+            {"type": "response.output_text.delta", "output_index": 1,
+             "item_id": "msg_1", "content_index": 0, "delta": "ok"},
+            {"type": "response.output_text.done", "output_index": 1,
+             "item_id": "msg_1", "content_index": 0, "text": "ok"},
+            {"type": "response.content_part.done", "output_index": 1,
+             "item_id": "msg_1", "content_index": 0,
+             "part": {"type": "output_text", "text": "ok"}},
+            {"type": "response.output_item.done", "output_index": 1,
+             "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "completed",
+                      "content": [{"type": "output_text", "text": "ok"}]}},
+            {"type": "response.completed", "response": {
+                "id": "r", "object": "response", "status": "completed",
+                "model": "m", "output": [{
+                    "type": "message", "id": "msg_1", "role": "assistant",
+                    "status": "completed", "content": [{
+                        "type": "output_text", "text": "ok",
+                        "vendor_term": None}]}],
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "total_tokens": 3}}},
+        ])
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in shifted.losses()],
+            [
+                ("output[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("response.output[0].content[0].vendor_term", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        # A snapshot part that no longer matches the dropped part's native
+        # type is not inside the dropped unit.
+        retyped = run([
+            created,
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "in_progress", "content": []}},
+            {"type": "response.content_part.added", "output_index": 0,
+             "item_id": "msg_1", "content_index": 0,
+             "part": {"type": "refusal", "refusal": "a", "vendor_a": None}},
+            {"type": "response.content_part.done", "output_index": 0,
+             "item_id": "msg_1", "content_index": 0,
+             "part": {"type": "refusal", "refusal": "a"}},
+            {"type": "response.content_part.added", "output_index": 0,
+             "item_id": "msg_1", "content_index": 1,
+             "part": {"type": "output_text", "text": ""}},
+            {"type": "response.output_text.delta", "output_index": 0,
+             "item_id": "msg_1", "content_index": 1, "delta": "ok"},
+            {"type": "response.output_text.done", "output_index": 0,
+             "item_id": "msg_1", "content_index": 1, "text": "ok"},
+            {"type": "response.content_part.done", "output_index": 0,
+             "item_id": "msg_1", "content_index": 1,
+             "part": {"type": "output_text", "text": "ok"}},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "completed", "content": [
+                          {"type": "output_text", "text": "replaced",
+                           "vendor_snap": None},
+                          {"type": "output_text", "text": "ok"}]}},
+            {"type": "response.completed", "response": {
+                "id": "r", "object": "response", "status": "completed",
+                "model": "m", "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "total_tokens": 3}}},
+        ])
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in retyped.losses()],
+            [
+                ("output[0].content[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("item.content[0].vendor_snap", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        # A skipped reasoning summary part keeps its `summary[i]` path and is
+        # anchored at the event's `part` member; it does not add an
+        # empty-summary item loss on top.
+        summary = run([
+            created,
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "reasoning", "id": "reason", "summary": []}},
+            {"type": "response.reasoning_summary_part.added", "output_index": 0,
+             "item_id": "reason", "content_index": 0,
+             "part": {"type": "vendor_summary", "text": "x"},
+             "vendor_after_part": None},
+            {"type": "response.reasoning_summary_part.done", "output_index": 0,
+             "item_id": "reason", "content_index": 0,
+             "part": {"type": "vendor_summary", "text": "x"}},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "reasoning", "id": "reason",
+                      "status": "completed", "summary": [{
+                          "type": "vendor_summary", "text": "x",
+                          "vendor_snap": None}]}},
+            {"type": "response.completed", "response": {
+                "id": "r", "object": "response", "status": "completed",
+                "model": "m", "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "total_tokens": 3}}},
+        ])
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in summary.losses()],
+            [
+                ("output[0].summary[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("vendor_after_part", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        # An empty item id cannot identify a snapshot entry when another
+        # streamed item has the same empty id and type: the message keeps its
+        # loss.
+        empty_ids = run([
+            created,
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "message", "id": "", "role": "user",
+                      "status": "in_progress", "content": []}},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "message", "id": "", "role": "user",
+                      "status": "completed", "content": []}},
+            {"type": "response.output_item.added", "output_index": 1,
+             "item": {"type": "message", "id": "", "role": "assistant",
+                      "status": "in_progress", "content": []}},
+            {"type": "response.content_part.added", "output_index": 1,
+             "item_id": "", "content_index": 0,
+             "part": {"type": "output_text", "text": ""}},
+            {"type": "response.output_text.delta", "output_index": 1,
+             "item_id": "", "content_index": 0, "delta": "ok"},
+            {"type": "response.output_text.done", "output_index": 1,
+             "item_id": "", "content_index": 0, "text": "ok"},
+            {"type": "response.content_part.done", "output_index": 1,
+             "item_id": "", "content_index": 0,
+             "part": {"type": "output_text", "text": "ok"}},
+            {"type": "response.output_item.done", "output_index": 1,
+             "item": {"type": "message", "id": "", "role": "assistant",
+                      "status": "completed",
+                      "content": [{"type": "output_text", "text": "ok"}]}},
+            {"type": "response.completed", "response": {
+                "id": "r", "object": "response", "status": "completed",
+                "model": "m", "output": [{
+                    "type": "message", "id": "", "role": "assistant",
+                    "status": "completed", "content": [{
+                        "type": "output_text", "text": "ok",
+                        "vendor_term": None}]}],
+                "usage": {"input_tokens": 1, "output_tokens": 2,
+                          "total_tokens": 3}}},
+        ])
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in empty_ids.losses()],
+            [
+                ("output[0]", LOSS_UNSUPPORTED_SEMANTIC),
+                ("response.output[0].content[0].vendor_term", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        # An event whose shape does not declare an index treats it as an
+        # ordinary extension, not a type violation.
+        extensions = run([
+            {**created, "output_index": "vendor"},
+            {"type": "response.completed", "content_index": "vendor",
+             "response": {"id": "r", "object": "response", "status": "completed",
+                          "model": "m", "output": [],
+                          "usage": {"input_tokens": 0, "output_tokens": 0,
+                                    "total_tokens": 0}}},
+        ])
+        self.assertEqual(
+            [(loss.path, loss.reason) for loss in extensions.losses()],
+            [
+                ("output_index", LOSS_UNMAPPED_FIELD),
+                ("content_index", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+        # Lifecycle decoding and raw auditing share one strict integer rule:
+        # a string, boolean, or fractional index is a structural error.
+        for bad in ("0", True, 0.5):
+            stream = StreamDecoder()
+            stream.feed_json(jsonlib.dumps(created))
+            with self.assertRaises(ValueError):
+                stream.feed_json(jsonlib.dumps({
+                    "type": "response.output_item.added",
+                    "output_index": bad,
+                    "item": {"type": "message", "id": "msg_1",
+                             "role": "assistant", "status": "in_progress",
+                             "content": []}}))
+
+    def test_stream_part_loss_anchors_at_source(self) -> None:
+        import json as jsonlib
+        decoder = StreamDecoder()
+        decoder.feed({"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress", "model": "m", "output": [],
+        }}, raw_text=jsonlib.dumps({"type": "response.created", "response": {
+            "id": "r", "object": "response", "status": "in_progress", "model": "m", "output": [],
+        }}))
+        added = {"type": "response.output_item.added", "output_index": 0,
+                 "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                          "status": "in_progress", "content": []}}
+        decoder.feed(added, raw_text=jsonlib.dumps(added))
+        part = {"type": "response.content_part.added", "output_index": 0,
+                "item_id": "msg_1", "content_index": 0,
+                "part": {"type": "output_image"},
+                "vendor_extra": None, "output[0].content[0]": None}
+        decoder.feed(part, raw_text=jsonlib.dumps(part))
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in decoder.losses()],
+            [
+                ("output[0].content[0]", "type", LOSS_UNSUPPORTED_SEMANTIC),
+                ("vendor_extra", "vendor_extra", LOSS_UNMAPPED_FIELD),
+                ("output[0].content[0]", "output[0].content[0]", LOSS_UNMAPPED_FIELD),
+            ],
+        )
+
+    def test_rejected_usage_shape_rolls_the_loss_ordinal_back(self) -> None:
+        encoder = StreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        encoder.apply(ContentBlockStart(index=0, block=TextBlock(text="ok")))
+        encoder.apply(ContentBlockStop(index=0))
+        for bad in (None, {"input_tokens": 1, "output_tokens": 1}):
+            with self.assertRaises(TypeError):
+                encoder.apply(MessageDelta(stop_reason=STOP_END_TURN, usage=bad))
+        _, signature_losses = encoder.apply(ContentBlockStart(
+            index=1, block=TextBlock(text="more", signature="sig"),
+        ))
+        self.assertEqual([loss.path for loss in signature_losses], ["events[3].block"])
+
+    def test_reasoning_ciphertext_type_rules(self) -> None:
+        import json as jsonlib
+        def resp(cipher):
+            return {"id":"r","object":"response","status":"completed","model":"m","output":[
+                {"type":"reasoning","id":"rs","summary":[],"encrypted_content":cipher},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"Answer."}]}]}
+        _, losses = decode_response(resp(None), jsonlib.dumps(resp(None)))
+        self.assertEqual([(l.path,l.reason) for l in losses], [("output[0]","unsupported-semantic")])
+        with self.assertRaises(ValueError):
+            decode_response(resp(5), jsonlib.dumps(resp(5)))
+        message = {"id":"r","object":"response","status":"completed","model":"m","output":[
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"a"}],"encrypted_content":5}]}
+        _, losses = decode_response(message, jsonlib.dumps(message))
+        self.assertEqual([(l.path,l.reason) for l in losses], [("output[0].encrypted_content","unmapped-field")])
+        # The request entrypoint rejects a non-string reasoning ciphertext too.
+        req = {"model":"m","input":[
+            {"type":"message","role":"user","content":"go"},
+            {"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"t"}],"encrypted_content":5}]}
+        with self.assertRaises(ValueError):
+            decode_request(req, jsonlib.dumps(req))
+        # The stream snapshot entrypoint rejects it as well.
+        from oxa.openai.responses import StreamDecoder
+        decoder = StreamDecoder()
+        with self.assertRaises(ValueError):
+            for ev in [
+                {"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+                {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}},
+                {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[],"encrypted_content":5}},
+            ]:
+                decoder.feed(ev, raw_text=jsonlib.dumps(ev))
+
+    def test_rejected_grammar_order_rolls_the_loss_ordinal_back(self) -> None:
+        encoder = StreamEncoder()
+        encoder.apply(MessageStart(id="r", model="m"))
+        encoder.apply(ContentBlockStart(index=0, block=TextBlock(text="ok")))
+        with self.assertRaises(ValueError):
+            encoder.apply(MessageDelta(
+                stop_reason=STOP_END_TURN,
+                usage=Usage(input_tokens=1, output_tokens=1),
+            ))
+        encoder.apply(ContentBlockStop(index=0))
+        _, signature_losses = encoder.apply(ContentBlockStart(
+            index=1, block=TextBlock(text="more", signature="sig"),
+        ))
+        self.assertEqual([loss.path for loss in signature_losses], ["events[3].block"])
+
+    def test_rejected_terminal_stop_reason_permits_a_retry(self) -> None:
+        encoder = StreamEncoder()
+        decoder = StreamDecoder()
+
+        def apply(event):
+            chunks, _ = encoder.apply(event)
+            for chunk in chunks:
+                decoder.feed(chunk)
+            return chunks
+
+        apply(MessageStart(id="r", model="m"))
+        apply(ContentBlockStart(index=0, block=TextBlock(text="ok")))
+        apply(ContentBlockStop(index=0))
+        with self.assertRaises(ValueError):
+            encoder.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(
+                input_tokens=1, output_tokens=1,
+            )))
+        # A rejected event must not advance the loss ordinal (spec/20 s2.2).
+        signature_chunks, signature_losses = encoder.apply(ContentBlockStart(
+            index=1, block=TextBlock(text="more", signature="sig"),
+        ))
+        self.assertEqual([loss.path for loss in signature_losses], ["events[3].block"])
+        for chunk in signature_chunks:
+            decoder.feed(chunk)
+        for chunk in encoder.apply(ContentBlockStop(index=1))[0]:
+            decoder.feed(chunk)
+        chunks = apply(MessageDelta(
+            stop_reason=STOP_END_TURN,
+            usage=Usage(input_tokens=1, output_tokens=1),
+        ))
+        self.assertEqual(
+            [chunk["type"] for chunk in chunks],
+            ["response.output_item.done", "response.completed"],
+        )
+        decoder.flush()
+
     def test_additional_tools_are_not_promoted_to_initial_tools(self) -> None:
         request, losses = decode_request({"model": "m", "input": [
             {"role": "user", "content": "go"},
@@ -268,6 +768,23 @@ class ResponsesNonstreamTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_response({"id": "r", "model": "m", "status": "completed", "output": [{"type": "custom_tool_call", "call_id": "c", "name": "exec"}]})
 
+    def test_custom_result_only_response_keeps_end_turn(self) -> None:
+        # A custom tool result is not a tool call: only a call selects tool_use
+        # (spec/13 N-C-3). The shared vector pins the same behavior.
+        wire = {
+            "id": "r", "object": "response", "status": "completed", "model": "m",
+            "output": [{"type": "custom_tool_call_output", "id": "o", "status": "completed", "call_id": "c", "output": "done"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        }
+        resp, losses = decode_response(wire)
+        self.assertEqual(resp.stop_reason, STOP_END_TURN)
+        self.assertEqual(losses, [])
+        called, _ = decode_response({
+            "id": "r", "object": "response", "status": "completed", "model": "m",
+            "output": [{"type": "custom_tool_call", "id": "ct", "status": "completed", "call_id": "c", "name": "f", "input": "x"}],
+        })
+        self.assertEqual(called.stop_reason, STOP_TOOL_USE)
+
     def test_custom_output_audits_supported_parts_but_not_unsupported_descendants(self) -> None:
         wire = {
             "model": "m",
@@ -287,6 +804,27 @@ class ResponsesNonstreamTest(unittest.TestCase):
         unsupported = [l for l in losses if l.reason == LOSS_UNSUPPORTED_SEMANTIC and l.path == "input[2].output[1]"]
         self.assertEqual(len(unsupported), 1)
         self.assertFalse(any(l.path.startswith("input[2].output[1].") for l in losses))
+
+    def test_custom_output_content_elements_must_be_objects(self) -> None:
+        # A non-object element is a structural error; only an object element
+        # that cannot be expressed records a per-item loss (spec/13 N-C-2).
+        with self.assertRaises(ValueError):
+            decode_request({"model": "m", "input": [
+                {"role": "user", "content": "go"},
+                {"type": "custom_tool_call", "call_id": "c", "name": "f", "input": "x"},
+                {"type": "custom_tool_call_output", "call_id": "c", "output": [{"type": "input_text", "text": "a"}, 5]},
+            ]})
+        with self.assertRaises(ValueError):
+            decode_request({"model": "m", "input": [
+                {"role": "user", "content": "go"},
+                {"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c", "output": [{"type": "input_text", "text": "a"}, 5]},
+            ]})
+        with self.assertRaises(ValueError):
+            decode_response({"id": "r", "model": "m", "status": "completed", "output": [
+                {"type": "custom_tool_call_output", "id": "o", "status": "completed", "call_id": "c",
+                 "output": [{"type": "input_text", "text": "a"}, 5]},
+            ]})
 
     def test_custom_tools_supported_in_cc_and_anthropic(self) -> None:
         req = Request(
@@ -427,6 +965,86 @@ class ResponsesNonstreamTest(unittest.TestCase):
                     '{"type":"input_audio",' + source + "}]}]}"
                 )
 
+    def test_nested_audio_plus_extension_source_is_structural_error(self) -> None:
+        for extra in ('"audio_url":"data:audio/wav;base64,QQ=="', '"file_id":"f"'):
+            with self.assertRaises((ValueError, TypeError)):
+                decode_request_json(
+                    '{"model":"m","input":[{"role":"user","content":['
+                    '{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"},'
+                    + extra + "}]}]}"
+                )
+
+    def test_audio_encodes_as_data_url_by_default_and_nested_with_option(self) -> None:
+        from oxa.ir import AudioBlock, AudioSource
+
+        chat = {
+            "model": "m",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Listen"},
+                        {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}},
+                    ],
+                }
+            ],
+        }
+        req, _ = cc_decode_request(chat)
+
+        # Default encoding is unchanged: inline audio stays a data URL.
+        wire, losses = encode_request(req)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            wire["input"][0]["content"][1],
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,QUJD"},
+        )
+
+        wire, losses = encode_request(req, official_audio_output=True)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            wire["input"][0]["content"][1],
+            {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}},
+        )
+
+        # Other inline MIME keeps the data URL even with the option enabled.
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    role="user",
+                    content=[
+                        AudioBlock(source=AudioSource(type="inline", media_type="audio/ogg", data="QQ=="))
+                    ],
+                )
+            ],
+        )
+        wire, losses = encode_request(request, official_audio_output=True)
+        self.assertEqual(losses, [])
+        self.assertEqual(
+            wire["input"][0]["content"][0],
+            {"type": "input_audio", "audio_url": "data:audio/ogg;base64,QQ=="},
+        )
+
+    def test_audio_in_assistant_history_is_dropped_without_validating_payload(self) -> None:
+        for source in (42, None, ["QQ==", "wav"], {"data": "QQ==", "format": "wav"}):
+            req, losses = decode_request(
+                {
+                    "model": "m",
+                    "input": [
+                        {"role": "user", "content": "go"},
+                        {
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "keep"}, {"type": "input_audio", "input_audio": source}],
+                        },
+                    ],
+                }
+            )
+            self.assertEqual([block.text for block in req.messages[1].content], ["keep"])
+            self.assertEqual(
+                [(l.path, l.reason) for l in losses],
+                [("input[1].content[1]", LOSS_UNSUPPORTED_SEMANTIC)],
+            )
+
     def test_encoding_ir_stop_other_is_a_structural_error(self) -> None:
         resp = Response(
             id="resp_1",
@@ -483,5 +1101,137 @@ def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
         assert [(loss.path, loss.field, loss.reason) for loss in losses] == expected
 
 
+class ResponsesUsageAliasTest(unittest.TestCase):
+        def test_usage_detail_legacy_spelling_rules(self) -> None:
+            base = {
+                "id": "r",
+                "object": "response",
+                "status": "completed",
+                "model": "m",
+                "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "OK"}]}],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            }
+
+            def body(usage_extra):
+                return {**base, "usage": {**base["usage"], **usage_extra}}
+
+            with self.assertRaises(TypeError):
+                decode_response(body({"input_token_details": "bad"}))
+            response, losses = decode_response(body({"input_token_details": None}))
+            self.assertEqual(losses, [])
+            self.assertIsNone(response.usage.input_tokens_details)
+            with self.assertRaises(ValueError):
+                decode_response(
+                    body({"input_tokens_details": {"cached_tokens": 1}, "input_token_details": {"cached_tokens": 2}})
+                )
+            for bad in (1.5, True, "3", None):
+                with self.assertRaises(TypeError):
+                    decode_response(body({"input_tokens_details": {"cached_tokens": bad}}))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResponsesStreamUsageAliasTest(unittest.TestCase):
+    def test_rejected_terminal_usage_can_be_retried(self) -> None:
+        from oxa.openai.responses.streamin import StreamDecoder
+
+        decoder = StreamDecoder()
+        base = {
+            "id": "r",
+            "object": "response",
+            "status": "completed",
+            "model": "m",
+            "output": [],
+            "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+        }
+        decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
+        bad = {
+            **base,
+            "usage": {
+                **base["usage"],
+                "input_tokens_details": {"cached_tokens": 2},
+                "input_token_details": {"cached_tokens": 3},
+            },
+        }
+        with self.assertRaises(ValueError):
+            decoder.feed({"type": "response.completed", "response": bad})
+        events = decoder.feed({"type": "response.completed", "response": base})
+        self.assertEqual([event.type for event in events], ["message_delta", "message_done"])
+        self.assertEqual(decoder.flush(), [])
+
+        null_decoder = StreamDecoder()
+        null_decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
+        null_events = null_decoder.feed(
+            {
+                "type": "response.completed",
+                "response": {**base, "usage": {**base["usage"], "input_token_details": None}},
+            }
+        )
+        self.assertEqual([event.type for event in null_events], ["message_delta", "message_done"])
+
+
+class ResponsesUsageCountTest(unittest.TestCase):
+    def test_detail_count_missing_or_out_of_range_is_an_error(self) -> None:
+        base = {
+            "id": "r",
+            "object": "response",
+            "status": "completed",
+            "model": "m",
+            "output": [],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        }
+
+        def body(details):
+            return {**base, "usage": {**base["usage"], **details}}
+
+        for name in ("input_tokens_details", "input_token_details"):
+            with self.assertRaises(TypeError):
+                decode_response(body({name: {}}))
+            for bad in (-1, 2**63):
+                with self.assertRaises(TypeError):
+                    decode_response(body({name: {"cached_tokens": bad}}))
+
+    def test_null_usage_is_absent(self) -> None:
+        from oxa.openai.responses.streamin import StreamDecoder
+
+        base = {"id": "r", "object": "response", "status": "completed", "model": "m", "output": []}
+        response, losses = decode_response({**base, "usage": None})
+        self.assertEqual(losses, [])
+        self.assertEqual(response.usage.input_tokens, 0)
+
+        decoder = StreamDecoder()
+        decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
+        events = decoder.feed({"type": "response.completed", "response": {**base, "usage": None}})
+        self.assertEqual([event.type for event in events], ["message_delta", "message_done"])
+        self.assertEqual(events[0].usage.input_tokens, 0)
+
+
+class ResponsesUsageTotalsTest(unittest.TestCase):
+    def test_negative_or_out_of_range_totals_are_errors_on_both_paths(self) -> None:
+        from oxa.openai.responses.streamin import StreamDecoder
+
+        base = {"id": "r", "object": "response", "status": "completed", "model": "m", "output": []}
+        for totals in (
+            {"input_tokens": -1, "output_tokens": 0, "total_tokens": -1},
+            {"input_tokens": 2**63, "output_tokens": 0, "total_tokens": 0},
+        ):
+            with self.assertRaises(TypeError):
+                decode_response({**base, "usage": totals})
+            decoder = StreamDecoder()
+            decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
+            with self.assertRaises(TypeError):
+                decoder.feed({"type": "response.completed", "response": {**base, "usage": totals}})
+
+    def test_non_object_usage_is_an_error_on_both_paths(self) -> None:
+        from oxa.openai.responses.streamin import StreamDecoder
+
+        base = {"id": "r", "object": "response", "status": "completed", "model": "m", "output": []}
+        for shape in ([], False, "usage"):
+            with self.assertRaises(TypeError):
+                decode_response({**base, "usage": shape})
+            decoder = StreamDecoder()
+            decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
+            with self.assertRaises(TypeError):
+                decoder.feed({"type": "response.completed", "response": {**base, "usage": shape}})

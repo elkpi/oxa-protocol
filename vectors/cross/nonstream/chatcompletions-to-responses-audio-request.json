@@ -1,0 +1,13 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-responses-audio-request",
+  "description": "By default, Chat nested audio becomes a Responses data URL and keeps its order between text parts.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Listen"},{"type":"input_audio","input_audio":{"data":"QUJD","format":"wav"}},{"type":"text","text":"Explain"}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"Listen"},{"type":"input_audio","audio_url":"data:audio/wav;base64,QUJD"},{"type":"input_text","text":"Explain"}]}]},
+  "expected_losses": [],
+  "tags": ["audio","cross","request","n-aud-2"]
+}

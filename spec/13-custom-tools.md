@@ -44,7 +44,7 @@ INV-3/4 同时适用于 function/custom 调用及结果：同一 assistant turn 
 - completed 响应存在任意保留工具调用时 StopReason 为 tool_use。
 - 编码非流式 custom 输出项时合成 `id:ctc_abc123`；call_id 不得合成或替换。
 
-output 字符串直接映射。数组 input_text 映射 TextBlock；input_image 的 https/data URL 映射 ImageBlock；请求侧 input_audio 映射 AudioBlock，见 [19](19-audio-input.md)。input_file、file_id-only 图片等不能表达的内容 MUST 按项记录 unsupported-semantic；图片 detail 等未建模属性记录 unmapped-field。数组项目被全部丢弃时仍保存 output:[] 和关联标识。未知字段必须按 spec/02 的存在性和来源顺序审计；整体不支持的项目不再递归产生字段 loss。
+output 字符串直接映射。数组 input_text 映射 TextBlock；input_image 的 https/data URL 映射 ImageBlock；请求侧 input_audio 映射 AudioBlock，见 [19](19-audio-input.md)。input_file、file_id-only 图片等不能表达的内容 MUST 按项记录 unsupported-semantic；图片 detail 等未建模属性记录 unmapped-field。数组项目被全部丢弃时仍保存 output:[] 和关联标识。`output` 数组中的非对象元素是结构错误；对象元素类型未知或内容无法表达时才按项记录 `unsupported-semantic`。未知字段必须按 spec/02 的存在性和来源顺序审计；整体不支持的项目不再递归产生字段 loss。
 
 SDK 的 async/caller/namespace/allowed_callers 等未纳入当前 IR 的属性，不得静默忽略；按字段审计，不作为无损 envelope（Anthropic 工具 defer_loading 属性自规范 2.4.7 起由 spec/15 NativeAnnotation 显式建模）。
 

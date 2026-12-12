@@ -109,7 +109,10 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
             .map_err(|error| Error::new(error.to_string()))?
             .map(str::to_owned);
     }
-    Ok((value, crate::audit::audit_losses(raw, "request", losses)?))
+    Ok((
+        value,
+        crate::audit::audit_losses(raw, "request", losses, &[])?,
+    ))
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
@@ -127,5 +130,8 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, V
         }
     }
     let (value, losses) = decode_response(&wire, config)?;
-    Ok((value, crate::audit::audit_losses(raw, "response", losses)?))
+    Ok((
+        value,
+        crate::audit::audit_losses(raw, "response", losses, &[])?,
+    ))
 }

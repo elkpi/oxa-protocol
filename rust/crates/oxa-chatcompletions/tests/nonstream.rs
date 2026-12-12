@@ -2,8 +2,8 @@
 //! boundaries, loss details, and the modelmap injection point.
 
 use oxa_chatcompletions::{
-    Config, ContentValue, Request, Response, decode_request, decode_response, encode_request,
-    encode_response,
+    Config, ContentValue, Request, Response, decode_request, decode_request_json, decode_response,
+    encode_request, encode_response,
 };
 use oxa_ir::{
     Block, InputTokensDetails, LossReason, OutputTokensDetails, Params, ReasoningEffort, Role,
@@ -876,4 +876,24 @@ fn google_native_tool_is_omitted() {
         losses[0].detail,
         r#"native tool "googleSearch" from "google" cannot be represented by the target protocol"#
     );
+}
+
+// Audio outside a recognized user audio position is dropped with its loss and
+// its payload is never validated (spec/19 N-AUD-1).
+#[test]
+fn malformed_audio_outside_user_position_is_dropped() {
+    let (request, losses) = decode_request_json(
+        r#"{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"text","text":"keep"},{"type":"input_audio","input_audio":42}]}]}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    assert_eq!(request.messages.len(), 2);
+    assert!(matches!(
+        &request.messages[1].content[0],
+        Block::Text { text, .. } if text == "keep"
+    ));
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "messages[1].content[1]");
+    assert_eq!(losses[0].field, "type");
+    assert_eq!(losses[0].reason, LossReason::UnsupportedSemantic);
 }

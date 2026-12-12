@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func decodeAdditionalTools(item InputItem, index, messageIndex, contentIndex int) (ir.ToolChangeGroup, []ir.Loss, error) {
@@ -49,12 +49,12 @@ func hasInternalAdditionalGroups(req *ir.Request, message int) bool {
 	return false
 }
 
-func encodeAdditionalSegment(items *[]InputItem, message ir.Message, path string) ([]ir.Loss, error) {
+func encodeAdditionalSegment(items *[]InputItem, message ir.Message, path string, o *options) ([]ir.Loss, error) {
 	switch message.Role {
 	case ir.RoleAssistant:
 		return encodeAssistantMessage(items, message.Content, path+".content")
 	case ir.RoleUser:
-		return encodeUserMessage(items, message, path)
+		return encodeUserMessage(items, message, path, o)
 	default:
 		return nil, fmt.Errorf("responses: %s: unknown role %q", path, message.Role)
 	}

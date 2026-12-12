@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 type rawJSONField struct {
@@ -27,9 +27,25 @@ type rawJSONNode struct {
 }
 
 type rawJSONSchema struct {
-	fields  map[string]*rawJSONSchema
-	items   *rawJSONSchema
-	variant func(*rawJSONNode) *rawJSONSchema
+	fields map[string]*rawJSONSchema
+	items  *rawJSONSchema
+	// standard names the members that are standard for this position but that
+	// the IR does not model; they report unmapped-standard-field (spec/02
+	// s4.1).
+	standard map[string]bool
+	variant  func(*rawJSONNode) *rawJSONSchema
+}
+
+// markStandardResponseMembers marks names as standard unmapped response
+// members on the schema of the position that carries them.
+func markStandardResponseMembers(schema *rawJSONSchema, names ...string) *rawJSONSchema {
+	if schema.standard == nil {
+		schema.standard = make(map[string]bool, len(names))
+	}
+	for _, name := range names {
+		schema.standard[name] = true
+	}
+	return schema
 }
 
 type rawJSONLoss struct {
@@ -754,14 +770,20 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema := &rawJSONSchema{}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
-			return rawObjectSchema(t, []string{"index", "message", "finish_reason"}, nil, seen)
+			return markStandardResponseMembers(
+				rawObjectSchema(t, []string{"index", "message", "finish_reason"}, nil, seen),
+				"logprobs",
+			)
 		}
 		return schema
 	case reflect.TypeOf(ChoiceDelta{}):
 		schema := &rawJSONSchema{}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
-			return rawObjectSchema(t, []string{"index", "delta", "finish_reason"}, nil, seen)
+			return markStandardResponseMembers(
+				rawObjectSchema(t, []string{"index", "delta", "finish_reason"}, nil, seen),
+				"logprobs",
+			)
 		}
 		return schema
 	}
@@ -840,8 +862,14 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			delete(schema.fields, "function_call")
 		case reflect.TypeOf(Response{}):
 			schema.fields["choices"] = &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(Choice{}), seen)}
+			markStandardResponseMembers(schema, "service_tier", "system_fingerprint")
 		case reflect.TypeOf(Chunk{}):
 			schema.fields["choices"] = &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(ChoiceDelta{}), seen)}
+			markStandardResponseMembers(schema, "service_tier", "system_fingerprint")
+		case reflect.TypeOf(PromptTokensDetailsWire{}):
+			markStandardResponseMembers(schema, "audio_tokens", "cache_write_tokens", "image_tokens", "text_tokens")
+		case reflect.TypeOf(CompletionTokensDetailsWire{}):
+			markStandardResponseMembers(schema, "accepted_prediction_tokens", "audio_tokens", "rejected_prediction_tokens", "text_tokens")
 		}
 		return schema
 	default:
@@ -949,8 +977,12 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 			locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			child, known := shape.fields[field.name]
 			if !known {
+				reason := ir.LossUnmappedField
+				if shape.standard[field.name] {
+					reason = ir.LossUnmappedStandardField
+				}
 				losses = append(losses, rawJSONLoss{
-					loss:   ir.Loss{Path: fieldPath, Field: field.name, Reason: ir.LossUnmappedField},
+					loss:   ir.Loss{Path: fieldPath, Field: field.name, Reason: reason},
 					offset: field.keyOffset,
 				})
 				continue

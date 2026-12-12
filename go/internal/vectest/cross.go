@@ -3,7 +3,7 @@ package vectest
 import (
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // RunCross executes every nonstream cross-protocol vector whose source and
@@ -29,10 +29,8 @@ func RunCross(t *testing.T, source, target Converter) {
 	for _, v := range matched {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
-			// Both adapters see the vector's tags and each acts on the tags
-			// it knows: a chatcompletions target honors "gemini-compat-encode"
-			// (N-CC-18), a target with the capability honors "strict-schema"
-			// (spec/23).
+			// Each adapter honors only the tags it knows (e.g. gemini-compat-encode
+			// on Chat or official-audio-encode on Responses).
 			setVectorTags(source, v.Tags)
 			defer setVectorTags(source, nil)
 			setVectorTags(target, v.Tags)

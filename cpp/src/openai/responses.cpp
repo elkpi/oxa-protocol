@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <limits>
 #include <unordered_set>
 
 namespace oxa::openai::responses {
@@ -13,6 +14,87 @@ namespace {
 ir::Loss make_resp_loss(std::string path, std::string field, std::string_view reason,
                         std::string detail) {
     return ir::make_loss(std::move(path), std::move(field), reason, std::move(detail));
+}
+
+// One usage detail member under the protocol's spelling or the earlier one.
+// A null member is absent; two non-null spellings are ambiguous; a non-object
+// value is a structural error (spec/11 §4).
+StatusOr<const json::Value*> usage_detail_member(const json::Value& usage,
+                                                 std::string_view primary,
+                                                 std::string_view legacy) {
+    const auto* primary_value = usage.find(primary);
+    const auto* legacy_value = usage.find(legacy);
+    const bool primary_present = primary_value != nullptr && !primary_value->is_null();
+    const bool legacy_present = legacy_value != nullptr && !legacy_value->is_null();
+    if (primary_present && legacy_present) {
+        return invalid_argument("responses: usage has both " + std::string(primary) + " and " +
+                                std::string(legacy));
+    }
+    const auto* chosen = primary_present ? primary_value : legacy_value;
+    if (chosen == nullptr || chosen->is_null()) return static_cast<const json::Value*>(nullptr);
+    if (!chosen->is_object()) {
+        return invalid_argument("responses: usage." + std::string(primary) + " must be an object");
+    }
+    return chosen;
+}
+
+// A token count inside a usage detail object. Missing is absent; any present
+// value, null included, must be an integer (spec/11 §4).
+// The usage member is absent, null, or an object; any other shape is a
+// structural error (spec/11 §4).
+Status validate_usage_object(const json::Value* usage, std::string_view path) {
+    if (usage == nullptr || usage->is_null()) return ok_status();
+    if (!usage->is_object()) {
+        return invalid_argument(std::string(path) + " must be an object");
+    }
+    return ok_status();
+}
+
+// A required usage total: absent is the zero envelope default, present must be
+// a non-negative integer (spec/01 §4.2).
+StatusOr<std::int64_t> usage_total(const json::Value& usage, std::string_view name,
+                                   std::string_view path) {
+    const auto* value = usage.find(name);
+    if (value == nullptr) return static_cast<std::int64_t>(0);
+    if (!value->is_int() || value->as_int() < 0) {
+        return invalid_argument(std::string(path) + " must be a non-negative integer");
+    }
+    return value->as_int();
+}
+
+// Recomputes usage.total_tokens; a value outside int64 is structural
+// (spec/11 §5).
+StatusOr<std::int64_t> derived_total_tokens(std::int64_t input_tokens,
+                                            std::int64_t output_tokens) {
+    if (input_tokens < 0 || output_tokens < 0) {
+        return invalid_argument("responses: usage tokens must be non-negative");
+    }
+    if (input_tokens > std::numeric_limits<std::int64_t>::max() - output_tokens) {
+        return invalid_argument("responses: derived total_tokens exceeds int64");
+    }
+    return input_tokens + output_tokens;
+}
+
+// A reasoning encrypted_content is string | null (spec/11 N-R-13): null is
+// absent, and any other non-string is a structural error.
+Status require_string_ciphertext(const json::Value* enc, const std::string& path) {
+    if (enc == nullptr || enc->is_null()) return ok_status();
+    if (!enc->is_string()) {
+        return invalid_argument("responses: " + path + ".encrypted_content must be a string");
+    }
+    return ok_status();
+}
+
+StatusOr<std::int64_t> usage_count(const json::Value& details, std::string_view name,
+                                   std::string_view path) {
+    const auto* value = details.find(name);
+    if (value == nullptr || !value->is_int()) {
+        return invalid_argument(std::string(path) + " must be a non-negative integer");
+    }
+    if (value->as_int() < 0) {
+        return invalid_argument(std::string(path) + " must be a non-negative integer");
+    }
+    return value->as_int();
 }
 
 void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
@@ -229,10 +311,41 @@ StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
     const json::Value& part, const std::string& path, std::vector<ir::Loss>& losses) {
     const auto* audio_url = part.find("audio_url");
     const auto* file_id = part.find("file_id");
+    const auto* input_audio = part.find("input_audio");
+    const bool has_nested = input_audio != nullptr;
     const bool has_url = audio_url != nullptr;
     const bool has_file = file_id != nullptr;
-    if (has_url == has_file) {
+    if (static_cast<int>(has_nested) + static_cast<int>(has_url) + static_cast<int>(has_file) != 1) {
         return invalid_argument("responses: " + path + ": input_audio requires exactly one source");
+    }
+    if (has_nested) {
+        if (!input_audio->is_object()) return invalid_argument(path + ".input_audio must be an object");
+        const auto* data_value = input_audio->find("data");
+        const auto* format_value = input_audio->find("format");
+        if (data_value == nullptr || !data_value->is_string() || format_value == nullptr ||
+            !format_value->is_string()) {
+            return invalid_argument(path + ".input_audio requires data and format");
+        }
+        const std::string data = data_value->as_string();
+        const std::string format = format_value->as_string();
+        if (data.empty() || format.empty()) {
+            return invalid_argument(path + ".input_audio requires data and format");
+        }
+        std::string media;
+        if (format == "wav") {
+            media = "audio/wav";
+        } else if (format == "mp3") {
+            media = "audio/mpeg";
+        } else {
+            losses.push_back(make_resp_loss(path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                            "audio input has no representation on the target face"));
+            return std::optional<ir::AudioBlock>{};
+        }
+        ir::AudioBlock audio;
+        audio.source.type = "inline";
+        audio.source.media_type = std::move(media);
+        audio.source.data = data;
+        return std::optional<ir::AudioBlock>{std::move(audio)};
     }
     if (has_file) {
         if (!file_id->is_string() || file_id->as_string().empty()) {
@@ -287,11 +400,31 @@ StatusOr<std::optional<ir::AudioBlock>> decode_resp_audio(
 }
 
 StatusOr<std::optional<json::Value>> encode_resp_audio(
-    const ir::AudioBlock& audio, const std::string& path, std::vector<ir::Loss>& losses) {
+    const ir::AudioBlock& audio, const std::string& path, std::vector<ir::Loss>& losses,
+    bool official_audio_output) {
     json::Value part = json::Value::object();
     part.set("type", json::Value::string("input_audio"));
     if (audio.source.type == "inline") {
-        part.set("audio_url", json::Value::string("data:" + escape_audio_mime(audio.source.media_type.value_or("")) +
+        std::string media = audio.source.media_type.value_or("");
+        std::string lower = media;
+        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Only a caller that opted in gets the nested object; plain wav/mp3
+        // then maps to its format token and every other MIME stays a data URL.
+        std::optional<std::string> nested_format;
+        if (official_audio_output && (lower == "audio/wav" || lower == "audio/x-wav" ||
+                                      lower == "audio/wave" || lower == "audio/vnd.wave")) {
+            nested_format = "wav";
+        } else if (official_audio_output && (lower == "audio/mpeg" || lower == "audio/mp3")) {
+            nested_format = "mp3";
+        }
+        if (nested_format.has_value()) {
+            json::Value nested = json::Value::object();
+            nested.set("data", json::Value::string(audio.source.data.value_or("")));
+            nested.set("format", json::Value::string(*nested_format));
+            part.set("input_audio", std::move(nested));
+            return std::optional<json::Value>{std::move(part)};
+        }
+        part.set("audio_url", json::Value::string("data:" + escape_audio_mime(media) +
                                                   ";base64," + audio.source.data.value_or("")));
         return std::optional<json::Value>{std::move(part)};
     }
@@ -542,9 +675,10 @@ StatusOr<std::variant<std::string, std::vector<ir::BlockHolder>>> decode_custom_
     std::vector<ir::BlockHolder> parts;
     for (std::size_t i = 0; i < value.as_array().size(); ++i) {
         const auto& part = value.as_array()[i];
+        const std::string part_path = path + "[" + std::to_string(i) + "]";
+        if (!part.is_object()) return invalid_argument("responses: " + part_path + " must be an object");
         const auto* t = part.find("type");
         const std::string kind = t && t->is_string() ? t->as_string() : "";
-        const std::string part_path = path + "[" + std::to_string(i) + "]";
         if (kind == "input_text") {
             const auto* text = part.find("text");
             parts.push_back(ir::BlockHolder{ir::TextBlock{text && text->is_string() ? text->as_string() : ""}});
@@ -616,7 +750,8 @@ std::pair<std::optional<ir::ToolChoice>, std::vector<ir::Loss>> decode_tool_choi
 }
 
 std::pair<std::string, std::vector<ir::Loss>> decode_status(
-    const json::Value& wire, bool has_tool_use) {
+    const json::Value& wire, bool has_tool_use, std::string_view prefix = "") {
+    const std::string root(prefix);
     std::vector<ir::Loss> losses;
     if (const auto* err = wire.find("error"); err && err->is_object()) {
         std::string code;
@@ -627,7 +762,7 @@ std::pair<std::string, std::vector<ir::Loss>> decode_status(
             return {std::string(ir::STOP_REFUSAL), losses};
         }
         losses.push_back(make_resp_loss(
-            "error", "error", ir::LOSS_UNSUPPORTED_SEMANTIC,
+            root + "error", "error", ir::LOSS_UNSUPPORTED_SEMANTIC,
             "failed Responses response carries error \"" + code + "\": " + msg));
         return {std::string(ir::STOP_OTHER), losses};
     }
@@ -646,13 +781,13 @@ std::pair<std::string, std::vector<ir::Loss>> decode_status(
             return {std::string(ir::STOP_MAX_TOKENS), losses};
         }
         losses.push_back(make_resp_loss(
-            "incomplete_details.reason", "reason", ir::LOSS_UNMAPPED_VALUE,
+            root + "incomplete_details.reason", "reason", ir::LOSS_UNMAPPED_VALUE,
             "Responses incomplete_details reason \"" + reason + "\" has no IR equivalent"));
         return {std::string(ir::STOP_OTHER), losses};
     }
     if (st == "failed") {
         losses.push_back(make_resp_loss(
-            "error", "error", ir::LOSS_UNSUPPORTED_SEMANTIC,
+            root + "error", "error", ir::LOSS_UNSUPPORTED_SEMANTIC,
             "failed Responses response carries no error object"));
         return {std::string(ir::STOP_OTHER), losses};
     }
@@ -1436,6 +1571,8 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                             auto blocks = decode_reasoning_summary(cur, index, losses);
                             text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                                std::make_move_iterator(blocks.end()));
+                            OXA_RETURN_IF_ERROR(require_string_ciphertext(
+                                cur.find("encrypted_content"), "input[" + std::to_string(index) + "]"));
                             if (const auto* enc = cur.find("encrypted_content"); enc && enc->is_string() && !enc->as_string().empty()) {
                                 text_blocks.push_back(ir::EncryptedContentBlock{enc->as_string()});
                             }
@@ -1515,6 +1652,8 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         auto blocks = decode_reasoning_summary(cur, index, losses);
                         text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                            std::make_move_iterator(blocks.end()));
+                        OXA_RETURN_IF_ERROR(require_string_ciphertext(
+                            cur.find("encrypted_content"), "input[" + std::to_string(index) + "]"));
                         if (const auto* enc = cur.find("encrypted_content"); enc && enc->is_string() && !enc->as_string().empty()) {
                             text_blocks.push_back(ir::EncryptedContentBlock{enc->as_string()});
                         }
@@ -1616,6 +1755,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                             for (std::size_t pidx = 0; pidx < arr.size(); ++pidx) {
                                 const auto& part = arr[pidx];
                                 const std::string ppath = "input[" + std::to_string(index) + "].output[" + std::to_string(pidx) + "]";
+                                if (!part.is_object()) return invalid_argument("responses: " + ppath + " must be an object");
                                 const auto* pt = part.find("type");
                                 const std::string pkind = pt && pt->is_string() ? pt->as_string() : "";
                                 if (pkind == "input_text") {
@@ -2383,7 +2523,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                 OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
                                     *audio,
                                     "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(ci) + "]",
-                                    losses));
+                                    losses, opts.official_audio_output));
                                 if (!encoded.has_value()) continue;
                                 part = std::move(*encoded);
                             }
@@ -2411,7 +2551,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
                                 *audio,
                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]",
-                                losses));
+                                losses, opts.official_audio_output));
                             if (!encoded.has_value()) continue;
                             has_non_text = true;
                             output_parts.push_back(std::move(*encoded));
@@ -2477,7 +2617,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
                                 *audio,
                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(start + static_cast<std::size_t>(b - m.content.data())) + "]",
-                                losses));
+                                losses, opts.official_audio_output));
                             if (encoded.has_value()) parts.push_back(std::move(*encoded));
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(b)) {
                             json::Value part = json::Value::object();
@@ -2864,6 +3004,7 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
             } else if (kind == ITEM_TYPE_REASONING) {
                 const auto* summary = item.find("summary");
                 const auto* encrypted = item.find("encrypted_content");
+                OXA_RETURN_IF_ERROR(require_string_ciphertext(encrypted, item_path));
                 const bool has_encrypted = encrypted && encrypted->is_string() && !encrypted->as_string().empty();
                 const bool has_summary = summary && summary->is_array() && !summary->as_array().empty();
                 if (!has_summary && !has_encrypted) {
@@ -2998,18 +3139,25 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     }
     losses.insert(losses.end(), status_losses.begin(), status_losses.end());
 
-    if (const auto* u = wire.find("usage"); u && u->is_object()) {
-        if (const auto* in = u->find("input_tokens"); in && in->is_int()) resp.usage.input_tokens = in->as_int();
-        if (const auto* out = u->find("output_tokens"); out && out->is_int()) resp.usage.output_tokens = out->as_int();
-        if (const auto* details = u->find("input_token_details"); details && details->is_object()) {
-            if (const auto* cached = details->find("cached_tokens"); cached && cached->is_int()) {
-                resp.usage.input_tokens_details = ir::InputTokensDetails{cached->as_int()};
-            }
+    if (const auto* u = wire.find("usage"); u && !u->is_null()) {
+        OXA_RETURN_IF_ERROR(validate_usage_object(u, "responses: usage"));
+        OXA_ASSIGN_OR_RETURN(resp.usage.input_tokens,
+                             usage_total(*u, "input_tokens", "responses: usage.input_tokens"));
+        OXA_ASSIGN_OR_RETURN(resp.usage.output_tokens,
+                             usage_total(*u, "output_tokens", "responses: usage.output_tokens"));
+        OXA_ASSIGN_OR_RETURN(const json::Value* input_details,
+                             usage_detail_member(*u, "input_tokens_details", "input_token_details"));
+        if (input_details != nullptr) {
+            OXA_ASSIGN_OR_RETURN(auto cached, usage_count(*input_details, "cached_tokens",
+                                                          "responses: usage.input_tokens_details.cached_tokens"));
+            resp.usage.input_tokens_details = ir::InputTokensDetails{cached};
         }
-        if (const auto* details = u->find("output_token_details"); details && details->is_object()) {
-            if (const auto* reasoning = details->find("reasoning_tokens"); reasoning && reasoning->is_int()) {
-                resp.usage.output_tokens_details = ir::OutputTokensDetails{reasoning->as_int()};
-            }
+        OXA_ASSIGN_OR_RETURN(const json::Value* output_details,
+                             usage_detail_member(*u, "output_tokens_details", "output_token_details"));
+        if (output_details != nullptr) {
+            OXA_ASSIGN_OR_RETURN(auto reasoning, usage_count(*output_details, "reasoning_tokens",
+                                                             "responses: usage.output_tokens_details.reasoning_tokens"));
+            resp.usage.output_tokens_details = ir::OutputTokensDetails{reasoning};
         }
     }
 
@@ -3296,16 +3444,18 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     json::Value usage = json::Value::object();
     usage.set("input_tokens", json::Value::integer(resp.usage.input_tokens));
     usage.set("output_tokens", json::Value::integer(resp.usage.output_tokens));
-    usage.set("total_tokens", json::Value::integer(resp.usage.input_tokens + resp.usage.output_tokens));
+    OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
+                         derived_total_tokens(resp.usage.input_tokens, resp.usage.output_tokens));
+    usage.set("total_tokens", json::Value::integer(total_tokens));
     if (resp.usage.input_tokens_details.has_value()) {
         json::Value details = json::Value::object();
         details.set("cached_tokens", json::Value::integer(resp.usage.input_tokens_details->cached_tokens));
-        usage.set("input_token_details", std::move(details));
+        usage.set("input_tokens_details", std::move(details));
     }
     if (resp.usage.output_tokens_details.has_value()) {
         json::Value details = json::Value::object();
         details.set("reasoning_tokens", json::Value::integer(resp.usage.output_tokens_details->reasoning_tokens));
-        usage.set("output_token_details", std::move(details));
+        usage.set("output_tokens_details", std::move(details));
     }
     out.set("usage", std::move(usage));
 
@@ -3395,12 +3545,141 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::replay_custom_tool_call(const St
     return events;
 }
 
+// Reads the native type of a snapshot part at index.
+static std::optional<std::string> snapshot_part_type(const json::Value& item,
+                                                     std::string_view member,
+                                                     std::int64_t index) {
+    if (index < 0) return std::nullopt;
+    const auto* parts = item.find(std::string(member));
+    if (parts == nullptr || !parts->is_array()) return std::nullopt;
+    const auto& array = parts->as_array();
+    if (static_cast<std::size_t>(index) >= array.size()) return std::nullopt;
+    const auto* kind = array[static_cast<std::size_t>(index)].find("type");
+    if (kind == nullptr || !kind->is_string()) return std::nullopt;
+    return kind->as_string();
+}
+
+// Source members of already-dropped units that this event carries, so the
+// raw audit does not report their unmodeled members again (spec/20 N-S-3).
+// Absorption is scoped to the unit's own payload and verified against the
+// snapshot identity and part type: a reused position, a later supported part,
+// or an event-level extension still reports its own losses.
+std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& event) const {
+    std::vector<std::string> paths;
+    const auto* t = event.find("type");
+    const std::string type = t && t->is_string() ? t->as_string() : "";
+    std::int64_t output_index = -1;
+    if (const auto* oi = event.find("output_index"); oi && oi->is_int())
+        output_index = oi->as_int();
+    const bool skipped_item = skipped_items_.count(output_index) != 0;
+    if (type == "response.output_item.added" || type == "response.output_item.done") {
+        if (skipped_item) {
+            paths.emplace_back("item");
+            return paths;
+        }
+        const auto* item = event.find("item");
+        auto parts = skipped_parts_.find(output_index);
+        if (item != nullptr && parts != skipped_parts_.end()) {
+            for (const auto& [index, record] : parts->second) {
+                if (snapshot_part_type(*item, record.member, index) == record.part_type)
+                    paths.push_back("item." + record.member + "[" + std::to_string(index) + "]");
+            }
+        }
+        return paths;
+    }
+    if (type == "response.content_part.added" || type == "response.content_part.done" ||
+        type == "response.reasoning_summary_part.added" ||
+        type == "response.reasoning_summary_part.done") {
+        if (skipped_item) {
+            paths.emplace_back("part");
+            return paths;
+        }
+        std::int64_t content_index = -1;
+        if (const auto* ci = event.find("content_index"); ci && ci->is_int())
+            content_index = ci->as_int();
+        auto parts = skipped_parts_.find(output_index);
+        const auto* part = event.find("part");
+        if (parts != skipped_parts_.end() && part != nullptr && part->is_object()) {
+            auto record = parts->second.find(content_index);
+            const auto* kind = part->find("type");
+            if (record != parts->second.end() && kind != nullptr && kind->is_string() &&
+                kind->as_string() == record->second.part_type) {
+                paths.emplace_back("part");
+            }
+        }
+        return paths;
+    }
+    if (type == "response.completed" || type == "response.incomplete" ||
+        type == "response.failed") {
+        const auto* response = event.find("response");
+        const auto* output = response != nullptr && response->is_object()
+                                 ? response->find("output")
+                                 : nullptr;
+        if (output == nullptr || !output->is_array()) return paths;
+        if (skipped_items_.empty() && skipped_parts_.empty()) return paths;
+        // Group the streamed indexes by native identity so a snapshot entry is
+        // absorbed only when that identity is unique.
+        std::map<std::pair<std::string, std::string>, std::vector<std::int64_t>> identities;
+        for (std::int64_t index = 0; index < next_output_index_; ++index) {
+            auto found = item_identities_.find(index);
+            if (found == item_identities_.end() || found->second.id.empty()) continue;
+            identities[{found->second.kind, found->second.id}].push_back(index);
+        }
+        std::map<std::pair<std::string, std::string>, int> snapshot_counts;
+        const auto& items = output->as_array();
+        for (const auto& item : items) {
+            if (!item.is_object()) continue;
+            const auto* id = item.find("id");
+            const auto* kind = item.find("type");
+            if (id == nullptr || !id->is_string() || id->as_string().empty()) continue;
+            if (kind == nullptr || !kind->is_string()) continue;
+            snapshot_counts[{kind->as_string(), id->as_string()}]++;
+        }
+        const auto streamed_output_index =
+            [&](const json::Value& item) -> std::optional<std::int64_t> {
+            const auto* id = item.find("id");
+            if (id != nullptr && !id->is_string()) return std::nullopt;
+            const auto* kind = item.find("type");
+            if (kind != nullptr && !kind->is_string()) return std::nullopt;
+            const std::string item_id = id != nullptr ? id->as_string() : "";
+            const std::string item_kind = kind != nullptr ? kind->as_string() : "";
+            if (item_id.empty()) return std::nullopt;
+            const auto key = std::pair<std::string, std::string>{item_kind, item_id};
+            auto matches = identities.find(key);
+            auto counted = snapshot_counts.find(key);
+            if (matches == identities.end() || matches->second.size() != 1 ||
+                counted == snapshot_counts.end() || counted->second != 1)
+                return std::nullopt;
+            return matches->second[0];
+        };
+        for (std::size_t position = 0; position < items.size(); ++position) {
+            const auto& item = items[position];
+            auto streamed = streamed_output_index(item);
+            if (!streamed) continue;
+            if (skipped_items_.count(*streamed) != 0) {
+                paths.push_back("response.output[" + std::to_string(position) + "]");
+                continue;
+            }
+            auto parts = skipped_parts_.find(*streamed);
+            if (parts == skipped_parts_.end()) continue;
+            for (const auto& [index, record] : parts->second) {
+                if (snapshot_part_type(item, record.member, index) == record.part_type) {
+                    paths.push_back("response.output[" + std::to_string(position) + "]." +
+                                    record.member + "[" + std::to_string(index) + "]");
+                }
+            }
+        }
+    }
+    return paths;
+}
+
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
     auto result = feed_unchecked(event);
     if (!result.ok()) return result;
     std::vector<ir::Loss> produced(losses_.begin() + before, losses_.end());
-    produced = detail::audit_wire(event, "event", wire_profile(), std::move(produced));
+    produced = detail::audit_wire(event, "event", wire_profile(), std::move(produced),
+                                  absorbed_event_paths(event));
     losses_.resize(before);
     losses_.insert(losses_.end(), produced.begin(), produced.end());
     return result;
@@ -3462,6 +3741,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         item_type_ = ikind;
         output_index_ = out_idx;
         if (const auto* idv = item->find("id"); idv && idv->is_string()) item_id_ = idv->as_string();
+        item_identities_[out_idx] = OutputItemIdentity{item_id_, ikind};
         skipped_call_id_.clear();
         next_content_index_ = 0;
         function_call_ = std::nullopt;
@@ -3542,6 +3822,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         skipped_item_ = true;
+        // The skipped item is carried as the event's `item` member; its
+        // snapshot stays absorbed for the whole lifecycle (spec/20 N-S-3).
+        skipped_items_.insert(out_idx);
         if (ikind == "function_call_output") {
             if (const auto* cid = item->find("call_id"); cid && cid->is_string()) skipped_call_id_ = cid->as_string();
         }
@@ -3570,12 +3853,18 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         if (!part || !part->is_object()) return invalid_argument("responses: response.content_part.added without part");
         if (skipped_item_) {
             skipped_part_ = true;
+            open_skipped_member_ = "content";
             return events;
         }
         std::string ptype;
         if (const auto* pt = part->find("type"); pt && pt->is_string()) ptype = pt->as_string();
         if (ptype != "output_text") {
             skipped_part_ = true;
+            open_skipped_member_ = "content";
+            // The part is carried as the event's `part` member and, on the
+            // item snapshot, as `item.content[i]`; both absorb the unit's
+            // unmodeled members across its lifecycle (spec/20 N-S-3).
+            skipped_parts_[output_index_][content_index] = SkippedPartRecord{"content", ptype};
             losses_.push_back(make_resp_loss(
                 "output[" + std::to_string(output_index_) + "].content[" + std::to_string(content_index) + "]",
                 "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -3722,12 +4011,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         if (skipped_item_) {
             skipped_part_ = true;
+            open_skipped_member_ = "summary";
             return events;
         }
         std::string part_type;
         if (const auto* pt = part->find("type"); pt && pt->is_string()) part_type = pt->as_string();
-        if (part_type != "output_text") {
+        if (part_type != "output_text" && part_type != "summary_text") {
             skipped_part_ = true;
+            open_skipped_member_ = "summary";
+            skipped_parts_[output_index_][content_index] = SkippedPartRecord{"summary", part_type};
             losses_.push_back(make_resp_loss(
                 "output[" + std::to_string(output_index_) + "].summary[" +
                     std::to_string(content_index) + "]",
@@ -3788,11 +4080,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         std::int64_t content_index = -1;
         if (const auto* ci = chunk.find("content_index"); ci && ci->is_int()) content_index = ci->as_int();
-        if (skipped_item_ || skipped_part_) {
+        if (skipped_part_) {
+            if (open_skipped_member_ != "summary") {
+                return invalid_argument("responses: reasoning_summary_part.done does not match the open content part");
+            }
             if (content_index != content_index_) {
                 return invalid_argument("responses: reasoning_summary_part.done content_index does not match skipped part");
             }
             skipped_part_ = false;
+            open_skipped_member_.clear();
             return events;
         }
         if (!block_open_ || content_index != content_index_) {
@@ -3813,11 +4109,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         std::int64_t content_index = -1;
         if (const auto* ci = chunk.find("content_index"); ci && ci->is_int()) content_index = ci->as_int();
-        if (skipped_item_ || skipped_part_) {
+        if (skipped_part_) {
+            if (open_skipped_member_ != "content") {
+                return invalid_argument("responses: content_part.done does not match the open content part");
+            }
             if (content_index != content_index_) {
                 return invalid_argument("responses: content_part.done content_index does not match the skipped part");
             }
             skipped_part_ = false;
+            open_skipped_member_.clear();
             return events;
         }
         if (!block_open_ || content_index != content_index_) {
@@ -3954,10 +4254,20 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         if (item_type_ == ITEM_TYPE_REASONING) {
-            if (const auto* enc = item->find("encrypted_content"); enc && enc->is_string() && !enc->as_string().empty()) {
+            const auto* enc = item->find("encrypted_content");
+            OXA_RETURN_IF_ERROR(require_string_ciphertext(
+                enc, "output[" + std::to_string(output_index_) + "]"));
+            if (enc && enc->is_string() && !enc->as_string().empty()) {
                 std::int64_t b_idx = next_block_index_++;
                 events.push_back(ir::ContentBlockStart{b_idx, ir::EncryptedContentBlock{enc->as_string()}});
                 events.push_back(ir::ContentBlockStop{b_idx});
+            } else if (next_content_index_ == 0) {
+                // No summary part and no ciphertext: the same loss as the
+                // non-streaming response (spec/11 N-R-13, spec/20 N-S-11).
+                losses_.push_back(ir::make_loss(
+                    "output[" + std::to_string(output_index_) + "]", "type",
+                    ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    "Responses reasoning output item with empty summary carries no convertible content"));
             }
         }
         if (item_type_ == "web_search_call") {
@@ -4058,26 +4368,33 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
-        auto [stop_reason, s_losses] = decode_status(*resp, tool_use_seen_);
-        losses_.insert(losses_.end(), s_losses.begin(), s_losses.end());
-        terminated_ = true;
+        auto [stop_reason, s_losses] = decode_status(*resp, tool_use_seen_, "response.");
 
         ir::Usage usage;
-        if (const auto* uv = resp->find("usage"); uv && uv->is_object()) {
-            if (const auto* in = uv->find("input_tokens"); in && in->is_int()) usage.input_tokens = in->as_int();
-            if (const auto* out = uv->find("output_tokens"); out && out->is_int()) usage.output_tokens = out->as_int();
-            if (const auto* details = uv->find("input_token_details"); details && details->is_object()) {
-                if (const auto* cached = details->find("cached_tokens"); cached && cached->is_int()) {
-                    usage.input_tokens_details = ir::InputTokensDetails{cached->as_int()};
-                }
+        if (const auto* uv = resp->find("usage"); uv && !uv->is_null()) {
+            OXA_RETURN_IF_ERROR(validate_usage_object(uv, "responses: usage"));
+            OXA_ASSIGN_OR_RETURN(usage.input_tokens,
+                                 usage_total(*uv, "input_tokens", "responses: usage.input_tokens"));
+            OXA_ASSIGN_OR_RETURN(usage.output_tokens,
+                                 usage_total(*uv, "output_tokens", "responses: usage.output_tokens"));
+            OXA_ASSIGN_OR_RETURN(const json::Value* input_details,
+                                 usage_detail_member(*uv, "input_tokens_details", "input_token_details"));
+            if (input_details != nullptr) {
+                OXA_ASSIGN_OR_RETURN(auto cached, usage_count(*input_details, "cached_tokens",
+                                                              "responses: usage.input_tokens_details.cached_tokens"));
+                usage.input_tokens_details = ir::InputTokensDetails{cached};
             }
-            if (const auto* details = uv->find("output_token_details"); details && details->is_object()) {
-                if (const auto* reasoning = details->find("reasoning_tokens"); reasoning && reasoning->is_int()) {
-                    usage.output_tokens_details = ir::OutputTokensDetails{reasoning->as_int()};
-                }
+            OXA_ASSIGN_OR_RETURN(const json::Value* output_details,
+                                 usage_detail_member(*uv, "output_tokens_details", "output_token_details"));
+            if (output_details != nullptr) {
+                OXA_ASSIGN_OR_RETURN(auto reasoning, usage_count(*output_details, "reasoning_tokens",
+                                                                 "responses: usage.output_tokens_details.reasoning_tokens"));
+                usage.output_tokens_details = ir::OutputTokensDetails{reasoning};
             }
         }
 
+        losses_.insert(losses_.end(), s_losses.begin(), s_losses.end());
+        terminated_ = true;
         events.push_back(ir::MessageDelta{stop_reason, std::nullopt, usage});
         events.push_back(ir::MessageDone{});
         return events;
@@ -4742,25 +5059,34 @@ StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(
     resp.set("object", json::Value::string("response"));
     resp.set("model", json::Value::string(model_));
 
-    json::Value output_arr = json::Value::array();
-    for (const auto& item : completed_) {
-        output_arr.push_back(item);
-    }
-    resp.set("output", std::move(output_arr));
+    // output is filled by the caller after the open item closes, so the
+    // completed list is copied exactly once (spec/20 §2.2).
 
     json::Value usage = json::Value::object();
     usage.set("input_tokens", json::Value::integer(delta.usage.input_tokens));
     usage.set("output_tokens", json::Value::integer(delta.usage.output_tokens));
-    usage.set("total_tokens", json::Value::integer(delta.usage.input_tokens + delta.usage.output_tokens));
+    OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
+                         derived_total_tokens(delta.usage.input_tokens, delta.usage.output_tokens));
+    if (delta.usage.input_tokens_details.has_value() &&
+        delta.usage.input_tokens_details->cached_tokens < 0) {
+        return invalid_argument(
+            "responses: usage.input_tokens_details.cached_tokens must be a non-negative integer");
+    }
+    if (delta.usage.output_tokens_details.has_value() &&
+        delta.usage.output_tokens_details->reasoning_tokens < 0) {
+        return invalid_argument(
+            "responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer");
+    }
+    usage.set("total_tokens", json::Value::integer(total_tokens));
     if (delta.usage.input_tokens_details.has_value()) {
         json::Value details = json::Value::object();
         details.set("cached_tokens", json::Value::integer(delta.usage.input_tokens_details->cached_tokens));
-        usage.set("input_token_details", std::move(details));
+        usage.set("input_tokens_details", std::move(details));
     }
     if (delta.usage.output_tokens_details.has_value()) {
         json::Value details = json::Value::object();
         details.set("reasoning_tokens", json::Value::integer(delta.usage.output_tokens_details->reasoning_tokens));
-        usage.set("output_token_details", std::move(details));
+        usage.set("output_tokens_details", std::move(details));
     }
     resp.set("usage", std::move(usage));
 
@@ -5024,23 +5350,44 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     }
 
     if (const auto* md = std::get_if<ir::MessageDelta>(&event)) {
-        if (!started_ || active_block_.has_value() || delta_) {
-            return invalid_argument("responses: MessageDelta out of grammar order");
-        }
-        std::vector<json::Value> out;
-        if (active_item_.has_value()) {
-            if (active_item_->kind == OutputItemKind::Message) {
-                out.push_back(close_message_item());
-            } else if (active_item_->kind == OutputItemKind::Reasoning) {
-                out.push_back(close_reasoning_item());
-            } else {
-                return invalid_argument("responses: MessageDelta with an uncompleted item");
+        // Build and fully validate the terminal event before mutating any
+        // state, so a rejected event — grammar order, usage shape, counts,
+        // derived total, or stop reason — leaves no partial output, rolls the
+        // loss ordinal back, and can be retried (spec/20 §2.2).
+        auto result = [&]() -> StatusOr<Conversion<std::vector<json::Value>>> {
+            if (!started_ || active_block_.has_value() || delta_) {
+                return invalid_argument("responses: MessageDelta out of grammar order");
             }
+            OXA_ASSIGN_OR_RETURN(auto terminal_result, terminal(*md));
+            std::vector<json::Value> out;
+            if (active_item_.has_value()) {
+                if (active_item_->kind == OutputItemKind::Message) {
+                    out.push_back(close_message_item());
+                } else if (active_item_->kind == OutputItemKind::Reasoning) {
+                    out.push_back(close_reasoning_item());
+                } else {
+                    return invalid_argument("responses: MessageDelta with an uncompleted item");
+                }
+            }
+            auto res = std::move(terminal_result);
+            // The terminal response was built before the items closed; fill its
+            // output snapshot from the completed list exactly once.
+            if (auto* resp = res.first.find("response"); resp != nullptr && resp->is_object()) {
+                json::Value output_arr = json::Value::array();
+                for (const auto& item : completed_) {
+                    output_arr.push_back(item);
+                }
+                resp->set("output", std::move(output_arr));
+            }
+            delta_ = true;
+            out.push_back(std::move(res.first));
+            return Conversion<std::vector<json::Value>>{std::move(out), std::move(res.second)};
+        }();
+        if (!result.ok()) {
+            event_ordinal_--;
+            return result.status();
         }
-        OXA_ASSIGN_OR_RETURN(auto res, terminal(*md));
-        delta_ = true;
-        out.push_back(std::move(res.first));
-        return Conversion<std::vector<json::Value>>{std::move(out), std::move(res.second)};
+        return result;
     }
 
     if (std::holds_alternative<ir::MessageDone>(event)) {

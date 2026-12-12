@@ -301,12 +301,19 @@ fn validate_annotations(
         let parsed_json: serde_json::Value = serde_json::from_str(&ann.value).map_err(|_| {
             Error::Custom(format!("{path}.native[{i}]: value is not valid JSON text"))
         })?;
-        if let Some(ref om) = ann.omission
-            && om.field.is_empty()
-        {
-            return Err(Error::Custom(format!(
-                "{path}.native[{i}]: omission field cannot be empty"
-            )));
+        if let Some(ref om) = ann.omission {
+            if om.field.is_empty() {
+                return Err(Error::Custom(format!(
+                    "{path}.native[{i}]: omission field cannot be empty"
+                )));
+            }
+            // unmapped-standard-field is a response-side reason; request
+            // options never use it (spec/02 §4.1, spec/15).
+            if om.reason == crate::loss::LossReason::UnmappedStandardField {
+                return Err(Error::Custom(format!(
+                    "{path}.native[{i}]: omission reason unmapped-standard-field is response-only"
+                )));
+            }
         }
         let key = format!("{}:{}", ann.source, ann.kind);
         if !seen.insert(key) {
@@ -1461,4 +1468,52 @@ pub fn openai_breakpoint_wire(native: &[NativeAnnotation]) -> Option<serde_json:
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::NativeOmission;
+
+    fn request_with_omission(reason: LossReason) -> Request {
+        Request {
+            model: "m".to_string(),
+            system: Vec::new(),
+            messages: Vec::new(),
+            tools: None,
+            tool_choice: None,
+            params: None,
+            metadata: None,
+            native: vec![NativeAnnotation {
+                source: "anthropic".to_string(),
+                kind: NATIVE_KIND_THINKING_MODE.to_string(),
+                value: "\"enabled\"".to_string(),
+                omission: Some(NativeOmission {
+                    field: "thinking".to_string(),
+                    reason,
+                    detail: None,
+                }),
+                projection: None,
+            }],
+            tool_change_groups: Vec::new(),
+            compaction_items: Vec::new(),
+        }
+    }
+
+    // unmapped-standard-field is response-only; a request native option may
+    // not use it (spec/02 §4.1, spec/15).
+    #[test]
+    fn native_omission_rejects_the_response_only_reason() {
+        validate_native_request(&request_with_omission(LossReason::UnmappedStandardField))
+            .expect_err("accepted a response-only omission reason");
+    }
+
+    #[test]
+    fn a_loss_accepts_the_new_reason() {
+        let loss: Loss = serde_json::from_str(
+            r#"{"path":"service_tier","field":"service_tier","reason":"unmapped-standard-field"}"#,
+        )
+        .expect("loss with the new reason");
+        assert_eq!(loss.reason, LossReason::UnmappedStandardField);
+    }
 }

@@ -3,12 +3,12 @@ package vectest
 import (
 	"encoding/json"
 
-	"github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
-	gemini "github.com/elkpi/oxa-protocol/go/v3/google/gemini"
-	interactions "github.com/elkpi/oxa-protocol/go/v3/google/interactions"
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/responses"
+	"github.com/elkpi/oxa-protocol/go/v4/anthropic/messages"
+	gemini "github.com/elkpi/oxa-protocol/go/v4/google/gemini"
+	interactions "github.com/elkpi/oxa-protocol/go/v4/google/interactions"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/responses"
 )
 
 // The cross adapters implement StrictRequestEncoder with the face's
@@ -45,8 +45,8 @@ func (c *crossChatCompletions) EncodeRequestIRStrictSchema(req *ir.Request, opts
 	return raw, losses, false, err
 }
 
-func (crossResponses) EncodeRequestIRStrictSchema(req *ir.Request, opts StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
-	var options []responses.Option
+func (c *crossResponses) EncodeRequestIRStrictSchema(req *ir.Request, opts StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
+	options := c.encodeOptions()
 	if opts.SchemaFallbackName != "" {
 		options = append(options, responses.WithSchemaFallbackName(opts.SchemaFallbackName))
 	}

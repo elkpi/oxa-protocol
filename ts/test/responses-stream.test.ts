@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -8,7 +10,21 @@ import {
 } from "../src/openai/responses/index.js";
 import { responses } from "../src/index.js";
 import { jsonText } from "../src/json/index.js";
-import type { Event } from "../src/ir/index.js";
+import { OxaError } from "../src/error.js";
+import { maxUsageTokens, type Event } from "../src/ir/index.js";
+import { findRepoRoot } from "../src/vectest/index.js";
+
+function streamVectorEvents(name: string): Record<string, unknown>[] {
+  const root = findRepoRoot(process.cwd());
+  if (root === undefined) throw new Error("repository root not found");
+  const vector = JSON.parse(
+    readFileSync(
+      join(root, "vectors", "responses", "stream", `${name}.json`),
+      "utf8",
+    ),
+  ) as { input: { events: Record<string, unknown>[] } };
+  return vector.input.events;
+}
 
 function created(id: string, model: string): ResponsesStreamEvent {
   return {
@@ -22,6 +38,820 @@ function created(id: string, model: string): ResponsesStreamEvent {
     },
   };
 }
+
+test("rejects invalid usage as OxaError and allows terminal retry", () => {
+  for (const usage of [42, { input_tokens: null, output_tokens: 0 }]) {
+    const decoder = new ResponsesStreamDecoder();
+    decoder.Feed(created("r", "m"));
+    const response = {
+      id: "r",
+      object: "response",
+      status: "completed",
+      model: "m",
+      output: [],
+      usage,
+    };
+    assert.throws(
+      () =>
+        decoder.feedJSON(
+          JSON.stringify({ type: "response.completed", response }),
+        ),
+      OxaError,
+    );
+    const events = decoder.feedJSON(
+      JSON.stringify({
+        type: "response.completed",
+        response: { ...response, usage: { output_tokens: 1 } },
+      }),
+    );
+    assert.equal(events[0]?.type, "message_delta");
+  }
+});
+
+test("treats a null error as absent in terminal events", () => {
+  const completed = new ResponsesStreamDecoder();
+  completed.Feed(created("r", "m"));
+  const events = completed.feedJSON(
+    JSON.stringify({
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [],
+        error: null,
+      },
+    }),
+  );
+  assert.equal(events[0]?.type, "message_delta");
+  assert.equal(
+    events[0]?.type === "message_delta" && events[0].stop_reason,
+    "end_turn",
+  );
+
+  const incomplete = new ResponsesStreamDecoder();
+  incomplete.Feed(created("r", "m"));
+  const stopped = incomplete.feedJSON(
+    JSON.stringify({
+      type: "response.incomplete",
+      response: {
+        id: "r",
+        object: "response",
+        status: "incomplete",
+        model: "m",
+        output: [],
+        error: null,
+        incomplete_details: { reason: "max_output_tokens" },
+      },
+    }),
+  );
+  assert.equal(
+    stopped[0]?.type === "message_delta" && stopped[0].stop_reason,
+    "max_tokens",
+  );
+});
+
+test("roots terminal losses at response and keeps source order", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.Feed(created("r", "m"));
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.failed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "failed",
+        model: "m",
+        error: { code: "server_error", message: "boom" },
+        service_tier: "default",
+        output: [],
+      },
+      vendor_extra: null,
+    }),
+  );
+  assert.deepEqual(
+    decoder.Losses().map((loss) => loss.path),
+    ["response.error", "response.service_tier", "vendor_extra"],
+  );
+});
+
+test("rejects a derived total outside int64 and permits a retry", () => {
+  const response = {
+    id: "r",
+    model: "m",
+    content: [],
+    stop_reason: "end_turn",
+    usage: { input_tokens: maxUsageTokens, output_tokens: 1n },
+  };
+  assert.throws(() => responses.encodeResponse(response as never), OxaError);
+  const encoder = new ResponsesStreamEncoder();
+  const decoder = new ResponsesStreamDecoder();
+  const apply = (event: Event): readonly ResponsesStreamEvent[] => {
+    const chunks = encoder.Apply(event).value;
+    for (const chunk of chunks) decoder.Feed(chunk);
+    return chunks;
+  };
+  apply({ type: "message_start", id: "r", model: "m" });
+  apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "text", text: "ok" },
+  });
+  apply({ type: "content_block_stop", index: 0 });
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "end_turn",
+        usage: { input_tokens: maxUsageTokens, output_tokens: 1n },
+      }),
+    OxaError,
+  );
+  const chunks = apply({
+    type: "message_delta",
+    stop_reason: "end_turn",
+    usage: { input_tokens: 1n, output_tokens: 1n },
+  });
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.type),
+    ["response.output_item.done", "response.completed"],
+  );
+  const completed = chunks[1];
+  assert(completed !== undefined && completed.type === "response.completed");
+  if (completed.type !== "response.completed") return;
+  assert.equal(completed.response?.output.length, 1);
+});
+
+test("rejects a terminal stop reason and detail before state changes", () => {
+  const encoder = new ResponsesStreamEncoder();
+  const decoder = new ResponsesStreamDecoder();
+  const apply = (event: Event): readonly ResponsesStreamEvent[] => {
+    const chunks = encoder.Apply(event).value;
+    for (const chunk of chunks) decoder.Feed(chunk);
+    return chunks;
+  };
+  apply({ type: "message_start", id: "r", model: "m" });
+  apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "text", text: "ok" },
+  });
+  // A terminal event submitted while a block is still open is a grammar
+  // rejection; it must roll the loss ordinal back as well (spec/20 §2.2).
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1n, output_tokens: 1n },
+      }),
+    OxaError,
+  );
+  apply({ type: "content_block_stop", index: 0 });
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "other",
+        usage: { input_tokens: 1n, output_tokens: 1n },
+      }),
+    OxaError,
+  );
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 1n,
+          output_tokens: 1n,
+          input_tokens_details: { cached_tokens: -1n },
+        },
+      }),
+    OxaError,
+  );
+  // A runtime stop reason outside the IR union is also rejected before any
+  // state changes.
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "future_stop",
+        usage: { input_tokens: 1n, output_tokens: 1n },
+      } as unknown as Event),
+    OxaError,
+  );
+  // A rejected event must not advance the loss ordinal (spec/20 §2.2).
+  const signed = encoder.Apply({
+    type: "content_block_start",
+    index: 1,
+    block: { type: "text", text: "more", signature: "sig" },
+  });
+  assert.deepEqual(
+    signed.losses.map((loss) => loss.path),
+    ["events[3].block"],
+  );
+  for (const chunk of signed.value) decoder.Feed(chunk);
+  const stopped = encoder.Apply({ type: "content_block_stop", index: 1 });
+  for (const chunk of stopped.value) decoder.Feed(chunk);
+  const chunks = apply({
+    type: "message_delta",
+    stop_reason: "end_turn",
+    usage: { input_tokens: 1n, output_tokens: 1n },
+  });
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.type),
+    ["response.output_item.done", "response.completed"],
+  );
+});
+
+test("accepts a typed Feed of an error-null terminal event", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.Feed(created("r", "m"));
+  const events = decoder.Feed({
+    type: "response.completed",
+    response: {
+      id: "r",
+      object: "response",
+      status: "completed",
+      model: "m",
+      output: [],
+      error: null,
+    },
+  } as ResponsesStreamEvent);
+  const delta = events.find((event) => event.type === "message_delta");
+  assert.equal(
+    delta?.type === "message_delta" && delta.stop_reason,
+    "end_turn",
+  );
+});
+
+test("absorbs unmodeled fields inside a skipped part", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.feedJSON(JSON.stringify(created("r", "m")));
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    }),
+  );
+  const part = { type: "refusal", refusal: "no", vendor_detail: null };
+  const ident = { output_index: 0, item_id: "msg_1", content_index: 0 };
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.content_part.added",
+      ...ident,
+      part,
+      vendor_added: null,
+    }),
+  );
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.content_part.done",
+      ...ident,
+      part: { ...part, vendor_done: null },
+    }),
+  );
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "completed",
+        content: [part],
+      },
+    }),
+  );
+  assert.deepEqual(
+    decoder.Losses().map((loss) => [loss.path, loss.field, loss.reason]),
+    [
+      ["output[0].content[0]", "type", "unsupported-semantic"],
+      ["vendor_added", "vendor_added", "unmapped-field"],
+    ],
+  );
+});
+
+test("absorbs only each skipped unit's own payload", () => {
+  const decoder = new ResponsesStreamDecoder();
+  for (const event of streamVectorEvents("skipped-unit-absorption-to-ir"))
+    decoder.feedJSON(JSON.stringify(event));
+  assert.deepEqual(
+    decoder.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0].content[0]", "unsupported-semantic"],
+      ["vendor_event", "unmapped-field"],
+      ["output[0].content[1]", "unsupported-semantic"],
+      ["part.vendor_added", "unmapped-field"],
+      ["part.vendor_done", "unmapped-field"],
+      ["item.content[2].vendor_out", "unmapped-field"],
+      ["response.output[0].content[2].vendor_term_out", "unmapped-field"],
+    ],
+  );
+
+  const skippedItem = new ResponsesStreamDecoder();
+  const feedItem = (event: object) =>
+    skippedItem.feedJSON(JSON.stringify(event));
+  feedItem({
+    type: "response.created",
+    response: {
+      id: "r",
+      object: "response",
+      status: "in_progress",
+      model: "m",
+      output: [],
+    },
+  });
+  const output = {
+    type: "function_call_output",
+    id: "out_1",
+    call_id: "c",
+    output: "done",
+  };
+  feedItem({
+    type: "response.output_item.added",
+    output_index: 0,
+    item: { ...output, vendor_item: null },
+  });
+  feedItem({
+    type: "response.output_item.done",
+    output_index: 0,
+    item: { ...output, vendor_snap: null },
+    vendor_event: null,
+  });
+  assert.deepEqual(
+    skippedItem.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0]", "unsupported-semantic"],
+      ["vendor_event", "unmapped-field"],
+    ],
+  );
+
+  // The terminal snapshot is matched by item id and type, not array position:
+  // omitting the skipped first item must not absorb the message that shifts
+  // into its place.
+  const shifted = new ResponsesStreamDecoder();
+  for (const event of [
+    created("r", "m"),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "function_call_output",
+        id: "out_1",
+        call_id: "c",
+        output: "done",
+      },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "function_call_output",
+        id: "out_1",
+        call_id: "c",
+        output: "done",
+      },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      part: { type: "output_text", text: "" },
+    },
+    {
+      type: "response.output_text.delta",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      delta: "ok",
+    },
+    {
+      type: "response.output_text.done",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      text: "ok",
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      part: { type: "output_text", text: "ok" },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 1,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "ok" }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [
+          {
+            type: "message",
+            id: "msg_1",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "ok", vendor_term: null }],
+          },
+        ],
+        usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+      },
+    },
+  ])
+    shifted.feedJSON(JSON.stringify(event));
+  assert.deepEqual(
+    shifted.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0]", "unsupported-semantic"],
+      ["response.output[0].content[0].vendor_term", "unmapped-field"],
+    ],
+  );
+
+  // A snapshot part that no longer matches the dropped part's native type is
+  // not inside the dropped unit.
+  const retyped = new ResponsesStreamDecoder();
+  for (const event of [
+    created("r", "m"),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 0,
+      part: { type: "refusal", refusal: "a", vendor_a: null },
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 0,
+      part: { type: "refusal", refusal: "a" },
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 1,
+      part: { type: "output_text", text: "" },
+    },
+    {
+      type: "response.output_text.delta",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 1,
+      delta: "ok",
+    },
+    {
+      type: "response.output_text.done",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 1,
+      text: "ok",
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 1,
+      part: { type: "output_text", text: "ok" },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "completed",
+        content: [
+          { type: "output_text", text: "replaced", vendor_snap: null },
+          { type: "output_text", text: "ok" },
+        ],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [],
+        usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+      },
+    },
+  ])
+    retyped.feedJSON(JSON.stringify(event));
+  assert.deepEqual(
+    retyped.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0].content[0]", "unsupported-semantic"],
+      ["item.content[0].vendor_snap", "unmapped-field"],
+    ],
+  );
+
+  // A skipped reasoning summary part keeps its `summary[i]` path and is
+  // anchored at the event's `part` member; it does not add an empty-summary
+  // item loss on top.
+  const summary = new ResponsesStreamDecoder();
+  for (const event of [
+    created("r", "m"),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "reasoning", id: "reason", summary: [] },
+    },
+    {
+      type: "response.reasoning_summary_part.added",
+      output_index: 0,
+      item_id: "reason",
+      content_index: 0,
+      part: { type: "vendor_summary", text: "x" },
+      vendor_after_part: null,
+    },
+    {
+      type: "response.reasoning_summary_part.done",
+      output_index: 0,
+      item_id: "reason",
+      content_index: 0,
+      part: { type: "vendor_summary", text: "x" },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "reasoning",
+        id: "reason",
+        status: "completed",
+        summary: [{ type: "vendor_summary", text: "x", vendor_snap: null }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [],
+        usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+      },
+    },
+  ])
+    summary.feedJSON(JSON.stringify(event));
+  assert.deepEqual(
+    summary.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0].summary[0]", "unsupported-semantic"],
+      ["vendor_after_part", "unmapped-field"],
+    ],
+  );
+
+  // An empty item id cannot identify a snapshot entry when another streamed
+  // item has the same empty id and type: the message keeps its loss.
+  const emptyIds = new ResponsesStreamDecoder();
+  for (const event of [
+    created("r", "m"),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "",
+        role: "user",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "",
+        role: "user",
+        status: "completed",
+        content: [],
+      },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: {
+        type: "message",
+        id: "",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 1,
+      item_id: "",
+      content_index: 0,
+      part: { type: "output_text", text: "" },
+    },
+    {
+      type: "response.output_text.delta",
+      output_index: 1,
+      item_id: "",
+      content_index: 0,
+      delta: "ok",
+    },
+    {
+      type: "response.output_text.done",
+      output_index: 1,
+      item_id: "",
+      content_index: 0,
+      text: "ok",
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 1,
+      item_id: "",
+      content_index: 0,
+      part: { type: "output_text", text: "ok" },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 1,
+      item: {
+        type: "message",
+        id: "",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "ok" }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [
+          {
+            type: "message",
+            id: "",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "ok", vendor_term: null }],
+          },
+        ],
+        usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+      },
+    },
+  ])
+    emptyIds.feedJSON(JSON.stringify(event));
+  assert.deepEqual(
+    emptyIds.Losses().map((loss) => [loss.path, loss.reason]),
+    [
+      ["output[0]", "unsupported-semantic"],
+      ["response.output[0].content[0].vendor_term", "unmapped-field"],
+    ],
+  );
+
+  // A skipped reasoning summary part must close before another part or the
+  // item.
+  const openSummary = new ResponsesStreamDecoder();
+  openSummary.feedJSON(JSON.stringify(created("r", "m")));
+  openSummary.feedJSON(
+    JSON.stringify({
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "reasoning", id: "reason", summary: [] },
+    }),
+  );
+  openSummary.feedJSON(
+    JSON.stringify({
+      type: "response.reasoning_summary_part.added",
+      output_index: 0,
+      item_id: "reason",
+      content_index: 0,
+      part: { type: "vendor_summary", text: "x" },
+    }),
+  );
+  assert.throws(
+    () =>
+      openSummary.feedJSON(
+        JSON.stringify({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: {
+            type: "reasoning",
+            id: "reason",
+            status: "completed",
+            summary: [{ type: "vendor_summary", text: "x" }],
+          },
+        }),
+      ),
+    /part still open/,
+  );
+});
+
+test("anchors a streamed part loss at its source position", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.feedJSON(JSON.stringify(created("r", "m")));
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    }),
+  );
+  decoder.feedJSON(
+    JSON.stringify({
+      type: "response.content_part.added",
+      output_index: 0,
+      item_id: "msg_1",
+      content_index: 0,
+      part: { type: "output_image" },
+      vendor_extra: null,
+      "output[0].content[0]": null,
+    }),
+  );
+  assert.deepEqual(
+    decoder.Losses().map((loss) => [loss.path, loss.field, loss.reason]),
+    [
+      ["output[0].content[0]", "type", "unsupported-semantic"],
+      ["vendor_extra", "vendor_extra", "unmapped-field"],
+      ["output[0].content[0]", "output[0].content[0]", "unmapped-field"],
+    ],
+  );
+});
+
+test("round-trips a streamed refusal without a loss", () => {
+  const encoder = new ResponsesStreamEncoder();
+  const decoder = new ResponsesStreamDecoder();
+  const chunks: ResponsesStreamEvent[] = [];
+  for (const event of [
+    { type: "message_start", id: "r", model: "m" },
+    {
+      type: "message_delta",
+      stop_reason: "refusal",
+      usage: { input_tokens: 0n, output_tokens: 0n },
+    },
+  ] as Event[]) {
+    chunks.push(...encoder.Apply(event).value);
+  }
+  const decoded = chunks.flatMap((chunk) => decoder.Feed(chunk));
+  const delta = decoded.find((event) => event.type === "message_delta");
+  assert.equal(delta?.type === "message_delta" && delta.stop_reason, "refusal");
+  assert.deepEqual(decoder.Losses(), []);
+});
 
 test("decodes the M7 Responses function call vector with exact opaque fragments", () => {
   const decoder = new ResponsesStreamDecoder();
@@ -1004,8 +1834,8 @@ test("encodes a thinking stream as a reasoning summary item", () => {
           input_tokens: 10n,
           output_tokens: 15n,
           total_tokens: 25n,
-          input_token_details: { cached_tokens: 5n },
-          output_token_details: { reasoning_tokens: 10n },
+          input_tokens_details: { cached_tokens: 5n },
+          output_tokens_details: { reasoning_tokens: 10n },
         },
       },
     },
@@ -1545,5 +2375,107 @@ test("Responses stream usage rejects invalid values", () => {
         },
       }),
     { code: "invalid-input" },
+  );
+});
+
+test("a rejected terminal usage event can be retried", () => {
+  const completed = (extra: Record<string, unknown>) =>
+    JSON.stringify({
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: [],
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          total_tokens: 12,
+          ...extra,
+        },
+      },
+    });
+  const decoder = new ResponsesStreamDecoder();
+  decoder.feedJSON(JSON.stringify(created("r", "m")));
+  assert.throws(() =>
+    decoder.feedJSON(
+      completed({
+        input_tokens_details: { cached_tokens: 2 },
+        input_token_details: { cached_tokens: 3 },
+      }),
+    ),
+  );
+  assert.deepEqual(
+    decoder.feedJSON(completed({})).map((event) => event.type),
+    ["message_delta", "message_done"],
+  );
+  assert.deepEqual(decoder.Flush(), []);
+
+  // A null legacy member is absent, not a crash.
+  const nullDecoder = new ResponsesStreamDecoder();
+  nullDecoder.feedJSON(JSON.stringify(created("r", "m")));
+  assert.deepEqual(
+    nullDecoder
+      .feedJSON(completed({ input_token_details: null }))
+      .map((event) => event.type),
+    ["message_delta", "message_done"],
+  );
+});
+
+test("stream usage detail validation precedes the terminal commit", () => {
+  const base = {
+    id: "r",
+    object: "response",
+    status: "completed",
+    model: "m",
+    output: [],
+    usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+  };
+  const createdEvent = JSON.stringify({
+    type: "response.created",
+    response: { ...base, status: "in_progress", usage: undefined },
+  });
+  const completed = (usage: unknown) =>
+    JSON.stringify({
+      type: "response.completed",
+      response: { ...base, usage },
+    });
+
+  for (const usage of [
+    {
+      input_tokens: 10,
+      output_tokens: 2,
+      total_tokens: 12,
+      input_tokens_details: {},
+    },
+    {
+      input_tokens: 10,
+      output_tokens: 2,
+      total_tokens: 12,
+      input_tokens_details: { cached_tokens: -1 },
+    },
+  ]) {
+    const decoder = new ResponsesStreamDecoder();
+    decoder.feedJSON(createdEvent);
+    assert.throws(() => decoder.feedJSON(completed(usage)));
+    assert.deepEqual(
+      decoder.feedJSON(completed(base.usage)).map((event) => event.type),
+      ["message_delta", "message_done"],
+    );
+    assert.deepEqual(decoder.Flush(), []);
+  }
+
+  // A null usage member is absent.
+  const decoder = new ResponsesStreamDecoder();
+  decoder.feedJSON(createdEvent);
+  const events = decoder.feedJSON(completed(null));
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ["message_delta", "message_done"],
+  );
+  assert.equal(
+    events[0]?.type === "message_delta" && events[0].usage.input_tokens,
+    0n,
   );
 });

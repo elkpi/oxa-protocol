@@ -1,0 +1,23 @@
+{
+  "name": "responses.stream.failed-response-to-ir",
+  "description": "A failed terminal event roots its semantic loss at response.error, and sibling extensions keep their own reasons in source order.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type": "response.created", "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "failed", "model": "m", "error": {"code": "server_error", "message": "boom"}, "service_tier": "default", "output": []}, "vendor_extra": null}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "r", "model": "m"},
+    {"type": "message_delta", "stop_reason": "other", "usage": {"input_tokens": 0, "output_tokens": 0}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [
+    {"path": "response.error", "field": "error", "reason": "unsupported-semantic"},
+    {"path": "response.service_tier", "field": "service_tier", "reason": "unmapped-standard-field"},
+    {"path": "vendor_extra", "field": "vendor_extra", "reason": "unmapped-field"}
+  ],
+  "tags": ["stream", "loss", "n-r-11"]
+}

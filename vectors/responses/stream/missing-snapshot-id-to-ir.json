@@ -1,0 +1,24 @@
+{
+  "name": "responses.stream.missing-snapshot-id-to-ir",
+  "description": "A terminal snapshot entry with an empty id is not a unique identity, so it is not absorbed even when one streamed item also has an empty id (spec/20 N-S-3).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "input": {"events":[
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"in_progress","content":[]}},
+    {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"completed","content":[]}},
+    {"type":"response.completed","sequence_number":3,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [
+    {"path":"output[0]","field":"type","reason":"unsupported-semantic"},
+    {"path":"response.output[0].content[0].vendor_term","field":"vendor_term","reason":"unmapped-field"}
+  ],
+  "tags": ["stream", "loss", "absorption", "n-s-3"]
+}

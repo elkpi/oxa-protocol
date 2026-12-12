@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // EncodeRequest renders an IR request as a Gemini body (spec/18 §4).

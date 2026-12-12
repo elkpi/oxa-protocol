@@ -3,7 +3,7 @@ package responses
 import (
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 type streamApplyPatchCall struct {
@@ -68,10 +68,9 @@ func (d *StreamDecoder) replayApplyPatchResult(item *OutputItem) ([]ir.Event, er
 		d.losses = append(d.losses, *statusLoss)
 		return nil, nil
 	}
-	var outputStr *string
-	if item.Output != nil {
-		s := *item.Output
-		outputStr = &s
+	outputStr, err := decodeApplyPatchResultOutput(item.Output, fmt.Sprintf("output[%d]", d.outputIndex))
+	if err != nil {
+		return nil, err
 	}
 	index := d.nextBlockIndex
 	d.nextBlockIndex++

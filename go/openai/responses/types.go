@@ -6,6 +6,7 @@
 package responses
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -231,11 +232,16 @@ type InputItem struct {
 // ContentPart is one element of a parts-array item content: input_text,
 // output_text, input_image, or input_file.
 type ContentPart struct {
-	Type                  string          `json:"type"`
-	Text                  string          `json:"text,omitempty"`
-	Refusal               string          `json:"refusal,omitempty"`
-	ImageURL              string          `json:"image_url,omitempty"`
-	AudioURL              *string         `json:"audio_url,omitempty"`
+	Type     string  `json:"type"`
+	Text     string  `json:"text,omitempty"`
+	Refusal  string  `json:"refusal,omitempty"`
+	ImageURL string  `json:"image_url,omitempty"`
+	AudioURL *string `json:"audio_url,omitempty"`
+	// InputAudio holds the nested input_audio member verbatim. It is parsed
+	// only where audio is a recognized request input, so a malformed payload
+	// at another position is dropped with its loss instead of failing the
+	// request (spec/19 N-AUD-2).
+	InputAudio            json.RawMessage `json:"input_audio,omitempty"`
 	FileData              *string         `json:"file_data,omitempty"`
 	FileURL               *string         `json:"file_url,omitempty"`
 	FileID                *string         `json:"file_id,omitempty"`
@@ -243,8 +249,54 @@ type ContentPart struct {
 	Detail                *string         `json:"detail,omitempty"`
 	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 
-	audioURLPresent bool
-	fileIDPresent   bool
+	audioURLPresent   bool
+	fileIDPresent     bool
+	inputAudioPresent bool
+}
+
+// AudioInputWire is the nested Responses input-audio payload: the same
+// {data, format} object Chat Completions uses.
+type AudioInputWire struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
+}
+
+// decodeNestedAudio parses the raw input_audio member. It reports whether the
+// member was present, and whether it is a JSON object; a member that is
+// present but not an object, or an object whose data/format are not strings,
+// is a structural error raised by the caller.
+func (c ContentPart) decodeNestedAudio() (AudioInputWire, bool, error) {
+	trimmed := bytes.TrimSpace(c.InputAudio)
+	if !c.inputAudioPresent && len(trimmed) == 0 {
+		return AudioInputWire{}, false, nil
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio must be an object")
+	}
+	var fields struct {
+		Data   json.RawMessage `json:"data"`
+		Format json.RawMessage `json:"format"`
+	}
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio must be an object")
+	}
+	var nested AudioInputWire
+	if len(fields.Data) == 0 || string(fields.Data) == "null" {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio requires data and format")
+	}
+	if err := json.Unmarshal(fields.Data, &nested.Data); err != nil {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio.data must be a string")
+	}
+	if len(fields.Format) == 0 || string(fields.Format) == "null" {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio requires data and format")
+	}
+	if err := json.Unmarshal(fields.Format, &nested.Format); err != nil {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio.format must be a string")
+	}
+	if nested.Data == "" || nested.Format == "" {
+		return AudioInputWire{}, true, fmt.Errorf("input_audio requires data and format")
+	}
+	return nested, true, nil
 }
 
 func (c ContentPart) MarshalJSON() ([]byte, error) {
@@ -269,13 +321,49 @@ func (c ContentPart) MarshalJSON() ([]byte, error) {
 
 func (c *ContentPart) UnmarshalJSON(data []byte) error {
 	type shadow ContentPart
-	var s shadow
-	if err := json.Unmarshal(data, &s); err != nil {
+	// The audio source members are captured verbatim so an input_audio part
+	// keeps a wrong-typed source for decodeAudioPart to reject at a position
+	// where audio is a request input, while the same value at another position
+	// is absorbed by the part's loss (spec/19 N-AUD-2).
+	var probe struct {
+		shadow
+		AudioURL json.RawMessage `json:"audio_url"`
+		FileID   json.RawMessage `json:"file_id"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
 		return err
 	}
+	s := probe.shadow
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
+	}
+	audioPart := s.Type == "input_audio"
+	audioString := func(encoded json.RawMessage, dst **string) error {
+		if string(bytes.TrimSpace(encoded)) == "null" {
+			return nil
+		}
+		var value string
+		if err := json.Unmarshal(encoded, &value); err != nil {
+			if audioPart {
+				return nil
+			}
+			return err
+		}
+		*dst = &value
+		return nil
+	}
+	if encoded, ok := raw["audio_url"]; ok {
+		s.audioURLPresent = true
+		if err := audioString(encoded, &s.AudioURL); err != nil {
+			return err
+		}
+	}
+	if encoded, ok := raw["file_id"]; ok {
+		s.fileIDPresent = true
+		if err := audioString(encoded, &s.FileID); err != nil {
+			return err
+		}
 	}
 	if rawPCB, ok := raw["prompt_cache_breakpoint"]; ok {
 		trimmed := strings.TrimSpace(string(rawPCB))
@@ -295,8 +383,7 @@ func (c *ContentPart) UnmarshalJSON(data []byte) error {
 		}
 		s.Refusal = str
 	}
-	_, s.audioURLPresent = raw["audio_url"]
-	_, s.fileIDPresent = raw["file_id"]
+	_, s.inputAudioPresent = raw["input_audio"]
 	*c = ContentPart(s)
 	return nil
 }
@@ -389,7 +476,7 @@ type OutputItem struct {
 	Namespace        string                     `json:"namespace,omitempty"`
 	Arguments        string                     `json:"arguments,omitempty"`
 	Input            *string                    `json:"input,omitempty"`
-	Output           *string                    `json:"output,omitempty"`
+	Output           any                        `json:"output,omitempty"` // string or custom-tool content list
 	Operation        *ApplyPatchOperationWire   `json:"operation,omitempty"`
 	Summary          []OutputContent            `json:"summary,omitempty"`
 	EncryptedContent string                     `json:"encrypted_content,omitempty"`
@@ -453,8 +540,68 @@ type UsageWire struct {
 	InputTokens        int64                   `json:"input_tokens"`
 	OutputTokens       int64                   `json:"output_tokens"`
 	TotalTokens        int64                   `json:"total_tokens"`
-	InputTokenDetails  *InputTokenDetailsWire  `json:"input_token_details,omitempty"`
-	OutputTokenDetails *OutputTokenDetailsWire `json:"output_token_details,omitempty"`
+	InputTokenDetails  *InputTokenDetailsWire  `json:"input_tokens_details,omitempty"`
+	OutputTokenDetails *OutputTokenDetailsWire `json:"output_tokens_details,omitempty"`
+}
+
+// UnmarshalJSON accepts the usage detail members under the protocol's
+// spelling (input_tokens_details, output_tokens_details) and under the
+// earlier input_token_details and output_token_details spelling that earlier
+// revisions of spec/11 used (spec/11 s4).
+func (u *UsageWire) UnmarshalJSON(data []byte) error {
+	type shadow UsageWire
+	var parsed shadow
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for _, name := range []string{"input_tokens", "output_tokens"} {
+		if value, ok := members[name]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("responses: usage.%s must be a non-negative integer", name)
+		}
+	}
+	inputLegacy, inputLegacyPresent, err := legacyUsageDetail[InputTokenDetailsWire](members, "input_token_details")
+	if err != nil {
+		return fmt.Errorf("responses: usage.input_token_details: %w", err)
+	}
+	outputLegacy, outputLegacyPresent, err := legacyUsageDetail[OutputTokenDetailsWire](members, "output_token_details")
+	if err != nil {
+		return fmt.Errorf("responses: usage.output_token_details: %w", err)
+	}
+	// A null member is absent; two non-null spellings for one detail are
+	// ambiguous (spec/11 s4).
+	if parsed.InputTokenDetails != nil && inputLegacyPresent {
+		return fmt.Errorf("responses: usage has both input_tokens_details and input_token_details")
+	}
+	if parsed.OutputTokenDetails != nil && outputLegacyPresent {
+		return fmt.Errorf("responses: usage has both output_tokens_details and output_token_details")
+	}
+	if parsed.InputTokenDetails == nil {
+		parsed.InputTokenDetails = inputLegacy
+	}
+	if parsed.OutputTokenDetails == nil {
+		parsed.OutputTokenDetails = outputLegacy
+	}
+	*u = UsageWire(parsed)
+	return nil
+}
+
+// legacyUsageDetail decodes an earlier-spelling usage detail member, which is
+// absent from the wire struct and therefore ignored by the typed decode. A
+// null member is absent.
+func legacyUsageDetail[T any](members map[string]json.RawMessage, name string) (*T, bool, error) {
+	raw, present := members[name]
+	if !present || string(bytes.TrimSpace(raw)) == "null" {
+		return nil, false, nil
+	}
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, false, err
+	}
+	return &value, true, nil
 }
 
 // InputTokenDetailsWire carries fine-grained input token counts.
@@ -462,9 +609,41 @@ type InputTokenDetailsWire struct {
 	CachedTokens int64 `json:"cached_tokens"`
 }
 
+// UnmarshalJSON requires an object and an integer count; a present null or a
+// non-integer value is a structural error (spec/11 s4).
+func (d *InputTokenDetailsWire) UnmarshalJSON(data []byte) error {
+	return unmarshalUsageCount(data, "responses: input_tokens_details", "cached_tokens", &d.CachedTokens)
+}
+
 // OutputTokenDetailsWire carries fine-grained output token counts.
 type OutputTokenDetailsWire struct {
 	ReasoningTokens int64 `json:"reasoning_tokens"`
+}
+
+// UnmarshalJSON requires an object and an integer count (spec/11 s4).
+func (d *OutputTokenDetailsWire) UnmarshalJSON(data []byte) error {
+	return unmarshalUsageCount(data, "responses: output_tokens_details", "reasoning_tokens", &d.ReasoningTokens)
+}
+
+func unmarshalUsageCount(data []byte, object, name string, dst *int64) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return fmt.Errorf("%s must be an object", object)
+	}
+	encoded, present := members[name]
+	if !present {
+		return fmt.Errorf("%s.%s must be an integer", object, name)
+	}
+	if string(bytes.TrimSpace(encoded)) == "null" {
+		return fmt.Errorf("%s.%s must be an integer", object, name)
+	}
+	if err := json.Unmarshal(encoded, dst); err != nil {
+		return fmt.Errorf("%s.%s must be an integer", object, name)
+	}
+	if *dst < 0 {
+		return fmt.Errorf("%s.%s must be a non-negative integer", object, name)
+	}
+	return nil
 }
 
 // StreamEvent is one OpenAI Responses streaming SSE event. Type is the

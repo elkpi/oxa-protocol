@@ -95,8 +95,72 @@ fn strict_document(
 
 converter!(Anthropic, "anthropic", anthropic);
 converter!(Gemini, "gemini", gemini);
-converter!(Responses, "responses", responses);
 converter!(plain Jev, "jev", jev);
+
+/// Responses supports the spec/19 N-AUD-2 "official-audio-encode" vector tag.
+struct Responses {
+    config: responses::Config,
+    live: std::cell::RefCell<responses::Config>,
+}
+
+impl Converter for Responses {
+    fn face(&self) -> &'static str {
+        "responses"
+    }
+
+    fn set_vector_tags(&self, tags: &[String]) {
+        let official = tags.iter().any(|tag| tag == "official-audio-encode");
+        let mut cfg = self.config.clone();
+        cfg.official_audio_output = official;
+        *self.live.borrow_mut() = cfg;
+    }
+
+    fn decode_request_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
+        responses::decode_request_json(wire, &self.config).map_err(|err| err.to_string())
+    }
+
+    fn decode_response_wire(
+        &self,
+        wire: &str,
+    ) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
+        responses::decode_response_json(wire, &self.config).map_err(|err| err.to_string())
+    }
+
+    fn encode_request_ir(
+        &self,
+        request: &oxa_ir::Request,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) = responses::encode_request(request, &self.live.borrow())
+            .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+
+    fn encode_response_ir(
+        &self,
+        response: &oxa_ir::Response,
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) = responses::encode_response(response, &self.live.borrow())
+            .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        strict_document(responses::encode_request_json_strict_schema(
+            request,
+            &self.live.borrow(),
+            fallback_name,
+        ))
+    }
+}
 
 /// ChatCompletions supports the N-CC-18 "gemini-compat-encode" vector tag.
 struct ChatCompletions {
@@ -214,6 +278,7 @@ fn nonstream_cross_vectors() {
     };
     let responses = Responses {
         config: responses::Config::default(),
+        live: std::cell::RefCell::new(responses::Config::default()),
     };
     let jev = Jev {
         config: jev::Config::default(),
@@ -223,7 +288,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&anthropic, &responses, 24);
     assert_cross(&anthropic, &anthropic, 2);
     assert_cross(&chatcompletions, &anthropic, 17);
-    assert_cross(&chatcompletions, &responses, 12);
+    assert_cross(&chatcompletions, &responses, 14);
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 30);
     assert_cross(&responses, &chatcompletions, 22);

@@ -86,9 +86,16 @@ The native terminal boundary is face-specific:
 
 `Flush` MUST be called exactly once after the native stream ends. A second
 `Flush`, a feed after flush, or a native stream that ends without its
-face-specific terminal condition is a structural error. For CC, final usage
-may arrive before or with the finish chunk; the last observed usage is final.
-Absent final usage is the zero `Usage` envelope default and records no loss.
+face-specific terminal condition is a structural error. A decoder that rejects
+a terminal event — for example because its usage payload fails validation —
+MUST NOT emit or commit terminal state or its losses, so the caller can retry
+that terminal event. An encoder MUST likewise validate a terminal
+`MessageDelta` before emitting or committing any event derived from it,
+including output-item close events, so a rejected terminal event leaves no
+partial output; a terminal stop reason or usage value without an equivalent
+is part of that validation. For CC, final usage may arrive before or with the finish
+chunk; the last observed usage is final. Absent final usage is the zero
+`Usage` envelope default and records no loss.
 
 ### 2.3 Index ownership and compaction — N-S-2
 
@@ -242,12 +249,34 @@ Its matching descendants and done events are absorbed according to N-S-3, so
 that later supported items and parts can continue. Function-call argument
 events are M7 semantics, not text deltas.
 
+A terminal response may repeat only some streamed items, so a terminal
+`response.output` entry is matched to its streamed item by the pair of native
+id and type, not by array position, and a snapshot part by the recorded
+content index and native type. A match requires a non-empty id whose `(id,
+type)` pair occurs exactly once among streamed items and exactly once in that
+snapshot. An identity that is missing, empty, duplicated on either side, or
+otherwise ambiguous is not absorbed: that snapshot member is audited normally.
+Absorption covers only that matched unit's own payload, so a later supported
+part and a root-level event extension keep their own losses. A reasoning
+summary part of type `summary_text` or `output_text` is decoded as thinking
+text; any other type is one `unsupported-semantic` loss. A skipped reasoning
+summary part keeps the `output[i].summary[j]` loss path, is ordered through
+the event's `part` member, and MUST receive `reasoning_summary_part.done` —
+not another part kind's done event — before another part starts or the item
+closes. A reasoning `output_item.done` that carried no summary part and no
+`encrypted_content` records one `unsupported-semantic` loss at `output[i]`,
+field `type`, with the same detail as the non-streaming response (spec/11
+N-R-13). A skipped summary part already has its own loss and does not add
+this one.
+
 A terminal RE event uses the non-stream response status policy
 ([11, §4](11-mapping-openai-responses.md#4-response-field-mapping)) with no
 M6 tool-use completion. Its terminal `Response.usage` becomes final IR usage.
 `completed` therefore maps to `end_turn` in this profile; `incomplete` with
 `max_output_tokens` maps to `max_tokens`; other incomplete or failed states
-follow the established `other` plus loss policy.
+follow the established `other` plus loss policy. Those terminal losses are
+rooted at the event's `response` member (for example `response.error`), since
+the streaming source document nests the response object.
 
 The inverse encoder emits `response.created` at `MessageStart`. The first
 text block start emits both a synthesized assistant

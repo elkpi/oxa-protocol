@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
-	"github.com/elkpi/oxa-protocol/go/v3/modelmap"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
 )
 
 // streamFunctionCall retains a native function_call output item until its
@@ -52,11 +52,34 @@ type StreamDecoder struct {
 	completedApplyPatchResults map[string]OutputItem
 	toolUseSeen                bool
 
-	blockOpen    bool
-	skippedPart  bool
-	blockIndex   int
-	contentIndex int
-	textDone     bool
+	blockOpen   bool
+	skippedPart bool
+	// openSkippedMember is "content" or "summary" while a skipped part is
+	// open, so only the matching done event can close it (spec/20 N-S-3).
+	openSkippedMember string
+	blockIndex        int
+	contentIndex      int
+	textDone          bool
+	// skippedItems records output indexes of items whose whole semantic was
+	// dropped. itemIdentities remembers every streamed item's native identity
+	// so a terminal snapshot can be matched by id and type rather than by array
+	// position. skippedParts records, per output index, the dropped parts with
+	// the snapshot member that carries them and their native type. The raw
+	// audit absorbs these source members on the item snapshot and the terminal
+	// response snapshot (spec/20 N-S-3).
+	itemIdentities map[int]outputIdentityKey
+	skippedItems   map[int]bool
+	skippedParts   map[int]map[int]skippedPartRecord
+}
+
+type outputIdentityKey struct {
+	id   string
+	kind string
+}
+
+type skippedPartRecord struct {
+	member   string
+	partType string
 }
 
 // NewStreamDecoder returns a Responses event-stream decoder. The variadic
@@ -120,6 +143,10 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		d.itemType = ev.Item.Type
 		d.outputIndex = ev.OutputIndex
 		d.itemID = ev.Item.ID
+		if d.itemIdentities == nil {
+			d.itemIdentities = make(map[int]outputIdentityKey)
+		}
+		d.itemIdentities[ev.OutputIndex] = outputIdentityKey{id: ev.Item.ID, kind: ev.Item.Type}
 		d.skippedCallID = ""
 		d.nextContentIndex = 0
 		d.functionCall = nil
@@ -144,10 +171,9 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 			if _, exists := d.completedApplyPatchResults[ev.Item.ID]; exists {
 				return nil, fmt.Errorf("responses: duplicate apply_patch_call_output item id")
 			}
-			var outputStr *string
-			if ev.Item.Output != nil {
-				s := *ev.Item.Output
-				outputStr = &s
+			outputStr, err := decodeApplyPatchResultOutput(ev.Item.Output, fmt.Sprintf("output[%d]", ev.OutputIndex))
+			if err != nil {
+				return nil, err
 			}
 			d.applyPatchResult = &streamApplyPatchResult{
 				id: ev.Item.ID, callID: ev.Item.CallID, status: ev.Item.Status, output: outputStr,
@@ -192,6 +218,10 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 			if ev.Item.Type == ItemTypeFunctionCallOutput {
 				d.skippedCallID = ev.Item.CallID
 			}
+			if d.skippedItems == nil {
+				d.skippedItems = make(map[int]bool)
+			}
+			d.skippedItems[ev.OutputIndex] = true
 			d.losses = append(d.losses, d.unsupportedItemLoss(ev.OutputIndex, ev.Item.Type))
 			return nil, nil
 		}
@@ -215,10 +245,25 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		}
 		if d.skippedItem {
 			d.skippedPart = true
+			d.openSkippedMember = "content"
 			return nil, nil
 		}
 		if ev.Part.Type != PartTypeOutputText {
 			d.skippedPart = true
+			d.openSkippedMember = "content"
+			// The part is carried as the event's `part` member and, on the item
+			// snapshot, as `item.content[i]`; both absorb the unit's unmodeled
+			// members across its lifecycle (spec/20 N-S-3).
+			if d.skippedParts == nil {
+				d.skippedParts = make(map[int]map[int]skippedPartRecord)
+			}
+			if d.skippedParts[ev.OutputIndex] == nil {
+				d.skippedParts[ev.OutputIndex] = make(map[int]skippedPartRecord)
+			}
+			d.skippedParts[ev.OutputIndex][ev.ContentIndex] = skippedPartRecord{
+				member:   "content",
+				partType: ev.Part.Type,
+			}
 			d.losses = append(d.losses, ir.Loss{
 				Path:   fmt.Sprintf("output[%d].content[%d]", ev.OutputIndex, ev.ContentIndex),
 				Field:  "type",
@@ -320,11 +365,15 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		if ev.Part == nil {
 			return nil, fmt.Errorf("responses: response.content_part.done without part")
 		}
-		if d.skippedItem || d.skippedPart {
+		if d.skippedPart {
+			if d.openSkippedMember != "content" {
+				return nil, fmt.Errorf("responses: content_part.done does not match the open content part")
+			}
 			if ev.ContentIndex != d.contentIndex {
 				return nil, fmt.Errorf("responses: content_part.done content_index %d does not match the skipped part", ev.ContentIndex)
 			}
 			d.skippedPart = false
+			d.openSkippedMember = ""
 			return nil, nil
 		}
 		if !d.blockOpen || ev.ContentIndex != d.contentIndex {
@@ -345,8 +394,37 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		if ev.ContentIndex != d.nextContentIndex {
 			return nil, fmt.Errorf("responses: reasoning_summary_part.added content_index %d, want %d", ev.ContentIndex, d.nextContentIndex)
 		}
+		if ev.Part == nil {
+			return nil, fmt.Errorf("responses: response.reasoning_summary_part.added without part")
+		}
 		d.nextContentIndex++
 		d.contentIndex = ev.ContentIndex
+		if d.skippedItem {
+			d.skippedPart = true
+			d.openSkippedMember = "summary"
+			return nil, nil
+		}
+		if ev.Part.Type != PartTypeOutputText && ev.Part.Type != PartTypeSummaryText {
+			d.skippedPart = true
+			d.openSkippedMember = "summary"
+			if d.skippedParts == nil {
+				d.skippedParts = make(map[int]map[int]skippedPartRecord)
+			}
+			if d.skippedParts[ev.OutputIndex] == nil {
+				d.skippedParts[ev.OutputIndex] = make(map[int]skippedPartRecord)
+			}
+			d.skippedParts[ev.OutputIndex][ev.ContentIndex] = skippedPartRecord{
+				member:   "summary",
+				partType: ev.Part.Type,
+			}
+			d.losses = append(d.losses, ir.Loss{
+				Path:   fmt.Sprintf("output[%d].summary[%d]", ev.OutputIndex, ev.ContentIndex),
+				Field:  "type",
+				Reason: ir.LossUnsupportedSemantic,
+				Detail: fmt.Sprintf("Responses reasoning summary type %q is not decoded in the stream profile", ev.Part.Type),
+			})
+			return nil, nil
+		}
 		d.blockOpen = true
 		d.blockIndex = d.nextBlockIndex
 		d.nextBlockIndex++
@@ -356,6 +434,12 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 	case EventTypeResponseReasoningSummaryTextDelta:
 		if err := d.requireActiveItem(ev, EventTypeResponseReasoningSummaryTextDelta); err != nil {
 			return nil, err
+		}
+		if d.skippedItem || d.skippedPart {
+			if ev.ContentIndex != d.contentIndex {
+				return nil, fmt.Errorf("responses: reasoning_summary_text.delta content_index %d does not match the skipped part", ev.ContentIndex)
+			}
+			return nil, nil
 		}
 		if !d.blockOpen || ev.ContentIndex != d.contentIndex {
 			return nil, fmt.Errorf("responses: reasoning_summary_text.delta does not match the open content part")
@@ -380,6 +464,17 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 	case EventTypeResponseReasoningSummaryPartDone:
 		if err := d.requireActiveItem(ev, EventTypeResponseReasoningSummaryPartDone); err != nil {
 			return nil, err
+		}
+		if d.skippedPart {
+			if d.openSkippedMember != "summary" {
+				return nil, fmt.Errorf("responses: reasoning_summary_part.done does not match the open content part")
+			}
+			if ev.ContentIndex != d.contentIndex {
+				return nil, fmt.Errorf("responses: reasoning_summary_part.done content_index %d does not match the skipped part", ev.ContentIndex)
+			}
+			d.skippedPart = false
+			d.openSkippedMember = ""
+			return nil, nil
 		}
 		if !d.blockOpen || ev.ContentIndex != d.contentIndex {
 			return nil, fmt.Errorf("responses: reasoning_summary_part.done does not match the open content part")
@@ -452,13 +547,24 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 			}
 			d.toolUseSeen = true
 		}
-		if d.itemType == ItemTypeReasoning && ev.Item.EncryptedContent != "" {
-			index := d.nextBlockIndex
-			d.nextBlockIndex++
-			events = append(events,
-				ir.ContentBlockStart{Index: index, Block: ir.EncryptedContentBlock{Data: ev.Item.EncryptedContent}},
-				ir.ContentBlockStop{Index: index},
-			)
+		if d.itemType == ItemTypeReasoning {
+			if ev.Item.EncryptedContent != "" {
+				index := d.nextBlockIndex
+				d.nextBlockIndex++
+				events = append(events,
+					ir.ContentBlockStart{Index: index, Block: ir.EncryptedContentBlock{Data: ev.Item.EncryptedContent}},
+					ir.ContentBlockStop{Index: index},
+				)
+			} else if d.nextContentIndex == 0 {
+				// No summary part and no ciphertext: the same loss as the
+				// non-streaming response (spec/11 N-R-13, spec/20 N-S-11).
+				d.losses = append(d.losses, ir.Loss{
+					Path:   fmt.Sprintf("output[%d]", ev.OutputIndex),
+					Field:  "type",
+					Reason: ir.LossUnsupportedSemantic,
+					Detail: "Responses reasoning output item with empty summary carries no convertible content",
+				})
+			}
 		}
 		if d.itemType == ItemTypeCompaction {
 			if ev.Item.EncryptedContent == "" {
@@ -539,36 +645,59 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 				if !ok || item.CallID != prior.CallID || item.Status != prior.Status {
 					return nil, fmt.Errorf("responses: terminal apply patch result snapshot mismatch")
 				}
-				if (item.Output == nil) != (prior.Output == nil) {
-					return nil, fmt.Errorf("responses: terminal apply patch output mismatch")
+				// Compare by text under the apply-patch output contract, so a
+				// wrong JSON type stays structural and the typed *string form
+				// compares equal to a plain string.
+				currentOutput, err := decodeApplyPatchResultOutput(item.Output, "response.output")
+				if err != nil {
+					return nil, err
 				}
-				if item.Output != nil && *item.Output != *prior.Output {
+				priorOutput, err := decodeApplyPatchResultOutput(prior.Output, "response.output")
+				if err != nil {
+					return nil, err
+				}
+				if (currentOutput == nil) != (priorOutput == nil) ||
+					(currentOutput != nil && *currentOutput != *priorOutput) {
 					return nil, fmt.Errorf("responses: terminal apply patch output mismatch")
 				}
 			}
 		}
-		stop, losses, err := decodeStatus(ev.Response, d.toolUseSeen)
+		stop, losses, err := decodeStatus(ev.Response, d.toolUseSeen, "response.")
 		if err != nil {
 			return nil, err
 		}
-		d.losses = append(d.losses, losses...)
-		d.terminated = true
 		var usage ir.Usage
 		if ev.Response.Usage != nil {
+			if err := validateUsageCount(ev.Response.Usage.InputTokens, "usage.input_tokens"); err != nil {
+				return nil, err
+			}
+			if err := validateUsageCount(ev.Response.Usage.OutputTokens, "usage.output_tokens"); err != nil {
+				return nil, err
+			}
 			usage = ir.Usage{InputTokens: ev.Response.Usage.InputTokens, OutputTokens: ev.Response.Usage.OutputTokens}
 			if ev.Response.Usage.InputTokenDetails != nil {
 				cachedTokens := ev.Response.Usage.InputTokenDetails.CachedTokens
+				if err := validateUsageCount(cachedTokens, "usage.input_tokens_details.cached_tokens"); err != nil {
+					return nil, err
+				}
 				usage.InputTokensDetails = &ir.InputTokensDetails{
 					CachedTokens: &cachedTokens,
 				}
 			}
 			if ev.Response.Usage.OutputTokenDetails != nil {
 				reasoningTokens := ev.Response.Usage.OutputTokenDetails.ReasoningTokens
+				if err := validateUsageCount(reasoningTokens, "usage.output_tokens_details.reasoning_tokens"); err != nil {
+					return nil, err
+				}
 				usage.OutputTokensDetails = &ir.OutputTokensDetails{
 					ReasoningTokens: &reasoningTokens,
 				}
 			}
 		}
+		// The terminal state and its losses commit only after usage validates,
+		// so a rejected terminal event can be retried.
+		d.losses = append(d.losses, losses...)
+		d.terminated = true
 		return []ir.Event{ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{}}, nil
 	default:
 		if d.isSkippedItemDescendant(ev) || d.isSkippedPartDescendant(ev) {
@@ -654,6 +783,117 @@ func (d *StreamDecoder) unsupportedItemLoss(outputIndex int, itemType string) ir
 		Reason: ir.LossUnsupportedSemantic,
 		Detail: detail,
 	}
+}
+
+// outputPartType reads the native type of a snapshot part at index.
+func outputPartType(item *OutputItem, member string, index int) (string, bool) {
+	if item == nil || index < 0 {
+		return "", false
+	}
+	var parts []OutputContent
+	switch member {
+	case "content":
+		parts = item.Content
+	case "summary":
+		parts = item.Summary
+	default:
+		return "", false
+	}
+	if index >= len(parts) {
+		return "", false
+	}
+	return parts[index].Type, true
+}
+
+// streamedIdentities groups the streamed output indexes by native identity so
+// a terminal snapshot entry is absorbed only when that identity is unique.
+func (d *StreamDecoder) streamedIdentities() map[outputIdentityKey][]int {
+	identities := make(map[outputIdentityKey][]int, len(d.itemIdentities))
+	for index := 0; index < d.nextOutputIndex; index++ {
+		identity, ok := d.itemIdentities[index]
+		if !ok || identity.id == "" {
+			continue
+		}
+		identities[identity] = append(identities[identity], index)
+	}
+	return identities
+}
+
+// streamedOutputIndex matches a terminal snapshot entry to the output index
+// the stream assigned to that item. A missing or duplicated identity is
+// ambiguous and is not absorbed; the snapshot member is audited normally.
+func streamedOutputIndex(identities map[outputIdentityKey][]int, snapshotCounts map[outputIdentityKey]int, item *OutputItem) (int, bool) {
+	if item == nil || item.ID == "" {
+		return 0, false
+	}
+	key := outputIdentityKey{id: item.ID, kind: item.Type}
+	matches := identities[key]
+	if len(matches) != 1 || snapshotCounts[key] != 1 {
+		return 0, false
+	}
+	return matches[0], true
+}
+
+// absorbedEventPaths names the source members of already-dropped units that
+// this event carries, so the raw audit does not report their unmodeled
+// members again (spec/20 N-S-3). Absorption is scoped to the unit's own
+// payload and verified against the snapshot's identity and part type: an
+// unrelated part, a reused position, or an event-level extension still
+// reports its own losses.
+func (d *StreamDecoder) absorbedEventPaths(ev *StreamEvent) []string {
+	var paths []string
+	skippedItem := d.skippedItems[ev.OutputIndex]
+	switch ev.Type {
+	case EventTypeResponseOutputItemAdded, EventTypeResponseOutputItemDone:
+		if skippedItem {
+			return []string{"item"}
+		}
+		for index, part := range d.skippedParts[ev.OutputIndex] {
+			if kind, ok := outputPartType(ev.Item, part.member, index); ok && kind == part.partType {
+				paths = append(paths, fmt.Sprintf("item.%s[%d]", part.member, index))
+			}
+		}
+	case EventTypeResponseContentPartAdded, EventTypeResponseContentPartDone,
+		EventTypeResponseReasoningSummaryPartAdded, EventTypeResponseReasoningSummaryPartDone:
+		if skippedItem {
+			paths = append(paths, "part")
+			break
+		}
+		if part, ok := d.skippedParts[ev.OutputIndex][ev.ContentIndex]; ok &&
+			ev.Part != nil && ev.Part.Type == part.partType {
+			paths = append(paths, "part")
+		}
+	case EventTypeResponseCompleted, EventTypeResponseIncomplete, EventTypeResponseFailed:
+		if ev.Response == nil || (len(d.skippedItems) == 0 && len(d.skippedParts) == 0) {
+			break
+		}
+		identities := d.streamedIdentities()
+		snapshotCounts := make(map[outputIdentityKey]int, len(ev.Response.Output))
+		for i := range ev.Response.Output {
+			item := &ev.Response.Output[i]
+			if item.ID == "" {
+				continue
+			}
+			snapshotCounts[outputIdentityKey{id: item.ID, kind: item.Type}]++
+		}
+		for position := range ev.Response.Output {
+			item := &ev.Response.Output[position]
+			outputIndex, ok := streamedOutputIndex(identities, snapshotCounts, item)
+			if !ok {
+				continue
+			}
+			if d.skippedItems[outputIndex] {
+				paths = append(paths, fmt.Sprintf("response.output[%d]", position))
+				continue
+			}
+			for index, part := range d.skippedParts[outputIndex] {
+				if kind, ok := outputPartType(item, part.member, index); ok && kind == part.partType {
+					paths = append(paths, fmt.Sprintf("response.output[%d].%s[%d]", position, part.member, index))
+				}
+			}
+		}
+	}
+	return paths
 }
 
 func (d *StreamDecoder) isSkippedItemDescendant(ev *StreamEvent) bool {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func TestValidateEventStream(t *testing.T) {

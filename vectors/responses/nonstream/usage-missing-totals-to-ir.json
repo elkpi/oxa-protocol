@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.usage-missing-totals-to-ir",
+  "description": "A present usage object with an omitted total defaults that total to zero.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"output_tokens":1}},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":1}},
+  "expected_losses": [],
+  "tags": ["response", "usage"]
+}

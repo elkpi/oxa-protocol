@@ -1,0 +1,30 @@
+{
+  "name": "responses.nonstream.custom-tool-result-only-stop-to-ir",
+  "description": "A response whose only recognized output item is a custom_tool_call_output records a custom_tool_result block and keeps end_turn: a result is not a tool call (spec/13 N-C-3).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {
+    "id": "r",
+    "object": "response",
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {"type": "custom_tool_call_output", "id": "cta_1", "status": "completed", "call_id": "cc1", "output": "done"}
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "r",
+    "model": "m",
+    "content": [
+      {"type": "custom_tool_result", "tool_use_id": "cc1", "output": "done"}
+    ],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 1}
+  },
+  "expected_losses": [],
+  "tags": ["response", "n-r-13", "custom-tools"]
+}

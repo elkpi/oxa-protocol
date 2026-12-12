@@ -1,6 +1,6 @@
 //! OpenAI Responses streaming encoder: converts IR events into Responses streaming events (IR → face).
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason};
+use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 
 use crate::config::Config;
 use crate::error::Error;
@@ -85,6 +85,36 @@ pub struct StreamEncoder {
     event_ordinal: usize,
     part_signature_reported: bool,
     part_signature_delta_seen: bool,
+}
+
+// Recomputes the terminal usage.total_tokens; a value outside int64 is
+// structural (spec/11 §5).
+fn terminal_total(usage: &Usage) -> Result<i64, Error> {
+    if usage.input_tokens < 0 || usage.output_tokens < 0 {
+        return Err(Error::new(
+            "responses: usage tokens must be non-negative integers",
+        ));
+    }
+    if usage
+        .input_tokens_details
+        .is_some_and(|details| details.cached_tokens < 0)
+    {
+        return Err(Error::new(
+            "responses: usage.input_tokens_details.cached_tokens must be a non-negative integer",
+        ));
+    }
+    if usage
+        .output_tokens_details
+        .is_some_and(|details| details.reasoning_tokens < 0)
+    {
+        return Err(Error::new(
+            "responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer",
+        ));
+    }
+    usage
+        .input_tokens
+        .checked_add(usage.output_tokens)
+        .ok_or_else(|| Error::new("responses: derived total_tokens exceeds int64"))
 }
 
 impl StreamEncoder {
@@ -440,37 +470,13 @@ impl StreamEncoder {
                     StreamOutputItemKind::ApplyPatchResult => self.stop_apply_patch_result_block(),
                 }
             }
-            Event::MessageDelta { .. } => {
-                if !self.started || self.active_block.is_some() || self.delta {
-                    return Err(Error::new("responses: MessageDelta out of grammar order"));
+            Event::MessageDelta { .. } => match self.terminal_delta(ev) {
+                Ok(result) => Ok(result),
+                Err(error) => {
+                    self.event_ordinal -= 1;
+                    Err(error)
                 }
-                let mut out = Vec::new();
-                if let Some(active) = &self.active_item {
-                    match active.kind {
-                        StreamOutputItemKind::Message => out.push(self.close_message_item()),
-                        StreamOutputItemKind::Reasoning => out.push(self.close_reasoning_item()),
-                        StreamOutputItemKind::FunctionCall
-                        | StreamOutputItemKind::CustomToolCall
-                        | StreamOutputItemKind::ApplyPatchCall
-                        | StreamOutputItemKind::ApplyPatchResult
-                        | StreamOutputItemKind::WebSearchCall
-                        | StreamOutputItemKind::Compaction => {
-                            return Err(Error::new(
-                                "responses: MessageDelta with an uncompleted tool-call item",
-                            ));
-                        }
-                        StreamOutputItemKind::Redacted | StreamOutputItemKind::EncryptedContent => {
-                        }
-                    }
-                }
-                let (mut terminal, losses) = self.terminal(ev)?;
-                if let Some(resp) = &mut terminal.response {
-                    resp.output = self.completed.clone();
-                }
-                self.delta = true;
-                out.push(terminal);
-                Ok((out, losses))
-            }
+            },
             Event::MessageDone {} => {
                 if !self.delta {
                     return Err(Error::new("responses: MessageDone out of grammar order"));
@@ -479,6 +485,41 @@ impl StreamEncoder {
                 Ok((Vec::new(), Vec::new()))
             }
         }
+    }
+
+    /// Builds, validates, and commits the terminal event. Any rejection —
+    /// grammar order, usage shape, counts, derived total, or stop reason —
+    /// happens before any state mutation, so the caller rolls the loss
+    /// ordinal back and the event can be retried (spec/20 §2.2).
+    fn terminal_delta(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        if !self.started || self.active_block.is_some() || self.delta {
+            return Err(Error::new("responses: MessageDelta out of grammar order"));
+        }
+        let (mut terminal, losses) = self.terminal(ev)?;
+        let mut out = Vec::new();
+        if let Some(active) = &self.active_item {
+            match active.kind {
+                StreamOutputItemKind::Message => out.push(self.close_message_item()),
+                StreamOutputItemKind::Reasoning => out.push(self.close_reasoning_item()),
+                StreamOutputItemKind::FunctionCall
+                | StreamOutputItemKind::CustomToolCall
+                | StreamOutputItemKind::ApplyPatchCall
+                | StreamOutputItemKind::ApplyPatchResult
+                | StreamOutputItemKind::WebSearchCall
+                | StreamOutputItemKind::Compaction => {
+                    return Err(Error::new(
+                        "responses: MessageDelta with an uncompleted tool-call item",
+                    ));
+                }
+                StreamOutputItemKind::Redacted | StreamOutputItemKind::EncryptedContent => {}
+            }
+        }
+        if let Some(resp) = &mut terminal.response {
+            resp.output = self.completed.clone();
+        }
+        self.delta = true;
+        out.push(terminal);
+        Ok((out, losses))
     }
 
     fn start_text_block(
@@ -1352,6 +1393,7 @@ impl StreamEncoder {
         else {
             return Err(Error::new("expected MessageDelta"));
         };
+        let total_tokens = terminal_total(usage)?;
         let mut response = Response {
             id: self.id.clone(),
             object: OBJECT_RESPONSE.to_string(),
@@ -1360,7 +1402,7 @@ impl StreamEncoder {
             usage: Some(UsageWire {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
-                total_tokens: usage.input_tokens + usage.output_tokens,
+                total_tokens,
                 input_token_details: usage.input_tokens_details.map(|details| {
                     InputTokenDetailsWire {
                         cached_tokens: details.cached_tokens,

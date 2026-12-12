@@ -69,6 +69,7 @@ from oxa.openai.responses.constants import (
     TOOL_TYPE_FUNCTION,
     TOOL_TYPE_CUSTOM,
 )
+from oxa.openai.responses.decode import _derived_total
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
     encode_assistant_message,
@@ -252,11 +253,13 @@ def encode_request_strict_schema(
     req: Request,
     table: Table | None = None,
     schema_fallback_name: str = "",
+    *,
+    official_audio_output: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """encode_request with strict schema handling (spec/23 N-SC-2)."""
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    encode_request(req, table)
+    encode_request(req, table, official_audio_output=official_audio_output)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=True,
         schema_fallback_name=schema_fallback_name,
@@ -264,13 +267,15 @@ def encode_request_strict_schema(
     ))
     if plan.request is None:
         return None, list(plan.losses)
-    return encode_request(plan.request, table)
+    return encode_request(plan.request, table, official_audio_output=official_audio_output)
 
 
 def encode_request_json_strict_schema(
     req: Request,
     table: Table | None = None,
     schema_fallback_name: str = "",
+    *,
+    official_audio_output: bool = False,
 ) -> tuple[str | None, list[Loss]]:
     """[`encode_request_strict_schema`] rendered to JSON text. Every verified
     schema source keeps its bytes on the document (N-SC-13), so a
@@ -279,7 +284,9 @@ def encode_request_json_strict_schema(
     from oxa._wire import dump_json
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    wire, losses = encode_request_strict_schema(req, table, schema_fallback_name)
+    wire, losses = encode_request_strict_schema(
+        req, table, schema_fallback_name, official_audio_output=official_audio_output
+    )
     if wire is None:
         return None, losses
     # The plan rewrites schemas and carries the rewritten text as schema_raw;
@@ -304,16 +311,19 @@ def encode_request_json_strict_schema(
 def encode_request(
     req: Request,
     table: Table | None = None,
+    official_audio_output: bool = False,
     strict_schema: bool = False,
     schema_fallback_name: str = "",
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """Converts an IR request to a Responses wire request (IR → face).
 
-    strict_schema selects the spec/23 entry point, which may refuse the
-    request and return no document.
+    ``official_audio_output`` opts plain wav/mp3 inline audio into the nested
+    ``input_audio`` object (spec/19 N-AUD-2); by default inline audio is a
+    data URL. ``strict_schema`` selects the spec/23 encoder, which may refuse
+    the request and return no document.
     """
     if strict_schema:
-        return encode_request_strict_schema(req, table, schema_fallback_name)
+        return encode_request_strict_schema(req, table, schema_fallback_name, official_audio_output=official_audio_output)
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     losses: list[Loss] = []
@@ -415,7 +425,7 @@ def encode_request(
 
     def emit_segment(message: Any, index: int, start: int, end: int) -> None:
         if message.role == IR_ROLE_USER:
-            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]", offset=start)
+            msg_items, msg_losses = encode_user_message(replace(message, content=message.content[start:end]), f"messages[{index}]", offset=start, official_audio_output=official_audio_output)
         elif message.role == IR_ROLE_ASSISTANT:
             msg_items, msg_losses = encode_assistant_message(message.content[start:end], f"messages[{index}].content")
         else:
@@ -899,14 +909,16 @@ def encode_response(
     usage: dict[str, Any] = {
         "input_tokens": resp.usage.input_tokens,
         "output_tokens": resp.usage.output_tokens,
-        "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens,
+        "total_tokens": _derived_total(
+            resp.usage.input_tokens, resp.usage.output_tokens
+        ),
     }
     if resp.usage.input_tokens_details is not None:
-        usage["input_token_details"] = {
+        usage["input_tokens_details"] = {
             "cached_tokens": resp.usage.input_tokens_details.cached_tokens
         }
     if resp.usage.output_tokens_details is not None:
-        usage["output_token_details"] = {
+        usage["output_tokens_details"] = {
             "reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens
         }
 

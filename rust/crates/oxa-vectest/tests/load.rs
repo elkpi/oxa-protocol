@@ -119,13 +119,34 @@ fn repository_loader_includes_all_spec_2_vectors() {
     ] {
         vectors.extend(load_vectors(&root, face, mode).expect("load vectors"));
     }
-    assert_eq!(vectors.len(), 950);
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("vectors/manifest.json")).expect("read manifest"),
+    )
+    .expect("manifest json");
+    assert_eq!(
+        vectors.len(),
+        manifest["vectors"].as_array().expect("vectors").len()
+    );
     assert_eq!(
         vectors
             .iter()
             .filter(|vector| vector.spec_version == "0.2.0")
             .count(),
-        420
+        manifest["vectors"]
+            .as_array()
+            .expect("vectors")
+            .iter()
+            .filter(|entry| {
+                let path = root
+                    .join("vectors")
+                    .join(entry["file"].as_str().expect("file path"));
+                let text = std::fs::read_to_string(path).expect("read vector");
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .expect("vector json")["spec_version"]
+                    .as_str()
+                    == Some("0.2.0")
+            })
+            .count()
     );
 }
 

@@ -4,7 +4,8 @@
 
 namespace oxa::openai::chatcompletions {
 inline const detail::AuditProfile& wire_profile() {
-    static const detail::AuditProfile profile{
+    static const detail::AuditProfile profile = [] {
+        detail::AuditProfile p{
         {{"request", {{"model", ""}, {"messages", "message[]"}, {"temperature", ""}, {"top_p", ""}, {"max_tokens", ""}, {"max_completion_tokens", ""}, {"store", ""}, {"stream", ""}, {"stream_options", "stream_options"}, {"stop", ""}, {"reasoning_effort", ""}, {"verbosity", ""}, {"tools", "tool[]"}, {"tool_choice", "tool_choice"}, {"parallel_tool_calls", ""}, {"prompt_cache_key", ""}, {"prompt_cache_options", "prompt_cache_options_def"}, {"response_format", "format"}, {"logprobs", ""}, {"top_logprobs", ""}, {"metadata", ""}}},
          {"prompt_cache_options_def", {{"mode", ""}, {"ttl", ""}}},
          {"prompt_cache_breakpoint_def", {{"mode", ""}, {"ttl", ""}}},
@@ -60,7 +61,18 @@ inline const detail::AuditProfile& wire_profile() {
          {"format", {"type", {{"text", "plain_format"},
                               {"json_object", "plain_format"},
                               {"json_schema", "schema_format"}}, ""}}}
-    };
+        };
+        p.standard = {
+            {"response", {"service_tier", "system_fingerprint"}},
+            {"event", {"service_tier", "system_fingerprint"}},
+            {"choice", {"logprobs"}},
+            {"choice_delta", {"logprobs"}},
+            {"input_detail", {"audio_tokens", "cache_write_tokens", "image_tokens", "text_tokens"}},
+            {"output_detail", {"accepted_prediction_tokens", "audio_tokens", "rejected_prediction_tokens", "text_tokens"}},
+        };
+        return p;
+    }();
     return profile;
 }
+
 }

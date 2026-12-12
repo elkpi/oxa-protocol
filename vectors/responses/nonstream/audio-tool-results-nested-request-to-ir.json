@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.audio-tool-results-nested-request-to-ir",
+  "description": "The nested input_audio object decodes inside function and custom tool output arrays, preserving text order and empty text parts.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "input": {"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"record","arguments":"{}"},{"type":"custom_tool_call","call_id":"c","name":"run","input":"play"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_text","text":"clip"},{"type":"input_text","text":""},{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}}]},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_audio","input_audio":{"data":"QUJD","format":"mp3"}},{"type":"input_text","text":"done"}]}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"f","name":"record","input":"{}"},{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[{"type":"text","text":"clip"},{"type":"text","text":""},{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}}]},{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"audio","source":{"type":"inline","media_type":"audio/mpeg","data":"QUJD"}},{"type":"text","text":"done"}]}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","tool-result","n-aud-2"]
+}

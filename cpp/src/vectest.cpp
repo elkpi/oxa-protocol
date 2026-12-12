@@ -589,9 +589,15 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
     };
 
     for (const auto& vec : vectors) {
+        const Converter* src = find_conv(vec.source_protocol);
+        const Converter* tgt = find_conv(vec.target_protocol);
+        TagReset<Converter> reset_tags{tgt};
+        // A vector's tags carry the target encoder's encode options: the target
+        // turns on the options it recognizes (the N-CC-18 "gemini-compat-encode"
+        // tag on a Chat target, the N-AUD-2 "official-audio-encode" tag on a
+        // Responses target) and ignores the rest.
+        if (tgt) tgt->set_vector_tags(vec.tags);
         if (vec.is_request() && has_tag(vec, "strict-schema")) {
-            const Converter* src = find_conv(vec.source_protocol);
-            const Converter* tgt = find_conv(vec.target_protocol);
             if (!src || !tgt) {
                 report.failures.push_back({vec.name, "missing converter for strict-schema vector"});
                 continue;
@@ -611,17 +617,6 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
         if (!vec.expected_output.has_value()) {
             report.failures.push_back({vec.name, "cross vector missing expected_output"});
             continue;
-        }
-        const Converter* src = find_conv(vec.source_protocol);
-        const Converter* tgt = find_conv(vec.target_protocol);
-        TagReset<Converter> reset_tags{tgt && tgt->face() == "chatcompletions" ? tgt : nullptr};
-        // N-CC-18: a chatcompletions target honors gemini-compat-encode.
-        if (tgt && tgt->face() == "chatcompletions") {
-            if (vector_wants_gemini_compat(vec)) {
-                tgt->set_vector_tags({"gemini-compat-encode"});
-            } else {
-                tgt->set_vector_tags({});
-            }
         }
         // Gemini vectors are skipped only while the C++ converter is absent.
         // Once registered, they must be executed like every other face.

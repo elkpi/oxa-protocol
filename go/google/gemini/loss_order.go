@@ -3,7 +3,7 @@ package gemini
 import (
 	"sort"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // orderTypedLosses puts typed in-memory losses in a deterministic order

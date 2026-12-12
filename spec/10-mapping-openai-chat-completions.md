@@ -117,6 +117,23 @@ renders as `stop`; all other params render 1:1 with their omitempty semantics.
 | `object`, `created`, `choices[].index`, `message.role` | — | ENVELOPE, exempt |
 | `choices[1:]` | — | not carried; a response MUST carry at least one choice (error otherwise) |
 
+**Standard unmapped response members (spec/02 §4.1).** The OpenAI Chat
+Completions schema declares the following response members, and the IR has no
+field that carries them. On decode each is dropped with one
+`unmapped-standard-field` loss at its source path:
+
+| Position | Members |
+|---|---|
+| response | `service_tier`, `system_fingerprint` |
+| `choices[].logprobs` | the whole member, including `content[]`, `refusal` and their `top_logprobs` |
+| `usage.prompt_tokens_details` | `audio_tokens`, `cache_write_tokens`, `image_tokens`, `text_tokens` |
+| `usage.completion_tokens_details` | `accepted_prediction_tokens`, `audio_tokens`, `rejected_prediction_tokens`, `text_tokens` |
+
+`usage.prompt_tokens_details.cached_tokens` and
+`usage.completion_tokens_details.reasoning_tokens` are mapped and are not in
+this list. Every other unmodeled response member, including a member the
+protocol adds later, reports `unmapped-field`.
+
 `finish_reason` mapping: `stop` → `end_turn`, `length` → `max_tokens`,
 `content_filter` → `refusal`, `tool_calls` → `tool_use`; any other value
 maps to `other` with an `unmapped-value` loss; a missing value is a

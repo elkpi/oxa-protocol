@@ -3,5 +3,5 @@
 export const LossSchemaId = "https://github.com/elkpi/oxa/spec/schema/loss.schema.json" as const;
 export const LossSchemaTitle = "oxa loss record" as const;
 
-export type LossSchemaDocument = { readonly path: string; readonly field: string; readonly reason: "unmapped-field" | "unmapped-value" | "unsupported-semantic" | "degraded"; readonly detail?: string; };
+export type LossSchemaDocument = { readonly path: string; readonly field: string; readonly reason: "unmapped-field" | "unmapped-standard-field" | "unmapped-value" | "unsupported-semantic" | "degraded"; readonly detail?: string; };
 

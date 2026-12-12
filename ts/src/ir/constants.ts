@@ -61,6 +61,9 @@ export const DELTA_TYPE_CITATION = "citation_delta" as const;
 
 // Loss reasons (spec/02 §3)
 export const LOSS_UNMAPPED_FIELD = "unmapped-field" as const;
+// spec/02 §4.1: a response member the face's own protocol declares that the
+// IR does not model. Response payloads only.
+export const LOSS_UNMAPPED_STANDARD_FIELD = "unmapped-standard-field" as const;
 export const LOSS_UNMAPPED_VALUE = "unmapped-value" as const;
 export const LOSS_UNSUPPORTED_SEMANTIC = "unsupported-semantic" as const;
 export const LOSS_DEGRADED = "degraded" as const;

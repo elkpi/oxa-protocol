@@ -252,13 +252,40 @@ pub struct ContentPart {
     pub prompt_cache_breakpoint: Option<Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(default)]
 pub struct InputAudioWire {
     #[serde(rename = "data")]
     pub data: String,
     #[serde(rename = "format")]
     pub format: String,
+    /// Present-but-malformed payload: not an object, or a member that is not
+    /// a string. Validation is deferred to a recognized user audio position
+    /// (spec/19 N-AUD-1).
+    #[serde(skip)]
+    pub invalid: bool,
+}
+
+impl<'de> Deserialize<'de> for InputAudioWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let Some(object) = value.as_object() else {
+            return Ok(InputAudioWire {
+                invalid: true,
+                ..Default::default()
+            });
+        };
+        let data = object.get("data").and_then(Value::as_str);
+        let format = object.get("format").and_then(Value::as_str);
+        Ok(InputAudioWire {
+            data: data.unwrap_or_default().to_string(),
+            format: format.unwrap_or_default().to_string(),
+            invalid: data.is_none() || format.is_none(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

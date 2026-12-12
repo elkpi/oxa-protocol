@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func isValidReasoningEffort(effort string) bool {
@@ -907,6 +907,16 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			}
 			calls = append(calls, call)
 			hasToolUse = true
+		case ItemTypeCustomToolCallOutput:
+			if item.CallID == "" {
+				return nil, nil, fmt.Errorf("responses: output[%d].call_id is required", i)
+			}
+			output, partLosses, err := decodeResponseCustomOutput(item.Output, fmt.Sprintf("output[%d].output", i))
+			if err != nil {
+				return nil, nil, err
+			}
+			losses = append(losses, partLosses...)
+			calls = append(calls, ir.CustomToolResultBlock{ToolUseID: item.CallID, Output: output})
 		case ItemTypeReasoning:
 			if len(item.Summary) == 0 {
 				if item.EncryptedContent == "" {
@@ -984,7 +994,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			))
 		}
 	}
-	stop, stopLosses, err := decodeStatus(wire, hasToolUse)
+	stop, stopLosses, err := decodeStatus(wire, hasToolUse, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1017,18 +1027,30 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 		StopReason: stop,
 	}
 	if wire.Usage != nil {
+		if err := validateUsageCount(wire.Usage.InputTokens, "usage.input_tokens"); err != nil {
+			return nil, nil, err
+		}
+		if err := validateUsageCount(wire.Usage.OutputTokens, "usage.output_tokens"); err != nil {
+			return nil, nil, err
+		}
 		resp.Usage = ir.Usage{
 			InputTokens:  wire.Usage.InputTokens,
 			OutputTokens: wire.Usage.OutputTokens,
 		}
 		if wire.Usage.InputTokenDetails != nil {
 			cachedTokens := wire.Usage.InputTokenDetails.CachedTokens
+			if err := validateUsageCount(cachedTokens, "usage.input_tokens_details.cached_tokens"); err != nil {
+				return nil, nil, err
+			}
 			resp.Usage.InputTokensDetails = &ir.InputTokensDetails{
 				CachedTokens: &cachedTokens,
 			}
 		}
 		if wire.Usage.OutputTokenDetails != nil {
 			reasoningTokens := wire.Usage.OutputTokenDetails.ReasoningTokens
+			if err := validateUsageCount(reasoningTokens, "usage.output_tokens_details.reasoning_tokens"); err != nil {
+				return nil, nil, err
+			}
 			resp.Usage.OutputTokensDetails = &ir.OutputTokensDetails{
 				ReasoningTokens: &reasoningTokens,
 			}
@@ -1037,15 +1059,24 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	return resp, losses, nil
 }
 
+func validateUsageCount(value int64, path string) error {
+	if value < 0 {
+		return fmt.Errorf("responses: %s must be a non-negative integer", path)
+	}
+	return nil
+}
+
 // decodeStatus maps the Responses status/incomplete_details/error triple to
-// the IR stop reason (N-R-11).
-func decodeStatus(wire *Response, hasToolUse bool) (ir.StopReason, []ir.Loss, error) {
+// the IR stop reason (N-R-11). prefix roots its losses at the enclosing object;
+// a streaming terminal event passes "response." because its source document
+// nests the response object.
+func decodeStatus(wire *Response, hasToolUse bool, prefix string) (ir.StopReason, []ir.Loss, error) {
 	if wire.Error != nil {
 		if wire.Error.Code == ErrorCodeRefusal {
 			return ir.StopRefusal, nil, nil
 		}
 		return ir.StopOther, []ir.Loss{loss(
-			"error", "error", ir.LossUnsupportedSemantic,
+			prefix+"error", "error", ir.LossUnsupportedSemantic,
 			fmt.Sprintf("failed Responses response carries error %q: %s", wire.Error.Code, wire.Error.Message),
 		)}, nil
 	}
@@ -1064,17 +1095,17 @@ func decodeStatus(wire *Response, hasToolUse bool) (ir.StopReason, []ir.Loss, er
 			return ir.StopMaxTokens, nil, nil
 		}
 		return ir.StopOther, []ir.Loss{loss(
-			"incomplete_details.reason", "reason", ir.LossUnmappedValue,
+			prefix+"incomplete_details.reason", "reason", ir.LossUnmappedValue,
 			fmt.Sprintf("Responses incomplete_details reason %q has no IR equivalent", reason),
 		)}, nil
 	case StatusFailed:
 		return ir.StopOther, []ir.Loss{loss(
-			"error", "error", ir.LossUnsupportedSemantic,
+			prefix+"error", "error", ir.LossUnsupportedSemantic,
 			"failed Responses response carries no error object",
 		)}, nil
 	default:
 		return ir.StopOther, []ir.Loss{loss(
-			"status", "status", ir.LossUnmappedValue,
+			prefix+"status", "status", ir.LossUnmappedValue,
 			fmt.Sprintf("Responses status %q has no IR equivalent", wire.Status),
 		)}, nil
 	}

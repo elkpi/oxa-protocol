@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.audio-inline-mp3-request-to-ir",
+  "description": "Official nested input_audio {data,format:mp3} maps to an inline audio/mpeg block.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"model": "test-model", "input": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "test-model", "messages": [{"role": "user", "content": [{"type": "audio", "source": {"type": "inline", "media_type": "audio/mpeg", "data": "QUJD"}}]}]},
+  "expected_losses": [],
+  "tags": ["audio", "request", "n-aud-2"]
+}

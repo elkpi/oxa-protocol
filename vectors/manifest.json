@@ -1829,6 +1829,17 @@
       "sha256": "d9f2260cac2af1cc7eb1c477b97885eaf86e9f25deb84640e90fa26f7e5158c3"
     },
     {
+      "name": "chatcompletions.nonstream.audio-assistant-malformed-to-ir",
+      "file": "chatcompletions/nonstream/audio-assistant-malformed-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-1",
+        "loss"
+      ],
+      "sha256": "74f4915d31b6a92e8a2c49095a958e7b234548b138bef1a57452d6c3227cf0d8"
+    },
+    {
       "name": "chatcompletions.nonstream.audio-custom-result-loss-from-ir",
       "file": "chatcompletions/nonstream/audio-custom-result-loss-from-ir.json",
       "tags": [
@@ -2557,6 +2568,36 @@
       "sha256": "bd11315fb98d71a26cbd19280da3b038e5e78e4d7f5a09ace9bd2bb05ab0e893"
     },
     {
+      "name": "chatcompletions.nonstream.response-literal-path-key-to-ir",
+      "file": "chatcompletions/nonstream/response-literal-path-key-to-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "standard-unmapped"
+      ],
+      "sha256": "a4992f9c5413d9613d7c31c24f595f2e4167b617b868ef9d848133dc8fc6fee6"
+    },
+    {
+      "name": "chatcompletions.nonstream.response-standard-members-to-ir",
+      "file": "chatcompletions/nonstream/response-standard-members-to-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "standard-unmapped"
+      ],
+      "sha256": "48b5ef2a5aa00ec9b351f4a7937bbb4b4be76bcffaa6d370f643fd1383e49b90"
+    },
+    {
+      "name": "chatcompletions.nonstream.response-unknown-member-to-ir",
+      "file": "chatcompletions/nonstream/response-unknown-member-to-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "standard-unmapped"
+      ],
+      "sha256": "92d3ed26e30d7cd4736fa1a624ca996bb6e42e240775b178da4361b0a45da8d4"
+    },
+    {
       "name": "chatcompletions.nonstream.specversion-010-from-ir",
       "file": "chatcompletions/nonstream/specversion-010-from-ir.json",
       "tags": [
@@ -3113,6 +3154,16 @@
         "raw-json"
       ],
       "sha256": "cd810500c1674d2b4dfcb3ea05d828cc75bfbc85dbbf3cf8274fba29e3f78d5c"
+    },
+    {
+      "name": "chatcompletions.stream.standard-members-to-ir",
+      "file": "chatcompletions/stream/standard-members-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "standard-unmapped"
+      ],
+      "sha256": "1973552c871ad26c0f5cfbd735119b0df0fcbd776842c67797395c4e4abe54cb"
     },
     {
       "name": "chatcompletions.stream.tool-call-thought-signature-to-ir",
@@ -4271,6 +4322,29 @@
         "inference"
       ],
       "sha256": "fab2dbd6c3affec0726180a2c74513867beeb9e904f29cd4c40567c04898a0f1"
+    },
+    {
+      "name": "cross.nonstream.chatcompletions-to-responses-audio-nested-request",
+      "file": "cross/nonstream/chatcompletions-to-responses-audio-nested-request.json",
+      "tags": [
+        "audio",
+        "cross",
+        "request",
+        "n-aud-2",
+        "official-audio-encode"
+      ],
+      "sha256": "de97c8b1429f9036c29900d75346d5818d0288ea444350c4b9957ebad7ef18f7"
+    },
+    {
+      "name": "cross.nonstream.chatcompletions-to-responses-audio-request",
+      "file": "cross/nonstream/chatcompletions-to-responses-audio-request.json",
+      "tags": [
+        "audio",
+        "cross",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "387b5f2a32621bfb3a6fac2ede732a0815683352288aa19e2235c690512acf63"
     },
     {
       "name": "cross.nonstream.chatcompletions-to-responses-document-request",
@@ -6049,7 +6123,7 @@
         "thinking",
         "signature"
       ],
-      "sha256": "f39754a4f14bd1db7a159d83717b66b9a33d80c64904252ea5cd3f864605bcf7"
+      "sha256": "dbe09814d94b3e2e2b90dd89f511275918679df1e0a4a7d6a9884ee5d686f60c"
     },
     {
       "name": "cross.stream.gemini-to-responses-tool-arguments",
@@ -8463,6 +8537,27 @@
       "sha256": "63b6250f1d47e083756cca3a10ff5e8b7e466b99d684fcc86614399a273d14a2"
     },
     {
+      "name": "responses.nonstream.audio-inline-mp3-request-from-ir",
+      "file": "responses/nonstream/audio-inline-mp3-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "official-audio-encode"
+      ],
+      "sha256": "0a148a6763b650036c9cb14494682b6abf88083fed03dda3973db42463912b12"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-mp3-request-to-ir",
+      "file": "responses/nonstream/audio-inline-mp3-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "f4c11f30b9974f013e4a2762f3dcc95583b23863e5f6dbb34616e056c03ee928"
+    },
+    {
       "name": "responses.nonstream.audio-inline-request-from-ir",
       "file": "responses/nonstream/audio-inline-request-from-ir.json",
       "tags": [
@@ -8494,6 +8589,27 @@
       "sha256": "2b10f8576e0f3c298825be7d47cca829cca2e65d4ea4ddb74897dd2ff2929b05"
     },
     {
+      "name": "responses.nonstream.audio-inline-wav-request-from-ir",
+      "file": "responses/nonstream/audio-inline-wav-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "official-audio-encode"
+      ],
+      "sha256": "bc26d2892864b447d152703215c12e4dacb4d3afba18a8361d0ad4e808b54fc8"
+    },
+    {
+      "name": "responses.nonstream.audio-inline-wav-request-to-ir",
+      "file": "responses/nonstream/audio-inline-wav-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2"
+      ],
+      "sha256": "c08b733e03cc62a2fc6e05667ac8d4f252f10e01b350620d6f923166e592612a"
+    },
+    {
       "name": "responses.nonstream.audio-invalid-mime-escapes-request-loss-to-ir",
       "file": "responses/nonstream/audio-invalid-mime-escapes-request-loss-to-ir.json",
       "tags": [
@@ -8503,6 +8619,28 @@
         "loss"
       ],
       "sha256": "2fa962731cc074d6b889c5d4246ba49d085761a533d6acd6b618b05d06da6ced"
+    },
+    {
+      "name": "responses.nonstream.audio-nested-unknown-field-to-ir",
+      "file": "responses/nonstream/audio-nested-unknown-field-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "audit",
+        "n-aud-2"
+      ],
+      "sha256": "e131fcca3a650afbb85a7d9f58c011aa904758149d23541dc9b52c5e30c06ea2"
+    },
+    {
+      "name": "responses.nonstream.audio-nested-unsupported-format-loss-to-ir",
+      "file": "responses/nonstream/audio-nested-unsupported-format-loss-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "n-aud-2",
+        "loss"
+      ],
+      "sha256": "eb2ac8c617149333d9efc95183c3cb2f4ae387f9244eb3a4df570eb6e1e746ae"
     },
     {
       "name": "responses.nonstream.audio-remote-tool-result-loss-to-ir",
@@ -8528,6 +8666,29 @@
       "sha256": "696add69520fc62d2a509d2c744a4b660403dfc9c1e46df1bde5007149fe53dd"
     },
     {
+      "name": "responses.nonstream.audio-tool-results-nested-request-from-ir",
+      "file": "responses/nonstream/audio-tool-results-nested-request-from-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-2",
+        "official-audio-encode"
+      ],
+      "sha256": "ce2545eb2d70864cb4cf133cd35827a136f4a59f70c80165278c8f573194d0a0"
+    },
+    {
+      "name": "responses.nonstream.audio-tool-results-nested-request-to-ir",
+      "file": "responses/nonstream/audio-tool-results-nested-request-to-ir.json",
+      "tags": [
+        "audio",
+        "request",
+        "tool-result",
+        "n-aud-2"
+      ],
+      "sha256": "2bce1dedb25e504f04f5a5d3a872f23cca74d699073cd2731a8165df6a4007ad"
+    },
+    {
       "name": "responses.nonstream.audio-tool-results-request-from-ir",
       "file": "responses/nonstream/audio-tool-results-request-from-ir.json",
       "tags": [
@@ -8536,7 +8697,7 @@
         "tool-result",
         "n-aud-2"
       ],
-      "sha256": "362b6530295cb60e742aaca05a7916ba06cebbca72df538b7a5823bf78e46013"
+      "sha256": "72fc34b59a23fc662af80f4b3b7d3c5be9a2bdb34f6a9cb9f55fba948d2f72b5"
     },
     {
       "name": "responses.nonstream.audio-tool-results-request-to-ir",
@@ -8870,6 +9031,16 @@
       "sha256": "dc04a295397fd1de91d9687e1650ac3123a5ee1066dbe598d983b36e1d1d3c92"
     },
     {
+      "name": "responses.nonstream.custom-tool-result-only-stop-to-ir",
+      "file": "responses/nonstream/custom-tool-result-only-stop-to-ir.json",
+      "tags": [
+        "response",
+        "n-r-13",
+        "custom-tools"
+      ],
+      "sha256": "4e928189f67254ea3fd9f73dca580cd63b493ce2d857ae7466f2dfcb3d7ad5b5"
+    },
+    {
       "name": "responses.nonstream.developer-empty-request-to-ir",
       "file": "responses/nonstream/developer-empty-request-to-ir.json",
       "tags": [
@@ -9139,6 +9310,27 @@
       "sha256": "d1965bc3df5c896c99c269089e369376e532c4598ef5dd6e2998cb8ee93be6d9"
     },
     {
+      "name": "responses.nonstream.legacy-usage-member-to-ir",
+      "file": "responses/nonstream/legacy-usage-member-to-ir.json",
+      "tags": [
+        "response",
+        "usage",
+        "loss"
+      ],
+      "sha256": "5306be90d0d7303ebe2c30f4c231c66c798b1bc00e67ee2a8117425a57d4379a"
+    },
+    {
+      "name": "responses.nonstream.literal-block-path-key-order-to-ir",
+      "file": "responses/nonstream/literal-block-path-key-order-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "n-aud-2",
+        "spec02"
+      ],
+      "sha256": "e07627893d587956cee04465ac15f8fb3a24cac7d2555a84dec16d6cddac1ca7"
+    },
+    {
       "name": "responses.nonstream.logprobs-request-from-ir-boolean-only",
       "file": "responses/nonstream/logprobs-request-from-ir-boolean-only.json",
       "tags": [
@@ -9391,6 +9583,16 @@
       "sha256": "108033bd4df5590bd7b4b2b7c0104e1ed7ad2814c2a6ebe95a01db5224d4ce58"
     },
     {
+      "name": "responses.nonstream.output-item-id-and-status-are-recognized-to-ir",
+      "file": "responses/nonstream/output-item-id-and-status-are-recognized-to-ir.json",
+      "tags": [
+        "response",
+        "n-r-13",
+        "custom-tools"
+      ],
+      "sha256": "6b25691e2d87e51ca6768eaf64c9f7c60094a867fed88e91c867cea712e00400"
+    },
+    {
       "name": "responses.nonstream.parallel-tool-calls-from-ir",
       "file": "responses/nonstream/parallel-tool-calls-from-ir.json",
       "tags": [
@@ -9551,6 +9753,27 @@
       "sha256": "d1880a3fa2754573ac502b23fcab83c640701f6f114ebfd327f4c52e8393b0ae"
     },
     {
+      "name": "responses.nonstream.reasoning-null-encrypted-content-request-to-ir",
+      "file": "responses/nonstream/reasoning-null-encrypted-content-request-to-ir.json",
+      "tags": [
+        "request",
+        "reasoning",
+        "n-r-13"
+      ],
+      "sha256": "081d5d29134ade7e72ad91cffd1c4dbcbbbc2377093370cc4c7b95a0abfffdea"
+    },
+    {
+      "name": "responses.nonstream.reasoning-null-encrypted-content-response-to-ir",
+      "file": "responses/nonstream/reasoning-null-encrypted-content-response-to-ir.json",
+      "tags": [
+        "response",
+        "reasoning",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "17865a0626471576ad89ecbfe881995274674e1b4417d8820d40f6b1a9e972c5"
+    },
+    {
       "name": "responses.nonstream.reasoning-request-to-ir",
       "file": "responses/nonstream/reasoning-request-to-ir.json",
       "tags": [
@@ -9590,6 +9813,37 @@
         "N-R-11"
       ],
       "sha256": "f49157cd7e153d85abe89a99f73ef8712420cd25ab268e3a9de607be6067b69c"
+    },
+    {
+      "name": "responses.nonstream.request-item-id-and-status-are-recognized-to-ir",
+      "file": "responses/nonstream/request-item-id-and-status-are-recognized-to-ir.json",
+      "tags": [
+        "request",
+        "n-r-13",
+        "custom-tools"
+      ],
+      "sha256": "39a3ace59859240184f712369a4f6fc44aba4ed47847cb922246a0132867d986"
+    },
+    {
+      "name": "responses.nonstream.response-literal-path-key-to-ir",
+      "file": "responses/nonstream/response-literal-path-key-to-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "standard-unmapped"
+      ],
+      "sha256": "79e5173463573f49df88f387f3223793b4ec9d461f9373fac176d88979ca4d8a"
+    },
+    {
+      "name": "responses.nonstream.response-standard-members-to-ir",
+      "file": "responses/nonstream/response-standard-members-to-ir.json",
+      "tags": [
+        "response",
+        "loss",
+        "usage",
+        "standard-unmapped"
+      ],
+      "sha256": "a0bcb3eaea9a41e3a35f9de34becd2ab69ac41a4098bb11501378ee8b3dfdae9"
     },
     {
       "name": "responses.nonstream.summary-annotations-request-to-ir",
@@ -10181,6 +10435,15 @@
       "sha256": "0d70d5a1be58040cf8f615e90885d98ce424c2484839dc700480e9b8644ff301"
     },
     {
+      "name": "responses.nonstream.usage-alias-null-combination-to-ir",
+      "file": "responses/nonstream/usage-alias-null-combination-to-ir.json",
+      "tags": [
+        "response",
+        "usage"
+      ],
+      "sha256": "a2b825ce14451e8e3a187009b8eef1a46aa441c0ea96df7ca237433273e0cd71"
+    },
+    {
       "name": "responses.nonstream.usage-details-to-ir",
       "file": "responses/nonstream/usage-details-to-ir.json",
       "tags": [
@@ -10191,6 +10454,15 @@
       "sha256": "037d1789076b339dc2a1fc38269d34be7095919459eb45ada43af0caa065b211"
     },
     {
+      "name": "responses.nonstream.usage-explicit-zero-to-ir",
+      "file": "responses/nonstream/usage-explicit-zero-to-ir.json",
+      "tags": [
+        "response",
+        "usage"
+      ],
+      "sha256": "43c61fc2b49915cc97eadffdc883c85112bb57efd0be5f0fcfa56651aee77aca"
+    },
+    {
       "name": "responses.nonstream.usage-missing-response-to-ir",
       "file": "responses/nonstream/usage-missing-response-to-ir.json",
       "tags": [
@@ -10199,6 +10471,15 @@
         "N-R-12"
       ],
       "sha256": "e1f64d0b56b95cd57e3ae44c14836ec7973f8812bdb3e865f5bdb6bbae62d772"
+    },
+    {
+      "name": "responses.nonstream.usage-missing-totals-to-ir",
+      "file": "responses/nonstream/usage-missing-totals-to-ir.json",
+      "tags": [
+        "response",
+        "usage"
+      ],
+      "sha256": "55b5a50a51f562d2ce3834f1285529237121c6f623a8638f0d0d7422b74a59fa"
     },
     {
       "name": "responses.nonstream.verbosity-format-request-to-ir",
@@ -10311,6 +10592,17 @@
         "n-r-16"
       ],
       "sha256": "49483210ffdbad7932945afd12f9f60a8e6febe1dfd6438047dee9a0b16f57a4"
+    },
+    {
+      "name": "responses.stream.ambiguous-snapshot-identity-to-ir",
+      "file": "responses/stream/ambiguous-snapshot-identity-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "f4bde848ba3d36c486bbd6f069104a36944a9bfa8be3bc7793696fe6cb3eda08"
     },
     {
       "name": "responses.stream.apply-patch-call-create-file-from-ir",
@@ -10469,6 +10761,17 @@
       "sha256": "a937fc40a582b75e494085ddfee67ebe128162a1ae0f903f50cf0e6c6bcb66f3"
     },
     {
+      "name": "responses.stream.case-variant-usage-member-to-ir",
+      "file": "responses/stream/case-variant-usage-member-to-ir.json",
+      "tags": [
+        "stream",
+        "usage",
+        "loss",
+        "unknown-field"
+      ],
+      "sha256": "6bbff2329b150358c632c39c82044a6e02d793dc3db248eddcfc46c13b00d296"
+    },
+    {
       "name": "responses.stream.compaction-item-from-ir",
       "file": "responses/stream/compaction-item-from-ir.json",
       "tags": [
@@ -10525,6 +10828,28 @@
       "sha256": "9b6d7814dd9f54da1b651faba345b0d414c0b0e2fd5278ebc5c9c7ec6c92fcf2"
     },
     {
+      "name": "responses.stream.duplicate-snapshot-id-to-ir",
+      "file": "responses/stream/duplicate-snapshot-id-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "18b8b4eec1b67f09ed107585b6b9de5e006aa82d17e6bd6bbfb76482a3e1b198"
+    },
+    {
+      "name": "responses.stream.empty-reasoning-summary-to-ir",
+      "file": "responses/stream/empty-reasoning-summary-to-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "b49321e2d13f3143bac120268b5a77052b88ccaae5ca471c981acb11e1fb2fa8"
+    },
+    {
       "name": "responses.stream.encrypted-content-item-from-ir",
       "file": "responses/stream/encrypted-content-item-from-ir.json",
       "tags": [
@@ -10545,6 +10870,16 @@
         "n-r-13"
       ],
       "sha256": "75b067dfc29121a085f713be54949fcfd7f480e5d206ff68a5909a86a26be951"
+    },
+    {
+      "name": "responses.stream.failed-response-to-ir",
+      "file": "responses/stream/failed-response-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "n-r-11"
+      ],
+      "sha256": "b4122660140babb4e13e1a9c3955053b96d8528587b1acaded3e8638a198cd2f"
     },
     {
       "name": "responses.stream.m7-function-call-from-ir",
@@ -10593,7 +10928,7 @@
         "n-s-11",
         "n-r-13"
       ],
-      "sha256": "fc0bf06be9786919620cbdaf079fb02ed64f7e6c230d50308c38f14c38b61178"
+      "sha256": "760a48470ac45b07909512b8dcf012e3a6c3ff529365ffbfa7c0355a9379fe95"
     },
     {
       "name": "responses.stream.m9-reasoning-summary-to-ir",
@@ -10608,6 +10943,36 @@
       "sha256": "7b572642c6628147563c42712e1b9a9b53a20f0539fe3e7eaa062e7f0e5b542f"
     },
     {
+      "name": "responses.stream.missing-snapshot-id-to-ir",
+      "file": "responses/stream/missing-snapshot-id-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "5a4586c4666a207f658b85b51035890b267743d6626d49f1f632ff2e49c62734"
+    },
+    {
+      "name": "responses.stream.null-error-completed-to-ir",
+      "file": "responses/stream/null-error-completed-to-ir.json",
+      "tags": [
+        "stream",
+        "n-r-11"
+      ],
+      "sha256": "70f54dd985a888d0d89ee9d62b17646b7f60a759bf11f49e9b4d7ec9b5bb7607"
+    },
+    {
+      "name": "responses.stream.output-item-status-recognized-to-ir",
+      "file": "responses/stream/output-item-status-recognized-to-ir.json",
+      "tags": [
+        "stream",
+        "n-r-13",
+        "custom-tools"
+      ],
+      "sha256": "bdce6c64a031a8283a593f8b1d435aff3616019a473f6f84e6b715cff15be466"
+    },
+    {
       "name": "responses.stream.part-signature-from-ir",
       "file": "responses/stream/part-signature-from-ir.json",
       "tags": [
@@ -10616,6 +10981,37 @@
         "signature"
       ],
       "sha256": "c9efad92045df8977476a90bbebd4dc94a9d17c643138c902fa3c1637d3d105c"
+    },
+    {
+      "name": "responses.stream.reasoning-null-encrypted-content-to-ir",
+      "file": "responses/stream/reasoning-null-encrypted-content-to-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "cae49454601b32e5d216884a8f17ee5a2b8b76999c06d8a8fbb665977583e044"
+    },
+    {
+      "name": "responses.stream.reasoning-summary-text-to-ir",
+      "file": "responses/stream/reasoning-summary-text-to-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "n-r-13"
+      ],
+      "sha256": "f7670d325c9357b36f8a2cc067cdd3af6c17fd692f5be91bf92fb1d40c930867"
+    },
+    {
+      "name": "responses.stream.refusal-to-ir",
+      "file": "responses/stream/refusal-to-ir.json",
+      "tags": [
+        "stream",
+        "n-r-11",
+        "n-r-20"
+      ],
+      "sha256": "b197b77f1ce4e71a87b1dd77607db2d4964000988f864aebeb76d7d91b2cf2e2"
     },
     {
       "name": "responses.stream.skipped-part-loss",
@@ -10627,6 +11023,50 @@
         "n-s-6"
       ],
       "sha256": "7c5673095bdce96e62d11f69cf06dc2ea2ebba5fc25b3e99571fd2cc98b10f13"
+    },
+    {
+      "name": "responses.stream.skipped-unit-absorption-to-ir",
+      "file": "responses/stream/skipped-unit-absorption-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "41b6f70abc6bfd97f7b41340f60545431e90a5e7d19d7cd809555641fa8e7bf3"
+    },
+    {
+      "name": "responses.stream.snapshot-part-type-to-ir",
+      "file": "responses/stream/snapshot-part-type-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "a7fc41ab72e2cacd83304f0522b796405c698a01c70a50182590330bc53ad63b"
+    },
+    {
+      "name": "responses.stream.standard-members-to-ir",
+      "file": "responses/stream/standard-members-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "usage",
+        "standard-unmapped"
+      ],
+      "sha256": "56c16e07f48e9fbe8693c5ca65a142cc45e5219da6cef7ee3fa3b9d328d9744b"
+    },
+    {
+      "name": "responses.stream.terminal-snapshot-identity-to-ir",
+      "file": "responses/stream/terminal-snapshot-identity-to-ir.json",
+      "tags": [
+        "stream",
+        "loss",
+        "absorption",
+        "n-s-3"
+      ],
+      "sha256": "66fec495481e51091dafceb47740d0896dacf4cd1668a134990d64bdd71b5705"
     },
     {
       "name": "responses.stream.tool-call-namespace-from-ir",
@@ -10659,6 +11099,15 @@
         "unknown-field"
       ],
       "sha256": "e4b36e6fd47817d84fb581c08abf9eb2bbc9d1c07b4be7b51aaaeaef9e017202"
+    },
+    {
+      "name": "responses.stream.usage-explicit-zero-to-ir",
+      "file": "responses/stream/usage-explicit-zero-to-ir.json",
+      "tags": [
+        "stream",
+        "usage"
+      ],
+      "sha256": "46ca8305b81f2dc8f065e9eb6635ce367aeccdb7e2c201e309cc336a676e04c7"
     },
     {
       "name": "responses.stream.usage-int64-to-ir",

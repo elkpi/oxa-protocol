@@ -19,8 +19,8 @@ package main
 import (
     "fmt"
 
-    "github.com/elkpi/oxa-protocol/go/v3/google/gemini"
-    "github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
+    "github.com/elkpi/oxa-protocol/go/v4/google/gemini"
+    "github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
 )
 
 func main() {

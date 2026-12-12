@@ -4,14 +4,19 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/internal/vectest"
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/internal/vectest"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 // vectorConverter adapts the package-level conversion functions to the
 // vectest.Converter surface: wire JSON is decoded into the face's wire types,
 // IR results are marshaled through the canonical ir codec.
 type vectorConverter struct {
+	officialAudioOutput bool
+}
+
+// vectorStreamConverter adapts the incremental stream converters.
+type vectorStreamConverter struct {
 	decoder        *StreamDecoder
 	decoderFlushed bool
 	encoder        *StreamEncoder
@@ -19,6 +24,24 @@ type vectorConverter struct {
 }
 
 func (vectorConverter) Face() string { return "responses" }
+
+// SetVectorTags turns on the per-vector encode options a vector's tags
+// imply (spec/19 N-AUD-2 "official-audio-encode").
+func (c *vectorConverter) SetVectorTags(tags []string) {
+	c.officialAudioOutput = false
+	for _, tag := range tags {
+		if tag == "official-audio-encode" {
+			c.officialAudioOutput = true
+		}
+	}
+}
+
+func (c *vectorConverter) encodeOptions() []Option {
+	if c.officialAudioOutput {
+		return []Option{WithOfficialAudioOutput()}
+	}
+	return nil
+}
 
 func (vectorConverter) DecodeRequestWire(raw json.RawMessage) (*ir.Request, []ir.Loss, error) {
 	return DecodeRequestJSON(raw)
@@ -28,8 +51,8 @@ func (vectorConverter) DecodeResponseWire(raw json.RawMessage) (*ir.Response, []
 	return DecodeResponseJSON(raw)
 }
 
-func (vectorConverter) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
-	wire, losses, err := EncodeRequest(req)
+func (c *vectorConverter) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	wire, losses, err := EncodeRequest(req, c.encodeOptions()...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -52,21 +75,23 @@ func (vectorConverter) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []i
 	return out, losses, nil
 }
 
-func newVectorStreamConverter() *vectorConverter {
-	return &vectorConverter{
+func newVectorStreamConverter() *vectorStreamConverter {
+	return &vectorStreamConverter{
 		decoder: NewStreamDecoder(),
 		encoder: NewStreamEncoder(),
 	}
 }
 
-func (c *vectorConverter) ResetStreamVector() {
+func (vectorStreamConverter) Face() string { return "responses" }
+
+func (c *vectorStreamConverter) ResetStreamVector() {
 	c.decoder = NewStreamDecoder()
 	c.decoderFlushed = false
 	c.encoder = NewStreamEncoder()
 	c.encoderDone = false
 }
 
-func (c *vectorConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, error) {
+func (c *vectorStreamConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, error) {
 	if c.decoder == nil || c.decoderFlushed {
 		c.decoder = NewStreamDecoder()
 		c.decoderFlushed = false
@@ -74,7 +99,7 @@ func (c *vectorConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, er
 	return c.decoder.FeedJSON(raw)
 }
 
-func (c *vectorConverter) FlushDecoder() ([]ir.Event, error) {
+func (c *vectorStreamConverter) FlushDecoder() ([]ir.Event, error) {
 	events, err := c.decoder.Flush()
 	if err == nil {
 		c.decoderFlushed = true
@@ -82,11 +107,11 @@ func (c *vectorConverter) FlushDecoder() ([]ir.Event, error) {
 	return events, err
 }
 
-func (c *vectorConverter) DecoderLosses() []ir.Loss {
+func (c *vectorStreamConverter) DecoderLosses() []ir.Loss {
 	return c.decoder.Losses()
 }
 
-func (c *vectorConverter) ApplyIREvent(ev ir.Event) ([]json.RawMessage, []ir.Loss, error) {
+func (c *vectorStreamConverter) ApplyIREvent(ev ir.Event) ([]json.RawMessage, []ir.Loss, error) {
 	if c.encoder == nil || c.encoderDone {
 		c.encoder = NewStreamEncoder()
 		c.encoderDone = false
@@ -110,6 +135,6 @@ func (c *vectorConverter) ApplyIREvent(ev ir.Event) ([]json.RawMessage, []ir.Los
 }
 
 func TestVectors(t *testing.T) {
-	vectest.Run(t, vectorConverter{})
+	vectest.Run(t, &vectorConverter{})
 	vectest.RunStream(t, newVectorStreamConverter())
 }

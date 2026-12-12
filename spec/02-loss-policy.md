@@ -51,6 +51,7 @@ in vectors.
 | Code | Meaning |
 |------|---------|
 | `unmapped-field` | the source field has no representation in the target dialect; the field is dropped |
+| `unmapped-standard-field` | the source field is a standard member of the face's own protocol that the IR does not model; the field is dropped. It lets a caller admit a member the protocol defines without keeping its own allowlist, while a member no protocol schema declares stays `unmapped-field` (§4.1) |
 | `unmapped-value` | the field exists on both sides, but this specific value has no mapping (e.g. a stop reason native to one face, or an image media type the target cannot carry) |
 | `unsupported-semantic` | a whole construct or combination the target dialect cannot express (e.g. a tool-choice mode the target lacks) |
 | `degraded` | best-effort carry with known distortion: the data still flows to the output, distorted; reserved for this case and MUST NOT be used for drops |
@@ -104,6 +105,45 @@ unsupported item/block/event unit is already represented by one
 produce additional losses. Absorption follows the source structure: a
 property whose name merely spells the dropped unit's path is not inside
 that unit and still reports its own loss.
+
+### 4.1. Standard members the IR does not model
+
+A member of a **response** payload is a *standard unmapped member* when both
+hold: the face's own protocol specification declares it at that position, and
+the IR has no field that carries it. Each face mapping lists its standard
+unmapped members in its response field mapping (spec/10 §4, spec/11 §4). A
+decoder reports a standard
+unmapped member with reason `unmapped-standard-field` instead of
+`unmapped-field`, at its exact source path, and still drops it: the member is
+never passed through and never fails the conversion.
+
+Rules:
+
+1. **Position and name must both match.** A listed name is standard only at
+   the listed position; the same name anywhere else is `unmapped-field`.
+2. **Only the listed members are standard.** A member inside a standard
+   unmapped member is not audited: the whole member is one loss, whatever its
+   inner structure, because the IR carries none of it.
+3. **An unlisted member stays `unmapped-field`.** This includes a member the
+   protocol defines but the face mapping does not list, and any provider
+   extension. A caller can therefore admit every `unmapped-standard-field`
+   loss and keep every `unmapped-field` loss fatal.
+4. **Request payloads do not use this reason.** A request member is either
+   mapped, carried as a native request option (spec/15), or reported as
+   `unmapped-field`.
+5. **A recognized member keeps its own reason.** A member the decoder
+   understands and still changes or drops reports its existing `degraded` or
+   `unsupported-semantic` reason, never `unmapped-standard-field`.
+6. **Classification is structural.** A member is judged at its actual JSON
+   position, by the object that contains it and its own key. A literal member
+   name that merely spells a nested path (`"choices[0].logprobs"` at the
+   response root) is not at that position and stays `unmapped-field`.
+7. **This section is the exception to §9.** A standard unmapped response
+   member is reported with `unmapped-standard-field`, not the `unmapped-field`
+   of §9's third bucket. Every other unmodeled member stays `unmapped-field`.
+
+The lists are maintained per face and are part of the specification: adding a
+name to a list is a behavior change and MUST land with the vector that pins it.
 
 A raw JSON decoding entrypoint MUST treat a document that repeats an object
 member name as malformed JSON and return a structural error; a repeated key is

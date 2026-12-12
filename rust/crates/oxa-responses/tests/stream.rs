@@ -1,6 +1,10 @@
-use oxa_ir::{Block, Delta, Event, InputTokensDetails, OutputTokensDetails, StopReason, Usage};
+use oxa_ir::{
+    Block, Delta, Event, InputTokensDetails, OutputTokensDetails, Response as IrResponse,
+    StopReason, Usage,
+};
 use oxa_responses::{
-    Config, OutputItem, OutputPart, Response, StreamDecoder, StreamEncoder, StreamEvent, UsageWire,
+    Config, InputTokenDetailsWire, OutputItem, OutputPart, Response, StreamDecoder, StreamEncoder,
+    StreamEvent, UsageWire, decode_request_json, decode_response_json, encode_response,
 };
 
 fn stream_created(id: &str, model: &str) -> StreamEvent {
@@ -1136,5 +1140,747 @@ fn custom_stream_delta_presence_is_strict_and_empty_is_valid() {
     let events = decoder.feed(&custom_item_done(Some(""))).unwrap();
     assert!(
         matches!(&events[1], Event::ContentBlockDelta { delta: Delta::CustomToolInputDelta { text }, .. } if text.is_empty())
+    );
+}
+
+// The typed stream entrypoint validates terminal usage before committing the
+// terminal state, so the event can be retried (spec/20 §2.2).
+#[test]
+fn terminal_usage_validation_precedes_the_commit() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    let mut bad = stream_completed("r", "m", 10, 2);
+    bad.response.as_mut().unwrap().usage = Some(UsageWire {
+        input_tokens: 10,
+        output_tokens: 2,
+        total_tokens: 12,
+        input_token_details: Some(InputTokenDetailsWire { cached_tokens: -1 }),
+        ..UsageWire::default()
+    });
+    assert!(decoder.feed(&bad).is_err());
+    decoder.feed(&stream_completed("r", "m", 10, 2)).unwrap();
+    decoder.flush().unwrap();
+}
+
+// Terminal status losses are rooted at the event's response member, so a root
+// extension cannot steal their position (spec/11 §4).
+#[test]
+fn stream_terminal_losses_anchor_at_response() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    decoder
+        .feed_json(
+            r#"{"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"failed","model":"m","error":{"code":"server_error","message":"boom"},"service_tier":"default","output":[]},"vendor_extra":null,"response.error":null}"#,
+        )
+        .unwrap();
+    let losses: Vec<(&str, &str)> = decoder
+        .losses()
+        .iter()
+        .map(|loss| (loss.path.as_str(), loss.field.as_str()))
+        .collect();
+    // The literal root key "response.error" cannot steal the semantic loss's
+    // position: that loss precedes service_tier and vendor_extra in source.
+    assert_eq!(
+        losses,
+        [
+            ("response.error", "error"),
+            ("response.service_tier", "service_tier"),
+            ("vendor_extra", "vendor_extra"),
+            ("response.error", "response.error"),
+        ]
+    );
+}
+
+// A derived total outside int64 is a structural error on both entrypoints
+// (spec/11 §5).
+#[test]
+fn derived_total_overflow_is_structural() {
+    let usage = Usage {
+        input_tokens: i64::MAX,
+        output_tokens: 1,
+        ..Usage::default()
+    };
+    let response = IrResponse {
+        id: "r".to_string(),
+        model: "m".to_string(),
+        content: Vec::new(),
+        stop_reason: StopReason::EndTurn,
+        stop_sequence: None,
+        usage,
+    };
+    assert!(encode_response(&response, &Config::default()).is_err());
+
+    let mut encoder = StreamEncoder::new(&Config::default());
+    let mut decoder = StreamDecoder::new(&Config::default());
+    fn apply(
+        encoder: &mut StreamEncoder,
+        decoder: &mut StreamDecoder,
+        event: &Event,
+    ) -> Vec<StreamEvent> {
+        let (chunks, _) = encoder.apply(event).unwrap();
+        for chunk in &chunks {
+            decoder.feed(chunk).unwrap();
+        }
+        chunks
+    }
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::MessageStart {
+            id: "r".to_string(),
+            model: "m".to_string(),
+        },
+    );
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::ContentBlockStart {
+            index: 0,
+            block: Block::Text {
+                logprobs: None,
+                text: "ok".to_string(),
+                citations: None,
+                native: Vec::new(),
+                signature: None,
+            },
+        },
+    );
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::ContentBlockStop { index: 0 },
+    );
+    assert!(
+        encoder
+            .apply(&Event::MessageDelta {
+                stop_reason: StopReason::EndTurn,
+                stop_sequence: None,
+                usage,
+            })
+            .is_err()
+    );
+    // The rejected event leaves the active item open, so the retry closes it
+    // instead of dropping response.output_item.done (spec/20 §2.2).
+    let chunks = apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::MessageDelta {
+            stop_reason: StopReason::EndTurn,
+            stop_sequence: None,
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+                ..Usage::default()
+            },
+        },
+    );
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].kind, "response.output_item.done");
+    assert_eq!(chunks[1].kind, "response.completed");
+    decoder.flush().unwrap();
+}
+
+// A terminal stop reason without an equivalent is structural and must fail
+// before closing output items, so the retry still emits them (spec/20 §2.2).
+#[test]
+fn rejected_terminal_stop_reason_permits_a_retry() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    let mut decoder = StreamDecoder::new(&Config::default());
+    fn apply(
+        encoder: &mut StreamEncoder,
+        decoder: &mut StreamDecoder,
+        event: &Event,
+    ) -> Vec<StreamEvent> {
+        let (chunks, _) = encoder.apply(event).unwrap();
+        for chunk in &chunks {
+            decoder.feed(chunk).unwrap();
+        }
+        chunks
+    }
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::MessageStart {
+            id: "r".to_string(),
+            model: "m".to_string(),
+        },
+    );
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::ContentBlockStart {
+            index: 0,
+            block: Block::Text {
+                logprobs: None,
+                text: "ok".to_string(),
+                citations: None,
+                native: Vec::new(),
+                signature: None,
+            },
+        },
+    );
+    // A terminal event submitted while a block is still open is a grammar
+    // rejection; it must roll the loss ordinal back as well (spec/20 §2.2).
+    assert!(
+        encoder
+            .apply(&Event::MessageDelta {
+                stop_reason: StopReason::EndTurn,
+                stop_sequence: None,
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    ..Usage::default()
+                },
+            })
+            .is_err()
+    );
+    apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::ContentBlockStop { index: 0 },
+    );
+    assert!(
+        encoder
+            .apply(&Event::MessageDelta {
+                stop_reason: StopReason::Other,
+                stop_sequence: None,
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    ..Usage::default()
+                },
+            })
+            .is_err()
+    );
+    assert!(
+        encoder
+            .apply(&Event::MessageDelta {
+                stop_reason: StopReason::EndTurn,
+                stop_sequence: None,
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    input_tokens_details: Some(InputTokensDetails { cached_tokens: -1 }),
+                    ..Usage::default()
+                },
+            })
+            .is_err()
+    );
+    // A rejected event must not advance the loss ordinal: the next signature
+    // loss still anchors at this event's ordinal (spec/20 §2.2).
+    let signature_event = Event::ContentBlockStart {
+        index: 1,
+        block: Block::Text {
+            logprobs: None,
+            text: "more".to_string(),
+            citations: None,
+            native: Vec::new(),
+            signature: Some("sig".to_string()),
+        },
+    };
+    let (signature_chunks, signature_losses) = encoder.apply(&signature_event).unwrap();
+    assert_eq!(signature_losses.len(), 1);
+    assert_eq!(signature_losses[0].path, "events[3].block");
+    for chunk in &signature_chunks {
+        decoder.feed(chunk).unwrap();
+    }
+    let (stop_chunks, _) = encoder
+        .apply(&Event::ContentBlockStop { index: 1 })
+        .unwrap();
+    for chunk in &stop_chunks {
+        decoder.feed(chunk).unwrap();
+    }
+    let chunks = apply(
+        &mut encoder,
+        &mut decoder,
+        &Event::MessageDelta {
+            stop_reason: StopReason::EndTurn,
+            stop_sequence: None,
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+                ..Usage::default()
+            },
+        },
+    );
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].kind, "response.output_item.done");
+    assert_eq!(chunks[1].kind, "response.completed");
+    decoder.flush().unwrap();
+}
+
+// A streamed unsupported part anchors its semantic loss at the part's source
+// position; a literal root key that spells the logical path cannot steal it
+// (spec/02 §4.1 rule 6).
+#[test]
+fn stream_part_loss_anchors_at_source() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_image"},"vendor_extra":null,"output[0].content[0]":null}"#,
+    ] {
+        decoder.feed_json(raw).unwrap();
+    }
+    let got: Vec<(String, String, String)> = decoder
+        .losses()
+        .iter()
+        .map(|loss| {
+            (
+                loss.path.clone(),
+                loss.field.clone(),
+                loss.reason.to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, &str, &str)> = vec![
+        ("output[0].content[0]", "type", "unsupported-semantic"),
+        ("vendor_extra", "vendor_extra", "unmapped-field"),
+        (
+            "output[0].content[0]",
+            "output[0].content[0]",
+            "unmapped-field",
+        ),
+    ];
+    assert_eq!(
+        got,
+        expected
+            .iter()
+            .map(|(a, b, c)| ((*a).to_string(), (*b).to_string(), (*c).to_string()))
+            .collect::<Vec<_>>()
+    );
+}
+
+// A skipped part's whole-block loss absorbs unmodeled fields inside that
+// part across its added/done and item snapshot events; a root extension keeps
+// its own loss (spec/02 §4, spec/20 N-S-3).
+#[test]
+fn stream_part_loss_absorbs_part_members() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no","vendor_detail":null},"vendor_added":null}"#,
+        r#"{"type":"response.content_part.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no","vendor_done":null}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no","vendor_detail":null}]}}"#,
+    ] {
+        decoder.feed_json(raw).unwrap();
+    }
+    let got: Vec<(String, String, String)> = decoder
+        .losses()
+        .iter()
+        .map(|loss| {
+            (
+                loss.path.clone(),
+                loss.field.clone(),
+                loss.reason.to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, &str, &str)> = vec![
+        ("output[0].content[0]", "type", "unsupported-semantic"),
+        ("vendor_added", "vendor_added", "unmapped-field"),
+    ];
+    assert_eq!(
+        got,
+        expected
+            .iter()
+            .map(|(a, b, c)| ((*a).to_string(), (*b).to_string(), (*c).to_string()))
+            .collect::<Vec<_>>()
+    );
+}
+
+// Reads the raw input events of a shared stream vector so the ordered-loss
+// regression tests exercise the same source document as the golden set.
+fn stream_vector_events(name: &str) -> Vec<Box<serde_json::value::RawValue>> {
+    #[derive(serde::Deserialize)]
+    struct Input {
+        events: Vec<Box<serde_json::value::RawValue>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        input: Input,
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../vectors/responses/stream")
+        .join(format!("{name}.json"));
+    let raw = std::fs::read_to_string(path).expect("read stream vector");
+    serde_json::from_str::<Vector>(&raw)
+        .expect("parse stream vector")
+        .input
+        .events
+}
+
+// A skipped unit absorbs only its own payload: two skipped parts do not hide
+// each other's snapshot members, a later supported part is audited again, an
+// event-level extension keeps its loss, and the terminal response snapshot
+// does not repeat a skipped unit's members (spec/02 §4, spec/20 N-S-3).
+#[test]
+fn stream_skipped_units_absorb_only_their_own_payload() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    for raw in stream_vector_events("skipped-unit-absorption-to-ir") {
+        decoder.feed_json(raw.get()).unwrap();
+    }
+    let got: Vec<(String, String)> = decoder
+        .losses()
+        .iter()
+        .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+        .collect();
+    let expected: Vec<(&str, &str)> = vec![
+        ("output[0].content[0]", "unsupported-semantic"),
+        ("vendor_event", "unmapped-field"),
+        ("output[0].content[1]", "unsupported-semantic"),
+        ("part.vendor_added", "unmapped-field"),
+        ("part.vendor_done", "unmapped-field"),
+        ("item.content[2].vendor_out", "unmapped-field"),
+        (
+            "response.output[0].content[2].vendor_term_out",
+            "unmapped-field",
+        ),
+    ];
+    assert_eq!(
+        got,
+        expected
+            .iter()
+            .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+            .collect::<Vec<_>>()
+    );
+
+    // A skipped item keeps its snapshot absorbed but not an extension on the
+    // event root.
+    let mut skipped = StreamDecoder::new(&config);
+    skipped.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done","vendor_item":null}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done","vendor_snap":null},"vendor_event":null}"#,
+    ] {
+        skipped.feed_json(raw).unwrap();
+    }
+    assert_eq!(
+        skipped
+            .losses()
+            .iter()
+            .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("output[0]".to_string(), "unsupported-semantic".to_string()),
+            ("vendor_event".to_string(), "unmapped-field".to_string()),
+        ]
+    );
+
+    // The terminal snapshot is matched by item id and type, not array
+    // position: omitting the skipped first item must not absorb the message
+    // that shifts into its place.
+    let mut shifted = StreamDecoder::new(&config);
+    shifted.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call_output","id":"out_1","call_id":"c","output":"done"}}"#,
+        r#"{"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":4,"output_index":1,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":""}}"#,
+        r#"{"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"msg_1","content_index":0,"delta":"ok"}"#,
+        r#"{"type":"response.output_text.done","sequence_number":6,"output_index":1,"item_id":"msg_1","content_index":0,"text":"ok"}"#,
+        r#"{"type":"response.content_part.done","sequence_number":7,"output_index":1,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"ok"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}}"#,
+        r#"{"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}"#,
+    ] {
+        shifted.feed_json(raw).unwrap();
+    }
+    assert_eq!(
+        shifted
+            .losses()
+            .iter()
+            .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("output[0]".to_string(), "unsupported-semantic".to_string()),
+            (
+                "response.output[0].content[0].vendor_term".to_string(),
+                "unmapped-field".to_string()
+            ),
+        ]
+    );
+
+    // A snapshot part that no longer matches the dropped part's native type is
+    // not inside the dropped unit.
+    let mut retyped = StreamDecoder::new(&config);
+    retyped.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"a","vendor_a":null}}"#,
+        r#"{"type":"response.content_part.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"a"}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":4,"output_index":0,"item_id":"msg_1","content_index":1,"part":{"type":"output_text","text":""}}"#,
+        r#"{"type":"response.output_text.delta","sequence_number":5,"output_index":0,"item_id":"msg_1","content_index":1,"delta":"ok"}"#,
+        r#"{"type":"response.output_text.done","sequence_number":6,"output_index":0,"item_id":"msg_1","content_index":1,"text":"ok"}"#,
+        r#"{"type":"response.content_part.done","sequence_number":7,"output_index":0,"item_id":"msg_1","content_index":1,"part":{"type":"output_text","text":"ok"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"replaced","vendor_snap":null},{"type":"output_text","text":"ok"}]}}"#,
+        r#"{"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}"#,
+    ] {
+        retyped.feed_json(raw).unwrap();
+    }
+    assert_eq!(
+        retyped
+            .losses()
+            .iter()
+            .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "output[0].content[0]".to_string(),
+                "unsupported-semantic".to_string()
+            ),
+            (
+                "item.content[0].vendor_snap".to_string(),
+                "unmapped-field".to_string()
+            ),
+        ]
+    );
+
+    // A skipped reasoning summary part keeps its `summary[i]` path and is
+    // anchored at the event's `part` member; it does not add an empty-summary
+    // item loss on top.
+    let mut summary = StreamDecoder::new(&config);
+    summary.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"reason","summary":[]}}"#,
+        r#"{"type":"response.reasoning_summary_part.added","sequence_number":2,"output_index":0,"item_id":"reason","content_index":0,"part":{"type":"vendor_summary","text":"x"},"vendor_after_part":null}"#,
+        r#"{"type":"response.reasoning_summary_part.done","sequence_number":3,"output_index":0,"item_id":"reason","content_index":0,"part":{"type":"vendor_summary","text":"x"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"reasoning","id":"reason","status":"completed","summary":[{"type":"vendor_summary","text":"x","vendor_snap":null}]}}"#,
+        r#"{"type":"response.completed","sequence_number":5,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}"#,
+    ] {
+        summary.feed_json(raw).unwrap();
+    }
+    assert_eq!(
+        summary
+            .losses()
+            .iter()
+            .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "output[0].summary[0]".to_string(),
+                "unsupported-semantic".to_string()
+            ),
+            (
+                "vendor_after_part".to_string(),
+                "unmapped-field".to_string()
+            ),
+        ]
+    );
+
+    // An empty item id cannot identify a snapshot entry when another streamed
+    // item has the same empty id and type: the message keeps its loss.
+    let mut empty_ids = StreamDecoder::new(&config);
+    empty_ids.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"message","id":"","role":"user","status":"completed","content":[]}}"#,
+        r#"{"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"message","id":"","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":4,"output_index":1,"item_id":"","content_index":0,"part":{"type":"output_text","text":""}}"#,
+        r#"{"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"","content_index":0,"delta":"ok"}"#,
+        r#"{"type":"response.output_text.done","sequence_number":6,"output_index":1,"item_id":"","content_index":0,"text":"ok"}"#,
+        r#"{"type":"response.content_part.done","sequence_number":7,"output_index":1,"item_id":"","content_index":0,"part":{"type":"output_text","text":"ok"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"type":"message","id":"","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}}"#,
+        r#"{"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}"#,
+    ] {
+        empty_ids.feed_json(raw).unwrap();
+    }
+    assert_eq!(
+        empty_ids
+            .losses()
+            .iter()
+            .map(|loss| (loss.path.clone(), loss.reason.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("output[0]".to_string(), "unsupported-semantic".to_string()),
+            (
+                "response.output[0].content[0].vendor_term".to_string(),
+                "unmapped-field".to_string()
+            ),
+        ]
+    );
+}
+
+// A stream part loss resolves through the root `part` member, so a literal
+// key that spells the logical alias cannot steal its position (spec/02 §4.1
+// rule 6).
+#[test]
+fn stream_part_loss_survives_literal_alias_key() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}"#,
+        r#"{"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_image"},"vendor_extra":null,"response.output[0].content[0]":null}"#,
+    ] {
+        decoder.feed_json(raw).unwrap();
+    }
+    let got: Vec<(String, String, String)> = decoder
+        .losses()
+        .iter()
+        .map(|loss| {
+            (
+                loss.path.clone(),
+                loss.field.clone(),
+                loss.reason.to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, &str, &str)> = vec![
+        ("output[0].content[0]", "type", "unsupported-semantic"),
+        ("vendor_extra", "vendor_extra", "unmapped-field"),
+        (
+            "response.output[0].content[0]",
+            "response.output[0].content[0]",
+            "unmapped-field",
+        ),
+    ];
+    assert_eq!(
+        got,
+        expected
+            .iter()
+            .map(|(a, b, c)| ((*a).to_string(), (*b).to_string(), (*c).to_string()))
+            .collect::<Vec<_>>()
+    );
+}
+
+// A literal root key that spells a dropped block's path cannot steal that
+// block's semantic loss position: node-level losses resolve through
+// collision-free (parent, member) keys (spec/02 §4.1 rule 6).
+#[test]
+fn dropped_audio_block_position_survives_literal_key() {
+    let (_, losses) = decode_request_json(
+        r#"{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"go"},{"type":"input_audio","input_audio":{"data":"QQ==","format":"ogg"}}]}],"vendor_extra":null,"input[0].content[1]":null}"#,
+        &Config::default(),
+    )
+    .unwrap();
+    let got: Vec<(String, String, String)> = losses
+        .iter()
+        .map(|loss| {
+            (
+                loss.path.clone(),
+                loss.field.clone(),
+                loss.reason.to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, &str, &str)> = vec![
+        ("input[0].content[1]", "type", "unsupported-semantic"),
+        ("vendor_extra", "vendor_extra", "unmapped-field"),
+        (
+            "input[0].content[1]",
+            "input[0].content[1]",
+            "unmapped-field",
+        ),
+    ];
+    assert_eq!(
+        got,
+        expected
+            .iter()
+            .map(|(a, b, c)| ((*a).to_string(), (*b).to_string(), (*c).to_string()))
+            .collect::<Vec<_>>()
+    );
+}
+
+// A terminal snapshot may repeat only some streamed custom_tool_call items,
+// in any order (spec/20). Each repeated entry is matched by its identity.
+#[test]
+fn custom_terminal_snapshot_may_repeat_a_subset_in_any_order() {
+    let config = Config::default();
+    let call = |index: i64| {
+        [
+            format!(
+                r#"{{"type":"response.output_item.added","sequence_number":1,"output_index":{index},"item":{{"type":"custom_tool_call","id":"ct_{index}","call_id":"cc{index}","name":"f","input":""}}}}"#
+            ),
+            format!(
+                r#"{{"type":"response.custom_tool_call_input.delta","sequence_number":2,"output_index":{index},"item_id":"ct_{index}","delta":"x{index}"}}"#
+            ),
+            format!(
+                r#"{{"type":"response.custom_tool_call_input.done","sequence_number":3,"output_index":{index},"item_id":"ct_{index}","input":"x{index}"}}"#
+            ),
+            format!(
+                r#"{{"type":"response.output_item.done","sequence_number":4,"output_index":{index},"item":{{"type":"custom_tool_call","id":"ct_{index}","call_id":"cc{index}","name":"f","input":"x{index}"}}}}"#
+            ),
+        ]
+    };
+    let snapshot = |index: i64| {
+        format!(
+            r#"{{"type":"custom_tool_call","id":"ct_{index}","call_id":"cc{index}","name":"f","input":"x{index}"}}"#
+        )
+    };
+    let terminal = |output: &str| {
+        format!(
+            r#"{{"type":"response.completed","response":{{"id":"r","object":"response","status":"completed","model":"m","output":[{output}],"usage":{{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}}}}"#
+        )
+    };
+    let run = |output: String| {
+        let mut decoder = StreamDecoder::new(&config);
+        decoder.feed(&stream_created("r", "m")).unwrap();
+        for index in 0..2 {
+            for raw in call(index) {
+                decoder.feed_json(&raw).unwrap();
+            }
+        }
+        decoder.feed_json(&terminal(&output))
+    };
+    for output in [
+        snapshot(0),
+        snapshot(1),
+        format!("{},{}", snapshot(1), snapshot(0)),
+        String::new(),
+    ] {
+        assert!(run(output).is_ok(), "subset snapshot rejected");
+    }
+    // An entry that matches no completed call, and one that repeats an
+    // identity with different content, stay structural errors.
+    assert!(
+        run(
+            r#"{"type":"custom_tool_call","id":"ct_9","call_id":"cc9","name":"f","input":"x9"}"#
+                .to_string()
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            r#"{"type":"custom_tool_call","id":"ct_0","call_id":"cc0","name":"f","input":"other"}"#
+                .to_string()
+        )
+        .is_err()
+    );
+}
+
+// A terminal snapshot is not decoded for custom_tool_call_output entries, so a
+// malformed output member there does not fail the stream; the non-streaming
+// decoder still rejects it as a structural error.
+#[test]
+fn terminal_custom_tool_output_member_is_not_decoded() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    decoder.feed(&stream_created("r", "m")).unwrap();
+    for raw in [
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"custom_tool_call_output","id":"cto","status":"in_progress","call_id":"cc","output":"ok"}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"custom_tool_call_output","id":"cto","status":"completed","call_id":"cc","output":"ok"}}"#,
+        r#"{"type":"response.completed","sequence_number":3,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"custom_tool_call_output","id":"cto","status":"completed","call_id":"cc","output":5}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#,
+    ] {
+        decoder.feed_json(raw).unwrap();
+    }
+    assert!(
+        decoder
+            .losses()
+            .iter()
+            .any(|loss| loss.path == "output[0]"
+                && loss.reason.to_string() == "unsupported-semantic")
+    );
+    assert!(
+        decode_response_json(
+            r#"{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"custom_tool_call_output","id":"cto","status":"completed","call_id":"cc","output":5}]}"#,
+            &config,
+        )
+        .is_err()
     );
 }

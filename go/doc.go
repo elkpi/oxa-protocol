@@ -20,18 +20,18 @@
 //
 // The oxa Go module is organized into the following packages:
 //
-//   - [github.com/elkpi/oxa-protocol/go/v3/ir]: Owns the face-neutral intermediate representation, streaming event grammar, and loss types.
-//   - [github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions]: Implements the OpenAI Chat Completions face (decoders, encoders, and streaming).
-//   - [github.com/elkpi/oxa-protocol/go/v3/openai/responses]: Implements the OpenAI Responses API face.
-//   - [github.com/elkpi/oxa-protocol/go/v3/anthropic/messages]: Implements the Anthropic Messages API face.
-//   - [github.com/elkpi/oxa-protocol/go/v3/systemone/jev]: Implements the SystemOne Jev evaluation face.
-//   - [github.com/elkpi/oxa-protocol/go/v3/modelmap]: Implements optional, caller-supplied model name translation.
-//   - [github.com/elkpi/oxa-protocol/go/v3/sse]: Standalone byte-level Server-Sent Events (SSE) framing adapter.
+//   - [github.com/elkpi/oxa-protocol/go/v4/ir]: Owns the face-neutral intermediate representation, streaming event grammar, and loss types.
+//   - [github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions]: Implements the OpenAI Chat Completions face (decoders, encoders, and streaming).
+//   - [github.com/elkpi/oxa-protocol/go/v4/openai/responses]: Implements the OpenAI Responses API face.
+//   - [github.com/elkpi/oxa-protocol/go/v4/anthropic/messages]: Implements the Anthropic Messages API face.
+//   - [github.com/elkpi/oxa-protocol/go/v4/systemone/jev]: Implements the SystemOne Jev evaluation face.
+//   - [github.com/elkpi/oxa-protocol/go/v4/modelmap]: Implements optional, caller-supplied model name translation.
+//   - [github.com/elkpi/oxa-protocol/go/v4/sse]: Standalone byte-level Server-Sent Events (SSE) framing adapter.
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v3.7.0 maps the Gemini OpenAI-compatibility tool-call extension
+// v4.0.0 maps the Gemini OpenAI-compatibility tool-call extension
 // extra_content.google.thought_signature to IR tool signatures across all five
 // implementations (spec/10 N-CC-18), with opt-in Gemini-compatible encoding.
-// Every language wave passes the shared 947-vector suite (spec/README).
-const Version = "3.7.0"
+// Every language wave passes the shared 993-vector suite (spec/README).
+const Version = "4.0.0"

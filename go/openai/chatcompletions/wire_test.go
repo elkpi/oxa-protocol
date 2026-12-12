@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
-	"github.com/elkpi/oxa-protocol/go/v3/modelmap"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
 )
 
 func ptr[T any](v T) *T { return &v }

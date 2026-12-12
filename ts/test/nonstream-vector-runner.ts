@@ -25,6 +25,7 @@ import {
 
 export interface NonstreamEncodeOptions {
   readonly geminiCompatOutput?: boolean;
+  readonly officialAudioOutput?: boolean;
   // Record-typed so face-specific option unions (which carry disjoint extra
   // fields) stay assignable across adapters.
   readonly [key: string]: unknown;
@@ -48,19 +49,26 @@ export interface NonstreamVectorAdapter {
   ): { readonly value: JsonObject | null; readonly losses: readonly Loss[] };
 }
 
-/** Encode options implied by a vector's tags: N-CC-18's gemini-compat-encode
- * and spec/23's schema-fallback-name. */
+// Encode options implied by a vector's tags. A face adapter reads only the
+// options it defines and ignores the rest.
+const TAGGED_ENCODE_OPTIONS: ReadonlyArray<
+  readonly [tag: string, option: NonstreamEncodeOptions]
+> = [
+  // N-CC-18
+  ["gemini-compat-encode", { geminiCompatOutput: true }],
+  // spec/19 N-AUD-2
+  ["official-audio-encode", { officialAudioOutput: true }],
+];
+
 function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
-  const tags = strings((document.tags as readonly string[]) ?? [], "tags");
-  const fallback = tags
-    .find((tag) => tag.startsWith("schema-fallback-name:"))
-    ?.slice("schema-fallback-name:".length);
-  return {
-    ...(tags.includes("gemini-compat-encode")
-      ? { geminiCompatOutput: true }
-      : {}),
-    ...(fallback === undefined ? {} : { schemaFallbackName: fallback }),
-  };
+  const tags = strings(document.tags ?? [], "tags");
+  const options: Record<string, unknown> = {};
+  for (const [tag, option] of TAGGED_ENCODE_OPTIONS)
+    if (tags.includes(tag)) Object.assign(options, option);
+  const fallback = tags.find((tag) => tag.startsWith("schema-fallback-name:"));
+  if (fallback !== undefined)
+    options.schemaFallbackName = fallback.slice("schema-fallback-name:".length);
+  return options;
 }
 
 function strictSchemaVector(document: JsonObject): boolean {
@@ -185,7 +193,7 @@ export function runCrossRequestVectors(
           decoded.value,
           encodeOptionsFor(document),
         )
-      : target.encodeRequest(decoded.value);
+      : target.encodeRequest(decoded.value, encodeOptionsFor(document));
     if (document.expected_omitted === true) {
       assert.equal(encoded.value, null, vector.name);
     } else

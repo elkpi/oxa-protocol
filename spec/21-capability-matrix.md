@@ -148,7 +148,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 调用方可以据以做策略决策的稳定契约（与 spec/02 一致并升格为兼容性承诺）：
 
-1. `LossReason` 是四值闭集：`unmapped-field`、`unmapped-value`、`unsupported-semantic`、`degraded`。已发布值 MUST NOT 删除或改变含义。
+1. `LossReason` 是五值闭集：`unmapped-field`、`unmapped-standard-field`、`unmapped-value`、`unsupported-semantic`、`degraded`。已发布值 MUST NOT 删除或改变含义。`unmapped-standard-field` 的引入同时重新分类了此前输出为 `unmapped-field` 的已列出响应字段；依据第 5 条，这一默认行为变化需要 major 版本。穷尽匹配 reason 或按旧 `(path, field, reason)` 策略过滤的调用方必须更新匹配规则；新 reason 仍表示字段被丢弃。
 2. `Loss.Path` 恒为源文档 root-relative 路径，按遭遇顺序确定性产出（spec/02 §3、§7）。
 3. `Loss.Field` 标识符一经发布不再改名。
 4. 每个语义 omission 产出一条 loss，不按字节或事件重复计数（spec/02 §6）。
