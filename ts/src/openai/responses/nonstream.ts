@@ -3279,75 +3279,95 @@ function parseContainerPath(tool: Tool): ContainerEntry[] | undefined {
   return undefined;
 }
 
+function containerPrefix(
+  pathStack: readonly ContainerEntry[],
+  depth: number,
+): string {
+  return (
+    pathStack
+      .slice(0, depth + 1)
+      .map((entry) => entry.name)
+      .join(".") + "."
+  );
+}
+
+function containerChild(subTool: Tool, prefix: string): JsonValue {
+  const rawName = subTool.name ?? "";
+  const strippedName = rawName.startsWith(prefix)
+    ? rawName.slice(prefix.length)
+    : (() => {
+        const lastDot = rawName.lastIndexOf(".");
+        return lastDot >= 0 ? rawName.slice(lastDot + 1) : rawName;
+      })();
+  const hasDefer = subTool.native?.some(
+    (ann) => ann.kind === "defer_loading" && ann.value === "true",
+  );
+  if (subTool.type === "custom") {
+    return {
+      type: "custom",
+      name: strippedName,
+      ...(subTool.description !== undefined
+        ? { description: subTool.description }
+        : {}),
+      ...(subTool.format !== undefined
+        ? { format: encodeCustomToolFormat(subTool.format) }
+        : {}),
+      ...(hasDefer ? { defer_loading: true } : {}),
+    };
+  }
+  return {
+    type: "function",
+    name: strippedName,
+    ...(subTool.description !== undefined
+      ? { description: subTool.description }
+      : {}),
+    parameters: (subTool as any).input_schema as JsonObject,
+    ...((subTool as any).strict === undefined
+      ? {}
+      : { strict: (subTool as any).strict }),
+    ...(hasDefer ? { defer_loading: true } : {}),
+  };
+}
+
+function sameContainerEntry(
+  a: ContainerEntry,
+  b: ContainerEntry,
+): boolean {
+  return (
+    a.type === b.type && a.name === b.name && a.description === b.description
+  );
+}
+
+/** Grouping compares whole path entries, never the name alone: a tool whose
+ * path ends at this level renders as a direct child of it, and tools sharing
+ * the next entry recurse into a nested container built from their full path.
+ * Every tool renders exactly once, in encounter order (N-R-15). */
 function buildNestedContainer(
   pathStack: readonly ContainerEntry[],
   tools: readonly Tool[],
+  depth = 0,
 ): JsonValue {
-  const curr = pathStack[0]!;
-  if (pathStack.length === 1) {
-    const childTools: JsonValue[] = [];
-    for (const subTool of tools) {
-      const rawName = subTool.name ?? "";
-      const lastDot = rawName.lastIndexOf(".");
-      const strippedName = lastDot >= 0 ? rawName.slice(lastDot + 1) : rawName;
-      const hasDefer = subTool.native?.some(
-        (ann) => ann.kind === "defer_loading" && ann.value === "true",
-      );
-      if (subTool.type === "custom") {
-        childTools.push({
-          type: "custom",
-          name: strippedName,
-          ...(subTool.description !== undefined
-            ? { description: subTool.description }
-            : {}),
-          ...(subTool.format !== undefined
-            ? { format: encodeCustomToolFormat(subTool.format) }
-            : {}),
-          ...(hasDefer ? { defer_loading: true } : {}),
-        });
-      } else {
-        childTools.push({
-          type: "function",
-          name: strippedName,
-          ...(subTool.description !== undefined
-            ? { description: subTool.description }
-            : {}),
-          parameters: (subTool as any).input_schema as JsonObject,
-          ...((subTool as any).strict === undefined
-            ? {}
-            : { strict: (subTool as any).strict }),
-          ...(hasDefer ? { defer_loading: true } : {}),
-        });
-      }
-    }
-    return {
-      type: curr.type,
-      name: curr.name,
-      ...(curr.description !== undefined
-        ? { description: curr.description }
-        : {}),
-      tools: childTools,
-    };
-  }
-
-  // Multi-level
+  const curr = pathStack[depth]!;
+  const prefix = containerPrefix(pathStack, depth);
   const childTools: JsonValue[] = [];
   let k = 0;
   while (k < tools.length) {
     const subPath = parseContainerPath(tools[k]!);
-    if (!subPath || subPath.length < 2) {
+    if (!subPath || subPath.length <= depth + 1) {
+      childTools.push(containerChild(tools[k]!, prefix));
       k++;
       continue;
     }
-    const nextName = subPath[1]!.name;
+    const nextEntry = subPath[depth + 1]!;
     let m = k;
     while (m < tools.length) {
       const p = parseContainerPath(tools[m]!);
-      if (!p || p.length < 2 || p[1]!.name !== nextName) break;
+      if (!p || p.length <= depth + 1 || !sameContainerEntry(p[depth + 1]!, nextEntry))
+        break;
       m++;
     }
     childTools.push(
-      buildNestedContainer(pathStack.slice(1), tools.slice(k, m)),
+      buildNestedContainer(subPath, tools.slice(k, m), depth + 1),
     );
     k = m;
   }
@@ -3393,14 +3413,14 @@ function encodeResponsesGroupedTools(
     const containerPath = parseContainerPath(tool);
     const dotIdx = tool.name ? tool.name.indexOf(".") : -1;
     if (containerPath && containerPath.length > 0) {
-      const topName = containerPath[0]!.name;
+      const root = containerPath[0]!;
       let j = i;
       while (j < tools.length) {
         const nextTool = tools[j]!;
         if (nextTool.type === "native" || nextTool.type === "apply_patch")
           break;
         const nextPath = parseContainerPath(nextTool);
-        if (!nextPath || nextPath.length === 0 || nextPath[0]!.name !== topName)
+        if (!nextPath || nextPath.length === 0 || !sameContainerEntry(nextPath[0]!, root))
           break;
         j++;
       }
