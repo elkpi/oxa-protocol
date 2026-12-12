@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -29,7 +30,64 @@ func TestStreamEncoderWithTerminalFactsRefusesFailedOngemini(t *testing.T) {
 	}
 }
 
-func TestStreamEncoderLegacyIgnoresTerminalOngemini(t *testing.T) {
+func TestStreamEncoderRejectsRequiresActionWithoutCallOnGemini(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"},
+	}
+	if _, _, err := e.Apply(bad); err == nil {
+		t.Fatal("requires_action without a retained call must be a structural error")
+	}
+	chunks, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopEndTurn,
+		Terminal:   &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"},
+	})
+	if err != nil || len(chunks) == 0 || len(losses) != 0 {
+		t.Fatalf("corrected retry: chunks=%+v losses=%+v err=%v", chunks, losses, err)
+	}
+}
+
+func TestStreamEncoderWritesRequiresActionWithCallOnGemini(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
+		ID: "c", Name: "f", Input: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockDelta{Index: 0, Delta: ir.InputJSONDelta{
+		PartialJSON: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStop{Index: 0}); err != nil {
+		t.Fatal(err)
+	}
+	chunks, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"},
+	})
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("chunks=%+v losses=%+v err=%v", chunks, losses, err)
+	}
+	found := false
+	for _, chunk := range chunks {
+		if len(chunk.Candidates) > 0 && chunk.Candidates[0].FinishReason == "STOP" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("chunks = %+v, want finishReason STOP", chunks)
+	}
+}
+
+func TestStreamEncoderLegacyIgnoresTerminalOnGemini(t *testing.T) {
 	e := NewStreamEncoder()
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
 		t.Fatal(err)

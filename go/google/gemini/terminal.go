@@ -22,7 +22,16 @@ func EncodeResponseWithTerminal(resp *ir.Response, terminal *ir.Terminal, opts .
 		return nil, nil, err
 	}
 	switch terminal.Category {
-	case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
+	case ir.TerminalRequiresAction:
+		calls := ir.ClassifyToolCalls(resp.Content)
+		if !calls.Any {
+			return nil, nil, fmt.Errorf("gemini: requires_action terminal has no tool call block")
+		}
+		if !calls.Function {
+			break
+		}
+		return EncodeResponse(resp, opts...)
+	case ir.TerminalCompleted, ir.TerminalRefusal:
 		return EncodeResponse(resp, opts...)
 	}
 	loss := ir.TerminalNotEncodableLoss(terminal)
