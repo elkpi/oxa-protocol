@@ -1,6 +1,6 @@
 # 23 — Schema Dialect Compatibility
 
-Status: ready. Applies from implementation version 3.8.0. The rules below are
+Status: ready. Applies to the next implementation release after 4.0.0. The rules below are
 pinned by golden vectors and the five implementations. This document adds
 opt-in entry points; it changes no default conversion and no IR document
 shape. The IR contract stays `0.3.0`. Rule IDs use `N-SC-*`.
