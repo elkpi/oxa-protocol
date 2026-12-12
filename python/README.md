@@ -87,8 +87,12 @@ Chat Completions、Responses、Anthropic Messages、Gemini 和 Interactions 五�
 `encode_request_strict_schema(...)` 一致。两个 OpenAI face 支持用
 `schema_fallback_name` 为匿名响应格式命名。
 
-默认的 `encode_request_json` 保持各 face 已发布的序列化（Anthropic 与
-Interactions 写紧凑文本，Gemini 写解析值）。严格入口的 JSON 文本返回
+默认的 `encode_request_json` 沿用 v4.0.0 的序列化行为：工具 schema 的默认
+输出取决于解码时保留的原文载体及其来源（Chat Completions、Responses 与
+Gemini 写解析值；Anthropic、Interactions 与 IR 文档写紧凑的原始 token），
+而不是仅由目标协议决定。普通 `dump_request_json` / `load_request` 中转不是
+精确保真载体，数字 token 的拼写可能变化，严格判断也会针对新 token 重新进行；
+需要重复使用时请直接保留 IR 对象或原始报文。严格入口的 JSON 文本返回
 `(text, losses)`，其中 `text` 是请求的 JSON 字符串；拒绝时返回
 `(None, losses)`，结构错误则抛出异常。若解码时提供了原文，未改写的 schema
 会保留花括号内的空白、成员顺序和数字拼写。只有实际改写的 schema 才会紧凑
