@@ -40,8 +40,9 @@ func TestOutputFormatSchemaRawBytes(t *testing.T) {
 }
 
 // One request, both entries (spec/23 §13, N-SC-13): the default JSON entry
-// keeps its v4.0.0 bytes — the tool schema compact with canonical escapes, the
-// response format at its source bytes — and the strict entry writes both
+// keeps its v4.0.0 bytes — the tool schema compact by json.Marshal's default
+// compaction and HTML escaping, the response format at its source bytes — and
+// the strict entry writes both
 // schemas at their arrived bytes. A mutation that drops either splice on
 // either entry fails one of these assertions.
 func TestEncodeRequestJSONToolSchemaStaysMarshalCompact(t *testing.T) {

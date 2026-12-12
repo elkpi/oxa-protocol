@@ -9,8 +9,8 @@ import (
 )
 
 // EncodeRequestJSON preserves the original bytes of the response format and
-// tool-change schemas. A top-level function tool's schema is written by
-// json.Marshal — compact text with canonical escapes. Use
+// tool-change schemas. A top-level function tool's schema follows
+// json.Marshal's default compaction and HTML escaping. Use
 // EncodeRequestJSONStrictSchema for spec/23 N-SC-13 fidelity on every schema.
 func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
 	wire, losses, err := EncodeRequest(req, opts...)
