@@ -91,8 +91,10 @@ Chat Completions、Responses、Anthropic Messages、Gemini 和 Interactions 五�
 输出取决于解码时保留的原文载体及其来源（Chat Completions、Responses 与
 Gemini 写解析值；Anthropic、Interactions 与 IR 文档写紧凑的原始 token），
 而不是仅由目标协议决定。普通 `dump_request_json` / `load_request` 中转不是
-精确保真载体，数字 token 的拼写可能变化，严格判断也会针对新 token 重新进行；
-需要重复使用时请直接保留 IR 对象或原始报文。严格入口的 JSON 文本返回
+精确保真载体：空白会被丢弃，拼写按来源可能被改写（Anthropic、Interactions
+与 IR 来源保留数字 token，OpenAI 与 Gemini 来源会写解析值），严格判断也会
+针对新 token 重新进行；需要重复使用时请直接保留 IR 对象或原始报文。严格入口
+的 JSON 文本返回
 `(text, losses)`，其中 `text` 是请求的 JSON 字符串；拒绝时返回
 `(None, losses)`，结构错误则抛出异常。若解码时提供了原文，未改写的 schema
 会保留花括号内的空白、成员顺序和数字拼写。只有实际改写的 schema 才会紧凑
