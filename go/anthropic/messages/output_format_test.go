@@ -39,6 +39,36 @@ func TestOutputFormatSchemaRawBytes(t *testing.T) {
 	}
 }
 
+// The default JSON entry keeps its v4.0.0 bytes: a tool schema is written by
+// json.Marshal — compact, canonical escapes — while the response format keeps
+// its source bytes. The strict entry is the one that writes tool source bytes
+// (spec/23 §13, N-SC-13).
+func TestEncodeRequestJSONToolSchemaStaysMarshalCompact(t *testing.T) {
+	schema := `{ "type" : "object", "title" : "A&B", "default" : -0 }`
+	raw := []byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":` + schema + `}],"output_config":{"format":{"type":"json_schema","schema":{ "type" : "object" }}}}`)
+	req, losses, err := DecodeRequestJSON(raw)
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("decode: %v %+v", err, losses)
+	}
+	encoded, losses, err := EncodeRequestJSON(req)
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("EncodeRequestJSON: %v %+v", err, losses)
+	}
+	root, err := parseRawJSON(encoded)
+	if err != nil {
+		t.Fatalf("parse encoded request: %v", err)
+	}
+	tool := rawField(rawField(root, "tools").items[0], "input_schema")
+	want := "{\"type\":\"object\",\"title\":\"A\\u0026B\",\"default\":-0}"
+	if got := string(encoded[tool.start:tool.end]); got != want {
+		t.Fatalf("tools[0].input_schema = %s, want the compact marshal text %q", got, want)
+	}
+	format := rawField(rawField(rawField(root, "output_config"), "format"), "schema")
+	if got := string(encoded[format.start:format.end]); got != `{ "type" : "object" }` {
+		t.Fatalf("output_config.format.schema = %s, want the source bytes", got)
+	}
+}
+
 func TestOutputFormatUnknownNestedField(t *testing.T) {
 	raw := []byte(`{"model":"claude","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_schema","extra":false,"schema":{"extension":true}}}}`)
 	req, losses, err := DecodeRequestJSON(raw)

@@ -14,7 +14,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := encodeRequestJSON(wire, req)
+	raw, err := encodeRequestJSON(wire, req, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -57,7 +57,7 @@ func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []i
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := encodeRequestJSON(wire, plan.Request)
+	raw, err := encodeRequestJSON(wire, plan.Request, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,8 +79,12 @@ func planStrictSchema(req *ir.Request) (ir.StrictRequestPlan, error) {
 }
 
 // encodeRequestJSON marshals wire and splices the opaque schemas of source,
-// the IR request wire was encoded from, back in byte for byte.
-func encodeRequestJSON(wire *Request, source *ir.Request) ([]byte, error) {
+// the IR request wire was encoded from, back in byte for byte. The response
+// format keeps its source bytes on both entries (N-SC-13); a function tool's
+// schema keeps its source bytes only under the strict entry, where the plan
+// may have rewritten it. With tools off, the default entry keeps the bytes
+// json.Marshal has always written (spec/23 §13).
+func encodeRequestJSON(wire *Request, source *ir.Request, strictTools bool) ([]byte, error) {
 	data, err := json.Marshal(wire)
 	if err != nil {
 		return nil, err
@@ -103,19 +107,21 @@ func encodeRequestJSON(wire *Request, source *ir.Request) ([]byte, error) {
 	}
 	// A function tool's InputSchema is the schema text to write (N-SC-13).
 	// Native tools carry their whole declaration and have no schema of their own.
-	if tools := rawField(root, "tools"); tools != nil {
-		for i, tool := range wire.Tools {
-			if len(tool.InputSchema) == 0 {
-				continue
+	if strictTools {
+		if tools := rawField(root, "tools"); tools != nil {
+			for i, tool := range wire.Tools {
+				if len(tool.InputSchema) == 0 {
+					continue
+				}
+				if i >= len(tools.items) {
+					return nil, fmt.Errorf("anthropic: encoded tool schema not found")
+				}
+				node := rawField(tools.items[i], "input_schema")
+				if node == nil {
+					return nil, fmt.Errorf("anthropic: encoded tool schema not found")
+				}
+				replacements = append(replacements, replacement{node, tool.InputSchema})
 			}
-			if i >= len(tools.items) {
-				return nil, fmt.Errorf("anthropic: encoded tool schema not found")
-			}
-			node := rawField(tools.items[i], "input_schema")
-			if node == nil {
-				return nil, fmt.Errorf("anthropic: encoded tool schema not found")
-			}
-			replacements = append(replacements, replacement{node, tool.InputSchema})
 		}
 	}
 	messages := rawField(root, "messages")
@@ -145,6 +151,9 @@ func encodeRequestJSON(wire *Request, source *ir.Request) ([]byte, error) {
 				replacements = append(replacements, replacement{node, schema})
 			}
 		}
+	}
+	if len(replacements) == 0 {
+		return data, nil
 	}
 	sort.Slice(replacements, func(i, j int) bool { return replacements[i].node.start < replacements[j].node.start })
 	out := make([]byte, 0, len(data))
