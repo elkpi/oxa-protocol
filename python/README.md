@@ -93,6 +93,9 @@ JSON 入口成功时返回 `(text, losses)`，其中 `text` 是请求的 JSON �
 schema 才会紧凑输出，未被规则修改的数字仍保留 `-0`、`1.00`、`1E+2` 等原始
 拼写（spec/23 N-SC-13）。
 
-`encode_request` 的第三个位置参数是 `official_audio_output`，与已发布的
-v4.0.0 一致。`strict_schema` 和 `schema_fallback_name` 只能用关键字传入；
-需要严格编码时调用 `encode_request_strict_schema`，不要靠位置参数选择它。
+对 Responses，`encode_request` 的第三个位置参数是 `official_audio_output`，
+与已发布的 v4.0.0 一致；该 face 的 `strict_schema` 和 `schema_fallback_name`
+只能用关键字传入。其他 face 的第三个位置参数各不相同（Chat Completions 是
+`gemini_compat_output`，其余 face 是 `strict_schema`）。跨 face 使用严格编码
+时，调用各 face 的 `encode_request_strict_schema` /
+`encode_request_json_strict_schema`，不要靠位置参数选择它。
