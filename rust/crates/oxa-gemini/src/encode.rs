@@ -765,20 +765,13 @@ fn encode_request_with_plan(
                     description: tool.description.clone(),
                     ..FunctionDeclaration::default()
                 };
-                // The default JSON entry keeps its released serialization: the
-                // parsed value. Only the strict plan carries the source bytes onto
-                // the wire (spec/23 §13, N-SC-13).
-                let schema_raw = schema_plan
-                    .and(tool.input_schema_raw.as_ref())
-                    .filter(|raw| {
-                        serde_json::from_str::<serde_json::Value>(raw).ok().as_ref() == Some(schema)
-                    });
+                // Source bytes stay on the IR and are spliced by the JSON strict
+                // entry. The declaration itself keeps the released field set, so
+                // its serialization is the parsed value (spec/23 §13).
                 if schema_key == "parameters" {
                     declaration.parameters = Some(schema.clone());
-                    declaration.parameters_raw = schema_raw.cloned();
                 } else {
                     declaration.parameters_json_schema = Some(schema.clone());
-                    declaration.parameters_json_schema_raw = schema_raw.cloned();
                 }
                 let response_schema = tool
                     .native

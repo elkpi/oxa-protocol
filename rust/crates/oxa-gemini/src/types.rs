@@ -643,11 +643,7 @@ pub struct FunctionDeclaration {
     pub name: String,
     pub description: Option<String>,
     pub parameters: Option<Value>,
-    /// Source text of `parameters` when the declaration was parsed from wire JSON.
-    pub parameters_raw: Option<String>,
     pub parameters_json_schema: Option<Value>,
-    /// Source text of `parametersJsonSchema` when parsed from wire JSON.
-    pub parameters_json_schema_raw: Option<String>,
     pub response: Option<Value>,
     pub response_json_schema: Option<Value>,
     pub extra: Extra,
@@ -669,10 +665,7 @@ impl FunctionDeclaration {
             name: member(&pairs, "name").map(string_of).unwrap_or_default(),
             description: member(&pairs, "description").map(string_of),
             parameters: member(&pairs, "parameters").map(value_of),
-            parameters_raw: member(&pairs, "parameters").map(|raw| raw.get().to_string()),
             parameters_json_schema: member(&pairs, "parametersJsonSchema").map(value_of),
-            parameters_json_schema_raw: member(&pairs, "parametersJsonSchema")
-                .map(|raw| raw.get().to_string()),
             response: member(&pairs, "response").map(value_of),
             response_json_schema: member(&pairs, "responseJsonSchema").map(value_of),
             extra: unknown_pairs(pairs, Self::KNOWN),
@@ -1450,107 +1443,8 @@ wire_serialize_fields!(Part, {
     "toolResponse" => tool_response : some,
 }, extra: extra);
 
-impl<'de> Deserialize<'de> for Tool {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = Box::<RawValue>::deserialize(deserializer)?;
-        let text = object_text(&raw, "Tool").map_err(D::Error::custom)?;
-        Tool::from_text(&text).map_err(D::Error::custom)
-    }
-}
-
-impl Serialize for Tool {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Serialize declarations through their own impl so a matching schema
-        // source is spliced. `to_value` would parse that text back into a map.
-        use serde::ser::SerializeMap;
-        let mut count = usize::from(!self.function_declarations.is_empty());
-        count += self.members.len();
-        let mut map = serializer.serialize_map(Some(count))?;
-        if !self.function_declarations.is_empty() {
-            map.serialize_entry("functionDeclarations", &self.function_declarations)?;
-        }
-        for (key, raw) in &self.members {
-            map.serialize_entry(key, raw)?;
-        }
-        map.end()
-    }
-}
-
-fn schema_source(raw: &Option<String>, value: &Option<Value>) -> Option<String> {
-    match (raw, value) {
-        (Some(raw), Some(value))
-            if serde_json::from_str::<Value>(raw).ok().as_ref() == Some(value) =>
-        {
-            Some(raw.clone())
-        }
-        (_, Some(value)) => serde_json::to_string(value).ok(),
-        _ => None,
-    }
-}
-
-impl<'de> Deserialize<'de> for FunctionDeclaration {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = Box::<RawValue>::deserialize(deserializer)?;
-        let text = object_text(&raw, "FunctionDeclaration").map_err(D::Error::custom)?;
-        FunctionDeclaration::from_text(&text).map_err(D::Error::custom)
-    }
-}
-
-impl Serialize for FunctionDeclaration {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Keys stay in the alphabetical order `to_value` produced. A retained
-        // schema source is spliced in so its tokens and member order survive.
-        let mut pairs: Vec<(String, Box<RawValue>)> = Vec::new();
-        let mut push = |key: &str, text: String| -> Result<(), S::Error> {
-            pairs.push((
-                key.to_string(),
-                RawValue::from_string(text).map_err(serde::ser::Error::custom)?,
-            ));
-            Ok(())
-        };
-        push(
-            "name",
-            serde_json::to_string(&self.name).map_err(serde::ser::Error::custom)?,
-        )?;
-        if let Some(description) = &self.description {
-            push(
-                "description",
-                serde_json::to_string(description).map_err(serde::ser::Error::custom)?,
-            )?;
-        }
-        if let Some(text) = schema_source(&self.parameters_raw, &self.parameters) {
-            push("parameters", text)?;
-        }
-        if let Some(text) = schema_source(
-            &self.parameters_json_schema_raw,
-            &self.parameters_json_schema,
-        ) {
-            push("parametersJsonSchema", text)?;
-        }
-        if let Some(value) = &self.response {
-            push(
-                "response",
-                serde_json::to_string(value).map_err(serde::ser::Error::custom)?,
-            )?;
-        }
-        if let Some(value) = &self.response_json_schema {
-            push(
-                "responseJsonSchema",
-                serde_json::to_string(value).map_err(serde::ser::Error::custom)?,
-            )?;
-        }
-        for (key, raw) in &self.extra {
-            pairs.push((key.clone(), raw.clone()));
-        }
-        pairs.sort_by(|left, right| left.0.cmp(&right.0));
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(pairs.len()))?;
-        for (key, raw) in &pairs {
-            map.serialize_entry(key, raw)?;
-        }
-        map.end()
-    }
-}
+wire_type!(Tool);
+wire_type!(FunctionDeclaration);
 
 wire_type!(ToolConfig);
 wire_type!(FunctionCallingConfig);

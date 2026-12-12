@@ -815,3 +815,21 @@ fn default_json_entry_keeps_the_released_tool_schema_bytes() {
     assert!(losses.is_empty());
     assert!(strict.unwrap().contains(schema));
 }
+
+#[test]
+fn function_declaration_keeps_its_released_fields() {
+    let declaration = oxa_gemini::FunctionDeclaration {
+        name: "f".into(),
+        description: None,
+        parameters: None,
+        parameters_json_schema: Some(serde_json::json!({"type": "object"})),
+        response: None,
+        response_json_schema: None,
+        extra: Default::default(),
+    };
+    let text = serde_json::to_string(&declaration).unwrap();
+    assert!(
+        text.contains(r#""parametersJsonSchema":{"type":"object"}"#),
+        "{text}"
+    );
+}

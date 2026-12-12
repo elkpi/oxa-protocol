@@ -743,7 +743,7 @@ impl std::fmt::Debug for Block {
 
 /// A function or custom tool definition (spec/01 §3.5). Absent `tool_type`
 /// means the legacy function declaration and retains its historical JSON shape.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub tool_type: Option<ToolType>,
     pub name: String,
