@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword. The strict entries change no default serialization. The shared
   suite is 998 vectors.
 
+### Added
+
+- Response terminal states (spec/01, 02, 11, 20, 21, 22): Go provides
+  explicit entries that carry a non-document `Terminal` companion for
+  `completed`, `requires_action`, `incomplete`, `failed`, `cancelled`,
+  `budget_exceeded`, and `refusal`. Responses and Interactions map them to
+  each other; a target without a confirmed equivalent refuses with one
+  `response.status` loss instead of writing a success terminal. IR JSON and
+  all default entries are unchanged.
+
 ### Changed
 
 - Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
