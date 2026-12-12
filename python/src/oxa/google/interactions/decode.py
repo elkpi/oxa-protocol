@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import RawDocument, RawJSONObject, compact_json, parse_path
+from oxa._wire import RawDocument, RawJSONObject, parse_path
 from oxa.ir.loss import Loss
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (

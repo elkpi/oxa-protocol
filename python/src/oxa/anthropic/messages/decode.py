@@ -8,7 +8,7 @@ import json
 from oxa._metadata import anthropic_metadata
 from dataclasses import replace
 
-from oxa._wire import RawDocument, RawJSONObject, audit_decode, compact_json, raw_field
+from oxa._wire import RawDocument, RawJSONObject, audit_decode, raw_field
 from oxa.anthropic.messages.constants import (
     ROLE_ASSISTANT as AN_ROLE_ASSISTANT,
     ROLE_SYSTEM as AN_ROLE_SYSTEM,

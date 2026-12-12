@@ -312,6 +312,7 @@ def encode_request(
     req: Request,
     table: Table | None = None,
     official_audio_output: bool = False,
+    *,
     strict_schema: bool = False,
     schema_fallback_name: str = "",
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
@@ -320,10 +321,13 @@ def encode_request(
     ``official_audio_output`` opts plain wav/mp3 inline audio into the nested
     ``input_audio`` object (spec/19 N-AUD-2); by default inline audio is a
     data URL. ``strict_schema`` selects the spec/23 encoder, which may refuse
-    the request and return no document.
+    the request and return no document. Both flags are keyword-only, so a
+    positional call cannot silently select a different encoder.
     """
     if strict_schema:
-        return encode_request_strict_schema(req, table, schema_fallback_name, official_audio_output=official_audio_output)
+        return encode_request_strict_schema(
+            req, table, schema_fallback_name, official_audio_output=official_audio_output
+        )
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     losses: list[Loss] = []

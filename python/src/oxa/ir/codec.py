@@ -1657,7 +1657,7 @@ def load_request(data: dict[str, Any] | str) -> Request:
 
     tools: list[Tool] | None = None
     if "tools" in raw:
-        from oxa._wire import RawJSONObject, compact_json
+        from oxa._wire import RawJSONObject
 
         tools = []
         for tool_index, t in enumerate(raw["tools"]):

@@ -1235,3 +1235,25 @@ class ResponsesUsageTotalsTest(unittest.TestCase):
             decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
             with self.assertRaises(TypeError):
                 decoder.feed({"type": "response.completed", "response": {**base, "usage": shape}})
+
+
+class ResponsesStrictFlagTest(unittest.TestCase):
+    """The strict-schema flags are keyword-only, so a positional call fails
+    instead of silently selecting a different encoder (spec/23 N-SC-2)."""
+
+    def _request(self) -> Request:
+        return Request(
+            model="m",
+            messages=[Message(role=ROLE_USER, content=[TextBlock(text="hi")])],
+        )
+
+    def test_positional_strict_flags_are_rejected(self) -> None:
+        with self.assertRaises(TypeError):
+            encode_request(self._request(), None, False, True)
+        with self.assertRaises(TypeError):
+            encode_request(self._request(), None, False, False, "named")
+
+    def test_keyword_strict_flag_still_selects_the_strict_encoder(self) -> None:
+        wire, losses = encode_request(self._request(), None, False, strict_schema=True)
+        self.assertEqual(losses, [])
+        self.assertEqual(wire["model"], "m")
