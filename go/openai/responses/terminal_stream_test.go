@@ -99,3 +99,20 @@ func TestStreamEncoderLegacyIgnoresTerminal(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+func TestStreamEncoderWritesRequiresActionAsCompleted(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	events, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "completed"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 || len(events) != 1 || events[0].Type != EventTypeResponseCompleted {
+		t.Fatalf("events = %+v losses = %+v", events, losses)
+	}
+}
