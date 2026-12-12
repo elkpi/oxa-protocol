@@ -432,7 +432,7 @@ Each rule has a stable ID usable as a vector tag.
        - Unrecognized tool types lacking `name` or `server_label` (e.g. `{"type": "unsupported_tool"}`) record an `unsupported-semantic` loss: `Responses tool type <type> has no IR equivalent`.
 
   4. Encoding (IR → RE):
-     - All tools in `req.Tools` render in the request top-level `tools[]`. Every ordinary or custom tool renders exactly once; an encoder MUST NOT drop a tool.
+     - All tools in `req.Tools` render in the request top-level `tools[]`. Every ordinary or custom tool renders exactly once; an encoder MUST NOT drop one.
      - Native tools (`Type == "native"`) are restored verbatim from their `definition` text onto top-level `tools[]`. Native tools MUST NOT be swallowed into reconstructed containers even if their names share a prefix with a container.
      - Ordinary and custom tools:
        - Consecutive tools sharing a container `NativeAnnotation` path or dotted prefix `<prefix>.<subname>` are grouped into container objects reconstructing their path hierarchy and descriptions. If no container annotation is present, dotted names default to `type: "namespace"`.

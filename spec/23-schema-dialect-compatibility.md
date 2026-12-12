@@ -355,7 +355,7 @@ and is ignored by the default ones.
 
 ## 13. Compatibility
 
-- No default entry point changes. Every vector that predates this document
+- No default serialization changes. Every vector that predates this document
   keeps its expected output and losses. The default encoders keep the
   serialization each face released, including the byte-level details above;
   this document adds opt-in entries only. Where a released face did not

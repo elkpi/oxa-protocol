@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Messages, Gemini, and Interactions, in Go, TypeScript, Python, Rust, and C++.
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
-  keyword. Default encoders keep their released serialization. The shared
+  keyword. The strict entries change no default serialization. The shared
   suite is 998 vectors.
 
 ### Changed
