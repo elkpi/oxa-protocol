@@ -215,4 +215,3 @@ class GeminiTypeCheckTest(unittest.TestCase):
                 [f"{prefix}/z/q1", f"{prefix}/a/q2"],
                 member,
             )
-
