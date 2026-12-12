@@ -3329,10 +3329,7 @@ function containerChild(subTool: Tool, prefix: string): JsonValue {
   };
 }
 
-function sameContainerEntry(
-  a: ContainerEntry,
-  b: ContainerEntry,
-): boolean {
+function sameContainerEntry(a: ContainerEntry, b: ContainerEntry): boolean {
   return (
     a.type === b.type && a.name === b.name && a.description === b.description
   );
@@ -3362,7 +3359,11 @@ function buildNestedContainer(
     let m = k;
     while (m < tools.length) {
       const p = parseContainerPath(tools[m]!);
-      if (!p || p.length <= depth + 1 || !sameContainerEntry(p[depth + 1]!, nextEntry))
+      if (
+        !p ||
+        p.length <= depth + 1 ||
+        !sameContainerEntry(p[depth + 1]!, nextEntry)
+      )
         break;
       m++;
     }
@@ -3420,7 +3421,11 @@ function encodeResponsesGroupedTools(
         if (nextTool.type === "native" || nextTool.type === "apply_patch")
           break;
         const nextPath = parseContainerPath(nextTool);
-        if (!nextPath || nextPath.length === 0 || !sameContainerEntry(nextPath[0]!, root))
+        if (
+          !nextPath ||
+          nextPath.length === 0 ||
+          !sameContainerEntry(nextPath[0]!, root)
+        )
           break;
         j++;
       }
