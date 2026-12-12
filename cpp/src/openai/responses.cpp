@@ -1956,69 +1956,79 @@ inline std::optional<std::vector<ContainerEntry>> parse_container_path(const ir:
     return std::nullopt;
 }
 
+static bool same_container_entry(const ContainerEntry& a, const ContainerEntry& b) {
+    return a.type == b.type && a.name == b.name && a.description == b.description;
+}
+
+static std::string container_prefix(const std::vector<ContainerEntry>& path_stack, std::size_t depth) {
+    std::string prefix;
+    for (std::size_t idx = 0; idx <= depth && idx < path_stack.size(); ++idx) {
+        prefix += path_stack[idx].name;
+        prefix += '.';
+    }
+    return prefix;
+}
+
+static json::Value container_child(const ir::Tool& sub, const std::string& prefix) {
+    std::string stripped_name;
+    if (sub.name.starts_with(prefix)) {
+        stripped_name = sub.name.substr(prefix.size());
+    } else {
+        auto last_dot = sub.name.rfind('.');
+        stripped_name = last_dot != std::string::npos ? sub.name.substr(last_dot + 1) : sub.name;
+    }
+    bool has_defer = false;
+    for (const auto& ann : sub.native) {
+        if (ann.kind == "defer_loading" && ann.value == "true") has_defer = true;
+    }
+    if (sub.type == "custom") {
+        json::Value ct = json::Value::object();
+        ct.set("type", json::Value::string("custom"));
+        ct.set("name", json::Value::string(stripped_name));
+        if (sub.has_description && !sub.description.empty()) ct.set("description", json::Value::string(sub.description));
+        if (sub.format.has_value()) ct.set("format", *sub.format);
+        if (has_defer) ct.set("defer_loading", json::Value::boolean(true));
+        return ct;
+    }
+    json::Value ft = json::Value::object();
+    ft.set("type", json::Value::string("function"));
+    ft.set("name", json::Value::string(stripped_name));
+    if (sub.has_description && !sub.description.empty()) ft.set("description", json::Value::string(sub.description));
+    ft.set("parameters", sub.input_schema.is_null() ? json::Value::object() : sub.input_schema);
+    if (sub.strict.has_value()) ft.set("strict", json::Value::boolean(*sub.strict));
+    if (has_defer) ft.set("defer_loading", json::Value::boolean(true));
+    return ft;
+}
+
+// Grouping compares whole path entries, never the name alone: a tool whose
+// path ends at `depth` renders as a direct child of that container, and tools
+// sharing the next entry recurse into a nested container built from their
+// full path. Every tool renders exactly once, in encounter order (N-R-15).
 static json::Value build_nested_container(
     const std::vector<ContainerEntry>& path_stack,
-    std::size_t path_offset,
+    std::size_t depth,
     const std::vector<ir::Tool>& tools,
     std::size_t start,
     std::size_t count) {
-    const auto& curr = path_stack[path_offset];
-    if (path_offset + 1 == path_stack.size()) {
-        json::Value child_tools = json::Value::array();
-        for (std::size_t idx = 0; idx < count; ++idx) {
-            const auto& sub = tools[start + idx];
-            auto last_dot = sub.name.rfind('.');
-            std::string stripped_name = last_dot != std::string::npos ? sub.name.substr(last_dot + 1) : sub.name;
-            bool has_defer = false;
-            for (const auto& ann : sub.native) {
-                if (ann.kind == "defer_loading" && ann.value == "true") has_defer = true;
-            }
-            if (sub.type == "custom") {
-                json::Value ct = json::Value::object();
-                ct.set("type", json::Value::string("custom"));
-                ct.set("name", json::Value::string(stripped_name));
-                if (sub.has_description && !sub.description.empty()) ct.set("description", json::Value::string(sub.description));
-                if (sub.format.has_value()) ct.set("format", *sub.format);
-                if (has_defer) ct.set("defer_loading", json::Value::boolean(true));
-                child_tools.push_back(std::move(ct));
-            } else {
-                json::Value ft = json::Value::object();
-                ft.set("type", json::Value::string("function"));
-                ft.set("name", json::Value::string(stripped_name));
-                if (sub.has_description && !sub.description.empty()) ft.set("description", json::Value::string(sub.description));
-                ft.set("parameters", sub.input_schema.is_null() ? json::Value::object() : sub.input_schema);
-                if (sub.strict.has_value()) ft.set("strict", json::Value::boolean(*sub.strict));
-                if (has_defer) ft.set("defer_loading", json::Value::boolean(true));
-                child_tools.push_back(std::move(ft));
-            }
-        }
-        json::Value obj = json::Value::object();
-        obj.set("type", json::Value::string(curr.type));
-        obj.set("name", json::Value::string(curr.name));
-        if (curr.description.has_value()) {
-            obj.set("description", json::Value::string(*curr.description));
-        }
-        obj.set("tools", std::move(child_tools));
-        return obj;
-    }
-
-    // Multi-level
+    const auto& curr = path_stack[depth];
+    const std::string prefix = container_prefix(path_stack, depth);
     json::Value child_tools = json::Value::array();
     std::size_t k = 0;
     while (k < count) {
         auto sub_path = parse_container_path(tools[start + k]);
-        if (!sub_path.has_value() || sub_path->size() <= path_offset + 1) {
+        if (!sub_path.has_value() || sub_path->size() <= depth + 1) {
+            child_tools.push_back(container_child(tools[start + k], prefix));
             k++;
             continue;
         }
-        std::string next_name = (*sub_path)[path_offset + 1].name;
+        const ContainerEntry& next_entry = (*sub_path)[depth + 1];
         std::size_t m = k;
         while (m < count) {
             auto p = parse_container_path(tools[start + m]);
-            if (!p.has_value() || p->size() <= path_offset + 1 || (*p)[path_offset + 1].name != next_name) break;
+            if (!p.has_value() || p->size() <= depth + 1 || !same_container_entry((*p)[depth + 1], next_entry)) break;
             m++;
         }
-        child_tools.push_back(build_nested_container(path_stack, path_offset + 1, tools, start + k, m - k));
+        child_tools.push_back(build_nested_container(*sub_path, depth + 1, tools, start + k, m - k));
         k = m;
     }
     json::Value obj = json::Value::object();
@@ -2067,13 +2077,13 @@ static json::Value encode_responses_grouped_tools(
         auto container_path = parse_container_path(tool);
         auto dot_idx = tool.name.find('.');
         if (container_path.has_value() && !container_path->empty()) {
-            std::string top_name = (*container_path)[0].name;
+            const ContainerEntry& root = (*container_path)[0];
             std::size_t j = i;
             while (j < tools.size()) {
                 const auto& next_tool = tools[j];
                 if (next_tool.type == "native" || next_tool.type == "apply_patch") break;
                 auto next_path = parse_container_path(next_tool);
-                if (!next_path.has_value() || next_path->empty() || (*next_path)[0].name != top_name) break;
+                if (!next_path.has_value() || next_path->empty() || !same_container_entry((*next_path)[0], root)) break;
                 j++;
             }
             out.push_back(build_nested_container(*container_path, 0, tools, i, j - i));
