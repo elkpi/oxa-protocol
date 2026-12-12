@@ -5,14 +5,15 @@ pinned by golden vectors and the five implementations. This document adds
 opt-in entry points; it changes no default conversion and no IR document
 shape. The IR contract stays `0.3.0`. Rule IDs use `N-SC-*`.
 
-Default request encoding carries every schema without dialect rewriting: a
-function tool's `input_schema` and `Params.ResponseFormat.Schema` are written
-to the target face with no loss record. The serialization contract is the one
-each face released: an implementation that carries schemas as source text
-keeps those bytes (the Anthropic response format, tool changes, the OpenAI
-faces' `json.RawMessage` fields), one that marshals a typed value serializes
-compactly (the Anthropic top-level tool schema in Go). Providers do not share
-one schema language. Gemini's `parameters` / `responseSchema` use the
+Default request encoding performs no schema dialect rewriting or
+dialect-specific validation: a function tool's `input_schema` and
+`Params.ResponseFormat.Schema` reach the target face unchanged as schema
+language, and no loss is introduced solely because the source and target
+dialects differ. Existing face-specific omission and loss rules still apply
+(an anonymous response format, for example, §12). The serialization contract
+is the one each face released, from byte-exact source text to compact text of
+the parsed value; the strict entries of §11 are what write a schema's arrived
+bytes at every site. Providers do not share one schema language. Gemini's `parameters` / `responseSchema` use the
 OpenAPI-subset `Schema` object, whose `type` is an uppercase enum name, while
 the OpenAI and Anthropic faces, Interactions, and Gemini's
 `parametersJsonSchema` / `responseJsonSchema` expect JSON Schema. A schema
