@@ -80,12 +80,6 @@ type Request struct {
 	CacheControl      json.RawMessage        `json:"cache_control,omitempty"`
 	OutputConfig      *OutputConfigWire      `json:"output_config,omitempty"`
 	ContextManagement *ContextManagementWire `json:"context_management,omitempty"`
-
-	// toolSchemaSources maps a function tool's index in Tools to the schema
-	// source it was encoded from, so a JSON-text encode can write it back
-	// without the compaction json.Marshal applies to RawMessage. Never
-	// serialized.
-	toolSchemaSources map[int]json.RawMessage
 }
 
 // OutputConfigWire is the Anthropic request output_config configuration.

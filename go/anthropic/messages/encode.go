@@ -172,10 +172,6 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		if len(tw.CacheControl) > 0 && tw.DeferLoading != nil && *tw.DeferLoading {
 			return nil, nil, fmt.Errorf("anthropic: tools[%d]: cannot specify both defer_loading and cache_control", i)
 		}
-		if out.toolSchemaSources == nil {
-			out.toolSchemaSources = make(map[int]json.RawMessage)
-		}
-		out.toolSchemaSources[len(out.Tools)] = tool.InputSchema
 		out.Tools = append(out.Tools, tw)
 	}
 	choice, choiceLosses, err := encodeToolChoice(req.ToolChoice, req, out.Tools)

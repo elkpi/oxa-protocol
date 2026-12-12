@@ -94,13 +94,33 @@ func TestStrictSchemaRejectsNonObjectSchema(t *testing.T) {
 	}
 }
 
+// schemaAt returns the raw JSON of tools[index].input_schema, so a splice that
+// lands on the wrong tool cannot satisfy the assertion.
+func schemaAt(t *testing.T, doc []byte, index int) string {
+	t.Helper()
+	root, err := parseRawJSON(doc)
+	if err != nil {
+		t.Fatalf("parse encoded request: %v", err)
+	}
+	tools := rawField(root, "tools")
+	if tools == nil || index >= len(tools.items) {
+		t.Fatalf("encoded request has no tool %d: %s", index, doc)
+	}
+	node := rawField(tools.items[index], "input_schema")
+	if node == nil {
+		t.Fatalf("tool %d has no input_schema: %s", index, doc)
+	}
+	return string(doc[node.start:node.end])
+}
+
 // N-SC-13: a tool schema no rule changed is written exactly as it arrived,
 // whitespace inside the outer braces included. A custom tool ahead of it takes
 // the wrapper schema, so the function tool's source must still land on it.
 func TestStrictSchemaJSONKeepsAnUnrewrittenToolSchemaVerbatim(t *testing.T) {
 	schema := "{\n  \"type\" : \"object\",\n  \"maximum\" : 1.00,\n  \"default\" : -0\n}"
+	wrapper := `{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`
 	wire := `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[` +
-		`{"name":"c","input_schema":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}},` +
+		`{"name":"c","input_schema":` + wrapper + `},` +
 		`{"name":"f","input_schema":` + schema + `}]}`
 	req, _, err := DecodeRequestJSON([]byte(wire))
 	if err != nil {
@@ -113,8 +133,38 @@ func TestStrictSchemaJSONKeepsAnUnrewrittenToolSchemaVerbatim(t *testing.T) {
 	if len(losses) != 0 {
 		t.Fatalf("EncodeRequestJSONStrictSchema() losses = %+v, want none", losses)
 	}
-	if !bytes.Contains(raw, []byte(schema)) {
-		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want it to contain %s", raw, schema)
+	if got := schemaAt(t, raw, 0); got != wrapper {
+		t.Fatalf("tools[0].input_schema = %s, want the custom wrapper", got)
+	}
+	if got := schemaAt(t, raw, 1); got != schema {
+		t.Fatalf("tools[1].input_schema = %s, want %s", got, schema)
+	}
+}
+
+// N-SC-13: a tool dropped before the function tool must not shift the schema
+// onto another slot. apply_patch has no Anthropic representation.
+func TestStrictSchemaJSONKeepsItsToolAfterADroppedTool(t *testing.T) {
+	schema := "{\n  \"type\" : \"object\",\n  \"default\" : -0\n}"
+	req := strictSchemaRequest([]ir.Tool{
+		{Type: ir.ToolTypeApplyPatch},
+		{Name: "f", Type: ir.ToolTypeFunction, InputSchema: json.RawMessage(schema)},
+	}, nil)
+	raw, losses, err := EncodeRequestJSONStrictSchema(req)
+	if err != nil {
+		t.Fatalf("EncodeRequestJSONStrictSchema() error = %v", err)
+	}
+	if len(losses) != 1 || losses[0].Field != "type" {
+		t.Fatalf("EncodeRequestJSONStrictSchema() losses = %+v, want the dropped tool", losses)
+	}
+	if got := schemaAt(t, raw, 0); got != schema {
+		t.Fatalf("tools[0].input_schema = %s, want %s", got, schema)
+	}
+	root, err := parseRawJSON(raw)
+	if err != nil {
+		t.Fatalf("parse encoded request: %v", err)
+	}
+	if got := len(rawField(root, "tools").items); got != 1 {
+		t.Fatalf("encoded %d tools, want 1: %s", got, raw)
 	}
 }
 
