@@ -141,11 +141,14 @@ func TestStreamDecoderRejectsEventTypeStatusMismatch(t *testing.T) {
 				t.Fatalf("rejected terminal must not commit losses: %+v", d.Losses())
 			}
 			// A corrected terminal can still be accepted.
-			good := StatusCompleted
-			if tc.eventType == "response.failed" {
+			var good string
+			switch tc.eventType {
+			case "response.failed":
 				good = StatusFailed
-			} else if tc.eventType == "response.incomplete" {
+			case "response.incomplete":
 				good = StatusIncomplete
+			default:
+				good = StatusCompleted
 			}
 			events, err := d.Feed(&StreamEvent{Type: tc.eventType, Response: &Response{
 				ID: "s", Object: "response", Status: good, Model: "m", Output: []OutputItem{},
