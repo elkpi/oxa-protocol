@@ -252,68 +252,6 @@ class JsonStrictEntryTest(unittest.TestCase):
         )
 
 
-class DefaultJsonSerializationTest(unittest.TestCase):
-    """A default JSON entry keeps the serialization its face released. Only a
-    strict entry writes a schema no rule changed at its arrived bytes
-    (spec/23 §13, N-SC-13)."""
-
-    SCHEMA = '{ "type" : "object", "title" : "A&B", "maximum" : 1.00, "default" : -0 }'
-    COMPACT = '{"type":"object","title":"A&B","maximum":1.00,"default":-0}'
-
-    def test_anthropic_compacts_its_tool_schema(self):
-        raw = (
-            '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
-            '"tools":[{"name":"f","input_schema":' + self.SCHEMA + "}]}"
-        )
-        request, _ = anthropic_decode(raw)
-        text, losses = anthropic_json(request)
-        self.assertEqual(losses, [])
-        self.assertIn('"input_schema":' + self.COMPACT, text)
-        strict, losses = anthropic_entry(request)
-        self.assertEqual(losses, [])
-        self.assertIn('"input_schema":' + self.SCHEMA, strict)
-
-    def test_interactions_compacts_its_tool_schema(self):
-        raw = (
-            '{"model":"m","input":[{"type":"user_input","content":['
-            '{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f",'
-            '"parameters":' + self.SCHEMA + "}]}"
-        )
-        request, _ = interactions_decode(json.loads(raw), raw)
-        text, losses = interactions_json(request)
-        self.assertEqual(losses, [])
-        self.assertIn('"parameters":' + self.COMPACT, text)
-        strict, losses = interactions_entry(request)
-        self.assertEqual(losses, [])
-        self.assertIn('"parameters":' + self.SCHEMA, strict)
-
-    def test_gemini_serializes_its_parsed_tool_schema(self):
-        raw = (
-            '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":['
-            '{"functionDeclarations":[{"name":"f","parametersJsonSchema":'
-            + self.SCHEMA
-            + "}]}]}"
-        )
-        request, _ = gemini_decode(raw)
-        text, losses = gemini_json(request)
-        self.assertEqual(losses, [])
-        # Released v4.0.0: the parsed value, so 1.00 and -0 normalize.
-        self.assertIn(
-            '"parametersJsonSchema":{"type":"object","title":"A&B","maximum":1.0,"default":0}',
-            text,
-        )
-
-    def test_ir_json_keeps_the_released_tool_schema_bytes(self):
-        from oxa.ir import dump_request_json
-
-        raw = (
-            '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
-            '"tools":[{"name":"f","input_schema":' + self.SCHEMA + "}]}"
-        )
-        request, _ = anthropic_decode(raw)
-        self.assertIn('"input_schema":' + self.COMPACT, dump_request_json(request))
-
-
 DEFAULT_SCHEMA = '{ "type" : "object", "title" : "A&B", "maximum" : 1.00, "default" : -0 }'
 PARSED_SCHEMA = '{"type":"object","title":"A&B","maximum":1.0,"default":0}'
 COMPACT_SCHEMA = '{"type":"object","title":"A&B","maximum":1.00,"default":-0}'
@@ -348,6 +286,38 @@ IR_WIRE = (
     + DEFAULT_SCHEMA
     + "}]}"
 )
+FORMAT_WIRES = {
+    "chatcompletions": (
+        '{"model":"m","messages":[{"role":"user","content":"hi"}],'
+        '"response_format":{"type":"json_schema","json_schema":{"name":"n","schema":'
+        + DEFAULT_SCHEMA
+        + "}}}"
+    ),
+    "responses": (
+        '{"model":"m","input":"hi","text":{"format":{"type":"json_schema",'
+        '"name":"n","schema":' + DEFAULT_SCHEMA + "}}}"
+    ),
+    "anthropic": (
+        '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
+        '"output_config":{"format":{"type":"json_schema","schema":' + DEFAULT_SCHEMA + "}}}"
+    ),
+    "gemini": (
+        '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],'
+        '"generationConfig":{"responseMimeType":"application/json","responseSchema":'
+        + DEFAULT_SCHEMA
+        + "}}"
+    ),
+    "interactions": (
+        '{"model":"m","input":"hi","response_format":{"type":"text",'
+        '"mime_type":"application/json","schema":' + DEFAULT_SCHEMA + "}}"
+    ),
+}
+IR_FORMAT_WIRE = (
+    '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":['
+    '{"type":"text","text":"hi"}]}],"params":{"response_format":{"type":"json_schema",'
+    '"name":"n","schema":' + DEFAULT_SCHEMA + "}}}"
+)
+
 # v4.0.0 default serialization by source: the OpenAI and Gemini wire decoders
 # left a parsed value; the others kept the source tokens.
 DEFAULT_EXPECTED = {
@@ -367,6 +337,30 @@ def _source_request(source: str):
     if source == "interactions":
         return interactions_decode(json.loads(raw), raw)[0]
     return DECODERS[source](raw)[0]
+
+
+def _format_request(source: str):
+    if source == "ir":
+        return load_request(IR_FORMAT_WIRE)
+    raw = FORMAT_WIRES[source]
+    if source == "interactions":
+        return interactions_decode(json.loads(raw), raw)[0]
+    return DECODERS[source](raw)[0]
+
+
+def _format_schema_at(text: str) -> str | None:
+    """The response format schema of an encoded request, whatever its path."""
+    document = RawDocument(text)
+    data = document.data
+    if "output_config" in data:
+        return document.field(("output_config", "format", "schema"))
+    if "generationConfig" in data:
+        config = data["generationConfig"]
+        member = "responseSchema" if "responseSchema" in config else "responseJsonSchema"
+        return document.field(("generationConfig", member))
+    if "response_format" in data:
+        return document.field(("response_format", "schema"))
+    return document.field(("params", "response_format", "schema"))
 
 
 def _schema_losses(losses) -> list[tuple[str, str]]:
@@ -433,6 +427,26 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
                         self.assertIn('"parameters":' + REWRITTEN_GEMINI_SCHEMA, text)
                     else:
                         self.assertIn(DEFAULT_SCHEMA, text)
+
+    def test_default_entries_keep_the_format_source_bytes(self):
+        # The response format is the other schema site of spec/23 §2. A
+        # default entry writes its source bytes from every source and to
+        # every target.
+        for source in FORMAT_WIRES:
+            request = _format_request(source)
+            targets = {
+                "anthropic": anthropic_json,
+                "gemini": gemini_json,
+                "interactions": interactions_json,
+                "ir": None,
+            }
+            for target, encode in targets.items():
+                with self.subTest(source=source, target=target):
+                    if encode is None:
+                        text = dump_request_json(request)
+                    else:
+                        text, _ = encode(request)
+                    self.assertEqual(_format_schema_at(text), DEFAULT_SCHEMA)
 
 
 class ReleasedDefaultsTest(unittest.TestCase):
