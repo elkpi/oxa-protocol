@@ -59,14 +59,11 @@ func TestDecodeResponseJSONWithTerminalLeavesUnknownStatusNil(t *testing.T) {
 	}
 }
 
-func TestDecodeResponseJSONLegacyEntryLeavesTerminalNil(t *testing.T) {
+func TestDecodeResponseJSONLegacyEntry(t *testing.T) {
 	raw := []byte(`{"id":"r","model":"m","status":"failed","steps":[]}`)
-	resp, losses, err := DecodeResponseJSON(raw)
+	_, losses, err := DecodeResponseJSON(raw)
 	if err != nil || len(losses) != 1 {
 		t.Fatalf("decode: %v %+v", err, losses)
-	}
-	if resp.Terminal != nil {
-		t.Fatalf("legacy entry returned terminal %+v", resp.Terminal)
 	}
 }
 

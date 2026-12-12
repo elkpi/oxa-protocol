@@ -3,6 +3,7 @@ package ir
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -11,7 +12,6 @@ func TestTerminalIsNotSerialized(t *testing.T) {
 		ID:         "r",
 		Model:      "m",
 		StopReason: StopOther,
-		Terminal:   &Terminal{Category: TerminalFailed, Native: "failed"},
 	}
 	raw, err := MarshalResponse(&resp)
 	if err != nil {
@@ -24,8 +24,8 @@ func TestTerminalIsNotSerialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.Terminal != nil {
-		t.Fatal("a terminal companion must never be inferred from IR JSON")
+	if back.StopReason != StopOther {
+		t.Fatalf("stop reason = %q", back.StopReason)
 	}
 
 	delta := MessageDelta{
@@ -47,6 +47,50 @@ func TestTerminalIsNotSerialized(t *testing.T) {
 	}
 	if wire.Type != EventTypeMessageDelta {
 		t.Fatalf("type = %q", wire.Type)
+	}
+}
+
+func TestResponseHasNoTerminalField(t *testing.T) {
+	if _, ok := reflect.TypeOf(Response{}).FieldByName("Terminal"); ok {
+		t.Fatal("Response must not expose a Terminal companion field; return it from the explicit entry")
+	}
+}
+
+func TestMessageDeltaTerminalIsExcludedFromStandardJSON(t *testing.T) {
+	delta := MessageDelta{
+		StopReason: StopOther,
+		Terminal:   &Terminal{Category: TerminalCancelled, Native: "cancelled"},
+	}
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("Terminal")) {
+		t.Fatalf("standard JSON leaked the terminal companion: %s", raw)
+	}
+}
+
+func TestClassifyToolCalls(t *testing.T) {
+	cases := []struct {
+		name         string
+		blocks       []Block
+		any          bool
+		functionLike bool
+		function     bool
+	}{
+		{"none", []Block{TextBlock{Text: "x"}}, false, false, false},
+		{"function", []Block{ToolUseBlock{}}, true, true, true},
+		{"custom", []Block{CustomToolUseBlock{}}, true, true, false},
+		{"apply patch", []Block{ApplyPatchToolUseBlock{}}, true, false, false},
+		{"mixed", []Block{TextBlock{}, ApplyPatchToolUseBlock{}, CustomToolUseBlock{}}, true, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyToolCalls(tc.blocks)
+			if got.Any != tc.any || got.FunctionLike != tc.functionLike || got.Function != tc.function {
+				t.Fatalf("ClassifyToolCalls() = %+v, want any=%v functionLike=%v function=%v", got, tc.any, tc.functionLike, tc.function)
+			}
+		})
 	}
 }
 

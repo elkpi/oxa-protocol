@@ -73,9 +73,8 @@ func TestEncodeResponseJSONWithTerminalRejectsCategoryMismatch(t *testing.T) {
 	}
 }
 
-func TestLegacyEncodeResponseJSONIgnoresTerminal(t *testing.T) {
+func TestLegacyEncodeResponseJSON(t *testing.T) {
 	resp := interactionsResponseIR(ir.StopEndTurn)
-	resp.Terminal = &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
 	raw, losses, err := EncodeResponseJSON(resp)
 	if err != nil {
 		t.Fatal(err)

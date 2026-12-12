@@ -78,9 +78,8 @@ func TestEncodeResponseWithTerminalRejectsCategoryMismatch(t *testing.T) {
 	}
 }
 
-func TestLegacyEncodeResponseIgnoresTerminal(t *testing.T) {
+func TestLegacyEncodeResponse(t *testing.T) {
 	resp := terminalResponseIR(ir.StopEndTurn)
-	resp.Terminal = &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
 	out, losses, err := EncodeResponse(resp)
 	if err != nil {
 		t.Fatal(err)

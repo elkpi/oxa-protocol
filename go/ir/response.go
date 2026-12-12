@@ -22,9 +22,6 @@ type Response struct {
 	StopReason   StopReason
 	StopSequence string // set only when StopReason == stop_sequence, then non-empty
 	Usage        Usage
-	// Terminal is non-document companion data for an explicit entry; it is
-	// never serialized and default entries leave it nil (spec/01 §4.1).
-	Terminal *Terminal
 }
 
 // Usage carries token counts and optional granularity details (spec/01 s4.2).

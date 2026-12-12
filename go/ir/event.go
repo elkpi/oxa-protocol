@@ -49,7 +49,7 @@ type MessageDelta struct {
 	Usage        Usage
 	// Terminal rides on the final delta only for an explicit streaming entry;
 	// it is not serialized and default entries leave it nil (spec/01 §5.1).
-	Terminal *Terminal
+	Terminal *Terminal `json:"-"`
 }
 
 // MessageDone terminates the stream.

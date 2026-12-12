@@ -6,40 +6,39 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
-func TestEncodeResponseWithTerminalOnanthropic(t *testing.T) {
+func TestEncodeResponseWithTerminalOnAnthropic(t *testing.T) {
 	text := []ir.Block{ir.TextBlock{Text: "hi"}}
-	completed := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn, Content: text,
-		Terminal: &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}}
-	if out, _, err := EncodeResponseWithTerminal(completed, completed.Terminal); err != nil || out == nil {
+	completedTerminal := &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}
+	completed := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn, Content: text}
+	if out, _, err := EncodeResponseWithTerminal(completed, completedTerminal); err != nil || out == nil {
 		t.Fatalf("completed: %v %v", out, err)
 	}
 
+	refusalTerminal := &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}
 	refusal := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopRefusal,
-		Content:  []ir.Block{ir.RefusalBlock{Refusal: "no"}},
-		Terminal: &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}}
-	if out, _, err := EncodeResponseWithTerminal(refusal, refusal.Terminal); err != nil || out == nil {
+		Content: []ir.Block{ir.RefusalBlock{Refusal: "no"}}}
+	if out, _, err := EncodeResponseWithTerminal(refusal, refusalTerminal); err != nil || out == nil {
 		t.Fatalf("refusal: %v %v", out, err)
 	}
 
-	failed := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopOther, Content: text,
-		Terminal: &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}}
-	out, losses, err := EncodeResponseWithTerminal(failed, failed.Terminal)
+	failedTerminal := &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	failed := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopOther, Content: text}
+	out, losses, err := EncodeResponseWithTerminal(failed, failedTerminal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out != nil {
 		t.Fatalf("failed: out = %+v, want nil", out)
 	}
-	want := ir.TerminalNotEncodableLoss(failed.Terminal)
+	want := ir.TerminalNotEncodableLoss(failedTerminal)
 	if len(losses) != 1 || losses[0] != want {
 		t.Fatalf("losses = %+v, want %+v", losses, want)
 	}
 }
 
-func TestLegacyEncodeResponseIgnoresTerminalOnanthropic(t *testing.T) {
+func TestLegacyEncodeResponseOnAnthropic(t *testing.T) {
 	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn,
-		Content:  []ir.Block{ir.TextBlock{Text: "hi"}},
-		Terminal: &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}}
+		Content: []ir.Block{ir.TextBlock{Text: "hi"}}}
 	out, losses, err := EncodeResponse(resp)
 	if err != nil || out == nil || len(losses) != 0 {
 		t.Fatalf("legacy: %v %v %+v", out, err, losses)

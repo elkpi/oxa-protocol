@@ -27,6 +27,34 @@ type Terminal struct {
 	Native string
 }
 
+// ToolCallPresence classifies the tool-call block forms present in content.
+// Any covers all three forms; FunctionLike covers ordinary and custom calls;
+// Function covers only ordinary function calls.
+type ToolCallPresence struct {
+	Any          bool
+	FunctionLike bool
+	Function     bool
+}
+
+// ClassifyToolCalls reports which tool-call block forms occur in blocks.
+func ClassifyToolCalls(blocks []Block) ToolCallPresence {
+	var presence ToolCallPresence
+	for _, block := range blocks {
+		switch block.(type) {
+		case ToolUseBlock:
+			presence.Any = true
+			presence.FunctionLike = true
+			presence.Function = true
+		case CustomToolUseBlock:
+			presence.Any = true
+			presence.FunctionLike = true
+		case ApplyPatchToolUseBlock:
+			presence.Any = true
+		}
+	}
+	return presence
+}
+
 // TerminalNotEncodableLoss is the single refusal loss of a terminal state the
 // target face cannot represent (spec/02 §4.2). The detail carries only the
 // closed-set category, never an upstream message.

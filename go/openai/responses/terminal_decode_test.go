@@ -68,13 +68,10 @@ func TestDecodeResponseWithTerminalMapsNativeStatuses(t *testing.T) {
 	}
 }
 
-func TestDecodeResponseLegacyEntryLeavesTerminalNil(t *testing.T) {
-	resp, losses, err := DecodeResponse(terminalResponse(StatusFailed))
+func TestDecodeResponseLegacyEntry(t *testing.T) {
+	_, losses, err := DecodeResponse(terminalResponse(StatusFailed))
 	if err != nil || len(losses) != 1 {
 		t.Fatalf("decode: %v %+v", err, losses)
-	}
-	if resp.Terminal != nil {
-		t.Fatalf("legacy entry returned terminal %+v", resp.Terminal)
 	}
 }
 
