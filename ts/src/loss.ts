@@ -1,6 +1,7 @@
 /** Why a valid source value could not be represented exactly. */
 export type LossReason =
   | "unmapped-field"
+  | "unmapped-standard-field"
   | "unmapped-value"
   | "unsupported-semantic"
   | "degraded";

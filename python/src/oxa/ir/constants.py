@@ -125,11 +125,15 @@ DeltaType = Literal[
 
 # Loss reasons (spec/02 §3)
 LOSS_UNMAPPED_FIELD: Final = "unmapped-field"
+# spec/02 §4.1: a response member the face's own protocol declares that the IR
+# does not model. Response payloads only.
+LOSS_UNMAPPED_STANDARD_FIELD: Final = "unmapped-standard-field"
 LOSS_UNMAPPED_VALUE: Final = "unmapped-value"
 LOSS_UNSUPPORTED_SEMANTIC: Final = "unsupported-semantic"
 LOSS_DEGRADED: Final = "degraded"
 LossReason = Literal[
     "unmapped-field",
+    "unmapped-standard-field",
     "unmapped-value",
     "unsupported-semantic",
     "degraded",
@@ -184,6 +188,7 @@ __all__ = [
     "DELTA_TYPE_CITATION",
     "DeltaType",
     "LOSS_UNMAPPED_FIELD",
+    "LOSS_UNMAPPED_STANDARD_FIELD",
     "LOSS_UNMAPPED_VALUE",
     "LOSS_UNSUPPORTED_SEMANTIC",
     "LOSS_DEGRADED",

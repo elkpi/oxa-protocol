@@ -10,6 +10,11 @@ pub struct Config {
     /// Caller-supplied model-name table (spec/03 §2). Lookup is exact-match
     /// with identity fallback; the table applies on both conversion directions.
     pub models: Option<Table>,
+    /// spec/19 N-AUD-2: opts request encoding into rendering plain wav/mp3
+    /// inline audio as the nested `input_audio` object. Default off: inline
+    /// audio is then an `audio_url` data URL, the only inline shape the Codex
+    /// content model defines.
+    pub official_audio_output: bool,
 }
 
 impl Config {
@@ -17,6 +22,16 @@ impl Config {
     pub fn with_model_map(table: Table) -> Self {
         Config {
             models: Some(table),
+            ..Config::default()
+        }
+    }
+
+    /// Opts request encoding into rendering plain wav/mp3 inline audio as the
+    /// nested `input_audio` object (spec/19 N-AUD-2).
+    pub fn with_official_audio_output() -> Self {
+        Config {
+            official_audio_output: true,
+            ..Config::default()
         }
     }
 

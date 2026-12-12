@@ -81,6 +81,8 @@ The wire objects in scope are:
 | `input[type=function_call]` (consecutive run, incl. adjacent assistant message items) | one assistant message; `ToolUseBlock`s after any text blocks | N-R-5 |
 | `input[type=function_call_output]` (consecutive run) | one user message of `ToolResultBlock`s | N-R-6 |
 | `input[type=reasoning].summary[]` | assistant `ThinkingBlock`s | N-R-13; accepts `summary_text` and legacy `output_text` in encounter order |
+| `input[type=message\|function_call\|function_call_output\|reasoning\|custom_tool_call\|custom_tool_call_output].id` and the same members on `output[]` and streamed output items | — | protocol item identity the IR does not carry; recognized and dropped with no loss (N-R-13) |
+| `input[type=message\|function_call\|function_call_output\|reasoning\|custom_tool_call\|custom_tool_call_output].status` and the same members on `output[]` and streamed output items | — | protocol item lifecycle state the IR does not carry; recognized and dropped with no loss (N-R-13) |
 | `input[type=web_search_call]` | assistant `WebSearchCallBlock` | N-R-16; joined to the surrounding assistant run and ordered with tool calls |
 | `tools[].{name,description,parameters}` | `Tools[].{Name,Description,InputSchema}` | flat form; schema bytes carried verbatim (INV-1) |
 | `tools[type=namespace/toolbox]` | `Tools[]` | flattened with `<name>.` prefix; container preserved in native annotation (N-R-15) |
@@ -138,27 +140,68 @@ always renders as a string.
 | `model` | `Response.Model` | via model map |
 | `usage.input_tokens` | `Usage.InputTokens` | |
 | `usage.output_tokens` | `Usage.OutputTokens` | |
-| `usage.input_token_details.cached_tokens` | `Usage.InputTokensDetails.CachedTokens` | 1:1 (since 2.0) |
-| `usage.output_token_details.reasoning_tokens` | `Usage.OutputTokensDetails.ReasoningTokens` | 1:1 (since 2.0) |
+| `usage.input_tokens_details.cached_tokens` | `Usage.InputTokensDetails.CachedTokens` | 1:1 (since 2.0) |
+| `usage.output_tokens_details.reasoning_tokens` | `Usage.OutputTokensDetails.ReasoningTokens` | 1:1 (since 2.0) |
 | `usage.total_tokens` | — | DERIVED, exempt (recomputed on encode) |
 | `usage` absent | zero usage | ENVELOPE-exempt, no loss |
 | `object`, `output[].id`, `output[].status`, `output[].role` | — | ENVELOPE, exempt |
 | empty `annotations` | — | ENVELOPE, exempt; non-empty `annotations` map to TextBlock.Citations (N-R-18, since 2.5.0) |
 | output content `type` ≠ `output_text` | — | unsupported-semantic loss |
 
-`status` mapping (N-R-11): `error` present or `status` `"failed"` → IR
-`other` plus an unsupported-semantic loss naming the error; `completed` →
-`tool_use` when any function_call item was converted, else `end_turn`;
-`incomplete` with `incomplete_details.reason` `max_output_tokens` →
-`max_tokens` loss-free; `incomplete` with any other reason → `other` plus
-an unmapped-value loss; any other status is a structural error. On encode
-the inverse mapping is used: `end_turn` and `tool_use` render
+**Usage detail member names.** The Responses schema spells the usage detail
+members `input_tokens_details` and `output_tokens_details`. Earlier revisions
+of this mapping named them `input_token_details` and `output_token_details`,
+which the protocol does not define. A decoder accepts both spellings and maps
+either to the same IR fields, so a caller that sends the earlier spelling keeps
+working. An encoder emits the protocol's spelling. A `null` member is absent;
+a member that is not an object, or a detail value that is not an integer, is a
+structural error; two non-null spellings for the same detail are a structural
+error. `input_tokens_details` takes precedence only when the earlier spelling
+is absent or null. A present detail object MUST carry its IR-known count
+(`cached_tokens` or `reasoning_tokens`) as a non-negative integer; a missing
+count is a structural error and is never synthesized as zero. An explicit
+zero is preserved as an IR zero detail, which is distinct from an absent
+detail ([01 §4.2](01-intermediate-representation.md#42-usage)). A `null`
+`usage` member is absent and yields zero usage, not a structural error. Within a
+present usage object, omitted `input_tokens` or `output_tokens` defaults to zero;
+a present value, including `null`, MUST be a non-negative signed int64 integer.
+This rule applies to both non-streaming responses and terminal stream events.
+
+**Standard unmapped response members (spec/02 §4.1).** The OpenAI Responses
+schema declares the following response members, and the IR has no field that
+carries them. On decode each is dropped with one `unmapped-standard-field`
+loss at its source path:
+
+| Position | Members |
+|---|---|
+| response | `service_tier` |
+| `usage.input_tokens_details` | `cache_write_tokens`, `cache_write_tokens_details` |
+
+`usage.input_tokens_details.cached_tokens` and
+`usage.output_tokens_details.reasoning_tokens` are mapped and are not in this
+list. Every other unmodeled response member, including a member the protocol
+adds later, reports `unmapped-field`. This includes extra members under the
+legacy `usage.input_token_details` spelling: only the protocol spelling has
+the standard-member classification listed above.
+
+`status` mapping (N-R-11): a non-null `error` member present or `status`
+`"failed"` → IR `other` plus an unsupported-semantic loss naming the error,
+except `error.code: "refusal"` which maps to `refusal` loss-free (N-R-20);
+`completed` → `tool_use` when any function_call item was converted, else
+`end_turn`; `incomplete` with `incomplete_details.reason`
+`max_output_tokens` → `max_tokens` loss-free; `incomplete` with any other
+reason → `other` plus an unmapped-value loss; any other status is a
+structural error. A `null` `error` member is absent, like an omitted one.
+On encode the inverse mapping is used: `end_turn` and `tool_use` render
 `status: "completed"`, `max_tokens` renders `status: "incomplete"` with
 `incomplete_details.reason` `"max_output_tokens"` (loss-free), `refusal`
 renders `status: "failed"` with `error {code: "refusal"}`, and
 `stop_sequence` renders `status: "completed"` plus an unmapped-value loss
 (Responses carries no stop-sequence identity); an IR stop reason outside
-the five known values is a structural error.
+the five known values is a structural error. In a streaming terminal event,
+these losses are rooted at that event's `response` member (for example
+`response.error` or `response.incomplete_details.reason`), because the
+streaming source document nests the response object.
 
 ## 5. Envelope rendering defaults (IR → RE)
 
@@ -169,7 +212,8 @@ values and records no loss (from-ir rendering defaults,
 `fc_abc123` for function_call items), output-item
 `status: "completed"` and `role: "assistant"`, `annotations: []` on
 every output_text part, and `usage.total_tokens` recomputed as input +
-output.
+output. A derived total outside the signed 64-bit range is a structural
+error, and the encoder MUST NOT emit the response.
 
 ## 6. Streaming Event Mapping
 
@@ -252,7 +296,9 @@ Each rule has a stable ID usable as a vector tag.
   consecutive `function_call_output` items converts to one IR user
   message whose content is the ordered list of `ToolResultBlock`s, one
   per item, keyed by `call_id`, each with content `[TextBlock(output)]`
-  (INV-4). On encode, each IR `ToolResultBlock` renders as one
+  (INV-4). An `output` array element that is not an object is a structural
+  error; an object element whose `type` is unknown or unsupported records one
+  `unsupported-semantic` loss. On encode, each IR `ToolResultBlock` renders as one
   `function_call_output` item whose `output` is the concatenation of the
   result's text blocks; non-text result content is an
   unsupported-semantic loss, and a true `IsError` records an
@@ -311,9 +357,19 @@ Each rule has a stable ID usable as a vector tag.
   parts records only the per-part losses, not an additional empty-summary
   loss. A non-empty `encrypted_content` string becomes an
   `EncryptedContentBlock` after that item's summary `ThinkingBlock`s (since
-  2.5.2). The ciphertext is opaque: converters MUST NOT decode it or copy it
-  into a loss detail. An empty summary plus `encrypted_content` is convertible
-  content and does not also record the empty-summary loss. On encode, each
+  2.5.2). A JSON `null` is absent, the same as a missing member or an empty
+  string, on a request item, a response item, and a streaming output-item
+  snapshot; any other non-string on a reasoning item is a structural error. A
+  non-string `encrypted_content` on a non-reasoning item is the item's own
+  `unmapped-field` loss. The ciphertext is opaque: converters MUST NOT decode
+  it or copy it into a loss detail. An empty summary plus a non-empty
+  `encrypted_content` string is convertible content and does not also record
+  the empty-summary loss. An `id` or `status` on a `message`,
+  `function_call`, `function_call_output`, `reasoning`, `custom_tool_call`, or
+  `custom_tool_call_output` item — in a request, a response, or a streamed
+  output-item event — is protocol identity or lifecycle state the IR does not
+  carry: it is recognized and dropped with no loss. `call_id`
+  remains the tool-call identity. On encode, each
   contiguous group of `ThinkingBlock`s followed by an optional
   `EncryptedContentBlock` in an assistant message renders as a `reasoning`
   item carrying that `encrypted_content`. A standalone `EncryptedContentBlock`

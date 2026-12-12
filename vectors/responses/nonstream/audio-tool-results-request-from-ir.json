@@ -1,6 +1,6 @@
 {
   "name": "responses.nonstream.audio-tool-results-request-from-ir",
-  "description": "IR function and custom tool result audio encodes into Codex-compatible output arrays, including an explicit empty text part.",
+  "description": "By default, IR function and custom tool result audio encodes into Responses output arrays as a data URL and a file_id, including an explicit empty text part.",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "from-ir",

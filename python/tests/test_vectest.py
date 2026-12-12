@@ -22,6 +22,53 @@ from oxa.vectest import (
 
 
 class VectestHarnessTest(unittest.TestCase):
+    def test_tagged_encode_options_are_scoped_to_target_and_direction(self) -> None:
+        from dataclasses import replace
+
+        from oxa.openai import responses
+        from oxa.vectest.runner import _tagged_encode_options, run_nonstream_vector
+
+        self.assertEqual(
+            _tagged_encode_options(["gemini-compat-encode"], "anthropic", True), {}
+        )
+        self.assertEqual(
+            _tagged_encode_options(
+                ["gemini-compat-encode"], "chatcompletions", True
+            ),
+            {"gemini_compat_output": True},
+        )
+        self.assertEqual(
+            _tagged_encode_options(
+                ["official-audio-encode"], "chatcompletions", True
+            ),
+            {},
+        )
+        self.assertEqual(
+            _tagged_encode_options(["official-audio-encode"], "responses", True),
+            {"official_audio_output": True},
+        )
+        # The audio option is request-only; a response encoder has no such
+        # keyword, so a tagged response vector runs through the real runner.
+        self.assertEqual(
+            _tagged_encode_options(["official-audio-encode"], "responses", False),
+            {},
+        )
+        root = find_repo_root()
+        assert root is not None
+        base = next(
+            vector
+            for vector in load_vectors(root, "responses", "nonstream")
+            if vector.name == "responses.nonstream.annotations-response-from-ir"
+        )
+        tagged = replace(base, tags=[*base.tags, "official-audio-encode"])
+        run_nonstream_vector(
+            tagged,
+            responses.decode_request,
+            responses.decode_response,
+            responses.encode_request,
+            responses.encode_response,
+        )
+
     def test_find_repo_root(self) -> None:
         root = find_repo_root()
         self.assertIsNotNone(root)
@@ -72,8 +119,19 @@ class VectestHarnessTest(unittest.TestCase):
             ("interactions", "stream"),
         ):
             vectors.extend(load_vectors(root, face, mode))
-        self.assertEqual(len(vectors), 927)
-        self.assertEqual(sum(v.spec_version == "0.2.0" for v in vectors), 420)
+        manifest = json.loads((root / "vectors" / "manifest.json").read_text())
+        self.assertEqual(len(vectors), len(manifest["vectors"]))
+        self.assertEqual(
+            sum(v.spec_version == "0.2.0" for v in vectors),
+            sum(
+                1
+                for item in manifest["vectors"]
+                if json.loads(
+                    (root / "vectors" / item["file"]).read_text(encoding="utf-8")
+                )["spec_version"]
+                == "0.2.0"
+            ),
+        )
 
     def test_compare_json_treats_supported_spec_versions_as_transitional_equivalents(self) -> None:
         compare_json(

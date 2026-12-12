@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from oxa.ir import (
@@ -23,6 +23,39 @@ from oxa.ir import (
 from oxa.modelmap import Table
 from oxa.vectest.compare import compare_json, compare_losses
 from oxa.vectest.load import Vector
+
+
+# Encode options implied by a vector's tags, keyed to the target protocol each
+# option belongs to. A face ignores tags it does not define. Request-only
+# options are never passed to a response encoder.
+TAGGED_ENCODE_OPTIONS: dict[str, tuple[str, bool, dict[str, Any]]] = {
+    # N-CC-18
+    "gemini-compat-encode": (
+        "chatcompletions",
+        False,
+        {"gemini_compat_output": True},
+    ),
+    # spec/19 N-AUD-2
+    "official-audio-encode": (
+        "responses",
+        True,
+        {"official_audio_output": True},
+    ),
+}
+
+
+def _tagged_encode_options(
+    tags: Sequence[str], target_protocol: str | None, is_request: bool
+) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    for tag, (protocol, request_only, option) in TAGGED_ENCODE_OPTIONS.items():
+        if (
+            tag in tags
+            and target_protocol == protocol
+            and (not request_only or is_request)
+        ):
+            options.update(option)
+    return options
 
 
 def run_nonstream_vector(
@@ -47,22 +80,20 @@ def run_nonstream_vector(
         compare_losses(vector.expected_losses, losses)
 
     elif vector.conversion == "from-ir":
-        # N-CC-18: tagged vectors opt into Gemini-compatible signature output.
-        compat = "gemini-compat-encode" in vector.tags
+        # A vector's tags carry its encode options. Each keyword is passed only
+        # when its tag is present, so a face without that option keeps working
+        # with its plain signature.
+        options = _tagged_encode_options(
+            vector.tags,
+            vector.target.protocol if vector.target else None,
+            vector.is_request(),
+        )
         if vector.is_request():
             ir_req = load_request(vector.input)
-            actual_wire, losses = (
-                encode_request(ir_req, table, gemini_compat_output=True)
-                if compat
-                else encode_request(ir_req, table)
-            )
+            actual_wire, losses = encode_request(ir_req, table, **options)
         else:
             ir_resp = load_response(vector.input)
-            actual_wire, losses = (
-                encode_response(ir_resp, table, gemini_compat_output=True)
-                if compat
-                else encode_response(ir_resp, table)
-            )
+            actual_wire, losses = encode_response(ir_resp, table, **options)
 
         assert vector.expected_output is not None, (
             f"vector {vector.name}: expected_output is missing"
@@ -83,13 +114,12 @@ def run_cross_vector(
     table: Table | None = None,
 ) -> None:
     """Executes a cross-protocol vector: source decode -> IR -> target encode."""
-    # N-CC-18: a chatcompletions target honors gemini-compat-encode.
-    target_kwargs: dict[str, Any] = {}
-    if (
-        vector.target.protocol == "chatcompletions"
-        and "gemini-compat-encode" in vector.tags
-    ):
-        target_kwargs["gemini_compat_output"] = True
+    # A vector's tags carry the target encoder's encode options.
+    target_kwargs = _tagged_encode_options(
+        vector.tags,
+        vector.target.protocol if vector.target else None,
+        vector.is_request(),
+    )
     if vector.is_request():
         ir_req, dec_losses = source_decode_request(vector.input, vector.input_raw, table)
         actual_wire, enc_losses = target_encode_request(ir_req, table, **target_kwargs)

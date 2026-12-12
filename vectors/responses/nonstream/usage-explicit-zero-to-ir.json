@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.usage-explicit-zero-to-ir",
+  "description": "An explicit zero usage detail count maps to IR zero detail, distinct from an absent detail (spec/01 s4.2, spec/11 s4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}},
+  "expected_losses": [],
+  "tags": ["response", "usage"]
+}

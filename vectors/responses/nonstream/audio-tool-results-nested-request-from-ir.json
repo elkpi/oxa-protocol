@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.audio-tool-results-nested-request-from-ir",
+  "description": "With official_audio_output enabled, plain wav tool-result audio encodes as the nested input_audio object in both function and custom output arrays, while file references stay file_id.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol":"responses"},
+  "target": {"protocol":"responses"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"f","name":"record","input":"{}"},{"type":"custom_tool_use","id":"c","name":"run","input":"play"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"f","content":[{"type":"text","text":"clip"},{"type":"text","text":""},{"type":"audio","source":{"type":"inline","media_type":"audio/mpeg","data":"QUJD"}}]},{"type":"custom_tool_result","tool_use_id":"c","output":[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="}},{"type":"audio","source":{"type":"reference","provider":"openai","reference_type":"file_id","value":"file_1"}},{"type":"text","text":"done"}]}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"record","arguments":"{}"},{"type":"custom_tool_call","call_id":"c","name":"run","input":"play"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_text","text":"clip"},{"type":"input_text","text":""},{"type":"input_audio","input_audio":{"data":"QUJD","format":"mp3"}}]},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"}},{"type":"input_audio","file_id":"file_1"},{"type":"input_text","text":"done"}]}]},
+  "expected_losses": [],
+  "tags": ["audio","request","tool-result","n-aud-2","official-audio-encode"]
+}

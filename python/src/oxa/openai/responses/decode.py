@@ -573,6 +573,8 @@ def decode_response(
         elif kind == ITEM_TYPE_REASONING:
             summary = item.get("summary", [])
             enc = item.get("encrypted_content")
+            if enc is not None and not isinstance(enc, str):
+                raise ValueError(f"responses: output[{item_index}].encrypted_content must be a string")
             if not summary and not enc:
                 losses.append(
                     loss(
@@ -662,8 +664,7 @@ def decode_response(
                 for part_index, part in enumerate(output):
                     path = f"output[{item_index}].output[{part_index}]"
                     if not isinstance(part, dict):
-                        losses.append(loss(path, "type", LOSS_UNSUPPORTED_SEMANTIC, "custom tool output content is not supported"))
-                        continue
+                        raise ValueError(f"responses: {path} must be an object")
                     if part.get("type") == "input_text":
                         mapped.append(TextBlock(text=part.get("text", "")))
                     elif part.get("type") == "input_image":
@@ -677,7 +678,6 @@ def decode_response(
                 calls.append(CustomToolResultBlock(tool_use_id=item.get("call_id", ""), output=mapped))
             else:
                 raise ValueError(f"responses: output[{item_index}].output must be a string or array")
-            has_tool_use = True
         elif kind == "compaction":
             cipher, ident, created = _compaction_fields(item, f"output[{item_index}]")
             compactions.append(CompactionItemBlock(encrypted_content=cipher, id=ident, created_by=created))
@@ -714,22 +714,31 @@ def decode_response(
     if table is not None:
         model = table.map(model)
 
-    usage_raw = wire.get("usage", {})
-    input_details = usage_raw.get("input_token_details")
-    output_details = usage_raw.get("output_token_details")
+    usage_raw = wire.get("usage")
+    if usage_raw is None:
+        usage_raw = {}
+    elif not isinstance(usage_raw, dict):
+        raise TypeError("responses: usage must be an object")
+    input_details = _usage_details(usage_raw, "input_tokens_details", "input_token_details")
+    output_details = _usage_details(usage_raw, "output_tokens_details", "output_token_details")
+    cached = (
+        _usage_count(input_details, "cached_tokens", "usage.input_tokens_details.cached_tokens")
+        if input_details is not None
+        else None
+    )
+    reasoning = (
+        _usage_count(output_details, "reasoning_tokens", "usage.output_tokens_details.reasoning_tokens")
+        if output_details is not None
+        else None
+    )
     usage = Usage(
-        input_tokens=int(usage_raw.get("input_tokens", 0)),
-        output_tokens=int(usage_raw.get("output_tokens", 0)),
+        input_tokens=_usage_total(usage_raw, "input_tokens"),
+        output_tokens=_usage_total(usage_raw, "output_tokens"),
         input_tokens_details=(
-            InputTokensDetails(cached_tokens=int(input_details["cached_tokens"]))
-            if isinstance(input_details, dict) and input_details.get("cached_tokens") is not None
-            else None
+            InputTokensDetails(cached_tokens=cached) if cached is not None else None
         ),
         output_tokens_details=(
-            OutputTokensDetails(reasoning_tokens=int(output_details["reasoning_tokens"]))
-            if isinstance(output_details, dict)
-            and output_details.get("reasoning_tokens") is not None
-            else None
+            OutputTokensDetails(reasoning_tokens=reasoning) if reasoning is not None else None
         ),
     )
 
@@ -745,7 +754,66 @@ def decode_response(
     )
 
 
-def decode_status(wire: dict[str, Any], has_tool_use: bool) -> tuple[str, list[Loss]]:
+def _usage_count(details: dict[str, Any], name: str, path: str) -> int | None:
+    """A token count inside a usage detail object.
+
+    Missing is absent; any present value, null included, must be an integer
+    (spec/11 §4).
+    """
+    if name not in details:
+        raise TypeError(f"responses: {path} must be a non-negative integer")
+    value = details[name]
+    if type(value) is not int or value < 0 or value > 2**63 - 1:
+        raise TypeError(f"responses: {path} must be a non-negative integer")
+    return value
+
+
+def _usage_total(usage_raw: dict[str, Any], name: str) -> int:
+    """A required usage total: absent is zero, present must be a non-negative
+    integer within int64 (spec/01 §4.2)."""
+    value = usage_raw.get(name, 0)
+    if type(value) is not int or value < 0 or value > 2**63 - 1:
+        raise TypeError(f"responses: usage.{name} must be a non-negative integer")
+    return value
+
+
+def _derived_total(input_tokens: int, output_tokens: int) -> int:
+    """Recomputes usage.total_tokens; a value outside int64 is structural
+    (spec/11 §5)."""
+    if (
+        type(input_tokens) is not int
+        or type(output_tokens) is not int
+        or input_tokens < 0
+        or output_tokens < 0
+    ):
+        raise TypeError("responses: usage tokens must be non-negative integers")
+    total = input_tokens + output_tokens
+    if total > 2**63 - 1:
+        raise TypeError("responses: derived total_tokens exceeds int64")
+    return total
+
+
+def _usage_details(
+    usage_raw: dict[str, Any], primary_name: str, legacy_name: str
+) -> dict[str, Any] | None:
+    """One usage detail under the protocol's spelling or the earlier one.
+
+    A null member is absent; two non-null spellings are ambiguous; a non-object
+    value is a structural error (spec/11 §4).
+    """
+    primary = usage_raw.get(primary_name)
+    legacy = usage_raw.get(legacy_name)
+    if primary is not None and legacy is not None:
+        raise ValueError(f"responses: usage has both {primary_name} and {legacy_name}")
+    value = primary if primary is not None else legacy
+    if value is not None and not isinstance(value, dict):
+        raise TypeError(f"responses: usage.{primary_name} must be an object")
+    return value
+
+
+def decode_status(
+    wire: dict[str, Any], has_tool_use: bool, prefix: str = ""
+) -> tuple[str, list[Loss]]:
     if wire.get("error"):
         error = wire["error"]
         code = error.get("code")
@@ -756,7 +824,7 @@ def decode_status(wire: dict[str, Any], has_tool_use: bool) -> tuple[str, list[L
             STOP_OTHER,
             [
                 loss(
-                    "error",
+                    f"{prefix}error",
                     "error",
                     LOSS_UNSUPPORTED_SEMANTIC,
                     f"failed Responses response carries error {code!r}: {msg}",
@@ -776,7 +844,7 @@ def decode_status(wire: dict[str, Any], has_tool_use: bool) -> tuple[str, list[L
             return STOP_MAX_TOKENS, []
         return STOP_OTHER, [
             loss(
-                "incomplete_details.reason",
+                f"{prefix}incomplete_details.reason",
                 "reason",
                 LOSS_UNMAPPED_VALUE,
                 f"Responses incomplete_details reason {reason!r} has no IR equivalent",
@@ -785,7 +853,7 @@ def decode_status(wire: dict[str, Any], has_tool_use: bool) -> tuple[str, list[L
     if status == STATUS_FAILED:
         return STOP_OTHER, [
             loss(
-                "error",
+                f"{prefix}error",
                 "error",
                 LOSS_UNSUPPORTED_SEMANTIC,
                 "failed Responses response carries no error object",
@@ -793,7 +861,7 @@ def decode_status(wire: dict[str, Any], has_tool_use: bool) -> tuple[str, list[L
         ]
     return STOP_OTHER, [
         loss(
-            "status",
+            f"{prefix}status",
             "status",
             LOSS_UNMAPPED_VALUE,
             f"Responses status {status!r} has no IR equivalent",

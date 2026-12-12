@@ -1,0 +1,19 @@
+{
+  "name": "responses.stream.refusal-to-ir",
+  "description": "A failed terminal event with error code refusal maps to the refusal stop reason without a loss (spec/11 N-R-20).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type": "response.created", "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "failed", "model": "m", "error": {"code": "refusal", "message": "no"}, "output": []}}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "r", "model": "m"},
+    {"type": "message_delta", "stop_reason": "refusal", "usage": {"input_tokens": 0, "output_tokens": 0}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "n-r-11", "n-r-20"]
+}

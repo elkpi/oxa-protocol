@@ -1,0 +1,33 @@
+{
+  "name": "responses.stream.ambiguous-snapshot-identity-to-ir",
+  "description": "Two streamed items share an id and type. The terminal snapshot identity is ambiguous, so absorption declines and the supported item's extension keeps its loss (spec/02 §4, spec/20 N-S-3).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol":"responses"},
+  "input": {"events":[
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"same_id","role":"user","status":"in_progress","content":[]}},
+    {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"message","id":"same_id","role":"user","status":"completed","content":[]}},
+    {"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"message","id":"same_id","role":"assistant","status":"in_progress","content":[]}},
+    {"type":"response.content_part.added","sequence_number":4,"output_index":1,"item_id":"same_id","content_index":0,"part":{"type":"output_text","text":""}},
+    {"type":"response.output_text.delta","sequence_number":5,"output_index":1,"item_id":"same_id","content_index":0,"delta":"ok"},
+    {"type":"response.output_text.done","sequence_number":6,"output_index":1,"item_id":"same_id","content_index":0,"text":"ok"},
+    {"type":"response.content_part.done","sequence_number":7,"output_index":1,"item_id":"same_id","content_index":0,"part":{"type":"output_text","text":"ok"}},
+    {"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"type":"message","id":"same_id","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}},
+    {"type":"response.completed","sequence_number":9,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"same_id","role":"user","status":"completed","content":[]},{"type":"message","id":"same_id","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok","vendor_term":null}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [
+    {"path":"output[0]","field":"type","reason":"unsupported-semantic"},
+    {"path":"response.output[1].content[0].vendor_term","field":"vendor_term","reason":"unmapped-field"}
+  ],
+  "tags": ["stream", "loss", "absorption", "n-s-3"]
+}

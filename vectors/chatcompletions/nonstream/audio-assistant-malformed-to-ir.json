@@ -1,0 +1,13 @@
+{
+  "name": "chatcompletions.nonstream.audio-assistant-malformed-to-ir",
+  "description": "Audio outside a request audio position is dropped with its loss, and its malformed payload is never validated (spec/19 N-AUD-1).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {"model": "m", "messages": [{"role": "user", "content": "go"}, {"role": "assistant", "content": [{"type": "text", "text": "keep"}, {"type": "input_audio", "input_audio": 42}]}]},
+  "expected_ir": {"specVersion": "0.3.0", "model": "m", "messages": [{"role": "user", "content": [{"type": "text", "text": "go"}]}, {"role": "assistant", "content": [{"type": "text", "text": "keep"}]}]},
+  "expected_losses": [{"path": "messages[1].content[1]", "field": "type", "reason": "unsupported-semantic"}],
+  "tags": ["audio", "request", "n-aud-1", "loss"]
+}

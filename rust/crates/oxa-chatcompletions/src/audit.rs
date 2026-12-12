@@ -104,11 +104,17 @@ fn walk(
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
             walk(value, child, &field_path, base, audit, dropped, overrides)?;
         } else {
+            let reason =
+                if standard_members(name).is_some_and(|names| names.contains(&key.as_str())) {
+                    LossReason::UnmappedStandardField
+                } else {
+                    LossReason::UnmappedField
+                };
             audit.losses.push((
                 Loss {
                     path: field_path,
                     field: key.clone(),
-                    reason: LossReason::UnmappedField,
+                    reason,
                     detail: String::new(),
                 },
                 position,
@@ -425,6 +431,28 @@ pub(crate) fn audit_losses_with_dropped(
 
 pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<Vec<Loss>, Error> {
     audit_losses_with_dropped(raw, name, losses, &[], &BTreeMap::new())
+}
+
+/// Members that are standard for this position but that the IR does not
+/// model; they report unmapped-standard-field (spec/02 §4.1).
+fn standard_members(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "response" | "event" => Some(&["service_tier", "system_fingerprint"]),
+        "choice" | "choice_delta" => Some(&["logprobs"]),
+        "input_detail" => Some(&[
+            "audio_tokens",
+            "cache_write_tokens",
+            "image_tokens",
+            "text_tokens",
+        ]),
+        "output_detail" => Some(&[
+            "accepted_prediction_tokens",
+            "audio_tokens",
+            "rejected_prediction_tokens",
+            "text_tokens",
+        ]),
+        _ => None,
+    }
 }
 
 fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, &'static str)]> {

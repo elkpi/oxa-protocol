@@ -1,0 +1,19 @@
+{
+  "name": "responses.stream.null-error-completed-to-ir",
+  "description": "A null error member is absent, so a completed terminal event maps to end_turn without a loss.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type": "response.created", "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.completed", "response": {"id": "r", "object": "response", "status": "completed", "model": "m", "error": null, "output": []}}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "r", "model": "m"},
+    {"type": "message_delta", "stop_reason": "end_turn", "usage": {"input_tokens": 0, "output_tokens": 0}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "n-r-11"]
+}

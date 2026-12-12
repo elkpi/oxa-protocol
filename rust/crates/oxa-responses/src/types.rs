@@ -79,6 +79,15 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
+/// A reasoning `encrypted_content` is `string | null` (spec/11 N-R-13). Null is
+/// absent, the same as a missing member; any other non-string is an error.
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A Responses request.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -204,6 +213,7 @@ pub struct InputItem {
     #[serde(
         rename = "encrypted_content",
         default,
+        deserialize_with = "deserialize_nullable_string",
         skip_serializing_if = "String::is_empty"
     )]
     pub encrypted_content: String,
@@ -266,6 +276,16 @@ pub struct ContentPart {
     pub detail: Option<String>,
     #[serde(rename = "audio_url", default, skip_serializing_if = "Option::is_none")]
     pub audio_url: Option<String>,
+    /// The nested `input_audio` object, when the source carried a JSON
+    /// object there. A source member that is present but is not an object is
+    /// recorded by `input_audio_present` alone, so the payload is validated
+    /// only where audio is a recognized request input (spec/19 N-AUD-2).
+    #[serde(
+        rename = "input_audio",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input_audio: Option<AudioInputWire>,
     #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
     #[serde(rename = "file_url", default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +307,21 @@ pub struct ContentPart {
     /// Whether `file_id` was explicitly null in the input.
     #[serde(skip)]
     pub file_id_present: bool,
+    /// Whether `input_audio` was present in the input but was not a
+    /// well-formed `{data, format}` object (null, another JSON type, or an
+    /// object whose members are missing or not strings).
+    #[serde(skip)]
+    pub input_audio_present: bool,
+}
+
+/// The nested Responses input-audio payload: the same `{data, format}` object
+/// Chat Completions uses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AudioInputWire {
+    #[serde(default)]
+    pub data: String,
+    #[serde(default)]
+    pub format: String,
 }
 
 #[derive(Deserialize)]
@@ -302,9 +337,11 @@ struct ContentPartWire {
     #[serde(default)]
     detail: Option<String>,
     #[serde(rename = "audio_url", default)]
-    audio_url: Option<String>,
+    audio_url: Option<Value>,
+    #[serde(rename = "input_audio", default)]
+    input_audio: Option<Value>,
     #[serde(rename = "file_id", default)]
-    file_id: Option<String>,
+    file_id: Option<Value>,
     #[serde(rename = "file_url", default)]
     file_url: Option<String>,
     #[serde(rename = "file_data", default)]
@@ -325,16 +362,36 @@ impl<'de> Deserialize<'de> for ContentPart {
         D: serde::Deserializer<'de>,
     {
         let value = Value::deserialize(deserializer)?;
+        let is_audio = value
+            .as_object()
+            .and_then(|object| object.get("type"))
+            .and_then(Value::as_str)
+            == Some("input_audio");
         let present = value
             .as_object()
             .map(|object| {
-                let is_audio = object.get("type").and_then(Value::as_str) == Some("input_audio");
                 (
-                    is_audio && object.get("audio_url").is_some_and(Value::is_null),
-                    is_audio && object.get("file_id").is_some_and(Value::is_null),
+                    // Present but not a string (null included): at an audio
+                    // position decode_audio_part raises the structural error;
+                    // elsewhere the part's loss absorbs it.
+                    is_audio
+                        && object
+                            .get("audio_url")
+                            .is_some_and(|value| !value.is_string()),
+                    is_audio
+                        && object
+                            .get("file_id")
+                            .is_some_and(|value| !value.is_string()),
+                    // A nested member that is present but is not a well-formed
+                    // {data, format} object.
+                    is_audio
+                        && object.get("input_audio").is_some_and(|value| {
+                            !value.is_object()
+                                || serde_json::from_value::<AudioInputWire>(value.clone()).is_err()
+                        }),
                 )
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, false));
         let wire: ContentPartWire = serde_json::from_value(value)
             .map_err(|error| serde::de::Error::custom(error.to_string()))?;
         Ok(ContentPart {
@@ -343,15 +400,41 @@ impl<'de> Deserialize<'de> for ContentPart {
             refusal: wire.refusal,
             image_url: wire.image_url,
             detail: wire.detail,
-            audio_url: wire.audio_url,
-            file_id: wire.file_id,
+            audio_url: wire_string(wire.audio_url, is_audio, "audio_url")?,
+            // Record the nested object verbatim. Its members are validated
+            // only where audio is a recognized request input.
+            input_audio: match wire.input_audio {
+                // A malformed object is left as None; decode_audio_part turns
+                // it into a structural error at the audio positions only.
+                Some(value) if value.is_object() => {
+                    serde_json::from_value::<AudioInputWire>(value).ok()
+                }
+                _ => None,
+            },
+            file_id: wire_string(wire.file_id, is_audio, "file_id")?,
             file_url: wire.file_url,
             file_data: wire.file_data,
             filename: wire.filename,
             prompt_cache_breakpoint: wire.prompt_cache_breakpoint,
             audio_url_present: present.0,
             file_id_present: present.1,
+            input_audio_present: present.2,
         })
+    }
+}
+
+// A string member. For an input_audio part a wrong type is deferred to
+// decode_audio_part; for any other part it stays a structural error, so
+// input_file.file_id keeps its strict typing.
+fn wire_string<E>(value: Option<Value>, is_audio: bool, name: &str) -> Result<Option<String>, E>
+where
+    E: serde::de::Error,
+{
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) if is_audio => Ok(None),
+        Some(_) => Err(serde::de::Error::custom(format!("{name} must be a string"))),
     }
 }
 
@@ -504,6 +587,7 @@ pub struct OutputItem {
     #[serde(
         rename = "encrypted_content",
         default,
+        deserialize_with = "deserialize_nullable_string",
         skip_serializing_if = "String::is_empty"
     )]
     pub encrypted_content: String,
@@ -537,12 +621,15 @@ pub struct OutputItem {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// A custom-tool output string or ordered input-content list.
+/// A custom-tool output string or ordered input-content list. Any other JSON
+/// value is kept so a decoder can reject it as a structural error instead of
+/// failing the whole wire decode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OutputValue {
     Text(String),
     Parts(#[serde(serialize_with = "serialize_tool_output_parts")] Vec<ContentPart>),
+    Other(Value),
 }
 
 fn serialize_tool_output_parts<S>(parts: &[ContentPart], serializer: S) -> Result<S::Ok, S::Error>
@@ -638,21 +725,75 @@ where
 }
 
 /// Cached input-token breakdown from Responses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct InputTokenDetailsWire {
     #[serde(rename = "cached_tokens")]
     pub cached_tokens: i64,
 }
 
+impl<'de> Deserialize<'de> for InputTokenDetailsWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Only a JSON object is valid; a present count must be an integer
+        // (spec/11 §4).
+        let value = Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("input_tokens_details must be an object"))?;
+        let cached_tokens = fields
+            .get("cached_tokens")
+            .ok_or_else(|| {
+                serde::de::Error::custom("input_tokens_details.cached_tokens is required")
+            })?
+            .clone();
+        let cached_tokens = serde_json::from_value::<i64>(cached_tokens)
+            .map_err(|error| serde::de::Error::custom(error.to_string()))?;
+        if cached_tokens < 0 {
+            return Err(serde::de::Error::custom(
+                "input_tokens_details.cached_tokens must be a non-negative integer",
+            ));
+        }
+        Ok(InputTokenDetailsWire { cached_tokens })
+    }
+}
+
 /// Reasoning output-token breakdown from Responses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct OutputTokenDetailsWire {
     #[serde(rename = "reasoning_tokens")]
     pub reasoning_tokens: i64,
 }
 
+impl<'de> Deserialize<'de> for OutputTokenDetailsWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("output_tokens_details must be an object"))?;
+        let reasoning_tokens = fields
+            .get("reasoning_tokens")
+            .ok_or_else(|| {
+                serde::de::Error::custom("output_tokens_details.reasoning_tokens is required")
+            })?
+            .clone();
+        let reasoning_tokens = serde_json::from_value::<i64>(reasoning_tokens)
+            .map_err(|error| serde::de::Error::custom(error.to_string()))?;
+        if reasoning_tokens < 0 {
+            return Err(serde::de::Error::custom(
+                "output_tokens_details.reasoning_tokens must be a non-negative integer",
+            ));
+        }
+        Ok(OutputTokenDetailsWire { reasoning_tokens })
+    }
+}
+
 /// Responses token usage. `total_tokens` is an envelope-derived field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct UsageWire {
     #[serde(rename = "input_tokens")]
@@ -661,16 +802,87 @@ pub struct UsageWire {
     pub output_tokens: i64,
     #[serde(rename = "total_tokens")]
     pub total_tokens: i64,
+    // The protocol spells these input_tokens_details / output_tokens_details;
+    // the earlier input_token_details / output_token_details spelling is still
+    // accepted on decode (spec/11 §4).
     #[serde(
-        rename = "input_token_details",
+        rename = "input_tokens_details",
         skip_serializing_if = "Option::is_none"
     )]
     pub input_token_details: Option<InputTokenDetailsWire>,
     #[serde(
-        rename = "output_token_details",
+        rename = "output_tokens_details",
         skip_serializing_if = "Option::is_none"
     )]
     pub output_token_details: Option<OutputTokenDetailsWire>,
+}
+
+impl<'de> Deserialize<'de> for UsageWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Raw {
+            input_tokens: i64,
+            output_tokens: i64,
+            total_tokens: i64,
+            input_tokens_details: Option<Value>,
+            input_token_details: Option<Value>,
+            output_tokens_details: Option<Value>,
+            output_token_details: Option<Value>,
+        }
+        // One detail under the protocol's spelling or the earlier one: null is
+        // absent; two non-null spellings are ambiguous (spec/11 §4).
+        fn take<T, E>(
+            primary: Option<Value>,
+            legacy: Option<Value>,
+            primary_name: &str,
+            legacy_name: &str,
+        ) -> Result<Option<T>, E>
+        where
+            T: serde::de::DeserializeOwned,
+            E: serde::de::Error,
+        {
+            if primary.is_some() && legacy.is_some() {
+                return Err(E::custom(format!(
+                    "responses: usage has both {primary_name} and {legacy_name}"
+                )));
+            }
+            match primary.or(legacy) {
+                None => Ok(None),
+                Some(value) => serde_json::from_value(value)
+                    .map(Some)
+                    .map_err(|error| E::custom(error.to_string())),
+            }
+        }
+        // Only a JSON object is valid: a derived implementation would also
+        // accept the positional sequence form (spec/11 §4).
+        let value = Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom("usage must be an object"));
+        }
+        let raw =
+            Raw::deserialize(value).map_err(|error| serde::de::Error::custom(error.to_string()))?;
+        Ok(UsageWire {
+            input_tokens: raw.input_tokens,
+            output_tokens: raw.output_tokens,
+            total_tokens: raw.total_tokens,
+            input_token_details: take(
+                raw.input_tokens_details,
+                raw.input_token_details,
+                "input_tokens_details",
+                "input_token_details",
+            )?,
+            output_token_details: take(
+                raw.output_tokens_details,
+                raw.output_token_details,
+                "output_tokens_details",
+                "output_token_details",
+            )?,
+        })
+    }
 }
 
 /// Why a Responses response was incomplete.

@@ -25,6 +25,7 @@ import {
 
 export interface NonstreamEncodeOptions {
   readonly geminiCompatOutput?: boolean;
+  readonly officialAudioOutput?: boolean;
   // Record-typed so face-specific option unions (which carry disjoint extra
   // fields) stay assignable across adapters.
   readonly [key: string]: unknown;
@@ -43,13 +44,23 @@ export interface NonstreamVectorAdapter {
   ): ConversionResult<JsonObject>;
 }
 
-/** N-CC-18: encode options implied by a vector's tags. */
+// Encode options implied by a vector's tags. A face adapter reads only the
+// options it defines and ignores the rest.
+const TAGGED_ENCODE_OPTIONS: ReadonlyArray<
+  readonly [tag: string, option: NonstreamEncodeOptions]
+> = [
+  // N-CC-18
+  ["gemini-compat-encode", { geminiCompatOutput: true }],
+  // spec/19 N-AUD-2
+  ["official-audio-encode", { officialAudioOutput: true }],
+];
+
 function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
-  return strings((document.tags as readonly string[]) ?? [], "tags").includes(
-    "gemini-compat-encode",
-  )
-    ? { geminiCompatOutput: true }
-    : {};
+  const tags = (document.tags as readonly string[]) ?? [];
+  const options: Record<string, unknown> = {};
+  for (const [tag, option] of TAGGED_ENCODE_OPTIONS)
+    if (tags.includes(tag)) Object.assign(options, option);
+  return options;
 }
 
 export function runNonstreamVectors(
@@ -148,7 +159,11 @@ export function runCrossRequestVectors(
       ];
     assert.ok(target !== undefined, vector.name);
     const decoded = source.decodeRequest(object(document.input, "input"));
-    const encoded = target.encodeRequest(decoded.value);
+    // The vector's tags carry the target encoder's encode options.
+    const encoded = target.encodeRequest(
+      decoded.value,
+      encodeOptionsFor(document),
+    );
     assert.equal(
       compareJson(
         object(document.expected_output, "expected_output"),

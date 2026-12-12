@@ -1,0 +1,17 @@
+{
+  "name": "responses.nonstream.response-standard-members-to-ir",
+  "description": "Responses decodes the protocol's usage detail spelling and reports standard response members the IR does not model as unmapped-standard-field; an unknown member stays unmapped-field (spec/02 s4.1, spec/11 s4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"resp_1","object":"response","status":"completed","model":"m","service_tier":"default","vendor_extension":{"load_bearing":true},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":60,"output_tokens":30,"total_tokens":90,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":5,"cache_write_tokens_details":{"ttl_12h_tokens":3,"ttl_30m_tokens":2}},"output_tokens_details":{"reasoning_tokens":20}}},
+  "expected_ir": {"specVersion":"0.3.0","id":"resp_1","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":60,"output_tokens":30,"input_tokens_details":{"cached_tokens":50},"output_tokens_details":{"reasoning_tokens":20}}},
+  "expected_losses": [
+    {"path":"service_tier","field":"service_tier","reason":"unmapped-standard-field"},
+    {"path":"vendor_extension","field":"vendor_extension","reason":"unmapped-field"},
+    {"path":"usage.input_tokens_details.cache_write_tokens","field":"cache_write_tokens","reason":"unmapped-standard-field"},
+    {"path":"usage.input_tokens_details.cache_write_tokens_details","field":"cache_write_tokens_details","reason":"unmapped-standard-field"}
+  ],
+  "tags": ["response", "loss", "usage", "standard-unmapped"]
+}

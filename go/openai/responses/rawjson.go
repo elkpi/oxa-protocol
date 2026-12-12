@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,14 +27,34 @@ type rawJSONNode struct {
 }
 
 type rawJSONSchema struct {
-	fields  map[string]*rawJSONSchema
-	items   *rawJSONSchema
-	variant func(*rawJSONNode) *rawJSONSchema
-	opaque  bool
+	fields map[string]*rawJSONSchema
+	items  *rawJSONSchema
+	// standard names the members that are standard for this position but that
+	// the IR does not model; they report unmapped-standard-field (spec/02
+	// s4.1).
+	standard map[string]bool
+	// isIdentityVariant marks a variant whose nil case sanitizes the node to
+	// its exact-name identity members, because the decoder validates a
+	// skipped unit's lifecycle identity against them (spec/20 N-S-3).
+	isIdentityVariant bool
+	variant           func(*rawJSONNode) *rawJSONSchema
+	opaque            bool
 	// retainExtra keeps unknown fields on this object verbatim in the
 	// cleaned JSON and loss-free: their values are replayed through an
 	// extra sidecar (spec/02 s4) instead of being dropped and lossed.
 	retainExtra bool
+}
+
+// markStandardResponseMembers marks names as standard unmapped response
+// members on the schema of the position that carries them.
+func markStandardResponseMembers(schema *rawJSONSchema, names ...string) *rawJSONSchema {
+	if schema.standard == nil {
+		schema.standard = make(map[string]bool, len(names))
+	}
+	for _, name := range names {
+		schema.standard[name] = true
+	}
+	return schema
 }
 
 type rawJSONLoss struct {
@@ -115,6 +136,18 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		return nil, fmt.Errorf("responses: stream event JSON: %w", err)
 	}
 	kind, _ := rawJSONStringField(root, "type")
+	// Go's decoder matches member names case-insensitively, so a case-variant
+	// key could override an exact member or fail typed decoding. Filter every
+	// event — known shapes to their declared members, unknown events to their
+	// exact-spelling lifecycle members — and let the original document drive
+	// auditing (spec/02 §4).
+	streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
+	var cleanJSON []byte
+	if streamSchema.variant != nil && streamSchema.variant(root) != nil {
+		cleanJSON = filterKnownJSON(raw, root, streamSchema)
+	} else {
+		cleanJSON = exactEventEnvelope(raw, root)
+	}
 	if kind == EventTypeResponseCustomToolInputDelta || kind == EventTypeResponseCustomToolInputDone {
 		var required struct {
 			Delta       *string `json:"delta"`
@@ -122,7 +155,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			OutputIndex *int    `json:"output_index"`
 			ItemID      *string `json:"item_id"`
 		}
-		if err := json.Unmarshal(raw, &required); err != nil {
+		if err := json.Unmarshal(cleanJSON, &required); err != nil {
 			return nil, err
 		}
 		if required.OutputIndex == nil || required.ItemID == nil || (kind == EventTypeResponseCustomToolInputDelta && required.Delta == nil) || (kind == EventTypeResponseCustomToolInputDone && required.Input == nil) {
@@ -130,7 +163,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		}
 	}
 	var event StreamEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
+	if err := json.Unmarshal(cleanJSON, &event); err != nil {
 		return nil, fmt.Errorf("responses: stream event JSON: %w", err)
 	}
 	before := len(d.losses)
@@ -138,8 +171,17 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(StreamEvent{})), "",
-		droppedUnits(d.losses[before:]))
+	dropped := droppedUnits(d.losses[before:])
+	// A skipped unit stays open across its done and snapshot events; absorb
+	// its source members wherever this event carries them, without absorbing
+	// a later supported part (spec/20 N-S-3).
+	for _, path := range d.absorbedEventPaths(&event) {
+		if dropped == nil {
+			dropped = make(map[string]bool)
+		}
+		dropped[path] = true
+	}
+	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(StreamEvent{})), "", dropped)
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
 	d.losses = append(d.losses[:before], ordered...)
 	return events, nil
@@ -304,6 +346,20 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		return schema
 	}
 	switch t {
+	case reflect.TypeOf(InputTokenDetailsWire{}):
+		schema := rawObjectSchema(t, []string{"cached_tokens"}, nil, seen)
+		seen[t] = schema
+		markStandardResponseMembers(schema, "cache_write_tokens", "cache_write_tokens_details")
+		return schema
+	case reflect.TypeOf(UsageWire{}):
+		// The usage detail members are audited under the protocol's spelling
+		// and under the earlier spelling spec/11 once used, which both decode
+		// (spec/11 s4).
+		schema := rawObjectSchema(t, []string{"input_tokens", "output_tokens", "total_tokens", "input_tokens_details", "output_tokens_details"}, nil, seen)
+		seen[t] = schema
+		schema.fields["input_token_details"] = &rawJSONSchema{fields: map[string]*rawJSONSchema{"cached_tokens": nil}}
+		schema.fields["output_token_details"] = schema.fields["output_tokens_details"]
+		return schema
 	case reflect.TypeOf(Input{}):
 		schema := &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(InputItem{}), seen)}
 		seen[t] = schema
@@ -314,15 +370,15 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			kind, present := rawJSONStringField(node, "type")
 			if !present || kind == "" || kind == ItemTypeMessage {
-				return rawObjectSchema(t, []string{"type", "role", "content"}, map[string]*rawJSONSchema{
+				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content"}, map[string]*rawJSONSchema{
 					"content": {items: schemaForRawTypeSeen(reflect.TypeOf(ContentPart{}), seen)},
 				}, seen)
 			}
 			switch kind {
 			case ItemTypeCustomToolCall:
-				return rawObjectSchema(t, []string{"type", "call_id", "name", "namespace", "input", "id"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "input"}, nil, seen)
 			case ItemTypeCustomToolCallOutput:
-				return rawObjectSchema(t, []string{"type", "call_id", "output", "id"}, map[string]*rawJSONSchema{"output": rawCustomOutputSchema(seen)}, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "output"}, map[string]*rawJSONSchema{"output": rawCustomOutputSchema(seen)}, seen)
 			case ItemTypeApplyPatchCall:
 				return rawObjectSchema(t, []string{"type", "id", "call_id", "status", "operation"}, map[string]*rawJSONSchema{
 					"operation": rawApplyPatchOperationSchema(seen),
@@ -330,13 +386,13 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeApplyPatchCallOutput:
 				return rawObjectSchema(t, []string{"type", "id", "call_id", "status", "output"}, nil, seen)
 			case ItemTypeFunctionCall:
-				return rawObjectSchema(t, []string{"type", "call_id", "name", "namespace", "arguments"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "arguments"}, nil, seen)
 			case ItemTypeFunctionCallOutput:
-				return rawObjectSchema(t, []string{"type", "call_id", "output"}, map[string]*rawJSONSchema{
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "output"}, map[string]*rawJSONSchema{
 					"output": rawFunctionOutputSchema(seen),
 				}, seen)
 			case ItemTypeReasoning:
-				return rawObjectSchema(t, []string{"type", "summary", "encrypted_content"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "summary", "encrypted_content"}, nil, seen)
 			case ItemTypeWebSearchCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "action"}, nil, seen)
 			case ItemTypeCompaction:
@@ -366,7 +422,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 					"prompt_cache_breakpoint": {fields: map[string]*rawJSONSchema{"mode": nil, "ttl": nil}},
 				}, seen)
 			case "input_audio":
-				return rawObjectSchema(t, []string{"type", "audio_url", "file_id"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "audio_url", "file_id", "input_audio"}, map[string]*rawJSONSchema{
+					"input_audio": {fields: map[string]*rawJSONSchema{"data": nil, "format": nil}},
+				}, seen)
 			case PartTypeInputFile:
 				return rawObjectSchema(t, []string{"type", "file_id", "file_url", "file_data", "filename", "detail", "prompt_cache_breakpoint"}, map[string]*rawJSONSchema{
 					"prompt_cache_breakpoint": {fields: map[string]*rawJSONSchema{"mode": nil, "ttl": nil}},
@@ -418,7 +476,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(OutputItem{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{isIdentityVariant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			kind, _ := rawJSONStringField(node, "type")
@@ -432,7 +490,11 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeMessage:
 				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content"}, nil, seen)
 			case ItemTypeCustomToolCall:
-				return rawObjectSchema(t, []string{"type", "id", "call_id", "name", "namespace", "input"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "input"}, nil, seen)
+			case ItemTypeCustomToolCallOutput:
+				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "output"}, map[string]*rawJSONSchema{
+					"output": rawCustomOutputSchema(seen),
+				}, seen)
 			case ItemTypeFunctionCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "arguments"}, nil, seen)
 			case ItemTypeReasoning:
@@ -442,6 +504,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeCompaction:
 				return rawObjectSchema(t, []string{"type", "id", "encrypted_content", "created_by"}, nil, seen)
 			default:
+				// An unknown item falls to the decoder's skipped-unit path.
+				// Filtering to declared members would erase the lifecycle
+				// identity its done event and descendants validate against,
+				// so this variant is not filtered at all (spec/20 N-S-3).
 				return nil
 			}
 		}
@@ -515,6 +581,8 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			schema.fields[name] = schemaForRawTypeSeen(field.Type, seen)
 		}
 		switch t {
+		case reflect.TypeOf(Response{}):
+			markStandardResponseMembers(schema, "service_tier")
 		case reflect.TypeOf(Request{}):
 			schema.fields["input"] = &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(InputItem{}), seen)}
 			schema.fields["tool_choice"] = &rawJSONSchema{variant: func(node *rawJSONNode) *rawJSONSchema {
@@ -567,7 +635,9 @@ func rawFunctionOutputSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchem
 			case PartTypeInputText:
 				return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "text"}, nil, seen)
 			case "input_audio":
-				return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id"}, nil, seen)
+				return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id", "input_audio"}, map[string]*rawJSONSchema{
+					"input_audio": {fields: map[string]*rawJSONSchema{"data": nil, "format": nil}},
+				}, seen)
 			default:
 				return nil
 			}
@@ -584,7 +654,9 @@ func rawCustomOutputSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema 
 		case PartTypeInputImage:
 			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "image_url"}, nil, seen)
 		case "input_audio":
-			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id"}, nil, seen)
+			return rawObjectSchema(reflect.TypeOf(ContentPart{}), []string{"type", "audio_url", "file_id", "input_audio"}, map[string]*rawJSONSchema{
+				"input_audio": {fields: map[string]*rawJSONSchema{"data": nil, "format": nil}},
+			}, seen)
 		default:
 			return nil
 		}
@@ -622,18 +694,52 @@ func rawObjectSchema(t reflect.Type, allowed []string, overrides map[string]*raw
 }
 
 // droppedUnits lists whole units the converter already reported as
-// unsupported; the audit walk does not descend into them (spec/02 §4).
+// unsupported, plus their nested members so a whole-block loss absorbs the
+// children the face mapping does not model (spec/02 §4).
 func droppedUnits(losses []ir.Loss) map[string]bool {
 	var dropped map[string]bool
 	for _, loss := range losses {
-		if loss.Reason == ir.LossUnsupportedSemantic {
-			if dropped == nil {
-				dropped = make(map[string]bool)
-			}
-			dropped[loss.Path] = true
+		if loss.Reason != ir.LossUnsupportedSemantic {
+			continue
+		}
+		if dropped == nil {
+			dropped = make(map[string]bool)
+		}
+		dropped[loss.Path] = true
+		// A skipped part is carried as the event's `part` member; absorb its
+		// children so an unmodeled field inside the dropped unit does not
+		// produce a second loss. Mapped aliases are included so later
+		// part.done and output_item.done events are absorbed too
+		// (spec/02 §4, spec/20 N-S-3).
+		if path, ok := partSourcePath(loss.Path); ok {
+			dropped[path] = true
+			dropped["response."+loss.Path] = true
+			dropped["response."+path] = true
 		}
 	}
 	return dropped
+}
+
+// partSourcePath maps a logical `output[i].content[j]` or
+// `output[i].summary[j]` path to the `part` member that carries that part on a
+// streaming event.
+func partSourcePath(path string) (string, bool) {
+	if !strings.HasPrefix(path, "output[") {
+		return "", false
+	}
+	close := strings.IndexByte(path, ']')
+	if close < 0 {
+		return "", false
+	}
+	tail := path[close+1:]
+	if !strings.HasPrefix(tail, ".content[") && !strings.HasPrefix(tail, ".summary[") {
+		return "", false
+	}
+	partClose := strings.IndexByte(tail, ']')
+	if partClose < 0 {
+		return "", false
+	}
+	return "part" + tail[partClose+1:], true
 }
 
 func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropped map[string]bool) ([]rawJSONLoss, rawJSONLocations) {
@@ -680,8 +786,12 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 			child, known := shape.fields[field.name]
 			if !known {
 				if !shape.retainExtra {
+					reason := ir.LossUnmappedField
+					if shape.standard[field.name] {
+						reason = ir.LossUnmappedStandardField
+					}
 					losses = append(losses, rawJSONLoss{
-						loss:   ir.Loss{Path: fieldPath, Field: field.name, Reason: ir.LossUnmappedField},
+						loss:   ir.Loss{Path: fieldPath, Field: field.name, Reason: reason},
 						offset: field.keyOffset,
 					})
 				}
@@ -694,6 +804,30 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 	}
 	visit(node, schema, path)
 	return losses, locations
+}
+
+// rawLossSourcePaths lists the source-document paths a logical loss path may
+// anchor at: the path itself, its nested response/delta spellings, and the
+// item/part remappings streaming events use (spec/02 §7).
+func rawLossSourcePaths(path string) []string {
+	paths := []string{path, "response." + path, "delta." + path}
+	if strings.HasPrefix(path, "output[") {
+		if close := strings.IndexByte(path, ']'); close >= 0 {
+			tail := path[close+1:]
+			paths = append(paths, "item"+tail)
+			for _, member := range []string{".content[", ".summary["} {
+				if rest, ok := strings.CutPrefix(tail, member); ok {
+					if partClose := strings.IndexByte(rest, ']'); partClose >= 0 {
+						paths = append(paths, "part"+rest[partClose+1:])
+					}
+				}
+			}
+		}
+	}
+	if idx := strings.Index(path, ".content_block"); idx >= 0 {
+		paths = append(paths, path[idx+1:])
+	}
+	return paths
 }
 
 func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSONLocations) []ir.Loss {
@@ -709,26 +843,34 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 	seen := make(map[lossKey]bool, len(existing)+len(audited))
 	ordered := make([]keyedLoss, 0, len(existing)+len(audited))
 	maxInt := int(^uint(0) >> 1)
-	findOffset := func(loss ir.Loss) int {
-		if loss.Field != "" {
-			if loss.Path == loss.Field {
-				if offset, ok := locations.keys[rawJSONKey{"", loss.Field}]; ok {
-					return offset
+	lookupOffset := func(path, field string) (int, bool) {
+		if field != "" {
+			if path == field {
+				if offset, ok := locations.keys[rawJSONKey{"", field}]; ok {
+					return offset, true
 				}
-			} else if suffix := "." + loss.Field; strings.HasSuffix(loss.Path, suffix) {
-				parent := loss.Path[:len(loss.Path)-len(suffix)]
-				if offset, ok := locations.keys[rawJSONKey{parent, loss.Field}]; ok {
-					return offset
+			} else if suffix := "." + field; strings.HasSuffix(path, suffix) {
+				parent := path[:len(path)-len(suffix)]
+				if offset, ok := locations.keys[rawJSONKey{parent, field}]; ok {
+					return offset, true
 				}
 			}
 		}
-		if parent, key, ok := splitRawJSONPath(loss.Path); ok {
+		if parent, key, ok := splitRawJSONPath(path); ok {
 			if offset, ok := locations.keys[rawJSONKey{parent, key}]; ok {
-				return offset
+				return offset, true
 			}
 		}
-		if parent, last, ok := splitRawJSONValuePath(loss.Path); ok {
+		if parent, last, ok := splitRawJSONValuePath(path); ok {
 			if offset, ok := locations.values[rawJSONKey{parent, last}]; ok {
+				return offset, true
+			}
+		}
+		return 0, false
+	}
+	findOffset := func(loss ir.Loss) int {
+		for _, path := range rawLossSourcePaths(loss.Path) {
+			if offset, ok := lookupOffset(path, loss.Field); ok {
 				return offset
 			}
 		}
@@ -840,6 +982,40 @@ func isKnownOpenAINativeType(kind string) bool {
 	return false
 }
 
+// exactEventEnvelope keeps only an unknown event's exact-spelling lifecycle
+// members. Go's decoder matches member names case-insensitively, so without
+// this a `"Type"` key could override the exact `"type"` and redirect the event
+// to a different lifecycle (spec/20 N-S-3).
+func exactEventEnvelope(raw []byte, node *rawJSONNode) []byte {
+	if node == nil || node.kind != '{' {
+		return raw
+	}
+	// The unknown-event branch uses only Type and identity. SequenceNumber is
+	// an optional envelope field with no IR meaning, and a wrong-typed value
+	// must not fail the conversion (spec/20 N-S-3).
+	allowed := map[string]bool{
+		"type":          true,
+		"output_index":  true,
+		"item_id":       true,
+		"content_index": true,
+	}
+	var buf []byte
+	buf = append(buf, '{')
+	first := true
+	for _, f := range node.fields {
+		if !allowed[f.name] {
+			continue
+		}
+		if !first {
+			buf = append(buf, ',')
+		}
+		first = false
+		buf = append(buf, raw[f.keyOffset:f.value.end]...)
+	}
+	buf = append(buf, '}')
+	return buf
+}
+
 func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byte {
 	if node == nil || schema == nil {
 		return raw
@@ -853,17 +1029,34 @@ func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byt
 		}
 		v := schema.variant(node)
 		if v == nil {
+			// A non-object at a variant position has no variant to select.
+			// Keep its shape verbatim so typed decoding rejects it as a
+			// structural error instead of turning it into an empty object
+			// that the lifecycle would treat as a real unit (spec/20 N-S-3).
+			if node.kind != '{' {
+				return raw[node.start:node.end]
+			}
+			// An unknown item falls to the decoder's skipped-unit path. Keep
+			// only its exact-name identity members so a malformed payload is
+			// absorbed by the unit's loss instead of failing typed decoding,
+			// and a case-variant key cannot override the identity the done
+			// event and descendants validate against (spec/20 N-S-3).
+			allowed := []string{"type"}
+			if schema.isIdentityVariant {
+				allowed = []string{"type", "id", "call_id"}
+			}
 			var buf []byte
 			buf = append(buf, '{')
 			first := true
 			for _, f := range node.fields {
-				if f.name == "type" {
-					if !first {
-						buf = append(buf, ',')
-					}
-					first = false
-					buf = append(buf, raw[f.keyOffset:f.value.end]...)
+				if !slices.Contains(allowed, f.name) {
+					continue
 				}
+				if !first {
+					buf = append(buf, ',')
+				}
+				first = false
+				buf = append(buf, raw[f.keyOffset:f.value.end]...)
 			}
 			buf = append(buf, '}')
 			return buf

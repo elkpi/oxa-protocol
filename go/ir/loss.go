@@ -7,6 +7,10 @@ const (
 	// LossUnmappedField: the source field has no representation in the target
 	// dialect; the field is dropped.
 	LossUnmappedField LossReason = "unmapped-field"
+	// LossUnmappedStandardField: the source field is a standard member of the
+	// face's own protocol that the IR does not model; the field is dropped
+	// (spec/02 s4.1). Response payloads only.
+	LossUnmappedStandardField LossReason = "unmapped-standard-field"
 	// LossUnmappedValue: the field exists on both sides, but this specific
 	// value has no mapping.
 	LossUnmappedValue LossReason = "unmapped-value"

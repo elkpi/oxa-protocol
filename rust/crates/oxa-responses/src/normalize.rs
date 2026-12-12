@@ -11,12 +11,12 @@ use oxa_ir::{
 
 use crate::error::Error;
 use crate::types::{
-    ContentPart, ContentValue, ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT,
-    ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT, ITEM_TYPE_MESSAGE,
-    ITEM_TYPE_REASONING, InputItem, OutputPart, OutputValue, PART_TYPE_INPUT_AUDIO,
-    PART_TYPE_INPUT_FILE, PART_TYPE_INPUT_IMAGE, PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT,
-    ROLE_ASSISTANT, ROLE_USER, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE, TOOL_CHOICE_REQUIRED,
-    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
+    AudioInputWire, ContentPart, ContentValue, ITEM_TYPE_CUSTOM_TOOL_CALL,
+    ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT, ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT,
+    ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, InputItem, OutputPart, OutputValue,
+    PART_TYPE_INPUT_AUDIO, PART_TYPE_INPUT_FILE, PART_TYPE_INPUT_IMAGE, PART_TYPE_INPUT_TEXT,
+    PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT, ROLE_USER, TOOL_CHOICE_AUTO, TOOL_CHOICE_NONE,
+    TOOL_CHOICE_REQUIRED, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
 };
 
 pub(crate) fn loss(
@@ -973,6 +973,11 @@ pub(crate) fn decode_output_run(
         })?;
         if item.kind == ITEM_TYPE_FUNCTION_CALL_OUTPUT {
             let content_blocks = match output {
+                OutputValue::Other(_) => {
+                    return Err(Error::new(format!(
+                        "responses: input[{index}].output must be a string or content list"
+                    )));
+                }
                 OutputValue::Text(text) => vec![Block::Text {
                     logprobs: None,
                     text: text.clone(),
@@ -1025,6 +1030,11 @@ pub(crate) fn decode_output_run(
                 )));
             }
             let custom = match output {
+                OutputValue::Other(_) => {
+                    return Err(Error::new(format!(
+                        "responses: input[{index}].output must be a string or content list"
+                    )));
+                }
                 OutputValue::Text(text) => CustomToolOutput::Text(text.clone()),
                 OutputValue::Parts(parts) => {
                     let mut blocks = Vec::new();
@@ -1326,6 +1336,7 @@ fn encode_user_content(
     blocks: &[Block],
     positions: &[usize],
     path: &str,
+    official_audio_output: bool,
 ) -> (ContentValue, Vec<Loss>) {
     let has_pcb = blocks.iter().any(|b| match b {
         Block::Text { native, .. }
@@ -1466,7 +1477,12 @@ fn encode_user_content(
                 Err(image_loss) => losses.push(image_loss),
             },
             Block::Audio { .. } => {
-                if let Some(part) = encode_audio_part(block, &format!("{path}[{index}]"), &mut losses) {
+                if let Some(part) = encode_audio_part(
+                    block,
+                    &format!("{path}[{index}]"),
+                    &mut losses,
+                    official_audio_output,
+                ) {
                     has_non_text = true;
                     parts.push(part);
                 }
@@ -1531,6 +1547,7 @@ pub(crate) fn encode_user_message(
     message: &IrMessage,
     path: &str,
     offset: usize,
+    official_audio_output: bool,
 ) -> (Vec<InputItem>, Vec<Loss>) {
     let mut normal = Vec::new();
     let mut normal_positions = Vec::new();
@@ -1594,6 +1611,7 @@ pub(crate) fn encode_user_message(
                             inner,
                             &format!("{path}.content[{i}].content[{inner_idx}]"),
                             &mut losses,
+                            official_audio_output,
                         ) {
                             has_non_text = true;
                             output_parts.push(part);
@@ -1661,6 +1679,7 @@ pub(crate) fn encode_user_message(
                                         b,
                                         &format!("{path}.content[{i}].output[{j}]"),
                                         &mut losses,
+                                        official_audio_output,
                                     ) {
                                         parts.push(part);
                                     }
@@ -1717,7 +1736,12 @@ pub(crate) fn encode_user_message(
         }
     }
     if !normal.is_empty() || results.is_empty() {
-        let (c, l) = encode_user_content(&normal, &normal_positions, &format!("{path}.content"));
+        let (c, l) = encode_user_content(
+            &normal,
+            &normal_positions,
+            &format!("{path}.content"),
+            official_audio_output,
+        );
         items.push(InputItem {
             role: ROLE_USER.to_string(),
             content: Some(c),
@@ -2033,12 +2057,42 @@ fn decode_audio_part(
     part: &ContentPart,
     path: &str,
 ) -> Result<(Option<Block>, Option<Loss>), Error> {
+    // The two flags are complementary: a well-formed object is held in
+    // input_audio, any other present member in input_audio_present.
+    let has_nested = part.input_audio.is_some() || part.input_audio_present;
     let has_url = part.audio_url.is_some() || part.audio_url_present;
     let has_file = part.file_id.is_some() || part.file_id_present;
-    if has_url == has_file {
+    if (has_nested as u8) + (has_url as u8) + (has_file as u8) != 1 {
         return Err(Error::new(format!(
             "responses: {path}: input_audio requires exactly one source"
         )));
+    }
+    if has_nested {
+        let Some(nested) = &part.input_audio else {
+            return Err(Error::new(format!(
+                "responses: {path}.input_audio must be an object"
+            )));
+        };
+        if nested.data.is_empty() || nested.format.is_empty() {
+            return Err(Error::new(format!(
+                "responses: {path}.input_audio requires data and format"
+            )));
+        }
+        let media = match nested.format.as_str() {
+            "wav" => "audio/wav",
+            "mp3" => "audio/mpeg",
+            _ => return Ok((None, Some(audio_loss(path)))),
+        };
+        return Ok((
+            Some(Block::Audio {
+                source: AudioSource::Inline {
+                    media_type: media.to_string(),
+                    data: nested.data.clone(),
+                },
+                native: Vec::new(),
+            }),
+            None,
+        ));
     }
     if has_file {
         let Some(id) = &part.file_id else {
@@ -2193,19 +2247,47 @@ fn audio_loss(path: &str) -> Loss {
     )
 }
 
-fn encode_audio_part(block: &Block, path: &str, losses: &mut Vec<Loss>) -> Option<ContentPart> {
+fn inline_audio_nested_format(media_type: &str) -> Option<&'static str> {
+    match media_type.to_ascii_lowercase().as_str() {
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        _ => None,
+    }
+}
+
+fn encode_audio_part(
+    block: &Block,
+    path: &str,
+    losses: &mut Vec<Loss>,
+    official_audio_output: bool,
+) -> Option<ContentPart> {
     let Block::Audio { source, .. } = block else {
         return None;
     };
     match source {
-        AudioSource::Inline { media_type, data } => Some(ContentPart {
-            kind: PART_TYPE_INPUT_AUDIO.to_string(),
-            audio_url: Some(format!(
-                "data:{};base64,{data}",
-                escape_audio_mime(media_type)
-            )),
-            ..Default::default()
-        }),
+        AudioSource::Inline { media_type, data } => {
+            let format = official_audio_output
+                .then(|| inline_audio_nested_format(media_type))
+                .flatten();
+            if let Some(format) = format {
+                return Some(ContentPart {
+                    kind: PART_TYPE_INPUT_AUDIO.to_string(),
+                    input_audio: Some(AudioInputWire {
+                        data: data.clone(),
+                        format: format.to_string(),
+                    }),
+                    ..Default::default()
+                });
+            }
+            Some(ContentPart {
+                kind: PART_TYPE_INPUT_AUDIO.to_string(),
+                audio_url: Some(format!(
+                    "data:{};base64,{data}",
+                    escape_audio_mime(media_type)
+                )),
+                ..Default::default()
+            })
+        }
         AudioSource::Reference {
             provider,
             reference_type,

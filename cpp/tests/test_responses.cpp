@@ -1,6 +1,9 @@
 #include "oxa/openai/responses.hpp"
+
+#include <algorithm>
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
+#include "vector_count.hpp"
 
 class ResponsesConverter : public oxa::vectest::Converter {
 public:
@@ -18,15 +21,26 @@ public:
         return oxa::openai::responses::decode_response(wire);
     }
 
+    // spec/19 N-AUD-2: the "official-audio-encode" tag opts a vector into the
+    // nested input_audio shape.
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        official_audio = std::find(tags.begin(), tags.end(), "official-audio-encode") != tags.end();
+    }
+
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(
         const oxa::ir::Request& req) const override {
-        return oxa::openai::responses::encode_request(req);
+        oxa::openai::responses::Options opts;
+        opts.official_audio_output = official_audio;
+        return oxa::openai::responses::encode_request(req, opts);
     }
 
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(
         const oxa::ir::Response& resp) const override {
         return oxa::openai::responses::encode_response(resp);
     }
+
+private:
+    mutable bool official_audio = false;
 };
 
 int main() {
@@ -39,7 +53,181 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 221);
+    CHECK(rep_res->executed == vector_file_count("responses", "nonstream"));
+
+    // Encoding is unchanged by default: inline audio stays a data URL
+    // (spec/19 N-AUD-2); official_audio_output opts plain wav into the nested
+    // object, while other inline MIME keeps the data URL.
+    {
+        oxa::ir::AudioBlock wav;
+        wav.source.type = "inline";
+        wav.source.media_type = "audio/wav";
+        wav.source.data = "QQ==";
+        oxa::ir::Request req;
+        req.model = "m";
+        req.messages.push_back({"user", {wav}});
+        auto by_default = oxa::openai::responses::encode_request(req);
+        CHECK(by_default.ok());
+        const auto* part = by_default->value.find("input")->as_array()[0].find("content")->as_array()[0].find("audio_url");
+        CHECK(part != nullptr);
+        CHECK(part->as_string() == "data:audio/wav;base64,QQ==");
+        CHECK(by_default->value.find("input")->as_array()[0].find("content")->as_array()[0].find("input_audio") == nullptr);
+
+        oxa::openai::responses::Options opts;
+        opts.official_audio_output = true;
+        auto nested = oxa::openai::responses::encode_request(req, opts);
+        CHECK(nested.ok());
+        const auto& encoded = nested->value.find("input")->as_array()[0].find("content")->as_array()[0];
+        CHECK(encoded.find("audio_url") == nullptr);
+        CHECK(encoded.find("input_audio") != nullptr);
+        CHECK(encoded.find("input_audio")->find("format")->as_string() == "wav");
+        CHECK(encoded.find("input_audio")->find("data")->as_string() == "QQ==");
+
+        wav.source.media_type = "audio/ogg";
+        req.messages.clear();
+        req.messages.push_back({"user", {wav}});
+        auto other_mime = oxa::openai::responses::encode_request(req, opts);
+        CHECK(other_mime.ok());
+        const auto& kept = other_mime->value.find("input")->as_array()[0].find("content")->as_array()[0];
+        CHECK(kept.find("input_audio") == nullptr);
+        CHECK(kept.find("audio_url") != nullptr);
+    }
+
+    // Usage detail members: a null legacy spelling is absent; a malformed
+    // member, a non-integer count, and two spellings are structural errors
+    // (spec/11 §4).
+    {
+        const std::string base = R"({"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,)";
+        auto decode = [&](const std::string& usage) {
+            return oxa::openai::responses::decode_response(std::string(base) + usage + "}}");
+        };
+        CHECK(!decode(R"("input_token_details":"bad")").ok());
+        auto absent = decode(R"("input_token_details":null)");
+        CHECK(absent.ok());
+        CHECK(!absent->value.usage.input_tokens_details.has_value());
+        CHECK(!decode(R"("input_tokens_details":{"cached_tokens":1},"input_token_details":{"cached_tokens":2})").ok());
+        CHECK(!decode(R"("input_tokens_details":{"cached_tokens":null})").ok());
+        CHECK(!decode(R"("input_tokens_details":{"cached_tokens":1.5})").ok());
+        CHECK(!decode(R"("input_tokens_details":{})").ok());
+        CHECK(!decode(R"("input_token_details":{})").ok());
+        CHECK(!decode(R"("input_tokens_details":{"cached_tokens":-1})").ok());
+        CHECK(!decode(R"("output_tokens_details":{"reasoning_tokens":-1})").ok());
+        // An explicit zero is a real detail and maps to zero.
+        auto zero = decode(R"("input_tokens_details":{"cached_tokens":0})");
+        CHECK(zero.ok());
+        CHECK(zero->value.usage.input_tokens_details.has_value());
+        CHECK(zero->value.usage.input_tokens_details->cached_tokens == 0);
+        // A non-object usage member is a structural error on both paths.
+        CHECK(!oxa::openai::responses::decode_response(std::string_view(R"json({"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":[]})json")).ok());
+        {
+            oxa::openai::responses::StreamDecoder stream;
+            CHECK(stream.feed(R"({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})").ok());
+            CHECK(!stream.feed(R"json({"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":[]}})json").ok());
+        }
+        // A negative usage total is a structural error.
+        CHECK(!decode(R"("input_tokens":-1,"output_tokens":0,"total_tokens":-1)").ok());
+    }
+
+    // An unknown member on a text part inside a function output is audited,
+    // exactly as it is on a custom output part.
+    {
+        const std::string wire = R"({"model":"m","input":[{"role":"user","content":"go"},{"type":"function_call","call_id":"f","name":"rec","arguments":"{}"},{"type":"function_call_output","call_id":"f","output":[{"type":"input_text","text":"keep","input_audio":{"data":"QQ==","format":"wav"}}]}]})";
+        auto result = oxa::openai::responses::decode_request(wire);
+        CHECK(result.ok());
+        CHECK(result->losses.size() == 1);
+        if (!result->losses.empty()) {
+            CHECK(result->losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+            CHECK(result->losses[0].path == "input[2].output[0].input_audio");
+        }
+    }
+
+    // A reasoning encrypted_content is string | null: null is absent, any
+    // other non-string is a structural error; a non-reasoning item records
+    // its own unmapped-field loss (spec/11 N-R-13).
+    {
+        auto result = oxa::openai::responses::decode_response(std::string_view(
+            R"json({"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs","summary":[],"encrypted_content":null},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Answer."}]}]})json"));
+        CHECK_MSG(result.ok(), result.status().to_string());
+        CHECK(result->losses.size() == 1);
+        if (result->losses.size() == 1) {
+            CHECK(result->losses[0].path == "output[0]");
+            CHECK(result->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+        }
+        CHECK(!oxa::openai::responses::decode_response(std::string_view(
+            R"json({"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs","summary":[],"encrypted_content":5}]})json")).ok());
+        auto message = oxa::openai::responses::decode_response(std::string_view(
+            R"json({"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"a"}],"encrypted_content":5}]})json"));
+        CHECK_MSG(message.ok(), message.status().to_string());
+        CHECK(message->losses.size() == 1);
+        if (message->losses.size() == 1) {
+            CHECK(message->losses[0].path == "output[0].encrypted_content");
+            CHECK(message->losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+        // The request entrypoint rejects a non-string reasoning ciphertext too.
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(
+            R"json({"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"t"}],"encrypted_content":5}]})json")).ok());
+    }
+
+    // The stream snapshot entrypoint rejects a non-string reasoning ciphertext.
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})json")).ok());
+        CHECK(decoder.feed(std::string_view(R"json({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}})json")).ok());
+        CHECK(!decoder.feed(std::string_view(R"json({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[],"encrypted_content":5}})json")).ok());
+    }
+
+    // A tool output content list element that is not an object is a structural
+    // error; an object element that cannot be expressed is a per-item loss
+    // (spec/13 N-C-2, spec/11 N-R-6).
+    {
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(
+            R"json({"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"custom_tool_call","call_id":"c","name":"f","input":"x"},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_text","text":"a"},5]}]})json")).ok());
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(
+            R"json({"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"a"},5]}]})json")).ok());
+        CHECK(!oxa::openai::responses::decode_response(std::string_view(
+            R"json({"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"custom_tool_call_output","id":"o","status":"completed","call_id":"c","output":[{"type":"input_text","text":"a"},5]}]})json")).ok());
+        // An object element with an unknown type stays a per-item loss.
+        auto custom = oxa::openai::responses::decode_request(std::string_view(
+            R"json({"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"custom_tool_call","call_id":"c","name":"f","input":"x"},{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_text","text":"a"},{"type":"input_file","file_id":"f"}]}]})json"));
+        CHECK_MSG(custom.ok(), custom.status().to_string());
+        CHECK(custom->losses.size() == 1);
+        if (custom->losses.size() == 1) {
+            CHECK(custom->losses[0].path == "input[2].output[1]");
+            CHECK(custom->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+        }
+    }
+
+    // A literal key spelling a dropped block's path must not move its loss.
+    {
+        auto result = oxa::openai::responses::decode_request(std::string_view(
+            R"json({"model":"m","input":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"QQ==","format":"ogg"}}]}],"vendor_extra":1,"input[0].content[0]":2})json"));
+        CHECK_MSG(result.ok(), result.status().to_string());
+        CHECK(result->losses.size() == 3);
+        if (result->losses.size() == 3) {
+            CHECK(result->losses[0].path == "input[0].content[0]");
+            CHECK(result->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(result->losses[1].path == "vendor_extra");
+            CHECK(result->losses[2].path == "input[0].content[0]");
+            CHECK(result->losses[2].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
+
+    // In a response document the raw path is authoritative: a literal root key
+    // that spells the "response." event alias must not reorder the semantic
+    // error loss (spec/02 §4.1 rule 6).
+    {
+        auto result = oxa::openai::responses::decode_response(std::string_view(
+            R"json({"id":"r","object":"response","status":"failed","model":"m","error":{"code":"server_error","message":"boom"},"vendor_extra":null,"response.error":null,"output":[]})json"));
+        CHECK_MSG(result.ok(), result.status().to_string());
+        CHECK(result->losses.size() == 3);
+        if (result->losses.size() == 3) {
+            CHECK(result->losses[0].path == "error");
+            CHECK(result->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
+            CHECK(result->losses[1].path == "vendor_extra");
+            CHECK(result->losses[2].path == "response.error");
+            CHECK(result->losses[2].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+        }
+    }
 
     // Audio in assistant history is not a request audio input.
     {
@@ -337,6 +525,24 @@ int main() {
     for (const char* source : {R"("audio_url":null)", R"("file_id":null)"}) {
         std::string wire = std::string(R"({"model":"m","input":[{"role":"user","content":[{"type":"input_audio",)") + source + "}]}]}";
         CHECK(!oxa::openai::responses::decode_request(std::string_view(wire)).ok());
+    }
+
+    // A nested input_audio object combined with an extension source is ambiguous.
+    for (const char* extra : {R"("audio_url":"data:audio/wav;base64,QQ==")", R"("file_id":"f")"}) {
+        std::string wire = std::string(R"({"model":"m","input":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"QQ==","format":"wav"},)") + extra + "}]}]}";
+        CHECK(!oxa::openai::responses::decode_request(std::string_view(wire)).ok());
+    }
+
+    // A rejected terminal usage event can be retried: the terminal state
+    // commits only after the usage payload validates (spec/20 N-S-1).
+    {
+        oxa::openai::responses::StreamDecoder decoder;
+        CHECK(decoder.feed(R"({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})").ok());
+        CHECK(!decoder.feed(R"({"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":2},"input_token_details":{"cached_tokens":3}}}})").ok());
+        auto events = decoder.feed(R"({"type":"response.completed","sequence_number":2,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}})");
+        CHECK(events.ok());
+        CHECK(events->size() == 2);
+        CHECK(decoder.flush().ok());
     }
 
     std::printf("test_responses: all %zu vectors passed\n", rep_res->executed);

@@ -182,20 +182,40 @@ func (c *crossChatCompletions) EncodeResponseIR(resp *ir.Response) (json.RawMess
 }
 
 // crossResponses binds the Responses face to the cross runner.
-type crossResponses struct{}
+type crossResponses struct {
+	officialAudioOutput bool
+}
 
-func (crossResponses) Face() string { return "responses" }
+func (*crossResponses) Face() string { return "responses" }
 
-func (crossResponses) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
+// SetVectorTags turns on the per-vector encode options the tags imply
+// (spec/19 N-AUD-2 "official-audio-encode").
+func (c *crossResponses) SetVectorTags(tags []string) {
+	c.officialAudioOutput = false
+	for _, tag := range tags {
+		if tag == "official-audio-encode" {
+			c.officialAudioOutput = true
+		}
+	}
+}
+
+func (c *crossResponses) encodeOptions() []responses.Option {
+	if c.officialAudioOutput {
+		return []responses.Option{responses.WithOfficialAudioOutput()}
+	}
+	return nil
+}
+
+func (*crossResponses) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
 	return responses.DecodeRequestJSON(w)
 }
 
-func (crossResponses) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
+func (*crossResponses) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
 	return responses.DecodeResponseJSON(w)
 }
 
-func (crossResponses) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
-	out, losses, err := responses.EncodeRequest(req)
+func (c *crossResponses) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	out, losses, err := responses.EncodeRequest(req, c.encodeOptions()...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -203,7 +223,7 @@ func (crossResponses) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Lo
 	return raw, losses, err
 }
 
-func (crossResponses) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
+func (*crossResponses) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
 	out, losses, err := responses.EncodeResponse(resp)
 	if err != nil {
 		return nil, nil, err
@@ -383,7 +403,7 @@ func TestCrossVectors(t *testing.T) {
 	ccConv := &crossChatCompletions{}
 	faces := map[string]Converter{
 		"chatcompletions": ccConv,
-		"responses":       crossResponses{},
+		"responses":       &crossResponses{},
 		"anthropic":       crossAnthropic{},
 		"jev":             crossJev{},
 		"gemini":          crossGemini{},

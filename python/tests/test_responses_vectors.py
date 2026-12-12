@@ -1,5 +1,6 @@
 """Runs all shared golden vectors for OpenAI Responses nonstream against the Python implementation."""
 
+import json
 import unittest
 
 from oxa.openai.responses import (
@@ -23,7 +24,11 @@ class ResponsesVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "responses", "nonstream")
-        self.assertEqual(len(vectors), 221, "expected 221 nonstream responses vectors")
+        manifest = json.loads((root / "vectors" / "manifest.json").read_text())
+        expected = sum(
+            1 for item in manifest["vectors"] if item["file"].startswith("responses/nonstream/")
+        )
+        self.assertEqual(len(vectors), expected)
 
         for vector in vectors:
             with self.subTest(vector=vector.name):

@@ -53,7 +53,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 95);
+    CHECK(rep_res->executed == 99);
 
     // The result is hoisted on output; its signature loss still refers to
     // its original position in the IR message.
@@ -188,6 +188,34 @@ int main() {
         oxa::openai::chatcompletions::StreamDecoder decoder;
         CHECK(decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]})json")).ok());
         CHECK(!decoder.feed(std::string_view(R"json({"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]})json")).ok());
+    }
+
+    // Field-level losses anchor at the member's own source position, so an
+    // unknown sibling declared before an invalid extra_content sorts first
+    // (spec/02 §4.1 rule 6).
+    {
+        auto wire = oxa::json::parse(R"({
+            "id":"c","object":"chat.completion","model":"m",
+            "choices":[{"index":0,"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,
+                "tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"},
+                                "vendor_detail":null,"extra_content":5}]}}]
+        })");
+        CHECK(wire.ok());
+        auto decoded = oxa::openai::chatcompletions::decode_response(*wire);
+        CHECK(decoded.ok());
+        if (decoded.ok()) {
+            const auto& losses = decoded->losses;
+            CHECK(losses.size() == 2);
+            if (losses.size() == 2) {
+                CHECK(losses[0].path == "choices[0].message.tool_calls[0].vendor_detail");
+                CHECK(losses[0].field == "vendor_detail");
+                CHECK(losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+                CHECK(losses[1].path == "choices[0].message.tool_calls[0]");
+                CHECK(losses[1].field == "extra_content");
+                CHECK(losses[1].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+            }
+        }
     }
 
     std::printf("test_chatcompletions: all %zu vectors passed\n", rep_res->executed);

@@ -29,11 +29,13 @@ func RunCross(t *testing.T, source, target Converter) {
 	for _, v := range matched {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
-			// Cross vectors whose target is chatcompletions run the target
-			// encoder with Gemini-compatible output when the vector opts in via
-			// the "gemini-compat-encode" tag (N-CC-18).
-			if setter, ok := target.(vectorTagSetter); ok && v.Target.Protocol == "chatcompletions" && hasTag(v.Tags, "gemini-compat-encode") {
-				setter.SetVectorTags([]string{"gemini-compat-encode"})
+			// A vector's tags carry its encode options: the target encoder
+			// turns on the options it recognizes (the N-CC-18
+			// "gemini-compat-encode" tag on a Chat target, the N-AUD-2
+			// "official-audio-encode" tag on a Responses target) and ignores
+			// the rest. Tags are reset after the vector runs.
+			if setter, ok := target.(vectorTagSetter); ok {
+				setter.SetVectorTags(v.Tags)
 				defer setter.SetVectorTags(nil)
 			} else if setter, ok := source.(vectorTagSetter); ok {
 				setter.SetVectorTags(v.Tags)

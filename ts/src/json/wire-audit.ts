@@ -22,6 +22,9 @@ export interface WireAuditSpec {
   readonly fields?:
     | Readonly<Record<string, WireAuditSpec | undefined>>
     | undefined;
+  /** Members that are standard for this position but that the IR does not
+   * model; they report unmapped-standard-field (spec/02 §4.1). */
+  readonly standard?: readonly string[] | undefined;
   readonly items?: WireAuditSpec | undefined;
   readonly variant?:
     | ((node: JsonObject) => WireAuditSpec | undefined)
@@ -89,7 +92,9 @@ export function auditWire(
           losses.push({
             path: fieldPath,
             field: key,
-            reason: "unmapped-field",
+            reason: effective.standard?.includes(key)
+              ? "unmapped-standard-field"
+              : "unmapped-field",
           });
         }
         continue;
@@ -120,7 +125,37 @@ export function droppedUnits(losses: readonly Loss[]): string[] {
   for (const loss of losses)
     if (loss.field === "extra_content")
       dropped.push(`${loss.path}.extra_content`);
+  // A skipped part is carried as the event's `part` member; absorb its
+  // children so an unmodeled field inside the dropped unit does not produce
+  // a second loss. Mapped aliases are included so the same unit is absorbed
+  // where an envelope spells it differently (spec/02 §4, spec/20 N-S-3).
+  for (const path of [...dropped]) {
+    const partSource = partSourcePath(path);
+    if (partSource !== undefined) {
+      dropped.push(partSource);
+      dropped.push(`response.${path}`);
+      dropped.push(`response.${partSource}`);
+    }
+  }
   return dropped;
+}
+
+/** Maps a logical `output[i].content[j]` or `output[i].summary[j]` path to the
+ * event's `part` member. */
+function partSourcePath(path: string): string | undefined {
+  if (!path.startsWith("output[")) return undefined;
+  const close = path.indexOf("]");
+  if (close === -1) return undefined;
+  const tail = path.slice(close + 1);
+  const member = tail.startsWith(".content[")
+    ? ".content["
+    : tail.startsWith(".summary[")
+      ? ".summary["
+      : undefined;
+  if (member === undefined) return undefined;
+  const partClose = tail.indexOf("]");
+  if (partClose === -1) return undefined;
+  return `part${tail.slice(partClose + 1)}`;
 }
 
 const lossKey = (loss: Loss): string =>
@@ -166,28 +201,60 @@ export function mergeWireLosses(
   return entries.map((entry) => entry.loss);
 }
 
+/**
+ * Lists the source-document paths a logical loss path may anchor at: the path
+ * itself, its nested response/delta spellings, and the item/part remappings
+ * streaming events use. Mapped aliases come before nothing here — callers
+ * decide precedence (spec/02 §7).
+ */
+function lossPathCandidates(path: string): readonly string[] {
+  const candidates = [path, `response.${path}`, `delta.${path}`];
+  if (path.startsWith("output[")) {
+    const close = path.indexOf("]");
+    if (close !== -1) {
+      const tail = path.slice(close + 1);
+      candidates.push(`item${tail}`);
+      if (tail.startsWith(".content[") || tail.startsWith(".summary[")) {
+        const partClose = tail.indexOf("]");
+        if (partClose !== -1)
+          candidates.push(`part${tail.slice(partClose + 1)}`);
+      }
+    }
+  }
+  const block = path.indexOf(".content_block");
+  if (block !== -1) candidates.push(path.slice(block + 1));
+  return candidates;
+}
+
 function lossKeyOrder(
   loss: Loss,
   keyOrder: ReadonlyMap<string, number>,
 ): number {
-  let parent: PathSegment[] | undefined;
-  if (loss.path === loss.field) parent = [];
-  else {
-    const suffix = `.${loss.field}`;
-    if (loss.path.endsWith(suffix))
-      parent = parsePath(loss.path.slice(0, -suffix.length));
+  const candidates = lossPathCandidates(loss.path);
+  for (const candidate of candidates) {
+    let parent: PathSegment[] | undefined;
+    if (candidate === loss.field) parent = [];
+    else {
+      const suffix = `.${loss.field}`;
+      if (candidate.endsWith(suffix))
+        parent = parsePath(candidate.slice(0, -suffix.length));
+    }
+    if (parent !== undefined) {
+      const order = keyOrder.get(fieldKey(parent, loss.field));
+      if (order !== undefined) return order;
+    } else {
+      // A loss rooted at its parent object (e.g. a malformed extra_content at
+      // the tool-call path, field extra_content) orders by that member's key,
+      // not by the parent object's.
+      const direct = keyOrder.get(fieldKey(parsePath(candidate), loss.field));
+      if (direct !== undefined) return direct;
+    }
   }
-  if (parent !== undefined) {
-    const order = keyOrder.get(fieldKey(parent, loss.field));
+  for (const candidate of candidates) {
+    const order = keyOrder.get(nodeKey(parsePath(candidate)));
     if (order !== undefined) return order;
-  } else {
-    // A loss rooted at its parent object (e.g. a malformed extra_content at the
-    // tool-call path, field extra_content) orders by that member's key, not by
-    // the parent object's.
-    const direct = keyOrder.get(fieldKey(parsePath(loss.path), loss.field));
-    if (direct !== undefined) return direct;
   }
-  return keyOrder.get(nodeKey(parsePath(loss.path))) ?? maxOrder;
+  return maxOrder;
 }
 
 function joinPath(base: string, key: string): string {
