@@ -92,3 +92,7 @@ JSON 入口成功时返回 `(text, losses)`，其中 `text` 是请求的 JSON �
 未改写的 schema 会保留花括号内的空白、成员顺序和数字拼写。只有实际改写的
 schema 才会紧凑输出，未被规则修改的数字仍保留 `-0`、`1.00`、`1E+2` 等原始
 拼写（spec/23 N-SC-13）。
+
+`encode_request` 的第三个位置参数是 `official_audio_output`，与已发布的
+v4.0.0 一致。`strict_schema` 和 `schema_fallback_name` 只能用关键字传入；
+需要严格编码时调用 `encode_request_strict_schema`，不要靠位置参数选择它。

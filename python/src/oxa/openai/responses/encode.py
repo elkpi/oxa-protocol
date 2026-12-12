@@ -320,9 +320,10 @@ def encode_request(
 
     ``official_audio_output`` opts plain wav/mp3 inline audio into the nested
     ``input_audio`` object (spec/19 N-AUD-2); by default inline audio is a
-    data URL. ``strict_schema`` selects the spec/23 encoder, which may refuse
-    the request and return no document. Both flags are keyword-only, so a
-    positional call cannot silently select a different encoder.
+    data URL. It stays the third positional parameter, as released in v4.0.0.
+    ``strict_schema`` and ``schema_fallback_name`` are keyword-only, so a
+    positional call cannot select the strict encoder. Call
+    ``encode_request_strict_schema`` when that is what you want.
     """
     if strict_schema:
         return encode_request_strict_schema(
