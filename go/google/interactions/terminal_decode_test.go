@@ -1,7 +1,6 @@
 package interactions
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -124,21 +123,30 @@ func TestStreamDecoderEarlyEOFIRemainsError(t *testing.T) {
 }
 
 func TestDecodeResponseJSONWithTerminalIgnoresCaseVariants(t *testing.T) {
-	// The companion must come from the same exact-name status the decoder
-	// validated, not from a case-variant member that the second parse sees.
-	for _, raw := range []string{
-		`{"id":"r","model":"m","status":"failed","STATUS":"cancelled","steps":[]}`,
-		`{"id":"r","model":"m","status":"future","Status":"failed","steps":[]}`,
-	} {
-		_, terminal, _, err := DecodeResponseJSONWithTerminal([]byte(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if raw[28] == 'f' && terminal != nil && terminal.Category != ir.TerminalFailed {
-			t.Fatalf("exact status failed but terminal = %+v", terminal)
-		}
-		if strings.Contains(raw, `"status":"future"`) && terminal != nil {
-			t.Fatalf("unknown status must have nil terminal, got %+v", terminal)
-		}
+	cases := []struct {
+		name string
+		raw  string
+		want ir.TerminalCategory
+	}{
+		{"exact status wins", `{"id":"r","model":"m","status":"failed","STATUS":"cancelled","steps":[]}`, ir.TerminalFailed},
+		{"unknown exact status stays nil", `{"id":"r","model":"m","status":"future","Status":"failed","steps":[]}`, ""},
+		{"non-string variant is audited only", `{"id":"r","model":"m","status":"completed","Status":{},"steps":[]}`, ir.TerminalCompleted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, terminal, _, err := DecodeResponseJSONWithTerminal([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if terminal != nil {
+					t.Fatalf("terminal = %+v, want nil", terminal)
+				}
+				return
+			}
+			if terminal == nil || terminal.Category != tc.want {
+				t.Fatalf("terminal = %+v, want %q", terminal, tc.want)
+			}
+		})
 	}
 }
