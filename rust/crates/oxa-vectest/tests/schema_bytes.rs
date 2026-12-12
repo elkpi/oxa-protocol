@@ -271,13 +271,19 @@ fn responses_strict_keeps_mixed_container_children_in_order() {
         oxa_responses::decode_request_json(&child(&direct_tool, &nested_tool), &cfg).unwrap();
     let (wire, _) = oxa_responses::encode_request(&direct_first, &cfg).unwrap();
     let text = serde_json::to_string(&wire).unwrap();
-    assert!(text.contains(r#""name":"direct""#) && text.contains(r#""name":"deep""#), "{text}");
+    assert!(
+        text.contains(r#""name":"direct""#) && text.contains(r#""name":"deep""#),
+        "{text}"
+    );
     assert!(!text.contains(r#""name":"inner""#), "{text}");
     let (nested_first, _) =
         oxa_responses::decode_request_json(&child(&nested_tool, &direct_tool), &cfg).unwrap();
     let (wire, _) = oxa_responses::encode_request(&nested_first, &cfg).unwrap();
     let text = serde_json::to_string(&wire).unwrap();
-    assert!(text.contains(r#""name":"inner""#) && text.contains(r#""name":"deep""#), "{text}");
+    assert!(
+        text.contains(r#""name":"inner""#) && text.contains(r#""name":"deep""#),
+        "{text}"
+    );
     assert!(!text.contains(r#""name":"direct""#), "{text}");
     // The strict entry binds each source to its own tool in both orders.
     for (one, two) in [
@@ -318,8 +324,7 @@ fn responses_strict_keeps_sources_when_same_name_containers_merge() {
         let (request, losses) =
             oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
         assert!(losses.is_empty(), "{losses:?}");
-        let (encoded, _) =
-            oxa_responses::encode_request(&request, &Default::default()).unwrap();
+        let (encoded, _) = oxa_responses::encode_request(&request, &Default::default()).unwrap();
         let text = serde_json::to_string(&encoded).unwrap();
         assert_eq!(text.matches(r#""name":"n""#).count(), 1, "{text}");
         let (wire, losses) =
@@ -328,8 +333,14 @@ fn responses_strict_keeps_sources_when_same_name_containers_merge() {
         let wire = wire.expect("document");
         assert!(wire.contains("namespace description"), "{wire}");
         assert!(wire.contains("toolbox description"), "{wire}");
-        assert!(wire.contains(r#"{ "type":"object", "title":"A" }"#), "{wire}");
-        assert!(wire.contains(r#"{ "type":"object", "title":"B" }"#), "{wire}");
+        assert!(
+            wire.contains(r#"{ "type":"object", "title":"A" }"#),
+            "{wire}"
+        );
+        assert!(
+            wire.contains(r#"{ "type":"object", "title":"B" }"#),
+            "{wire}"
+        );
         assert_eq!(wire.matches(r#""name":"n""#).count(), 2, "{wire}");
         assert!(losses.is_empty(), "{losses:?}");
     }
