@@ -829,31 +829,36 @@ func encodeToolChoice(choice *ir.ToolChoice) (any, *ir.Loss) {
 }
 
 // decodeTerminal derives the non-document terminal companion of a Responses
-// response for the explicit entries (spec/11 N-R-11 extension). It depends
-// only on the status/error envelope, never on the decoded content.
-func decodeTerminal(wire *Response) *ir.Terminal {
-	if wire.Error != nil {
-		if wire.Error.Code == ErrorCodeRefusal {
-			return &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}
+// response for the explicit entries (spec/11 N-R-11 extension). The decoded
+// stop reason is authoritative, so a completed response that retained a
+// function call is requires_action and a refusal block is refusal.
+func decodeTerminal(wire *Response, stop ir.StopReason) *ir.Terminal {
+	switch stop {
+	case ir.StopRefusal:
+		return &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}
+	case ir.StopToolUse:
+		return &ir.Terminal{Category: ir.TerminalRequiresAction, Native: wire.Status}
+	case ir.StopMaxTokens:
+		return &ir.Terminal{Category: ir.TerminalIncomplete, Native: "max_output_tokens"}
+	case ir.StopEndTurn, ir.StopSequence:
+		return &ir.Terminal{Category: ir.TerminalCompleted, Native: wire.Status}
+	case ir.StopOther:
+		if wire.Error != nil {
+			return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
 		}
-		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
-	}
-	switch wire.Status {
-	case StatusCompleted:
-		return &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}
-	case StatusIncomplete:
-		terminal := &ir.Terminal{Category: ir.TerminalIncomplete}
-		if wire.IncompleteDetails != nil {
-			switch wire.IncompleteDetails.Reason {
-			case IncompleteReasonMaxOutputTokens:
-				terminal.Native = "max_output_tokens"
-			case IncompleteReasonContentFilter:
-				terminal.Native = "content_filter"
+		switch wire.Status {
+		case StatusFailed:
+			return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+		case StatusIncomplete:
+			terminal := &ir.Terminal{Category: ir.TerminalIncomplete}
+			if wire.IncompleteDetails != nil {
+				switch wire.IncompleteDetails.Reason {
+				case IncompleteReasonMaxOutputTokens, IncompleteReasonContentFilter:
+					terminal.Native = wire.IncompleteDetails.Reason
+				}
 			}
+			return terminal
 		}
-		return terminal
-	case StatusFailed:
-		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
 	}
 	return nil
 }
@@ -866,7 +871,7 @@ func DecodeResponseWithTerminal(wire *Response, opts ...Option) (*ir.Response, *
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return resp, decodeTerminal(wire), losses, nil
+	return resp, decodeTerminal(wire, resp.StopReason), losses, nil
 }
 
 // DecodeResponse converts a Responses wire response to the IR (face -> IR).

@@ -205,8 +205,10 @@ streaming source document nests the response object.
 
 **Extended terminal entries.** `DecodeResponseWithTerminal` (and its JSON
 form) returns the same IR response and losses plus a `Terminal`:
-`completed` → `completed`; `incomplete` → `incomplete`, with `Native` set
-only for `max_output_tokens` and `content_filter` and empty otherwise;
+`completed` → `completed`, except a completed response that retained a
+function call → `requires_action` with `Native` `completed`; `incomplete` →
+`incomplete`, with `Native` set only for `max_output_tokens` and
+`content_filter` and empty otherwise;
 `failed` with `error.code: "refusal"` → `refusal`; any other non-null
 `error` or `status: "failed"` → `failed`; any other status remains a
 structural error. The IR stop reason and loss list are unchanged; the

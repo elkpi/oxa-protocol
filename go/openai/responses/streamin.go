@@ -701,7 +701,7 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		d.terminated = true
 		delta := ir.MessageDelta{StopReason: stop, Usage: usage}
 		if d.terminalFacts {
-			delta.Terminal = decodeTerminal(ev.Response)
+			delta.Terminal = decodeTerminal(ev.Response, stop)
 		}
 		return []ir.Event{delta, ir.MessageDone{}}, nil
 	default:

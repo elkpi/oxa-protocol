@@ -95,3 +95,22 @@ func TestDecodeResponseJSONWithTerminalOmitsIRField(t *testing.T) {
 		t.Fatalf("terminal leaked: %s", encoded)
 	}
 }
+
+func TestDecodeResponseWithTerminalMarksToolUseAsRequiresAction(t *testing.T) {
+	wire := &Response{
+		ID: "r", Model: "m", Status: StatusCompleted,
+		Output: []OutputItem{{
+			Type: ItemTypeFunctionCall, ID: "fc", CallID: "c", Name: "f", Arguments: "{}",
+		}},
+	}
+	resp, terminal, _, err := DecodeResponseWithTerminal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StopReason != ir.StopToolUse {
+		t.Fatalf("stop = %q, want tool_use", resp.StopReason)
+	}
+	if terminal == nil || terminal.Category != ir.TerminalRequiresAction || terminal.Native != "completed" {
+		t.Fatalf("terminal = %+v", terminal)
+	}
+}
