@@ -5,7 +5,7 @@ planner judges the tokens that arrived and the encoder writes them back
 import json
 import unittest
 
-from oxa._wire import RawDocument, dump_json
+from oxa._wire import RawDocument
 from oxa.anthropic.messages import decode_request_json as anthropic_decode
 from oxa.anthropic.messages import encode_request_json as anthropic_json
 from oxa.anthropic.messages import encode_request_json_strict_schema as anthropic_entry
@@ -15,6 +15,7 @@ from oxa.google.gemini import encode_request_json_strict_schema as gemini_entry
 from oxa.google.interactions import decode_request as interactions_decode
 from oxa.google.interactions import encode_request_json as interactions_json
 from oxa.google.interactions import encode_request_json_strict_schema as interactions_entry
+from oxa.ir import dump_request_json, load_request
 from oxa.openai.chatcompletions import decode_request_json
 from oxa.openai.chatcompletions import encode_request_json_strict_schema as chat_entry
 from oxa.openai.chatcompletions import encode_request_strict_schema as chat_strict
@@ -97,16 +98,17 @@ class ToolSchemaSourceTest(unittest.TestCase):
         )
 
     def test_unrewritten_tokens_are_written_back(self):
+        # The JSON strict entry is the byte-fidelity path; a default entry may
+        # serialize the carrier another way (spec/23 §11, §13).
         raw = (
             '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
             '{"type":"function","function":{"name":"f","parameters":'
             '{"type":"object","multipleOf":1E+2,"default":-0.0}}}]}'
         )
         request, _ = decode_request_json(raw)
-        encoded, losses = chat_strict(request, schema_fallback_name="named")
-        self.assertIsNotNone(encoded)
+        text, losses = chat_entry(request, schema_fallback_name="named")
+        self.assertIsNotNone(text)
         self.assertEqual(losses, [])
-        text = dump_json(encoded)
         self.assertIn('"multipleOf":1E+2', text)
         self.assertIn('"default":-0.0', text)
 
@@ -310,3 +312,177 @@ class DefaultJsonSerializationTest(unittest.TestCase):
         )
         request, _ = anthropic_decode(raw)
         self.assertIn('"input_schema":' + self.COMPACT, dump_request_json(request))
+
+
+DEFAULT_SCHEMA = '{ "type" : "object", "title" : "A&B", "maximum" : 1.00, "default" : -0 }'
+PARSED_SCHEMA = '{"type":"object","title":"A&B","maximum":1.0,"default":0}'
+COMPACT_SCHEMA = '{"type":"object","title":"A&B","maximum":1.00,"default":-0}'
+REWRITTEN_GEMINI_SCHEMA = '{"type":"OBJECT","title":"A&B","maximum":1.00,"default":-0}'
+
+SOURCE_WIRES = {
+    "chatcompletions": (
+        '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
+        '{"type":"function","function":{"name":"f","parameters":' + DEFAULT_SCHEMA + "}}]}"
+    ),
+    "responses": (
+        '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+        '"parameters":' + DEFAULT_SCHEMA + "}]}"
+    ),
+    "anthropic": (
+        '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
+        '"tools":[{"name":"f","input_schema":' + DEFAULT_SCHEMA + "}]}"
+    ),
+    "gemini": (
+        '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":['
+        '{"functionDeclarations":[{"name":"f","parametersJsonSchema":' + DEFAULT_SCHEMA + "}]}]}"
+    ),
+    "interactions": (
+        '{"model":"m","input":[{"type":"user_input","content":['
+        '{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f",'
+        '"parameters":' + DEFAULT_SCHEMA + "}]}"
+    ),
+}
+IR_WIRE = (
+    '{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":['
+    '{"type":"text","text":"hi"}]}],"tools":[{"name":"f","input_schema":'
+    + DEFAULT_SCHEMA
+    + "}]}"
+)
+# v4.0.0 default serialization by source: the OpenAI and Gemini wire decoders
+# left a parsed value; the others kept the source tokens.
+DEFAULT_EXPECTED = {
+    "chatcompletions": PARSED_SCHEMA,
+    "responses": PARSED_SCHEMA,
+    "gemini": PARSED_SCHEMA,
+    "anthropic": COMPACT_SCHEMA,
+    "interactions": COMPACT_SCHEMA,
+    "ir": COMPACT_SCHEMA,
+}
+
+
+def _source_request(source: str):
+    if source == "ir":
+        return load_request(IR_WIRE)
+    raw = SOURCE_WIRES[source]
+    if source == "interactions":
+        return interactions_decode(json.loads(raw), raw)[0]
+    return DECODERS[source](raw)[0]
+
+
+def _schema_losses(losses) -> list[tuple[str, str]]:
+    """Losses that name a schema site; other faces report unrelated ones (an
+    unset max_tokens, a native annotation) that the matrix does not judge."""
+    return [
+        (loss.path, loss.field)
+        for loss in losses
+        if loss.path.startswith("tools[0].input_schema")
+        or loss.path.startswith("params.response_format")
+    ]
+
+
+def _gemini_default_schema(text: str) -> str | None:
+    document = RawDocument(text)
+    declaration = document.data["tools"][0]["functionDeclarations"][0]
+    member = "parametersJsonSchema" if "parametersJsonSchema" in declaration else "parameters"
+    return document.field(("tools", 0, "functionDeclarations", 0, member))
+
+
+class CrossFaceSerializationMatrixTest(unittest.TestCase):
+    """A default JSON entry writes a tool schema the way its source face
+    released it, whichever target reads the IR; a strict entry writes the
+    arrived bytes, or the compact rewrite when the target host differs
+    (spec/23 §13, N-SC-13)."""
+
+    def test_default_entries_follow_the_source_face(self):
+        for source, expected in DEFAULT_EXPECTED.items():
+            request = _source_request(source)
+            with self.subTest(source=source, target="anthropic"):
+                text, losses = anthropic_json(request)
+                self.assertEqual(_schema_losses(losses), [])
+                self.assertEqual(
+                    RawDocument(text).field(("tools", 0, "input_schema")), expected
+                )
+            with self.subTest(source=source, target="gemini"):
+                text, losses = gemini_json(request)
+                self.assertEqual(_schema_losses(losses), [])
+                self.assertEqual(_gemini_default_schema(text), expected)
+            with self.subTest(source=source, target="interactions"):
+                text, losses = interactions_json(request)
+                self.assertEqual(_schema_losses(losses), [])
+                self.assertEqual(
+                    RawDocument(text).field(("tools", 0, "parameters")), expected
+                )
+            with self.subTest(source=source, target="ir"):
+                self.assertEqual(
+                    RawDocument(dump_request_json(request)).field(
+                        ("tools", 0, "input_schema")
+                    ),
+                    expected,
+                )
+
+    def test_strict_entries_write_the_arrived_bytes(self):
+        for source in DEFAULT_EXPECTED:
+            request = _source_request(source)
+            for target, entry in ENTRIES.items():
+                with self.subTest(source=source, target=target):
+                    text, losses = entry(request)
+                    self.assertEqual(_schema_losses(losses), [])
+                    if target == "gemini":
+                        # Table GJ rejects `default`, so the plan rewrites for
+                        # the gemini-schema host (N-SC-9 step 3).
+                        self.assertIn('"parameters":' + REWRITTEN_GEMINI_SCHEMA, text)
+                    else:
+                        self.assertIn(DEFAULT_SCHEMA, text)
+
+
+class ReleasedDefaultsTest(unittest.TestCase):
+    """The OpenAI sources keep the released numeric-limit errors, and the
+    released IR JSON boundary is explicit (spec/23 §13)."""
+
+    def test_openai_sources_keep_the_released_limit_errors(self):
+        wires = {
+            "chatcompletions": (
+                '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
+                '{"type":"function","function":{"name":"f","parameters":{"maximum":1e400}}}]}'
+            ),
+            "responses": (
+                '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+                '"parameters":{"maximum":1e400}}]}'
+            ),
+        }
+        for source, raw in wires.items():
+            request = DECODERS[source](raw)[0]
+            for target, encode in {
+                "anthropic": anthropic_json,
+                "gemini": gemini_json,
+                "interactions": interactions_json,
+                "ir": dump_request_json,
+            }.items():
+                with self.subTest(source=source, target=target):
+                    with self.assertRaises(ValueError):
+                        encode(request)
+
+    def test_ir_json_round_trip_reports_a_fresh_number_token(self):
+        # The default IR JSON is the released compact/parsed form, not a
+        # byte-exact carrier: a token that the strict planner rejected can
+        # become a valid one after a dump/load round trip. Callers that need
+        # the original judgment keep the IR object or the raw wire text.
+        raw = (
+            '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":['
+            '{"functionDeclarations":[{"name":"f","parametersJsonSchema":'
+            '{"maxLength":1e2}}]}]}'
+        )
+        request, _ = gemini_decode(raw)
+        text, losses = chat_entry(request, schema_fallback_name="named")
+        self.assertIsNone(text)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tools[0].input_schema/maxLength", "maxLength")],
+        )
+        ir_text = dump_request_json(request)
+        self.assertIn('"maxLength":100.0', ir_text)
+        forwarded, losses = chat_entry(
+            load_request(ir_text), schema_fallback_name="named"
+        )
+        self.assertIsNotNone(forwarded)
+        self.assertEqual(losses, [])

@@ -169,6 +169,7 @@ def decode_request(
                 ("tools", index, "function", "parameters"),
                 func.get("parameters", {}),
                 "tool parameters",
+                default_mode="value",
             )
             tools.append(
                 Tool(

@@ -1020,7 +1020,11 @@ def decode_responses_tool_item(
         # Bind the parameters to their source text so the strict encoder
         # re-emits the original number tokens (spec/23 N-SC-13).
         input_schema = bind_raw_object(
-            document, f"{path}.parameters", tool.get("parameters", {}), "tool parameters"
+            document,
+            f"{path}.parameters",
+            tool.get("parameters", {}),
+            "tool parameters",
+            default_mode="value",
         )
         return [
             Tool(
