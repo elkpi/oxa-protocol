@@ -319,18 +319,6 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		if !e.started || e.active != nil {
 			return nil, nil, fmt.Errorf("chatcompletions: MessageDelta out of grammar order")
 		}
-		if e.terminalFacts && event.Terminal != nil {
-			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
-				return nil, nil, err
-			}
-			switch event.Terminal.Category {
-			case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
-			default:
-				e.finished = true
-				e.terminalRefused = true
-				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
-			}
-		}
 		finish, finishLoss, err := encodeFinishReason(event.StopReason)
 		if err != nil {
 			return nil, nil, err

@@ -411,18 +411,6 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if !e.started || e.blockOpen || e.deltaSeen {
 			return nil, nil, fmt.Errorf("anthropic: MessageDelta out of grammar order")
 		}
-		if e.terminalFacts && event.Terminal != nil {
-			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
-				return nil, nil, err
-			}
-			switch event.Terminal.Category {
-			case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
-			default:
-				e.deltaSeen = true
-				e.terminalRefused = true
-				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
-			}
-		}
 		reason, seq, err := encodeStopReason(event.StopReason, event.StopSequence)
 		if err != nil {
 			return nil, nil, err
