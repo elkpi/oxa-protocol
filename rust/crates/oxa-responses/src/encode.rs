@@ -267,11 +267,6 @@ fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrReque
 /// content renders as `instructions`; a sole user text message without system
 /// content renders as the `input` string shorthand (N-R-1 and N-R-2).
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
-    encode_request_inner(req, config)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn encode_request_inner(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
