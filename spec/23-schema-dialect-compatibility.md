@@ -51,7 +51,10 @@ Not in scope:
 - **Schema site**: one schema carried by a request. A function tool's
   `InputSchema` is the site `tools[i].input_schema`; a `json_schema`
   `ResponseFormat.Schema` is the site `params.response_format.schema`. A
-  function tool with an empty `InputSchema` is not a site.
+  function tool with an empty `InputSchema` is not a site. A tool carried in
+  a tool-change group (a Responses `additional_tools` item, N-R-15) is not a
+  site either: the strict encoder does not rewrite, verify, or bind source
+  text for it, and the default encoding renders it as decoded.
 - **Dialect**: the schema language of a wire host.
   `json-schema` (J) is JSON Schema as the OpenAI faces, Anthropic Messages,
   Interactions, and Gemini's `*JsonSchema` members accept it.
