@@ -753,6 +753,44 @@ func (d *decoder) format(raw json.RawMessage) (*ir.ResponseFormat, error) {
 	}
 }
 
+// decodeTerminalStatus maps a recognized Interactions status to the
+// non-document terminal companion (spec/22 N-IX-13 extension). Unknown
+// statuses keep their existing loss and return nil.
+func decodeTerminalStatus(status string) *ir.Terminal {
+	switch status {
+	case "completed":
+		return &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}
+	case "requires_action":
+		return &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}
+	case "failed":
+		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	case "cancelled":
+		return &ir.Terminal{Category: ir.TerminalCancelled, Native: "cancelled"}
+	case "budget_exceeded":
+		return &ir.Terminal{Category: ir.TerminalBudgetExceeded, Native: "budget_exceeded"}
+	case "incomplete":
+		return &ir.Terminal{Category: ir.TerminalIncomplete, Native: "incomplete"}
+	}
+	return nil
+}
+
+// DecodeResponseJSONWithTerminal is DecodeResponseJSON with the native
+// terminal companion (spec/22 N-IX-13 extension). The IR response and its
+// losses are unchanged; the companion is additive.
+func DecodeResponseJSONWithTerminal(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
+	resp, losses, err := DecodeResponseJSON(raw, opts...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var obj struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, nil, nil, fmt.Errorf("interactions: response: %w", err)
+	}
+	return resp, decodeTerminalStatus(obj.Status), losses, nil
+}
+
 func (d *decoder) status(status string, calls int) (ir.StopReason, error) {
 	switch status {
 	case "completed":

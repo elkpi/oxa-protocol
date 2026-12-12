@@ -380,7 +380,11 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 		events = append(events, stopped...)
 	}
 	d.completed = true
-	events = append(events, ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{})
+	delta := ir.MessageDelta{StopReason: stop, Usage: usage}
+	if d.o != nil && d.o.terminalFacts {
+		delta.Terminal = decodeTerminalStatus(status)
+	}
+	events = append(events, delta, ir.MessageDone{})
 	return events, nil
 }
 
