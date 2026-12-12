@@ -29,7 +29,8 @@ type StreamEncoder struct {
 	openRedacted     bool
 	terminalFacts    bool
 	terminalRefused  bool
-	toolSeen         bool
+	toolSeen         bool // a retained ordinary or custom call started
+	callBlocksSeen   bool // any call block, including ones the filter drops
 	openOmitted      bool
 	omitted          int
 	toolInput        string
