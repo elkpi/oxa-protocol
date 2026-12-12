@@ -381,15 +381,22 @@ never appears in IR JSON, and `specVersion` is unchanged. `Terminal` has a
 closed `Category` — `completed`, `requires_action`, `incomplete`, `failed`,
 `cancelled`, `budget_exceeded`, `refusal` — and `Native`, the recognized
 source token (`max_output_tokens` or `content_filter` for a Responses
-incomplete reason, otherwise the native status; empty when no token is
-recognized). `Category` MUST agree with `StopReason`: `completed` with
-`end_turn`, `requires_action` with `tool_use`, `refusal` with `refusal`,
-`incomplete` with `max_tokens` or `other` (a recognized `Native` reason also
-agrees: `max_output_tokens` with `max_tokens`, `content_filter` with `other`),
-and the remaining categories with `other`; disagreement is a structural error. A default entry neither returns
-nor infers a companion, and a default encoder ignores one supplied on its
-input. The explicit entries are named in
-[11](11-mapping-openai-responses.md) and
+incomplete reason, `refusal` for a refusal signal, otherwise the native
+status; empty when no token is recognized). `Native` identifies the
+recognized source token, not a second terminal axis: when one native state
+has several signals, the mapping document fixes which token is carried.
+`Category` MUST agree with `StopReason`: `completed` with `end_turn`,
+`requires_action` with `tool_use`, `refusal` with `refusal`, `incomplete`
+with `max_tokens` or `other` (a recognized `Native` reason also agrees:
+`max_output_tokens` with `max_tokens`, `content_filter` with `other`), and
+the remaining categories with `other`; disagreement is a structural error.
+A `requires_action` companion MUST be backed by at least one retained
+tool-use call: content with no call block at all is a structural error for
+an explicit entry, and a target that cannot retain any call MUST refuse the
+companion under [02](02-loss-policy.md) §4.2 instead of writing a success
+terminal. A default entry neither returns nor infers a companion, and a
+default streaming encoder ignores one supplied on its input. The explicit
+entries are named in [11](11-mapping-openai-responses.md) and
 [22](22-mapping-gemini-interactions.md).
 
 `stop_sequence` is permitted but not required when `stop_reason` is

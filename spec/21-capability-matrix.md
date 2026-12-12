@@ -68,7 +68,23 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 未知字段与未知枚举值始终按 spec/02 报 `unmapped-field` / `unmapped-value`，与上表「已知但不可表示」的语义区别开：前者是输入审计，后者是能力定级。
 
-**终态（停止原因）补充**：默认入口维持各行现有的 StopReason 投影；显式终态入口在 Responses 与 Interactions 之间保留 `completed`、`requires_action`、`incomplete`、`failed`、`cancelled`、`budget_exceeded`、`refusal`，其余方向按 spec/02 §4.2 记一条 `response.status` 诊断且不写原生终态。
+**终态（停止原因）补充**：默认入口维持各行现有的 StopReason 投影；显式终态入口按目标面的已确认能力写出，不能确认等价时按 spec/02 §4.2 记一条 `response.status` 诊断且不写原生终态。
+
+| 终态类别 | Responses | Interactions | Chat Completions | Anthropic Messages | Gemini |
+|---|---|---|---|---|---|
+| `completed` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `requires_action` | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ |
+| `incomplete` | 条件支持² | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `failed` | ✅ | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `cancelled` | 拒绝 | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `budget_exceeded` | 拒绝 | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `refusal` | ✅ | 拒绝 | ✅ | ✅ | ✅ |
+
+¹ 目标必须保留至少一个调用块；一个都保留不了时返回一条 `response.status` loss 且不写原生终态，源 IR 完全没有调用块则是结构错误。Responses 保留普通、custom 与 apply_patch 调用；Chat Completions 与 Anthropic Messages 保留普通与 custom 调用；Gemini 只保留普通函数调用；Interactions 只保留 `function_call` step。
+
+² 只接受 `max_output_tokens` 与 `content_filter` 两个 `Native` 原因；其他 `incomplete` 原因不可编码。
+
+来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段只有 Go 实现；其他语言尚未交付 P1a。
 
 ### 4.1 Gemini 扩展列（规范 3.4.0）
 

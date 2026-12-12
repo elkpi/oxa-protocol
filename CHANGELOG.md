@@ -16,18 +16,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword. The strict entries change no default serialization. The shared
   suite is 998 vectors.
 
-### Added
-
 - Response terminal states (spec/01, 02, 11, 20, 21, 22): Go provides
   explicit entries that carry a non-document `Terminal` companion for
   `completed`, `requires_action`, `incomplete`, `failed`, `cancelled`,
-  `budget_exceeded`, and `refusal`. Responses and Interactions map them to
-  each other; a target without a confirmed equivalent refuses with one
-  `response.status` loss instead of writing a success terminal. IR JSON and
-  all default entries are unchanged.
+  `budget_exceeded`, and `refusal`. Responses and Interactions map the
+  categories their native statuses can represent; a target without a
+  confirmed equivalent refuses with one `response.status` loss instead of
+  writing a success terminal. `requires_action` requires a retained call on
+  every target, including Responses streaming; when every call would be
+  dropped, the target refuses the companion instead of writing a success
+  terminal. IR JSON and all default entries are unchanged.
 
 ### Changed
 
+- The IR terminal companion is returned separately by the explicit
+  non-streaming entry and attached to the final streaming `MessageDelta`
+  only. It has no `Response` field and is excluded from standard-library
+  JSON. Code using positional `ir.MessageDelta` literals must use keyed
+  fields.
+- A permanently refused streaming terminal consumes the final `MessageDelta`:
+  `MessageDone` closes the stream without a native terminal. A structural
+  terminal rejection still leaves the stream position unchanged so the caller
+  can retry.
 - Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
   whose nested container came before a direct child used to drop the child
   with no loss. Grouped children now render in encounter order, two

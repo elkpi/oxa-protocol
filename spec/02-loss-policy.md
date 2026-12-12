@@ -172,6 +172,11 @@ reason `unsupported-semantic`, detail
 refusal, not an error; the category is a closed-set identifier and no
 upstream message, error object, or free text is included. Text already
 emitted by a stream stays delivered; the caller decides how to close it.
+After a permanent refusal the final `MessageDelta` is consumed: the encoder
+emits no terminal event, and a following `MessageDone` closes the stream
+without a native terminal. A structural rejection — for example a
+companion/stop-reason mismatch — instead leaves the stream position
+unchanged so the caller can retry the same event.
 
 ## 5. Streaming
 

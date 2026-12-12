@@ -212,8 +212,12 @@ An unknown status keeps the existing `other` + `unmapped-value` behavior and
 returns no companion; `in_progress` and `queued` remain structural errors.
 `EncodeResponseJSONWithTerminal` writes the same status token for those six
 categories; `refusal` has no Interactions equivalent and is refused with one
-`unsupported-semantic` loss at `response.status` and no document. The
-default entries and their losses are unchanged.
+`unsupported-semantic` loss at `response.status` and no document. For
+`requires_action`, Interactions retains only `function_call` steps: a
+response with no call block at all is a structural error, and a response
+whose call blocks are all unrepresentable (custom or apply_patch) is refused
+with one `response.status` loss and no document instead of a success
+status. The default entries and their losses are unchanged.
 
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer

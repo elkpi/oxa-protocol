@@ -204,23 +204,38 @@ these losses are rooted at that event's `response` member (for example
 streaming source document nests the response object.
 
 **Extended terminal entries.** `DecodeResponseWithTerminal` (and its JSON
-form) returns the same IR response and losses plus a `Terminal`:
-`completed` → `completed`, except a completed response that retained a
-function call → `requires_action` with `Native` `completed`; `incomplete` →
-`incomplete`, with `Native` set only for `max_output_tokens` and
-`content_filter` and empty otherwise;
-`failed` with `error.code: "refusal"` → `refusal`; any other non-null
-`error` or `status: "failed"` → `failed`; any other status remains a
-structural error. The IR stop reason and loss list are unchanged; the
-companion is additive. `EncodeResponseWithTerminal` consults the companion
-only there: `completed` → `status: "completed"`; `requires_action` →
-`status: "completed"` with the retained function calls; `incomplete` →
+form) returns the same IR response and losses plus a `Terminal`; a default
+entry returns neither. The companion is derived from the same validated
+response as the IR projection:
+
+| Responses input | Category | Native |
+|---|---|---|
+| `completed`, no retained call | `completed` | `completed` |
+| `completed` + retained call | `requires_action` | `completed` |
+| `incomplete` + `max_output_tokens` | `incomplete` | `max_output_tokens` |
+| `incomplete` + `content_filter` | `incomplete` | `content_filter` |
+| `incomplete` + other or missing reason | `incomplete` | empty |
+| `failed` + `error.code: "refusal"`, or refusal content | `refusal` | `refusal` |
+| `failed` with another error, or with no error | `failed` | `failed` |
+| any other status | none | none |
+
+A refusal signal takes priority over the envelope status when choosing
+`Native`; the distinction between an error-code refusal, refusal content,
+and `status: "failed"` is not preserved beyond `Category`. An unknown status
+keeps the existing `other` stop reason and `unmapped-value` loss and returns
+no companion; it is not a structural error.
+
+`EncodeResponseWithTerminal` consults the companion only there:
+`completed` → `status: "completed"`; `requires_action` →
+`status: "completed"` with the retained calls. The response MUST contain at
+least one retained call block (ordinary function, custom, or apply_patch);
+a response with no call block at all is a structural error. `incomplete` →
 `status: "incomplete"` with `incomplete_details.reason` equal to `Native`
 (only the two recognized reasons); `failed` → `status: "failed"`;
 `refusal` → `status: "failed"` with `error {code: "refusal"}`;
 `cancelled` and `budget_exceeded` have no Responses equivalent and are
 refused with one `unsupported-semantic` loss at `response.status` and no
-response. The default `EncodeResponse` ignores a companion. A default
+response. The default `EncodeResponse` has no companion input. A default
 streaming encoder ignores companions on `MessageDelta`; an encoder opened
 with `WithTerminalFacts` applies the same table to the final `MessageDelta`
 and, on refusal, emits no terminal events and one `response.status` loss,
