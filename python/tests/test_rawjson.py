@@ -81,9 +81,3 @@ class RawCarrierModeTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "unknown carrier mode"):
             RawJSONObject('{"n":1}', default_mode="verbatmi")
-
-    def test_unknown_carrier_override_is_rejected(self):
-        from oxa._wire import RawJSONObject, dump_json
-
-        with self.assertRaisesRegex(ValueError, "unknown carrier mode"):
-            dump_json({"schema": RawJSONObject('{"n":1}')}, carriers="verbatmi")

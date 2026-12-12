@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oxa._wire import CarrierMode, RawJSONObject
+from oxa._wire import RawJSONObject
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, _function_response_text
 from oxa.ir import (
     LOSS_DEGRADED,
@@ -73,12 +73,12 @@ class _RawObject(RawJSONObject):
         self.update(value)
 
 
-def _dump_wire(value: Any, *, carriers: CarrierMode | None = None) -> str:
+def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
     """Serialize the wire document via the shared raw-preserving serializer."""
     from oxa._wire import dump_json
 
     try:
-        return dump_json(value, carriers=carriers)
+        return dump_json(value, verbatim=verbatim)
     except ValueError as exc:
         _fail(str(exc))
 
@@ -645,7 +645,7 @@ def encode_request_json_strict_schema(
     wire, losses = encode_request_strict_schema(req, table)
     if wire is None:
         return None, losses
-    return _dump_wire(wire, carriers="verbatim"), losses
+    return _dump_wire(wire, verbatim=True), losses
 
 
 def encode_request(

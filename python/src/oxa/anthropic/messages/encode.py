@@ -148,9 +148,9 @@ def encode_request_json_strict_schema(
     fmt = plan.request.params.response_format if plan.request and plan.request.params else None
     if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
         return serialize_json_with_schema(
-            wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw, carriers="verbatim"
+            wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw, verbatim=True
         ), losses
-    return dump_json(wire, carriers="verbatim"), losses
+    return dump_json(wire, verbatim=True), losses
 
 
 def encode_request(

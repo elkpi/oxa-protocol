@@ -112,11 +112,11 @@ def encode_request_json_strict_schema(
                 ("response_format", "json_schema", "schema"),
                 fmt.schema,
                 fmt.schema_raw,
-                carriers="verbatim",
+                verbatim=True,
             ),
             losses,
         )
-    return dump_json(wire, carriers="verbatim"), losses
+    return dump_json(wire, verbatim=True), losses
 
 
 def encode_request(

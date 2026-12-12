@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from oxa._wire import CarrierMode
+from typing import Any
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -35,12 +32,12 @@ def serialize_json_with_schema(
     schema: dict[str, Any],
     raw: str | None,
     *,
-    carriers: CarrierMode | None = None,
+    verbatim: bool = False,
 ) -> str:
     from oxa._wire import dump_json
 
     if raw is None:
-        return dump_json(value, carriers=carriers)
+        return dump_json(value, verbatim=verbatim)
     from oxa._wire import RawDocument, _reject_constant
 
     try:
@@ -60,7 +57,7 @@ def serialize_json_with_schema(
     if path[-1] not in current:
         raise ValueError("response format schema not found in encoded JSON")
     current[path[-1]] = {}
-    text = dump_json(root, carriers=carriers)
+    text = dump_json(root, verbatim=verbatim)
     token = RawDocument(text).tokens.get(path)
     if token is None:
         raise ValueError("response format schema not found in encoded JSON")

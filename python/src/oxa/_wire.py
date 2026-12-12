@@ -147,21 +147,17 @@ class RawJSONObject(dict):
         self.default_mode = default_mode
 
 
-def dump_json(value: Any, *, carriers: CarrierMode | None = None) -> str:
-    """Serialize JSON, emitting raw-JSON carrier objects per `carriers`.
+def dump_json(value: Any, *, verbatim: bool = False) -> str:
+    """Serialize JSON, emitting raw-JSON carrier objects per their mode.
 
     A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
     _RawObject) is re-validated against its value, so an IR edit invalidates
-    the retained text instead of emitting a stale value. `carriers` forces
-    one mode for every carrier: "verbatim" writes the source text (a strict
-    entry, spec/23 N-SC-13), "compact" writes its whitespace-free form with
-    the tokens kept, and "value" serializes the parsed value. Without an
-    override each carrier uses its own `default_mode`, the serialization its
-    face released (spec/23 §13). A plain dict or an unrelated dict subclass
-    is serialized as an ordinary value.
+    the retained text instead of emitting a stale value. Each carrier is
+    written in its own `default_mode`, the serialization its face released
+    (spec/23 §13); `verbatim` forces its source text instead, which the
+    strict entries use (spec/23 N-SC-13). A plain dict or an unrelated dict
+    subclass is serialized as an ordinary value.
     """
-    if carriers is not None:
-        _check_carrier_mode(carriers)
     replacements: list[tuple[tuple, str]] = []
 
     def prepare(item: Any, path: tuple) -> Any:
@@ -170,7 +166,7 @@ def dump_json(value: Any, *, carriers: CarrierMode | None = None) -> str:
 
             if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
                 raise ValueError("raw JSON no longer matches its value")
-            mode = carriers or item.default_mode
+            mode = "verbatim" if verbatim else item.default_mode
             if mode == "value":
                 return {key: prepare(child, path + (key,)) for key, child in item.items()}
             replacements.append((path, item.raw if mode == "verbatim" else compact_json(item.raw)))
