@@ -62,9 +62,9 @@ type streamEncodeBlock struct {
 // lifecycle: consecutive text parts share a message item, while every ToolUse
 // block creates and completes its own function_call item.
 type StreamEncoder struct {
-	models          modelmap.Table
-	terminalFacts   bool
-	toolCalls       int
+	models        modelmap.Table
+	terminalFacts bool
+	toolCalls     int
 
 	id      string
 	model   string
