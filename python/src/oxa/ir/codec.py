@@ -1665,7 +1665,7 @@ def load_request(data: dict[str, Any] | str) -> Request:
             if document is not None and isinstance(t.get("input_schema"), dict):
                 source = document.field(("tools", tool_index, "input_schema"))
                 if source is not None:
-                    precise_schema = RawJSONObject(source, "input_schema")
+                    precise_schema = RawJSONObject(source, "input_schema", default_mode="compact")
             tool_native = tuple(load_native_annotation(a) for a in t.get("native", []))
             tool_type = t.get("type", "function")
             if "strict" in t and (tool_type != "function" or not isinstance(t["strict"], bool)):

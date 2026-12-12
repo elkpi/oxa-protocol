@@ -114,9 +114,18 @@ class RawDocument:
 
 class RawJSONObject(dict):
     """A parsed JSON object that remembers its source text so opaque members
-    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
+    (notably JSON-Schema numbers) survive re-encoding without float rounding.
 
-    def __init__(self, raw: str, label: str = "JSON object") -> None:
+    `default_mode` is the serialization a default JSON entry writes for this
+    carrier, matching what the face released: "verbatim" (its source text),
+    "compact" (the whitespace-free form with the source tokens), or "value"
+    (the parsed value). A strict entry overrides it and writes "verbatim"
+    (spec/23 N-SC-13).
+    """
+
+    def __init__(
+        self, raw: str, label: str = "JSON object", *, default_mode: str = "verbatim"
+    ) -> None:
         try:
             value = json.loads(raw, parse_constant=_reject_constant)
         except (ValueError, TypeError) as exc:
@@ -125,17 +134,24 @@ class RawJSONObject(dict):
             raise ValueError(f"{label} must be a JSON object")
         super().__init__(value)
         self.raw = raw.strip()
+        self.default_mode = default_mode
 
 
-def dump_json(value: Any) -> str:
-    """Serialize JSON, emitting raw-JSON carrier objects verbatim.
+def dump_json(value: Any, *, carriers: str | None = None) -> str:
+    """Serialize JSON, emitting raw-JSON carrier objects per `carriers`.
 
     A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
-    _RawObject) is emitted as its source text after a type-sensitive
-    re-validation, so an IR edit invalidates the retained text instead of
-    emitting a stale value. A plain dict or an unrelated dict subclass is
-    serialized as an ordinary value.
+    _RawObject) is re-validated against its value, so an IR edit invalidates
+    the retained text instead of emitting a stale value. `carriers` forces
+    one mode for every carrier: "verbatim" writes the source text (a strict
+    entry, spec/23 N-SC-13), "compact" writes its whitespace-free form with
+    the tokens kept, and "value" serializes the parsed value. Without an
+    override each carrier uses its own `default_mode`, the serialization its
+    face released (spec/23 §13). A plain dict or an unrelated dict subclass
+    is serialized as an ordinary value.
     """
+    if carriers not in (None, "verbatim", "compact", "value"):
+        raise ValueError(f"unknown carrier mode {carriers!r}")
     replacements: list[tuple[tuple, str]] = []
 
     def prepare(item: Any, path: tuple) -> Any:
@@ -144,7 +160,10 @@ def dump_json(value: Any) -> str:
 
             if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
                 raise ValueError("raw JSON no longer matches its value")
-            replacements.append((path, item.raw))
+            mode = carriers or item.default_mode
+            if mode == "value":
+                return {key: prepare(child, path + (key,)) for key, child in item.items()}
+            replacements.append((path, item.raw if mode == "verbatim" else compact_json(item.raw)))
             return {}
         if isinstance(item, dict):
             return {key: prepare(child, path + (key,)) for key, child in item.items()}
@@ -201,6 +220,8 @@ def bind_raw_object(
     path: str | tuple[str | int, ...],
     value: Any,
     label: str = "JSON object",
+    *,
+    default_mode: str = "verbatim",
 ) -> Any:
     """Wraps `value` in a RawJSONObject built from its source text at `path`,
     so a re-encode emits the source tokens (spec/01 §3.7.1, spec/23 N-SC-13).
@@ -223,7 +244,7 @@ def bind_raw_object(
 
     if not _same_value(json.loads(source, parse_constant=_reject_constant), value):
         raise ValueError(f"{label} source no longer matches its value")
-    return RawJSONObject(source, label)
+    return RawJSONObject(source, label, default_mode=default_mode)
 
 
 def part_source_path(path: str) -> str | None:

@@ -52,9 +52,11 @@ def _step_like(value: Any) -> bool:
 
 
 class _RawObject(RawJSONObject):
-    def __init__(self, raw: str, label: str = "tool arguments") -> None:
+    def __init__(
+        self, raw: str, label: str = "tool arguments", *, default_mode: str = "verbatim"
+    ) -> None:
         try:
-            super().__init__(raw, "interactions: " + label)
+            super().__init__(raw, "interactions: " + label, default_mode=default_mode)
         except ValueError as exc:
             raise InteractionsError(str(exc)) from exc
 
@@ -434,7 +436,9 @@ def _tools(value: Any, losses: list[Loss], document: RawDocument | None = None) 
         parameters = item["parameters"]
         raw_parameters = document.field(("tools", index, "parameters")) if document is not None else None
         if raw_parameters is not None:
-            parameters = _RawObject(raw_parameters, label="tool parameters")
+            parameters = _RawObject(
+                raw_parameters, label="tool parameters", default_mode="compact"
+            )
         tools.append(Tool(name=name, description=item.get("description"), input_schema=parameters))
     return tools
 

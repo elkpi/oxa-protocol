@@ -147,8 +147,10 @@ def encode_request_json_strict_schema(
     ))
     fmt = plan.request.params.response_format if plan.request and plan.request.params else None
     if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
-        return serialize_json_with_schema(wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw), losses
-    return dump_json(wire), losses
+        return serialize_json_with_schema(
+            wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw, carriers="verbatim"
+        ), losses
+    return dump_json(wire, carriers="verbatim"), losses
 
 
 def encode_request(
@@ -482,7 +484,12 @@ def encode_request(
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
-    """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。"""
+    """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。
+
+    A tool schema keeps the serialization released in v4.0.0 — compact text
+    with its tokens — and the strict entry is the one that writes arrived
+    bytes (spec/23 §13, N-SC-13).
+    """
     from oxa._raw_schema import serialize_json_with_schema
 
     from oxa._wire import dump_json

@@ -513,6 +513,7 @@ def _decode_tools(
                         ("tools", i, "functionDeclarations", j, schema_key),
                         schema,
                         "tool parameters",
+                        default_mode="value",
                     )
                     native.append(
                         NativeAnnotation(

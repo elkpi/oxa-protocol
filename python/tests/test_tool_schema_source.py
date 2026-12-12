@@ -7,10 +7,13 @@ import unittest
 
 from oxa._wire import RawDocument, dump_json
 from oxa.anthropic.messages import decode_request_json as anthropic_decode
+from oxa.anthropic.messages import encode_request_json as anthropic_json
 from oxa.anthropic.messages import encode_request_json_strict_schema as anthropic_entry
 from oxa.google.gemini import decode_request_json as gemini_decode
+from oxa.google.gemini import encode_request_json as gemini_json
 from oxa.google.gemini import encode_request_json_strict_schema as gemini_entry
 from oxa.google.interactions import decode_request as interactions_decode
+from oxa.google.interactions import encode_request_json as interactions_json
 from oxa.google.interactions import encode_request_json_strict_schema as interactions_entry
 from oxa.openai.chatcompletions import decode_request_json
 from oxa.openai.chatcompletions import encode_request_json_strict_schema as chat_entry
@@ -245,3 +248,65 @@ class JsonStrictEntryTest(unittest.TestCase):
         self.assertEqual(
             document.field(("output_config", "format", "schema")), kept_format
         )
+
+
+class DefaultJsonSerializationTest(unittest.TestCase):
+    """A default JSON entry keeps the serialization its face released. Only a
+    strict entry writes a schema no rule changed at its arrived bytes
+    (spec/23 §13, N-SC-13)."""
+
+    SCHEMA = '{ "type" : "object", "title" : "A&B", "maximum" : 1.00, "default" : -0 }'
+    COMPACT = '{"type":"object","title":"A&B","maximum":1.00,"default":-0}'
+
+    def test_anthropic_compacts_its_tool_schema(self):
+        raw = (
+            '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
+            '"tools":[{"name":"f","input_schema":' + self.SCHEMA + "}]}"
+        )
+        request, _ = anthropic_decode(raw)
+        text, losses = anthropic_json(request)
+        self.assertEqual(losses, [])
+        self.assertIn('"input_schema":' + self.COMPACT, text)
+        strict, losses = anthropic_entry(request)
+        self.assertEqual(losses, [])
+        self.assertIn('"input_schema":' + self.SCHEMA, strict)
+
+    def test_interactions_compacts_its_tool_schema(self):
+        raw = (
+            '{"model":"m","input":[{"type":"user_input","content":['
+            '{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f",'
+            '"parameters":' + self.SCHEMA + "}]}"
+        )
+        request, _ = interactions_decode(json.loads(raw), raw)
+        text, losses = interactions_json(request)
+        self.assertEqual(losses, [])
+        self.assertIn('"parameters":' + self.COMPACT, text)
+        strict, losses = interactions_entry(request)
+        self.assertEqual(losses, [])
+        self.assertIn('"parameters":' + self.SCHEMA, strict)
+
+    def test_gemini_serializes_its_parsed_tool_schema(self):
+        raw = (
+            '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":['
+            '{"functionDeclarations":[{"name":"f","parametersJsonSchema":'
+            + self.SCHEMA
+            + "}]}]}"
+        )
+        request, _ = gemini_decode(raw)
+        text, losses = gemini_json(request)
+        self.assertEqual(losses, [])
+        # Released v4.0.0: the parsed value, so 1.00 and -0 normalize.
+        self.assertIn(
+            '"parametersJsonSchema":{"type":"object","title":"A&B","maximum":1.0,"default":0}',
+            text,
+        )
+
+    def test_ir_json_keeps_the_released_tool_schema_bytes(self):
+        from oxa.ir import dump_request_json
+
+        raw = (
+            '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
+            '"tools":[{"name":"f","input_schema":' + self.SCHEMA + "}]}"
+        )
+        request, _ = anthropic_decode(raw)
+        self.assertIn('"input_schema":' + self.COMPACT, dump_request_json(request))

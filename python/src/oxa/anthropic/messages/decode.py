@@ -385,7 +385,10 @@ def decode_request(
             if tool.type == "function" and isinstance(tool.input_schema, dict):
                 source = document.field(("tools", index, "input_schema"))
                 if source is not None:
-                    tool = replace(tool, input_schema=RawJSONObject(source, "input_schema"))
+                    tool = replace(
+                        tool,
+                        input_schema=RawJSONObject(source, "input_schema", default_mode="compact"),
+                    )
             tools.append(tool)
         req = replace(req, tools=tools)
 

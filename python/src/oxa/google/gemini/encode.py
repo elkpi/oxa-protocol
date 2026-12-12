@@ -73,12 +73,12 @@ class _RawObject(RawJSONObject):
         self.update(value)
 
 
-def _dump_wire(value: Any) -> str:
+def _dump_wire(value: Any, *, carriers: str | None = None) -> str:
     """Serialize the wire document via the shared raw-preserving serializer."""
     from oxa._wire import dump_json
 
     try:
-        return dump_json(value)
+        return dump_json(value, carriers=carriers)
     except ValueError as exc:
         _fail(str(exc))
 
@@ -645,7 +645,7 @@ def encode_request_json_strict_schema(
     wire, losses = encode_request_strict_schema(req, table)
     if wire is None:
         return None, losses
-    return _dump_wire(wire), losses
+    return _dump_wire(wire, carriers="verbatim"), losses
 
 
 def encode_request(
@@ -760,7 +760,12 @@ def _encode_request(
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Any]]:
-    """Render a request as JSON while preserving opaque payload text."""
+    """Render a request as JSON while preserving opaque payload text.
+
+    A tool schema keeps the serialization released in v4.0.0 — the parsed
+    value — and the strict entry is the one that writes arrived bytes
+    (spec/23 §13, N-SC-13).
+    """
     wire, losses = encode_request(req, table)
     return _dump_wire(wire), losses
 

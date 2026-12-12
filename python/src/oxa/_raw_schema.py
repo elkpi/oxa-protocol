@@ -26,11 +26,18 @@ def _same_value(left: Any, right: Any) -> bool:
     return left == right
 
 
-def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], schema: dict[str, Any], raw: str | None) -> str:
+def serialize_json_with_schema(
+    value: dict[str, Any],
+    path: tuple[str, ...],
+    schema: dict[str, Any],
+    raw: str | None,
+    *,
+    carriers: str | None = None,
+) -> str:
     from oxa._wire import dump_json
 
     if raw is None:
-        return dump_json(value)
+        return dump_json(value, carriers=carriers)
     from oxa._wire import RawDocument, _reject_constant
 
     try:
@@ -50,7 +57,7 @@ def serialize_json_with_schema(value: dict[str, Any], path: tuple[str, ...], sch
     if path[-1] not in current:
         raise ValueError("response format schema not found in encoded JSON")
     current[path[-1]] = {}
-    text = dump_json(root)
+    text = dump_json(root, carriers=carriers)
     token = RawDocument(text).tokens.get(path)
     if token is None:
         raise ValueError("response format schema not found in encoded JSON")
