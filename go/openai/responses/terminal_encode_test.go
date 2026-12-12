@@ -89,3 +89,22 @@ func TestLegacyEncodeResponseIgnoresTerminal(t *testing.T) {
 		t.Fatalf("out = %+v losses = %+v", out, losses)
 	}
 }
+
+func TestEncodeResponseWithTerminalRefusesRequiresActionWithoutCalls(t *testing.T) {
+	// requires_action promises the caller a tool call to handle. Without any
+	// retained call the terminal is refused rather than written as a success.
+	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.TextBlock{Text: "no calls"}}}
+	terminal := &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "completed"}
+	out, losses, err := EncodeResponseWithTerminal(resp, terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil {
+		t.Fatalf("out = %+v, want nil", out)
+	}
+	want := ir.TerminalNotEncodableLoss(terminal)
+	if len(losses) != 1 || losses[0] != want {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+}
