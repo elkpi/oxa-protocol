@@ -141,6 +141,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             result["params"] = Value::Object(params);
         }
     }
+    let mut function_tool_indexes = Vec::new();
     if let Some(tools) = object.get("tools") {
         let mut decoded = Vec::new();
         for (index, tool) in tools
@@ -194,6 +195,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
                 &mut losses,
             );
             decoded.push(item);
+            function_tool_indexes.push(index);
         }
         result["tools"] = Value::Array(decoded);
     }
@@ -295,7 +297,13 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     // Preserve each function tool's parameters source text for JSON-text
     // callers (spec/01 §3.7.1). The sidecar is in-memory only.
     if let Some(tools) = request.tools.as_mut() {
-        for (tool, source) in tools.iter_mut().zip(tool_parameter_sources(raw)?) {
+        let sources = tool_parameter_sources(raw, &function_tool_indexes)?;
+        if sources.len() != tools.len() {
+            return Err(Error::new(
+                "interactions: tool parameter sources do not match the decoded tools",
+            ));
+        }
+        for (tool, source) in tools.iter_mut().zip(sources) {
             tool.input_schema_raw = Some(source);
         }
     }
@@ -314,27 +322,27 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     Ok((request, losses))
 }
 
-/// The `parameters` source text of every function tool, in wire order
-/// (spec/01 §3.7.1). The decoder drops a non-function tool with a loss; those
-/// are skipped here too so the list stays aligned with the IR tools.
-fn tool_parameter_sources(raw: &str) -> Result<Vec<String>, Error> {
+/// The `parameters` source text of the function tools the decoder kept, addressed
+/// by their wire index so a dropped tool cannot shift the binding (spec/01 §3.7.1).
+fn tool_parameter_sources(raw: &str, indexes: &[usize]) -> Result<Vec<String>, Error> {
+    if indexes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mismatch = "interactions: tool parameter sources do not match the decoded tools";
     let Some(tools) =
         oxa_ir::raw_json_at(raw, &["tools"]).map_err(|e| Error::new(e.to_string()))?
     else {
-        return Ok(Vec::new());
+        return Err(Error::new(mismatch));
     };
-    let items: Vec<BTreeMap<String, Box<RawValue>>> = serde_json::from_str(tools)?;
-    let mut sources = Vec::new();
-    for item in items {
-        let is_function = item.get("type").is_some_and(|kind| {
-            serde_json::from_str::<String>(kind.get()).ok().as_deref() == Some("function")
-        });
-        if !is_function {
-            continue;
-        }
-        if let Some(parameters) = item.get("parameters") {
-            sources.push(parameters.get().to_owned());
-        }
+    let items: Vec<&RawValue> = serde_json::from_str(tools)?;
+    let mut sources = Vec::with_capacity(indexes.len());
+    for index in indexes {
+        let item = items.get(*index).ok_or_else(|| Error::new(mismatch))?;
+        let parameters =
+            oxa_ir::raw_json_at_wire(item.get(), &[oxa_ir::WirePath::key("parameters")])
+                .map_err(|e| Error::new(e.to_string()))?
+                .ok_or_else(|| Error::new(mismatch))?;
+        sources.push(parameters.to_owned());
     }
     Ok(sources)
 }
