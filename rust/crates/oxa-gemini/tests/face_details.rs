@@ -833,3 +833,25 @@ fn function_declaration_keeps_its_released_fields() {
         "{text}"
     );
 }
+
+#[test]
+fn schema_sources_follow_tools_past_a_native_member() {
+    // A native member sits between two function tools. Decode emits the native
+    // tool after the declarations of its own wire tool, so the source text of
+    // the second function tool must skip that slot (spec/23 N-SC-13).
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"first","parameters":{ "type":"OBJECT", "title":"first" }}],"googleSearch":{}},{"functionDeclarations":[{"name":"second","parametersJsonSchema":{ "type":"OBJECT", "title":"second" }}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &Default::default()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    let tools = request.tools.as_ref().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["first", "googleSearch", "second"], "{names:?}");
+    assert_eq!(
+        tools[0].input_schema_raw.as_deref(),
+        Some(r#"{ "type":"OBJECT", "title":"first" }"#)
+    );
+    assert!(tools[1].input_schema_raw.is_none());
+    assert_eq!(
+        tools[2].input_schema_raw.as_deref(),
+        Some(r#"{ "type":"OBJECT", "title":"second" }"#)
+    );
+}
