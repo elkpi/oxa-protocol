@@ -106,67 +106,71 @@ def parse_container_path(tool: Tool) -> list[dict[str, Any]] | None:
     return None
 
 
-def build_nested_container(path_stack: list[dict[str, Any]], tools: list[Tool]) -> dict[str, Any]:
-    curr = path_stack[0]
-    if len(path_stack) == 1:
-        child_tools: list[dict[str, Any]] = []
-        for sub_tool in tools:
-            raw_name = sub_tool.name or ""
-            last_dot = raw_name.rfind(".")
-            stripped_name = raw_name[last_dot + 1:] if last_dot >= 0 else raw_name
-            has_defer = any(ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true" for ann in (sub_tool.native or ()))
-            if sub_tool.type == "custom":
-                c_dict: dict[str, Any] = {"type": TOOL_TYPE_CUSTOM, "name": stripped_name}
-                if sub_tool.description is not None:
-                    c_dict["description"] = sub_tool.description
-                if sub_tool.format is not None:
-                    c_dict["format"] = encode_custom_tool_format(sub_tool.format)
-                if has_defer:
-                    c_dict["defer_loading"] = True
-                child_tools.append(c_dict)
-            else:
-                c_dict = {"type": TOOL_TYPE_FUNCTION, "name": stripped_name, "parameters": sub_tool.input_schema}
-                if sub_tool.strict is not None:
-                    c_dict["strict"] = sub_tool.strict
-                if sub_tool.description is not None:
-                    c_dict["description"] = sub_tool.description
-                if has_defer:
-                    c_dict["defer_loading"] = True
-                child_tools.append(c_dict)
-        res = {
-            "type": curr["type"],
-            "name": curr["name"],
-            "tools": child_tools,
-        }
-        if "description" in curr and curr["description"] is not None:
-            res["description"] = curr["description"]
-        return res
+def _container_prefix(path_stack: list[dict[str, Any]], depth: int) -> str:
+    return ".".join(entry["name"] for entry in path_stack[: depth + 1]) + "."
 
-    # Multi-level
-    child_tools = []
-    k = 0
-    while k < len(tools):
-        sub_path = parse_container_path(tools[k])
-        if not sub_path or len(sub_path) < 2:
-            k += 1
-            continue
-        next_name = sub_path[1]["name"]
-        m = k
-        while m < len(tools):
-            p = parse_container_path(tools[m])
-            if not p or len(p) < 2 or p[1]["name"] != next_name:
-                break
-            m += 1
-        child_tools.append(build_nested_container(path_stack[1:], tools[k:m]))
-        k = m
-    res = {
-        "type": curr["type"],
-        "name": curr["name"],
-        "tools": child_tools,
-    }
+
+def _container_child(sub_tool: Tool, prefix: str) -> dict[str, Any]:
+    raw_name = sub_tool.name or ""
+    if raw_name.startswith(prefix):
+        stripped_name = raw_name[len(prefix):]
+    else:
+        last_dot = raw_name.rfind(".")
+        stripped_name = raw_name[last_dot + 1:] if last_dot >= 0 else raw_name
+    has_defer = any(ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true" for ann in (sub_tool.native or ()))
+    if sub_tool.type == "custom":
+        child: dict[str, Any] = {"type": TOOL_TYPE_CUSTOM, "name": stripped_name}
+        if sub_tool.description is not None:
+            child["description"] = sub_tool.description
+        if sub_tool.format is not None:
+            child["format"] = encode_custom_tool_format(sub_tool.format)
+        if has_defer:
+            child["defer_loading"] = True
+        return child
+    child = {"type": TOOL_TYPE_FUNCTION, "name": stripped_name, "parameters": sub_tool.input_schema}
+    if sub_tool.strict is not None:
+        child["strict"] = sub_tool.strict
+    if sub_tool.description is not None:
+        child["description"] = sub_tool.description
+    if has_defer:
+        child["defer_loading"] = True
+    return child
+
+
+def _container_result(curr: dict[str, Any], child_tools: list[dict[str, Any]]) -> dict[str, Any]:
+    res: dict[str, Any] = {"type": curr["type"], "name": curr["name"], "tools": child_tools}
     if "description" in curr and curr["description"] is not None:
         res["description"] = curr["description"]
     return res
+
+
+def build_nested_container(
+    path_stack: list[dict[str, Any]], tools: list[Tool], depth: int = 0
+) -> dict[str, Any]:
+    # Grouping compares whole path entries, never the name alone: a tool whose
+    # path ends at this level renders as a direct child of it, and tools
+    # sharing the next entry recurse into a nested container built from their
+    # full path. Every tool renders exactly once, in encounter order (N-R-15).
+    curr = path_stack[depth]
+    prefix = _container_prefix(path_stack, depth)
+    child_tools: list[dict[str, Any]] = []
+    k = 0
+    while k < len(tools):
+        sub_path = parse_container_path(tools[k])
+        if not sub_path or len(sub_path) <= depth + 1:
+            child_tools.append(_container_child(tools[k], prefix))
+            k += 1
+            continue
+        next_entry = sub_path[depth + 1]
+        m = k
+        while m < len(tools):
+            p = parse_container_path(tools[m])
+            if not p or len(p) <= depth + 1 or p[depth + 1] != next_entry:
+                break
+            m += 1
+        child_tools.append(build_nested_container(sub_path, tools[k:m], depth + 1))
+        k = m
+    return _container_result(curr, child_tools)
 
 
 def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) -> list[dict[str, Any]]:
@@ -197,14 +201,14 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
         container_path = parse_container_path(tool)
         dot_idx = tool.name.find(".") if tool.name else -1
         if container_path:
-            top_name = container_path[0]["name"]
+            root = container_path[0]
             j = i
             while j < len(tools):
                 next_tool = tools[j]
                 if next_tool.type in ("native", "apply_patch"):
                     break
                 next_path = parse_container_path(next_tool)
-                if not next_path or next_path[0]["name"] != top_name:
+                if not next_path or next_path[0] != root:
                     break
                 j += 1
             out.append(build_nested_container(container_path, list(tools[i:j])))
