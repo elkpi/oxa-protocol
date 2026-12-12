@@ -3,7 +3,7 @@ package gemini
 import (
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/modelmap"
+	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
 )
 
 // ToolUseIDContext identifies the position of a synthesized tool-call ID.

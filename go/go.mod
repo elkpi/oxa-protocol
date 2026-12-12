@@ -1,4 +1,4 @@
-module github.com/elkpi/oxa-protocol/go/v3
+module github.com/elkpi/oxa-protocol/go/v4
 
 go 1.23
 

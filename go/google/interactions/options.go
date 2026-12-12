@@ -1,6 +1,6 @@
 package interactions
 
-import "github.com/elkpi/oxa-protocol/go/v3/modelmap"
+import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 
 // Option configures an Interactions converter. The only option is the
 // caller-supplied model-name table (spec/03 §2).

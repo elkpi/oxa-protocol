@@ -3,7 +3,7 @@ package chatcompletions
 import (
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func collectLosses(t *testing.T, e *StreamEncoder, events ...ir.Event) []ir.Loss {

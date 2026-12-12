@@ -143,15 +143,15 @@ server/custom-tool 生命周期；请求侧 compaction 块仅用于保留与回�
 Requires Go 1.23+. See [`go/README.md`](go/README.md) for package details.
 
 ```bash
-go get github.com/elkpi/oxa-protocol/go/v3
+go get github.com/elkpi/oxa-protocol/go/v4
 ```
 
 Any face pair composes through the IR in two steps:
 
 ```go
 import (
-    messages "github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
-    "github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
+    messages "github.com/elkpi/oxa-protocol/go/v4/anthropic/messages"
+    "github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
 )
 
 irReq, losses, err := chatcompletions.DecodeRequest(ccRequest)

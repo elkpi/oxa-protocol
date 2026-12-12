@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-const modulePath = "github.com/elkpi/oxa-protocol/go/v3"
+const modulePath = "github.com/elkpi/oxa-protocol/go/v4"
 
 // spokePackages lists the face converter packages that exist today.
 var spokePackages = []string{

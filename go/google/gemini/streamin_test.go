@@ -3,7 +3,7 @@ package gemini
 import (
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func feedChunk(t *testing.T, d *StreamDecoder, raw string) []ir.Event {

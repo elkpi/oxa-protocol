@@ -281,7 +281,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check Go module path
         run: |
-          if [ -f go/go.mod ] && ! grep -Fxq 'module github.com/elkpi/oxa-protocol/go/v3' go/go.mod; then
+          if [ -f go/go.mod ] && ! grep -Fxq 'module github.com/elkpi/oxa-protocol/go/v4' go/go.mod; then
             echo "go/go.mod does not declare the expected Go module path."
             exit 1
           fi

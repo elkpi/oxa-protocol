@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/elkpi/oxa-protocol/go/v3"
-	"github.com/elkpi/oxa-protocol/go/v3/anthropic/messages"
-	"github.com/elkpi/oxa-protocol/go/v3/openai/chatcompletions"
+	"github.com/elkpi/oxa-protocol/go/v4"
+	"github.com/elkpi/oxa-protocol/go/v4/anthropic/messages"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
 )
 
 func TestVersion(t *testing.T) {
-	if oxa.Version != "3.7.0" {
-		t.Errorf("oxa.Version = %q, want 3.7.0", oxa.Version)
+	if oxa.Version != "4.0.0" {
+		t.Errorf("oxa.Version = %q, want 4.0.0", oxa.Version)
 	}
 }
 

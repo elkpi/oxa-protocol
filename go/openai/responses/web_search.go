@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func decodeWebSearchCall(id, status string, action json.RawMessage, extra map[string]json.RawMessage, path string) (ir.WebSearchCallBlock, []ir.Loss, error) {

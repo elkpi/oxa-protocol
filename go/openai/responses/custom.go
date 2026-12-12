@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/elkpi/oxa-protocol/go/v3/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func decodeCustomFormat(f *CustomToolFormatWire, path string) (*ir.CustomToolFormat, []ir.Loss, error) {
