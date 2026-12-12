@@ -500,6 +500,18 @@ func citationLoss() ir.Loss {
 	return ir.Loss{Path: "block", Field: "citations", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no text citation representation"}
 }
 
+// completedEvent builds the single interaction.completed envelope shared by
+// the ordinary and terminal-companion paths.
+func (e *StreamEncoder) completedEvent(status string, usage ir.Usage) json.RawMessage {
+	return mustJSON(map[string]any{
+		"event_type": "interaction.completed",
+		"interaction": map[string]any{
+			"id": e.id, "status": status,
+			"usage": map[string]any{"total_input_tokens": usage.InputTokens, "total_output_tokens": usage.OutputTokens},
+		},
+	})
+}
+
 // NewStreamEncoder returns an encoder for one IR event stream.
 func NewStreamEncoder(opts ...Option) *StreamEncoder { return &StreamEncoder{o: newOptions(opts...)} }
 
@@ -700,7 +712,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 					return nil, nil, fmt.Errorf("interactions: usage token counts must be non-negative")
 				}
 				e.finished = true
-				return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": string(event.Terminal.Category), "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, usageLosses(event.Usage), nil
+				return []json.RawMessage{e.completedEvent(string(event.Terminal.Category), event.Usage)}, usageLosses(event.Usage), nil
 			case ir.TerminalRefusal:
 				e.finished = true
 				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
@@ -729,7 +741,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		e.finished = true
 		losses := usageLosses(event.Usage)
-		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, losses, nil
+		return []json.RawMessage{e.completedEvent(status, event.Usage)}, losses, nil
 	case ir.MessageDone:
 		if !e.finished {
 			return nil, nil, fmt.Errorf("interactions: message_done before message_delta")
