@@ -219,6 +219,13 @@ whose call blocks are all unrepresentable (custom or apply_patch) is refused
 with one `response.status` loss and no document instead of a success
 status. The default entries and their losses are unchanged.
 
+The official streaming documentation currently locks only `completed` and
+`requires_action` as `interaction.completed.interaction.status` values.
+The streaming carriers for `failed`, `cancelled`, `budget_exceeded`, and
+`incomplete` are not yet verified item by item; the Go reference currently
+writes them on `interaction.completed`, and another language MUST re-check
+the official event stream before porting that branch.
+
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer
 type is a structural error. `total_thought_tokens` reports one
