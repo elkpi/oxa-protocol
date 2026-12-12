@@ -39,10 +39,11 @@ func TestOutputFormatSchemaRawBytes(t *testing.T) {
 	}
 }
 
-// The default JSON entry keeps its v4.0.0 bytes: a tool schema is written by
-// json.Marshal — compact, canonical escapes — while the response format keeps
-// its source bytes. The strict entry is the one that writes tool source bytes
-// (spec/23 §13, N-SC-13).
+// One request, both entries (spec/23 §13, N-SC-13): the default JSON entry
+// keeps its v4.0.0 bytes — the tool schema compact with canonical escapes, the
+// response format at its source bytes — and the strict entry writes both
+// schemas at their arrived bytes. A mutation that drops either splice on
+// either entry fails one of these assertions.
 func TestEncodeRequestJSONToolSchemaStaysMarshalCompact(t *testing.T) {
 	schema := `{ "type" : "object", "title" : "A&B", "default" : -0 }`
 	raw := []byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":` + schema + `}],"output_config":{"format":{"type":"json_schema","schema":{ "type" : "object" }}}}`)
@@ -54,19 +55,40 @@ func TestEncodeRequestJSONToolSchemaStaysMarshalCompact(t *testing.T) {
 	if err != nil || len(losses) != 0 {
 		t.Fatalf("EncodeRequestJSON: %v %+v", err, losses)
 	}
-	root, err := parseRawJSON(encoded)
+	if got := schemaAt(t, encoded, 0); got != "{\"type\":\"object\",\"title\":\"A\\u0026B\",\"default\":-0}" {
+		t.Fatalf("default tools[0].input_schema = %s, want the compact marshal text", got)
+	}
+	if got := formatSchemaAt(t, encoded); got != `{ "type" : "object" }` {
+		t.Fatalf("default output_config.format.schema = %s, want the source bytes", got)
+	}
+	strict, losses, err := EncodeRequestJSONStrictSchema(req)
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("EncodeRequestJSONStrictSchema: %v %+v", err, losses)
+	}
+	if got := schemaAt(t, strict, 0); got != schema {
+		t.Fatalf("strict tools[0].input_schema = %s, want the arrived bytes", got)
+	}
+	if got := formatSchemaAt(t, strict); got != `{ "type" : "object" }` {
+		t.Fatalf("strict output_config.format.schema = %s, want the source bytes", got)
+	}
+}
+
+// formatSchemaAt returns the raw JSON of output_config.format.schema.
+func formatSchemaAt(t *testing.T, doc []byte) string {
+	t.Helper()
+	root, err := parseRawJSON(doc)
 	if err != nil {
 		t.Fatalf("parse encoded request: %v", err)
 	}
-	tool := rawField(rawField(root, "tools").items[0], "input_schema")
-	want := "{\"type\":\"object\",\"title\":\"A\\u0026B\",\"default\":-0}"
-	if got := string(encoded[tool.start:tool.end]); got != want {
-		t.Fatalf("tools[0].input_schema = %s, want the compact marshal text %q", got, want)
+	format := rawField(rawField(root, "output_config"), "format")
+	if format == nil {
+		t.Fatalf("encoded request has no output_config.format: %s", doc)
 	}
-	format := rawField(rawField(rawField(root, "output_config"), "format"), "schema")
-	if got := string(encoded[format.start:format.end]); got != `{ "type" : "object" }` {
-		t.Fatalf("output_config.format.schema = %s, want the source bytes", got)
+	node := rawField(format, "schema")
+	if node == nil {
+		t.Fatalf("output_config.format has no schema: %s", doc)
 	}
+	return string(doc[node.start:node.end])
 }
 
 func TestOutputFormatUnknownNestedField(t *testing.T) {

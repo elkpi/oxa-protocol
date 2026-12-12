@@ -8,7 +8,10 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
-// EncodeRequestJSON preserves the original bytes of opaque schemas.
+// EncodeRequestJSON preserves the original bytes of the response format and
+// tool-change schemas. A top-level function tool's schema is written by
+// json.Marshal — compact text with canonical escapes. Use
+// EncodeRequestJSONStrictSchema for spec/23 N-SC-13 fidelity on every schema.
 func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
 	wire, losses, err := EncodeRequest(req, opts...)
 	if err != nil {
