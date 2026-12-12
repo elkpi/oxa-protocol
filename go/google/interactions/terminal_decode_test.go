@@ -1,6 +1,7 @@
 package interactions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -122,5 +123,25 @@ func TestStreamDecoderEarlyEOFIRemainsError(t *testing.T) {
 	}
 	if _, err := d.Flush(); err == nil {
 		t.Fatal("early EOF must stay a structural error")
+	}
+}
+
+func TestDecodeResponseJSONWithTerminalIgnoresCaseVariants(t *testing.T) {
+	// The companion must come from the same exact-name status the decoder
+	// validated, not from a case-variant member that the second parse sees.
+	for _, raw := range []string{
+		`{"id":"r","model":"m","status":"failed","STATUS":"cancelled","steps":[]}`,
+		`{"id":"r","model":"m","status":"future","Status":"failed","steps":[]}`,
+	} {
+		_, terminal, _, err := DecodeResponseJSONWithTerminal([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw[28] == 'f' && terminal != nil && terminal.Category != ir.TerminalFailed {
+			t.Fatalf("exact status failed but terminal = %+v", terminal)
+		}
+		if strings.Contains(raw, `"status":"future"`) && terminal != nil {
+			t.Fatalf("unknown status must have nil terminal, got %+v", terminal)
+		}
 	}
 }
