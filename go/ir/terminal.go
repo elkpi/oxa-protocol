@@ -54,7 +54,14 @@ func ValidateTerminal(terminal *Terminal, stop StopReason) error {
 	case TerminalRefusal:
 		ok = stop == StopRefusal
 	case TerminalIncomplete:
-		ok = stop == StopMaxTokens || stop == StopOther
+		switch terminal.Native {
+		case "max_output_tokens":
+			ok = stop == StopMaxTokens
+		case "content_filter":
+			ok = stop == StopOther
+		default:
+			ok = stop == StopMaxTokens || stop == StopOther
+		}
 	case TerminalFailed, TerminalCancelled, TerminalBudgetExceeded:
 		ok = stop == StopOther
 	}

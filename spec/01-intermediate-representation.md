@@ -384,8 +384,9 @@ source token (`max_output_tokens` or `content_filter` for a Responses
 incomplete reason, otherwise the native status; empty when no token is
 recognized). `Category` MUST agree with `StopReason`: `completed` with
 `end_turn`, `requires_action` with `tool_use`, `refusal` with `refusal`,
-`incomplete` with `max_tokens` or `other`, and the remaining categories with
-`other`; disagreement is a structural error. A default entry neither returns
+`incomplete` with `max_tokens` or `other` (a recognized `Native` reason also
+agrees: `max_output_tokens` with `max_tokens`, `content_filter` with `other`),
+and the remaining categories with `other`; disagreement is a structural error. A default entry neither returns
 nor infers a companion, and a default encoder ignores one supplied on its
 input. The explicit entries are named in
 [11](11-mapping-openai-responses.md) and

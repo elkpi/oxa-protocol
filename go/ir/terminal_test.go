@@ -94,3 +94,18 @@ func TestValidateTerminal(t *testing.T) {
 		t.Fatalf("nil terminal: %v", err)
 	}
 }
+
+func TestValidateTerminalIncompleteNative(t *testing.T) {
+	if err := ValidateTerminal(&Terminal{Category: TerminalIncomplete, Native: "max_output_tokens"}, StopOther); err == nil {
+		t.Fatal("max_output_tokens with other must be rejected")
+	}
+	if err := ValidateTerminal(&Terminal{Category: TerminalIncomplete, Native: "content_filter"}, StopMaxTokens); err == nil {
+		t.Fatal("content_filter with max_tokens must be rejected")
+	}
+	if err := ValidateTerminal(&Terminal{Category: TerminalIncomplete, Native: "max_output_tokens"}, StopMaxTokens); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateTerminal(&Terminal{Category: TerminalIncomplete, Native: "content_filter"}, StopOther); err != nil {
+		t.Fatal(err)
+	}
+}
