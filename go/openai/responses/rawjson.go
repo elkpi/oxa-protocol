@@ -106,25 +106,32 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 }
 
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	resp, _, losses, err := DecodeResponseJSONWithTerminal(raw, opts...)
+	return resp, losses, err
+}
+
+// DecodeResponseJSONWithTerminal is DecodeResponseJSON with the native terminal
+// companion (spec/11 N-R-11 extension).
+func DecodeResponseJSONWithTerminal(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
 	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("responses: response JSON: %w", err)
+		return nil, nil, nil, fmt.Errorf("responses: response JSON: %w", err)
 	}
 	schema := schemaForRawType(reflect.TypeOf(Response{}))
 	cleanJSON := filterKnownJSON(raw, root, schema)
 	var wire Response
 	if err := json.Unmarshal(cleanJSON, &wire); err != nil {
-		return nil, nil, fmt.Errorf("responses: response JSON: %w", err)
+		return nil, nil, nil, fmt.Errorf("responses: response JSON: %w", err)
 	}
-	resp, losses, err := DecodeResponse(&wire, opts...)
+	resp, terminal, losses, err := DecodeResponseWithTerminal(&wire, opts...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	audited, locations := inspectRawJSON(root, schema, "", droppedUnits(losses))
-	return resp, orderRawLosses(losses, audited, locations), nil
+	return resp, terminal, orderRawLosses(losses, audited, locations), nil
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {

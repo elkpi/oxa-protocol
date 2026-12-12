@@ -828,6 +828,47 @@ func encodeToolChoice(choice *ir.ToolChoice) (any, *ir.Loss) {
 	}
 }
 
+// decodeTerminal derives the non-document terminal companion of a Responses
+// response for the explicit entries (spec/11 N-R-11 extension). It depends
+// only on the status/error envelope, never on the decoded content.
+func decodeTerminal(wire *Response) *ir.Terminal {
+	if wire.Error != nil {
+		if wire.Error.Code == ErrorCodeRefusal {
+			return &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}
+		}
+		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	}
+	switch wire.Status {
+	case StatusCompleted:
+		return &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}
+	case StatusIncomplete:
+		terminal := &ir.Terminal{Category: ir.TerminalIncomplete}
+		if wire.IncompleteDetails != nil {
+			switch wire.IncompleteDetails.Reason {
+			case IncompleteReasonMaxOutputTokens:
+				terminal.Native = "max_output_tokens"
+			case IncompleteReasonContentFilter:
+				terminal.Native = "content_filter"
+			}
+		}
+		return terminal
+	case StatusFailed:
+		return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	}
+	return nil
+}
+
+// DecodeResponseWithTerminal is DecodeResponse with the native terminal
+// companion (spec/11 N-R-11). The IR response and its losses are unchanged;
+// the companion is additive.
+func DecodeResponseWithTerminal(wire *Response, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
+	resp, losses, err := DecodeResponse(wire, opts...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return resp, decodeTerminal(wire), losses, nil
+}
+
 // DecodeResponse converts a Responses wire response to the IR (face -> IR).
 // Envelope fields (object, item ids/status) are exempt from losses
 // (vectors/README.md loss conventions); usage.total_tokens is derived.
