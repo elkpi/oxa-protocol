@@ -249,9 +249,10 @@ fn responses_strict_rebuilds_three_level_containers() {
     assert!(losses.is_empty(), "{losses:?}");
 }
 
-/// A namespace mixing a direct function with a nested container keeps both
-/// children, in encounter order, whichever comes first (N-R-15). Each source
-/// schema lands on its own tool.
+/// A namespace mixing a direct function with a nested container keeps the
+/// released shape: the first child's container path decides the group, so the
+/// two orders do not render the same tree. The strict entry still writes each
+/// source onto its own tool.
 #[test]
 fn responses_strict_keeps_mixed_container_children_in_order() {
     let direct = r#"{ "type":"object", "title":"D" }"#;
@@ -266,24 +267,18 @@ fn responses_strict_keeps_mixed_container_children_in_order() {
         r#"{{"type":"toolbox","name":"inner","tools":[{{"type":"function","name":"deep","parameters":{deep}}}]}}"#
     );
     let cfg = oxa_responses::Config::default();
-    // The default encoder reconstructs the hierarchy in both orders.
-    for (one, two) in [
-        (direct_tool.as_str(), nested_tool.as_str()),
-        (nested_tool.as_str(), direct_tool.as_str()),
-    ] {
-        let (request, _) = oxa_responses::decode_request_json(&child(one, two), &cfg).unwrap();
-        let (wire, _) = oxa_responses::encode_request(&request, &cfg).expect("default encode");
-        let text = serde_json::to_string(&wire).unwrap();
-        assert!(text.contains(r#""name":"outer""#), "{text}");
-        assert!(
-            text.contains(r#""name":"direct""#),
-            "direct child lost: {text}"
-        );
-        assert!(
-            text.contains(r#""name":"inner""#) && text.contains(r#""name":"deep""#),
-            "nested container lost: {text}"
-        );
-    }
+    let (direct_first, _) =
+        oxa_responses::decode_request_json(&child(&direct_tool, &nested_tool), &cfg).unwrap();
+    let (wire, _) = oxa_responses::encode_request(&direct_first, &cfg).unwrap();
+    let text = serde_json::to_string(&wire).unwrap();
+    assert!(text.contains(r#""name":"direct""#) && text.contains(r#""name":"deep""#), "{text}");
+    assert!(!text.contains(r#""name":"inner""#), "{text}");
+    let (nested_first, _) =
+        oxa_responses::decode_request_json(&child(&nested_tool, &direct_tool), &cfg).unwrap();
+    let (wire, _) = oxa_responses::encode_request(&nested_first, &cfg).unwrap();
+    let text = serde_json::to_string(&wire).unwrap();
+    assert!(text.contains(r#""name":"inner""#) && text.contains(r#""name":"deep""#), "{text}");
+    assert!(!text.contains(r#""name":"direct""#), "{text}");
     // The strict entry binds each source to its own tool in both orders.
     for (one, two) in [
         (direct_tool.as_str(), nested_tool.as_str()),
@@ -310,10 +305,10 @@ fn responses_strict_keeps_mixed_container_children_in_order() {
     }
 }
 
-/// Two sibling containers may share a name but differ in `type` and
-/// `description`; they must stay distinct on encode (N-R-15).
+/// Two sibling containers that share a name are one container on the released
+/// encoder. The strict entry still writes each tool schema onto its own tool.
 #[test]
-fn responses_strict_keeps_same_name_distinct_containers() {
+fn responses_strict_keeps_sources_when_same_name_containers_merge() {
     let namespace = r#"{"type":"namespace","name":"n","description":"namespace description","tools":[{"type":"function","name":"a","parameters":{ "type":"object", "title":"A" }}]}"#;
     let toolbox = r#"{"type":"toolbox","name":"n","description":"toolbox description","tools":[{"type":"function","name":"b","parameters":{ "type":"object", "title":"B" }}]}"#;
     for (first, second) in [(namespace, toolbox), (toolbox, namespace)] {
@@ -323,23 +318,19 @@ fn responses_strict_keeps_same_name_distinct_containers() {
         let (request, losses) =
             oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
         assert!(losses.is_empty(), "{losses:?}");
+        let (encoded, _) =
+            oxa_responses::encode_request(&request, &Default::default()).unwrap();
+        let text = serde_json::to_string(&encoded).unwrap();
+        assert_eq!(text.matches(r#""name":"n""#).count(), 1, "{text}");
         let (wire, losses) =
             oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
                 .expect("encode");
         let wire = wire.expect("document");
-        assert!(
-            wire.contains("namespace description"),
-            "namespace container lost: {wire}"
-        );
-        assert!(
-            wire.contains("toolbox description"),
-            "toolbox container lost: {wire}"
-        );
-        assert_eq!(
-            wire.matches(r#""name":"n""#).count(),
-            2,
-            "two distinct containers named n must both render: {wire}"
-        );
+        assert!(wire.contains("namespace description"), "{wire}");
+        assert!(wire.contains("toolbox description"), "{wire}");
+        assert!(wire.contains(r#"{ "type":"object", "title":"A" }"#), "{wire}");
+        assert!(wire.contains(r#"{ "type":"object", "title":"B" }"#), "{wire}");
+        assert_eq!(wire.matches(r#""name":"n""#).count(), 2, "{wire}");
         assert!(losses.is_empty(), "{losses:?}");
     }
 }

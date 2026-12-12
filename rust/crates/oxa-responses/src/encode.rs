@@ -33,7 +33,9 @@ pub fn encode_request_strict_schema(
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
-    let (wire, losses) = encode_request(&planned, config)?;
+    // The strict entry keeps each container's identity so a schema source has a
+    // wire slot. The default entry above stays on the released grouping.
+    let (wire, losses) = encode_request_inner(&planned, config, true)?;
     Ok((Some(wire), losses))
 }
 
@@ -267,6 +269,14 @@ fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrReque
 /// content renders as `instructions`; a sole user text message without system
 /// content renders as the `input` string shorthand (N-R-1 and N-R-2).
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    encode_request_inner(req, config, false)
+}
+
+fn encode_request_inner(
+    req: &IrRequest,
+    config: &Config,
+    preserve_hierarchy: bool,
+) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -323,7 +333,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
         Vec::new()
     };
     if let Some(tools) = &req.tools {
-        out.tools = encode_responses_grouped_tools(tools, &mut losses)?;
+        out.tools = encode_responses_grouped_tools(tools, &mut losses, preserve_hierarchy)?;
     }
     let native_named_choice_dropped = req
         .tool_choice
@@ -414,7 +424,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
         }
     }
     for index in 0..=req.messages.len() {
-        append_tool_groups(req, index, -1, &mut items, &mut losses)?;
+        append_tool_groups(req, index, -1, &mut items, &mut losses, preserve_hierarchy)?;
         let Some(message) = req.messages.get(index) else {
             break;
         };
@@ -436,7 +446,14 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                         config.official_audio_output,
                     );
                 }
-                append_tool_groups(req, index, pos as isize, &mut items, &mut losses)?;
+                append_tool_groups(
+                    req,
+                    index,
+                    pos as isize,
+                    &mut items,
+                    &mut losses,
+                    preserve_hierarchy,
+                )?;
                 start = pos;
             }
         }
@@ -1115,7 +1132,7 @@ fn stripped_container_child_name<'a>(tool: &'a oxa_ir::Tool, prefix: &str) -> &'
     }
 }
 
-fn build_nested_container(
+fn build_hierarchy_container(
     path_stack: &[crate::decode::ContainerEntry],
     tools: &[oxa_ir::Tool],
     depth: usize,
@@ -1161,7 +1178,148 @@ fn build_nested_container(
         // groups rebuild from their own entries, and deeper levels keep every
         // segment of the hierarchy (N-R-15).
         let nested_def =
-            build_nested_container(sub_path.as_ref().unwrap(), &tools[k..m], depth + 1)?;
+            build_hierarchy_container(sub_path.as_ref().unwrap(), &tools[k..m], depth + 1)?;
+        if let Some(raw) = nested_def.raw {
+            child_tools.push(raw);
+        }
+        k = m;
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "type".into(),
+        serde_json::Value::String(curr.r#type.clone()),
+    );
+    obj.insert("name".into(), serde_json::Value::String(curr.name.clone()));
+    if let Some(ref d) = curr.description {
+        obj.insert("description".into(), serde_json::Value::String(d.clone()));
+    }
+    obj.insert(
+        "tools".into(),
+        serde_json::Value::Array(child_tools.clone()),
+    );
+    Ok(ToolDef {
+        kind: curr.r#type.clone(),
+        name: curr.name.clone(),
+        description: curr.description.clone().unwrap_or_default(),
+        tools: Some(child_tools),
+        raw: Some(serde_json::Value::Object(obj)),
+        ..ToolDef::default()
+    })
+}
+
+fn build_nested_container(
+    path_stack: &[crate::decode::ContainerEntry],
+    tools: &[oxa_ir::Tool],
+) -> Result<ToolDef, Error> {
+    if path_stack.is_empty() {
+        return Err(Error::new("empty path_stack"));
+    }
+    let curr = &path_stack[0];
+    if path_stack.len() == 1 {
+        let mut child_tools = Vec::new();
+        for sub_tool in tools {
+            let last_dot = sub_tool.name.rfind('.');
+            let stripped_name = if let Some(idx) = last_dot {
+                &sub_tool.name[idx + 1..]
+            } else {
+                &sub_tool.name
+            };
+            let has_defer = sub_tool
+                .native
+                .iter()
+                .any(|ann| ann.kind == "defer_loading" && ann.value == "true");
+
+            if sub_tool.tool_type == Some(ToolType::Custom) {
+                let fmt_val = match &sub_tool.format {
+                    Some(f) => serde_json::to_value(f).ok(),
+                    None => None,
+                };
+                let mut m = serde_json::Map::new();
+                m.insert(
+                    "type".into(),
+                    serde_json::Value::String(TOOL_TYPE_CUSTOM.into()),
+                );
+                m.insert(
+                    "name".into(),
+                    serde_json::Value::String(stripped_name.into()),
+                );
+                if let Some(ref d) = sub_tool.description {
+                    m.insert("description".into(), serde_json::Value::String(d.clone()));
+                }
+                if let Some(f) = fmt_val {
+                    m.insert("format".into(), f);
+                }
+                if has_defer {
+                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
+                }
+                child_tools.push(serde_json::Value::Object(m));
+            } else {
+                let mut m = serde_json::Map::new();
+                m.insert(
+                    "type".into(),
+                    serde_json::Value::String(TOOL_TYPE_FUNCTION.into()),
+                );
+                m.insert(
+                    "name".into(),
+                    serde_json::Value::String(stripped_name.into()),
+                );
+                if let Some(ref d) = sub_tool.description {
+                    m.insert("description".into(), serde_json::Value::String(d.clone()));
+                }
+                if let Some(ref p) = sub_tool.input_schema {
+                    m.insert("parameters".into(), p.clone());
+                }
+                if let Some(strict) = sub_tool.strict {
+                    m.insert("strict".into(), serde_json::Value::Bool(strict));
+                }
+                if has_defer {
+                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
+                }
+                child_tools.push(serde_json::Value::Object(m));
+            }
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "type".into(),
+            serde_json::Value::String(curr.r#type.clone()),
+        );
+        obj.insert("name".into(), serde_json::Value::String(curr.name.clone()));
+        if let Some(ref d) = curr.description {
+            obj.insert("description".into(), serde_json::Value::String(d.clone()));
+        }
+        obj.insert(
+            "tools".into(),
+            serde_json::Value::Array(child_tools.clone()),
+        );
+        return Ok(ToolDef {
+            kind: curr.r#type.clone(),
+            name: curr.name.clone(),
+            description: curr.description.clone().unwrap_or_default(),
+            tools: Some(child_tools),
+            raw: Some(serde_json::Value::Object(obj)),
+            ..ToolDef::default()
+        });
+    }
+
+    // Multi-level
+    let mut child_tools = Vec::new();
+    let mut k = 0;
+    while k < tools.len() {
+        let sub_path = parse_container_path(&tools[k]);
+        if sub_path.as_ref().is_none_or(|p| p.len() < 2) {
+            k += 1;
+            continue;
+        }
+        let next_name = sub_path.as_ref().unwrap()[1].name.clone();
+        let mut m = k;
+        while m < tools.len() {
+            let p = parse_container_path(&tools[m]);
+            if p.as_ref().map_or(0, |p| p.len()) < 2 || p.as_ref().unwrap()[1].name != next_name {
+                break;
+            }
+            m += 1;
+        }
+        let nested_def = build_nested_container(&path_stack[1..], &tools[k..m])?;
         if let Some(raw) = nested_def.raw {
             child_tools.push(raw);
         }
@@ -1240,6 +1398,7 @@ fn append_tool_groups(
     content: isize,
     items: &mut Vec<InputItem>,
     losses: &mut Vec<Loss>,
+    preserve_hierarchy: bool,
 ) -> Result<(), Error> {
     for (i, group) in req
         .tool_change_groups
@@ -1302,7 +1461,7 @@ fn append_tool_groups(
         if !group.parts.is_empty() && tools.is_empty() {
             continue;
         }
-        let defs = encode_responses_grouped_tools(&tools, losses)?;
+        let defs = encode_responses_grouped_tools(&tools, losses, preserve_hierarchy)?;
         let values = defs
             .into_iter()
             .map(|tool| serde_json::to_value(tool).map_err(|e| Error::new(e.to_string())))
@@ -1322,6 +1481,7 @@ fn append_tool_groups(
 fn encode_responses_grouped_tools(
     tools: &[oxa_ir::Tool],
     losses: &mut Vec<Loss>,
+    preserve_hierarchy: bool,
 ) -> Result<Vec<ToolDef>, Error> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -1365,6 +1525,7 @@ fn encode_responses_grouped_tools(
         let container_path = parse_container_path(tool);
         let dot_idx = tool.name.find('.');
         if let Some(ref path_entries) = container_path {
+            let top_name = &path_entries[0].name;
             let mut j = i;
             while j < tools.len() {
                 let next_tool = &tools[j];
@@ -1374,15 +1535,25 @@ fn encode_responses_grouped_tools(
                     break;
                 }
                 let next_path = parse_container_path(next_tool);
-                if next_path
-                    .as_ref()
-                    .is_none_or(|p| p.is_empty() || p[0] != path_entries[0])
-                {
+                let splits = if preserve_hierarchy {
+                    next_path
+                        .as_ref()
+                        .is_none_or(|p| p.is_empty() || p[0] != path_entries[0])
+                } else {
+                    next_path
+                        .as_ref()
+                        .is_none_or(|p| p.is_empty() || &p[0].name != top_name)
+                };
+                if splits {
                     break;
                 }
                 j += 1;
             }
-            out.push(build_nested_container(path_entries, &tools[i..j], 0)?);
+            out.push(if preserve_hierarchy {
+                build_hierarchy_container(path_entries, &tools[i..j], 0)?
+            } else {
+                build_nested_container(path_entries, &tools[i..j])?
+            });
             i = j;
             continue;
         } else if let Some(idx) = dot_idx {
@@ -1405,7 +1576,11 @@ fn encode_responses_grouped_tools(
                 name: prefix.to_string(),
                 description: None,
             }];
-            out.push(build_nested_container(&synthetic, &tools[i..j], 0)?);
+            out.push(if preserve_hierarchy {
+                build_hierarchy_container(&synthetic, &tools[i..j], 0)?
+            } else {
+                build_nested_container(&synthetic, &tools[i..j])?
+            });
             i = j;
             continue;
         }

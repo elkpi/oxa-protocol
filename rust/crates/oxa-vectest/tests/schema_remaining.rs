@@ -145,8 +145,9 @@ fn responses_strict_binds_sibling_toolboxes() {
     assert!(losses.is_empty(), "{losses:?}");
 }
 
-/// A dotted function name under a namespace is written with its last segment
-/// only. The strict encode must still find the slot for its schema.
+/// The released default encoder writes a dotted function name as its last
+/// segment. The strict entry may keep the longer name, and still finds the
+/// slot for the schema source.
 #[test]
 fn responses_strict_splices_a_dotted_tool_source() {
     let schema = r#"{ "type":"object", "title":"dotted" }"#;
@@ -154,13 +155,17 @@ fn responses_strict_splices_a_dotted_tool_source() {
         r#"{{"model":"m","input":"hi","tools":[{{"type":"namespace","name":"ns","tools":[{{"type":"function","name":"ops.read","parameters":{schema}}}]}}]}}"#
     );
     let (request, _) = oxa_responses::decode_request_json(&wire, &Default::default()).unwrap();
+    // Released default: the wire name is the last segment, matching Go and Python.
+    let (encoded, _) =
+        oxa_responses::encode_request(&request, &Default::default()).expect("default");
+    let text = serde_json::to_string(&encoded).unwrap();
+    assert!(text.contains(r#""name":"read""#), "{text}");
+    assert!(!text.contains("ops.read"), "{text}");
     let (wire, losses) =
         oxa_responses::encode_request_json_strict_schema(&request, &Default::default(), "")
             .expect("encode");
-    assert!(
-        wire.expect("document").contains(schema),
-        "losses: {losses:?}"
-    );
+    let wire = wire.expect("document");
+    assert!(wire.contains(schema), "losses: {losses:?}");
 }
 
 /// A 129-level schema that only exists in memory keeps the default encoder's
