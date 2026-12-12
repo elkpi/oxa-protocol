@@ -272,8 +272,9 @@ value. An implementation that keeps schemas as source text also keeps each
 token's spelling, escape spelling included; one that keeps them as parsed
 values may write a string in canonical escapes. Either way the result
 compares equal to the original as JSON apart from what the rule changed. A
-schema that no rule changed is written exactly as it arrived. The input is
-never modified in place.
+schema that no rule changed is written exactly as it arrived, including the
+whitespace inside its outer braces. This applies independently to each site,
+even when another site is rewritten. The input is never modified in place.
 
 **N-SC-14.** Strict-schema encoding verifies the schema language only. It
 does not verify, and MUST NOT be read as a promise of:
@@ -300,18 +301,22 @@ name (§12):
 
 | Language | Strict request encoder | Fallback name |
 |---|---|---|
-| Go | `EncodeRequestStrictSchema`, and `EncodeRequestJSONStrictSchema` where a JSON entry point exists | `WithSchemaFallbackName` |
+| Go | `EncodeRequestStrictSchema` except on Interactions; `EncodeRequestJSONStrictSchema` on Anthropic Messages, Gemini and Interactions | `WithSchemaFallbackName` |
 | TypeScript | `encodeRequestStrictSchema` | `schemaFallbackName` option |
-| Python | `encode_request_strict_schema`, plus `encode_request_json_strict_schema` returning the JSON text | `schema_fallback_name` |
-| Rust | `encode_request_strict_schema` returning `Result<(Option<Wire>, Vec<Loss>), Error>`, plus `encode_request_json_strict_schema` returning the JSON text | argument `schema_fallback_name` |
+| Python | `encode_request_strict_schema` returns `(wire, losses)`; `encode_request_json_strict_schema` returns `(text, losses)`. Both return `(None, losses)` on refusal. | `schema_fallback_name` |
+| Rust | `encode_request_strict_schema` returning `Result<(Option<Wire>, Vec<Loss>), Error>` except on Interactions; `encode_request_json_strict_schema` on all five faces | argument `schema_fallback_name` |
 | C++ | `encode_request_strict_schema` returning `StatusOr<ir::StrictWire>` (an empty value is the refusal) | argument `schema_fallback_name` |
 
-A typed encoder returns parsed wire values. The byte-for-byte promise of
-N-SC-13 — in particular a non-canonical number token such as `-0` — is carried
-by the face's **JSON** strict entry (`encode_request_json_strict_schema` in
-Rust and Python, and `EncodeRequestJSONStrictSchema` in Go), which writes each
-verified schema source back onto the serialized document. A typed value cannot
-promise token spelling, because its number fields are language numbers.
+Where available, use the **JSON** strict entry for N-SC-13 byte fidelity.
+It writes each verified schema source into the serialized document. In Go
+and Rust, Interactions provides only the JSON strict entry.
+
+A typed encoder that reduces a number to a native numeric value cannot in
+general recover its original spelling, such as `-0`. A typed wire value may
+instead retain the schema text: in Go, Chat Completions and Responses carry
+schemas in `json.RawMessage` fields and have no separate JSON strict entry.
+Those fields preserve the schema tokens, but a general-purpose serializer
+may reformat the enclosing document or compact embedded JSON.
 
 A language whose default encoder reports structural failures by exception
 keeps doing so. A refusal is not an exception: it is the `Refused` outcome
