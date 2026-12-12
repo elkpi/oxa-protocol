@@ -63,6 +63,7 @@ type StreamEncoder struct {
 	orderingDegrade bool
 	pendingTools    []*Chunk
 	terminalFacts   bool
+	terminalRefused bool
 	finished        bool // MessageDelta applied
 	done            bool // MessageDone applied
 	geminiCompat    bool
