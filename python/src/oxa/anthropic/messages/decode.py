@@ -376,7 +376,8 @@ def decode_request(
     losses.extend(native_losses)
 
     # Bind each function tool's input_schema to its source text so the raw
-    # serializer re-emits the original number spelling (spec/12 §3, INV-1).
+    # serializer re-emits the original spelling and whitespace (spec/12 §3,
+    # INV-1, spec/23 N-SC-13).
     document = raw_text if isinstance(raw_text, RawDocument) else None
     if document is not None and req.tools:
         tools = []
@@ -384,7 +385,7 @@ def decode_request(
             if tool.type == "function" and isinstance(tool.input_schema, dict):
                 source = document.field(("tools", index, "input_schema"))
                 if source is not None:
-                    tool = replace(tool, input_schema=RawJSONObject(compact_json(source), "input_schema"))
+                    tool = replace(tool, input_schema=RawJSONObject(source, "input_schema"))
             tools.append(tool)
         req = replace(req, tools=tools)
 

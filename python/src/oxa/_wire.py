@@ -207,9 +207,11 @@ def bind_raw_object(
 
     The caller's `value` is authoritative for the schema language: when the
     source text no longer describes it, the disagreement is a structural error
-    (spec/01 §3.7.1), never a silent fall back to the stale text. A schema with
-    no sliced source, or a non-object value, is returned as it is: a value
-    built in memory has no token spelling to keep.
+    (spec/01 §3.7.1), never a silent fall back to the stale text. The source is
+    kept verbatim, whitespace included, so an unrewritten schema is written
+    exactly as it arrived (spec/23 N-SC-13). A schema with no sliced source, or
+    a non-object value, is returned as it is: a value built in memory has no
+    token spelling to keep.
     """
     if document is None or not isinstance(value, dict):
         return value
@@ -221,7 +223,7 @@ def bind_raw_object(
 
     if not _same_value(json.loads(source, parse_constant=_reject_constant), value):
         raise ValueError(f"{label} source no longer matches its value")
-    return RawJSONObject(compact_json(source), label)
+    return RawJSONObject(source, label)
 
 
 def part_source_path(path: str) -> str | None:

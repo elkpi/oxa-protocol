@@ -434,7 +434,7 @@ def _tools(value: Any, losses: list[Loss], document: RawDocument | None = None) 
         parameters = item["parameters"]
         raw_parameters = document.field(("tools", index, "parameters")) if document is not None else None
         if raw_parameters is not None:
-            parameters = _RawObject(compact_json(raw_parameters), label="tool parameters")
+            parameters = _RawObject(raw_parameters, label="tool parameters")
         tools.append(Tool(name=name, description=item.get("description"), input_schema=parameters))
     return tools
 

@@ -1,13 +1,20 @@
+import json
 """Every raw decoder binds a tool schema to its source text, so the strict
 planner judges the tokens that arrived and the encoder writes them back
 (spec/01 §3.7.1, spec/23 N-SC-4, N-SC-13)."""
 
 import unittest
 
+from oxa.anthropic.messages import decode_request_json as anthropic_decode
 from oxa.google.gemini import decode_request_json as gemini_decode
 from oxa.openai.chatcompletions import decode_request_json
+from oxa.openai.chatcompletions import decode_request_json as chat_decode
 from oxa.openai.chatcompletions import encode_request_strict_schema as chat_strict
 from oxa.openai.responses import decode_request_json as responses_decode
+
+
+def wire(raw: str):
+    return json.loads(raw)
 
 
 def _chat_request(parameters: str):
@@ -158,3 +165,64 @@ class JsonStrictEntryTest(unittest.TestCase):
             [(loss.path, loss.field) for loss in losses],
             [("tools[0].input_schema/maxLength", "maxLength")],
         )
+
+    def test_unrewritten_schema_keeps_its_arrived_bytes(self):
+        # N-SC-13: a schema no rule changed is written exactly as it arrived,
+        # whitespace inside the outer braces included, on every face whose
+        # JSON strict entry carries schema source bytes.
+        json_schema = (
+            '{\n  "type" : "object",\n  "maximum" : 1.00,\n'
+            '  "default" : -0,\n  "multipleOf" : 1E+2\n}'
+        )
+        gemini_schema = '{\n  "type" : "OBJECT",\n  "maximum" : 1.00,\n  "default" : -0\n}'
+        wire = json.loads
+        schemas = {
+            "chatcompletions": json_schema,
+            "responses": json_schema,
+            "anthropic": json_schema,
+            "gemini": gemini_schema,
+            "interactions": json_schema,
+        }
+        raws = {
+            "chatcompletions": (
+                '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
+                '{"type":"function","function":{"name":"f","parameters":' + json_schema + '}}]}'
+            ),
+            "responses": (
+                '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+                '"parameters":' + json_schema + '}]}'
+            ),
+            "anthropic": (
+                '{"model":"claude","max_tokens":8,"messages":[{"role":"user","content":"hi"}],'
+                '"tools":[{"name":"f","input_schema":' + json_schema + '}]}'
+            ),
+            "gemini": (
+                '{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":['
+                '{"functionDeclarations":[{"name":"f","parameters":' + gemini_schema + '}]}]}'
+            ),
+            "interactions": (
+                '{"model":"m","input":[{"type":"user_input","content":['
+                '{"type":"text","text":"hi"}]}],"tools":[{"type":"function","name":"f",'
+                '"parameters":' + json_schema + '}]}'
+            ),
+        }
+        from oxa.anthropic.messages import encode_request_json_strict_schema as anthropic_entry
+        from oxa.google.gemini import encode_request_json_strict_schema as gemini_entry
+        from oxa.google.interactions import decode_request as interactions_decode
+        from oxa.google.interactions import encode_request_json_strict_schema as interactions_entry
+        from oxa.openai.chatcompletions import encode_request_json_strict_schema as chat_entry
+        from oxa.openai.responses import encode_request_json_strict_schema as responses_entry
+
+        for face, raw in raws.items():
+            with self.subTest(face=face):
+                if face == "interactions":
+                    request, _ = interactions_decode(wire(raw), raw)
+                else:
+                    request = {"chatcompletions": decode_request_json, "responses": responses_decode,
+                               "anthropic": anthropic_decode, "gemini": gemini_decode}[face](raw)[0]
+                entry = {"chatcompletions": chat_entry, "responses": responses_entry,
+                         "anthropic": anthropic_entry, "gemini": gemini_entry,
+                         "interactions": interactions_entry}[face]
+                text, losses = entry(request)
+                self.assertEqual(losses, [], face)
+                self.assertIn(schemas[face], text, face)

@@ -64,9 +64,11 @@ building a standalone package archive).
 
 ## 原始 JSON 入口
 
-各 face 导出 `decode_request_json(raw_text, table=None)` /
-`decode_response_json(raw_text, table=None)`；stream decoder 支持 `feed_json(raw_text)`。
-旧 dict 接口仍可用；若同时提供 `raw_text`，它必须对应该 dict——调用方 dict 里的
+除 Interactions 外，各 face 导出 `decode_request_json(raw_text, table=None)` /
+`decode_response_json(raw_text, table=None)`。Interactions 使用
+`decode_request(wire, raw_text)` / `decode_response(wire, raw_text)` 接收原文。
+Chat Completions、Responses、Anthropic Messages 和 Gemini 的 stream decoder 支持
+`feed_json(raw_text)`。旧 dict 接口仍可用；若同时提供 `raw_text`，它必须对应该 dict——调用方 dict 里的
 schema 值与原文不一致时（例如先解码再改写工具 schema 后又传入原文），解码返回
 结构错误，不会静默使用旧原文（spec/01 §3.7.1）。参数原文按完整对象/数组
 路径提取，不再通过 tool ID 的字符串位置关联。空 loss 列表不是业务准入证明。
@@ -80,7 +82,13 @@ schema 值在内存中被改写后，其保留的原文即失效：任何 JSON �
 
 ## 严格 schema 的 JSON 入口
 
-四个 face 均导出 `encode_request_json_strict_schema(...)`，参数与其 typed
-strict 入口一致（OpenAI face 另有 `schema_fallback_name`）。拒绝时返回
-`(None, losses)`；成功时返回 JSON 文本，每个已验证的 schema 原文按字节写回
-（spec/23 N-SC-13），`-0`、`1.00`、`1E+2` 等非规范数字 token 保持原拼写。
+Chat Completions、Responses、Anthropic Messages、Gemini 和 Interactions 五个 face
+均导出 `encode_request_json_strict_schema(...)`，参数与各自的
+`encode_request_strict_schema(...)` 一致。两个 OpenAI face 支持用
+`schema_fallback_name` 为匿名响应格式命名。
+
+JSON 入口成功时返回 `(text, losses)`，其中 `text` 是请求的 JSON 字符串；
+拒绝时返回 `(None, losses)`，结构错误则抛出异常。若解码时提供了原文，
+未改写的 schema 会保留花括号内的空白、成员顺序和数字拼写。只有实际改写的
+schema 才会紧凑输出，未被规则修改的数字仍保留 `-0`、`1.00`、`1E+2` 等原始
+拼写（spec/23 N-SC-13）。
