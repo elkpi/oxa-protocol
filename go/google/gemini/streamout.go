@@ -171,6 +171,17 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		if e.activeKind != "" {
 			return nil, nil, fmt.Errorf("gemini: message_delta with an open block")
 		}
+		if e.o != nil && e.o.terminalFacts && v.Terminal != nil {
+			if err := ir.ValidateTerminal(v.Terminal, v.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch v.Terminal.Category {
+			case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
+			default:
+				e.finished = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(v.Terminal)}, nil
+			}
+		}
 		reason, losses, err := encodeFinishReason(v.StopReason, v.StopSequence)
 		if err != nil {
 			return nil, nil, err

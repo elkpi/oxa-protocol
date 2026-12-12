@@ -27,6 +27,8 @@ type StreamEncoder struct {
 	openCustom       bool
 	openThinking     bool
 	openRedacted     bool
+	terminalFacts    bool
+	terminalRefused  bool
 	openOmitted      bool
 	omitted          int
 	toolInput        string
@@ -49,7 +51,7 @@ type StreamEncoder struct {
 // envelope Model).
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models}
+	return &StreamEncoder{models: o.models, terminalFacts: o.terminalFacts}
 }
 
 // MarshalJSON keeps message_delta's envelope form free of a zero delta type and
@@ -409,6 +411,18 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if !e.started || e.blockOpen || e.deltaSeen {
 			return nil, nil, fmt.Errorf("anthropic: MessageDelta out of grammar order")
 		}
+		if e.terminalFacts && event.Terminal != nil {
+			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch event.Terminal.Category {
+			case ir.TerminalCompleted, ir.TerminalRequiresAction, ir.TerminalRefusal:
+			default:
+				e.deltaSeen = true
+				e.terminalRefused = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+			}
+		}
 		reason, seq, err := encodeStopReason(event.StopReason, event.StopSequence)
 		if err != nil {
 			return nil, nil, err
@@ -425,6 +439,9 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			return nil, nil, fmt.Errorf("anthropic: MessageDone out of grammar order")
 		}
 		e.done = true
+		if e.terminalRefused {
+			return nil, nil, nil
+		}
 		return []*StreamEvent{{Type: EventTypeMessageStop}}, nil, nil
 	default:
 		return nil, nil, fmt.Errorf("anthropic: unknown event %T", ev)

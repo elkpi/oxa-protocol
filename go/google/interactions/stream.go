@@ -685,6 +685,19 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: duplicate message_delta")
 		}
 		status := "completed"
+		if e.o != nil && e.o.terminalFacts && event.Terminal != nil {
+			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch event.Terminal.Category {
+			case ir.TerminalFailed, ir.TerminalCancelled, ir.TerminalBudgetExceeded, ir.TerminalIncomplete:
+				e.finished = true
+				return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": string(event.Terminal.Category), "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, usageLosses(event.Usage), nil
+			case ir.TerminalRefusal:
+				e.finished = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+			}
+		}
 		switch event.StopReason {
 		case ir.StopToolUse:
 			if e.calls == 0 {

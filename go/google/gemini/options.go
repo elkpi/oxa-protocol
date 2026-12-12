@@ -21,10 +21,11 @@ type ToolUseIDGenerator func(ToolUseIDContext) string
 const defaultToolIDPrefix = "gemini_call_"
 
 type options struct {
-	models       modelmap.Table
-	requestModel string
-	toolIDPrefix string
-	toolIDGen    ToolUseIDGenerator
+	models        modelmap.Table
+	requestModel  string
+	toolIDPrefix  string
+	toolIDGen     ToolUseIDGenerator
+	terminalFacts bool
 }
 
 // Option configures a converter.
@@ -32,6 +33,12 @@ type Option func(*options)
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 §2). It
 // applies on both conversion directions.
+// WithTerminalFacts enables the non-document terminal companion on streaming
+// encoding. It adds no serialized field and is off by default.
+func WithTerminalFacts() Option {
+	return func(o *options) { o.terminalFacts = true }
+}
+
 func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) { o.models = t }
 }
