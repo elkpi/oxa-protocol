@@ -7,7 +7,7 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
-func TestStreamEncoderWithTerminalFactsRefusesFailedOngemini(t *testing.T) {
+func TestStreamEncoderWithTerminalFactsRefusesFailedOnGemini(t *testing.T) {
 	e := NewStreamEncoder(WithTerminalFacts())
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
 		t.Fatal(err)

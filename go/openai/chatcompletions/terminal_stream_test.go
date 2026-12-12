@@ -7,7 +7,7 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
-func TestStreamEncoderWithTerminalFactsRefusesFailedOnchatcompletions(t *testing.T) {
+func TestStreamEncoderWithTerminalFactsRefusesFailedOnChatCompletions(t *testing.T) {
 	e := NewStreamEncoder(WithTerminalFacts())
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestStreamEncoderWritesRequiresActionWithCallOnChat(t *testing.T) {
 	}
 }
 
-func TestStreamEncoderLegacyIgnoresTerminalOnchatcompletions(t *testing.T) {
+func TestStreamEncoderLegacyIgnoresTerminalOnChatCompletions(t *testing.T) {
 	e := NewStreamEncoder()
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
 		t.Fatal(err)
