@@ -59,11 +59,12 @@ type StreamEncoder struct {
 	active          *streamEncodeBlock
 	nextIRIndex     int
 	nextNativeTool  int
-	toolSeen        bool
+	toolSeen        bool // a retained ordinary or custom call started
 	orderingDegrade bool
 	pendingTools    []*Chunk
 	terminalFacts   bool
 	terminalRefused bool
+	callBlocksSeen  bool // any call block, including ones the filter drops
 	finished        bool // MessageDelta applied
 	done            bool // MessageDone applied
 	geminiCompat    bool

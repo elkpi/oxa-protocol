@@ -53,6 +53,35 @@ func TestStreamEncoderRejectsRequiresActionWithoutCallOnChat(t *testing.T) {
 	}
 }
 
+func TestStreamEncoderRefusesRequiresActionWithOnlyDroppedCallsOnChat(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ApplyPatchToolUseBlock{
+		ID: "p", Status: ir.ApplyPatchCallCompleted, Operation: ir.ApplyPatchDeleteFileOperation{Path: "a"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStop{Index: 0}); err != nil {
+		t.Fatal(err)
+	}
+	terminal := &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}
+	chunks, losses, err := e.Apply(ir.MessageDelta{StopReason: ir.StopToolUse, Terminal: terminal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) != 0 {
+		t.Fatalf("chunks = %+v, want none", chunks)
+	}
+	if want := ir.TerminalNotEncodableLoss(terminal); len(losses) != 1 || losses[0] != want {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+	if done, _, err := e.Apply(ir.MessageDone{}); err != nil || len(done) != 0 {
+		t.Fatalf("MessageDone after refusal: %+v %v", done, err)
+	}
+}
+
 func TestStreamEncoderWritesRequiresActionWithCallOnChat(t *testing.T) {
 	e := NewStreamEncoder(WithTerminalFacts())
 	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {

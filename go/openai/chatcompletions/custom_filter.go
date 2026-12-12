@@ -143,6 +143,11 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 		}
 		return nil, nil, fmt.Errorf("chatcompletions: event after a refused terminal")
 	}
+	if start, ok := ev.(ir.ContentBlockStart); ok {
+		if ir.ClassifyToolCalls([]ir.Block{start.Block}).Any {
+			e.callBlocksSeen = true
+		}
+	}
 	// Validate the terminal companion before the custom filter advances its
 	// phase, so a rejected terminal can be retried (spec/20 §2.2).
 	if e.terminalFacts {
@@ -153,8 +158,12 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 			switch delta.Terminal.Category {
 			case ir.TerminalCompleted, ir.TerminalRefusal:
 			case ir.TerminalRequiresAction:
+				if !e.callBlocksSeen {
+					return nil, nil, fmt.Errorf("chatcompletions: requires_action terminal has no call block")
+				}
 				if !e.toolSeen {
-					return nil, nil, fmt.Errorf("chatcompletions: requires_action terminal has no retained call")
+					e.terminalRefused = true
+					return nil, []ir.Loss{ir.TerminalNotEncodableLoss(delta.Terminal)}, nil
 				}
 			default:
 				e.terminalRefused = true
