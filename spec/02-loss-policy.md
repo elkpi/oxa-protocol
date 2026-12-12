@@ -161,6 +161,18 @@ unrecognized-field losses and semantic losses. Implementations MUST preserve
 that order when combining the two. For typed in-memory input with no source
 document order, implementations MUST return losses in a deterministic order.
 
+### 4.2. Terminal-state refusal
+
+When an explicit response encoder is given a terminal companion whose
+category has no confirmed equivalent on the target face, it MUST NOT write a
+native terminal state. It returns no document (or, in a stream, no terminal
+events) and exactly one loss: `path` `response.status`, `field` `status`,
+reason `unsupported-semantic`, detail
+`terminal state "<category>" has no equivalent on the target face`. This is a
+refusal, not an error; the category is a closed-set identifier and no
+upstream message, error object, or free text is included. Text already
+emitted by a stream stays delivered; the caller decides how to close it.
+
 ## 5. Streaming
 
 During a streaming conversion, losses accumulate as they are discovered.

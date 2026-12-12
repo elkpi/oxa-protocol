@@ -203,6 +203,27 @@ these losses are rooted at that event's `response` member (for example
 `response.error` or `response.incomplete_details.reason`), because the
 streaming source document nests the response object.
 
+**Extended terminal entries.** `DecodeResponseWithTerminal` (and its JSON
+form) returns the same IR response and losses plus a `Terminal`:
+`completed` → `completed`; `incomplete` → `incomplete`, with `Native` set
+only for `max_output_tokens` and `content_filter` and empty otherwise;
+`failed` with `error.code: "refusal"` → `refusal`; any other non-null
+`error` or `status: "failed"` → `failed`; any other status remains a
+structural error. The IR stop reason and loss list are unchanged; the
+companion is additive. `EncodeResponseWithTerminal` consults the companion
+only there: `completed` → `status: "completed"`; `requires_action` →
+`status: "completed"` with the retained function calls; `incomplete` →
+`status: "incomplete"` with `incomplete_details.reason` equal to `Native`
+(only the two recognized reasons); `failed` → `status: "failed"`;
+`refusal` → `status: "failed"` with `error {code: "refusal"}`;
+`cancelled` and `budget_exceeded` have no Responses equivalent and are
+refused with one `unsupported-semantic` loss at `response.status` and no
+response. The default `EncodeResponse` ignores a companion. A default
+streaming encoder ignores companions on `MessageDelta`; an encoder opened
+with `WithTerminalFacts` applies the same table to the final `MessageDelta`
+and, on refusal, emits no terminal events and one `response.status` loss,
+and its `MessageDone` emits nothing.
+
 ## 5. Envelope rendering defaults (IR → RE)
 
 When the IR lacks RE envelope fields, the encoder synthesizes fixed

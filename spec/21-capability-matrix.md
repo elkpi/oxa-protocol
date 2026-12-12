@@ -68,6 +68,8 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 未知字段与未知枚举值始终按 spec/02 报 `unmapped-field` / `unmapped-value`，与上表「已知但不可表示」的语义区别开：前者是输入审计，后者是能力定级。
 
+**终态（停止原因）补充**：默认入口维持各行现有的 StopReason 投影；显式终态入口在 Responses 与 Interactions 之间保留 `completed`、`requires_action`、`incomplete`、`failed`、`cancelled`、`budget_exceeded`、`refusal`，其余方向按 spec/02 §4.2 记一条 `response.status` 诊断且不写原生终态。
+
 ### 4.1 Gemini 扩展列（规范 3.4.0）
 
 三个对话面之间的 3×3 子矩阵保持上表不变；Gemini 相关方向单列如下，与上表共同构成 4×4。列顺序：G→R、G→A、G→C、R→G、A→G、C→G、G→G。
