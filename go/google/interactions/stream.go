@@ -440,6 +440,7 @@ type StreamEncoder struct {
 	toolFragments    strings.Builder
 	fragmentSeen     bool
 	calls            int
+	callBlocksSeen   bool
 	started          bool
 	finished         bool
 	done             bool
@@ -532,6 +533,10 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		e.signatureSet = false
 		e.blockKind = streamBlockKind(event.Block)
+		switch e.blockKind {
+		case "tool", "custom", "apply_patch":
+			e.callBlocksSeen = true
+		}
 		e.citationLossed = false
 		var initial json.RawMessage
 		var losses []ir.Loss
@@ -699,6 +704,14 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			case ir.TerminalRefusal:
 				e.finished = true
 				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+			case ir.TerminalRequiresAction:
+				if !e.callBlocksSeen {
+					return nil, nil, fmt.Errorf("interactions: requires_action terminal has no call block")
+				}
+				if e.calls == 0 {
+					e.finished = true
+					return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+				}
 			}
 		}
 		switch event.StopReason {

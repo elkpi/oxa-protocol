@@ -22,7 +22,16 @@ func EncodeResponseJSONWithTerminal(resp *ir.Response, terminal *ir.Terminal, op
 		return nil, nil, err
 	}
 	switch terminal.Category {
-	case ir.TerminalCompleted, ir.TerminalRequiresAction:
+	case ir.TerminalCompleted:
+		return EncodeResponseJSON(resp, opts...)
+	case ir.TerminalRequiresAction:
+		calls := ir.ClassifyToolCalls(resp.Content)
+		if !calls.Any {
+			return nil, nil, fmt.Errorf("interactions: requires_action terminal has no tool call block")
+		}
+		if !calls.Function {
+			break
+		}
 		return EncodeResponseJSON(resp, opts...)
 	case ir.TerminalFailed, ir.TerminalCancelled, ir.TerminalBudgetExceeded, ir.TerminalIncomplete:
 		// Call encodeResponseJSONWithStatus directly so the argument text

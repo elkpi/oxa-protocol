@@ -73,6 +73,35 @@ func TestEncodeResponseJSONWithTerminalRejectsCategoryMismatch(t *testing.T) {
 	}
 }
 
+func TestEncodeResponseJSONWithTerminalRequiresRetainedCall(t *testing.T) {
+	terminal := &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}
+
+	noCall := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.TextBlock{Text: "no calls"}}}
+	if _, _, err := EncodeResponseJSONWithTerminal(noCall, terminal); err == nil {
+		t.Fatal("requires_action without a call block must be a structural error")
+	}
+
+	for name, block := range map[string]ir.Block{
+		"custom":      ir.CustomToolUseBlock{ID: "c", Name: "f", Input: json.RawMessage(`"x"`)},
+		"apply patch": ir.ApplyPatchToolUseBlock{ID: "p", Status: ir.ApplyPatchCallCompleted, Operation: ir.ApplyPatchDeleteFileOperation{Path: "a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopToolUse, Content: []ir.Block{block}}
+			raw, losses, err := EncodeResponseJSONWithTerminal(resp, terminal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != nil {
+				t.Fatalf("raw = %s, want nil", raw)
+			}
+			if want := ir.TerminalNotEncodableLoss(terminal); len(losses) != 1 || losses[0] != want {
+				t.Fatalf("losses = %+v, want %+v", losses, want)
+			}
+		})
+	}
+}
+
 func TestLegacyEncodeResponseJSON(t *testing.T) {
 	resp := interactionsResponseIR(ir.StopEndTurn)
 	raw, losses, err := EncodeResponseJSON(resp)
