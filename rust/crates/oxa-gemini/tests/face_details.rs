@@ -790,3 +790,28 @@ fn malformed_extra_candidate_does_not_fail_the_retained_one() {
     assert_eq!(decoder.losses().len(), 1);
     assert_eq!(decoder.losses()[0].path, "candidates[1]");
 }
+
+#[test]
+fn default_json_entry_keeps_the_released_tool_schema_bytes() {
+    let schema = "{ \"type\" : \"OBJECT\", \"title\" : \"A&B\", \"maximum\" : 1.00 }";
+    let raw = format!(
+        r#"{{"model":"m","contents":[{{"role":"user","parts":[{{"text":"hi"}}]}}],"tools":[{{"functionDeclarations":[{{"name":"f","parameters":{}}}]}}]}}"#,
+        schema
+    );
+    let (request, losses) = oxa_gemini::decode_request_json(&raw, &config()).unwrap();
+    assert!(losses.is_empty());
+    // Released v4.0.0: the default JSON entry writes the parsed value with
+    // sorted members, not the retained source text (spec/23 §13).
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty());
+    assert!(
+        text.contains(r#""parameters":{"maximum":1.00,"title":"A&B","type":"OBJECT"}"#),
+        "{text}"
+    );
+    assert!(!text.contains(schema), "{text}");
+    // The strict entry is the one that keeps the arrived bytes (N-SC-13).
+    let (strict, losses) =
+        oxa_gemini::encode_request_json_strict_schema(&request, &config(), "").unwrap();
+    assert!(losses.is_empty());
+    assert!(strict.unwrap().contains(schema));
+}
