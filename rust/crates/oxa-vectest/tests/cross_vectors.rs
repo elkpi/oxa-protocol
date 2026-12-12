@@ -292,7 +292,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 30);
     assert_cross(&responses, &chatcompletions, 22);
-    assert_cross(&responses, &responses, 4);
+    assert_cross(&responses, &responses, 6);
     assert_cross(&jev, &anthropic, 1);
     assert_cross(&jev, &chatcompletions, 1);
     assert_cross(&jev, &responses, 1);

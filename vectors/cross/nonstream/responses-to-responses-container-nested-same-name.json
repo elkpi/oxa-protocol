@@ -1,0 +1,83 @@
+{
+  "name": "cross.nonstream.responses-to-responses-container-nested-same-name",
+  "description": "Round-trip: two nested containers under one parent that share a name but differ in description stay distinct; grouping compares whole path entries at every level, not only at the top (N-R-15).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "responses" },
+  "target": { "protocol": "responses" },
+  "input": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Same name nested.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "outer",
+        "tools": [
+          {
+            "type": "namespace",
+            "name": "n",
+            "tools": [
+              {
+                "type": "function",
+                "name": "a",
+                "parameters": { "type": "object", "title": "A" }
+              }
+            ]
+          },
+          {
+            "type": "namespace",
+            "name": "n",
+            "description": "right",
+            "tools": [
+              {
+                "type": "function",
+                "name": "b",
+                "parameters": { "type": "object", "title": "B" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Same name nested.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "outer",
+        "tools": [
+          {
+            "type": "namespace",
+            "name": "n",
+            "tools": [
+              {
+                "type": "function",
+                "name": "a",
+                "parameters": { "type": "object", "title": "A" }
+              }
+            ]
+          },
+          {
+            "type": "namespace",
+            "name": "n",
+            "description": "right",
+            "tools": [
+              {
+                "type": "function",
+                "name": "b",
+                "parameters": { "type": "object", "title": "B" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "container", "namespace", "N-R-15"]
+}

@@ -5803,6 +5803,18 @@
       "sha256": "223c84aa9ebfe4e05b2aaa686e43496a0e72121c2d5f19ef15540c0259614bd5"
     },
     {
+      "name": "cross.nonstream.responses-to-responses-container-dotted-name",
+      "file": "cross/nonstream/responses-to-responses-container-dotted-name.json",
+      "tags": [
+        "cross",
+        "request",
+        "container",
+        "namespace",
+        "N-R-15"
+      ],
+      "sha256": "144261502566072c23df62ed6db48da0fdd818cfa93e7801942a29386054f439"
+    },
+    {
       "name": "cross.nonstream.responses-to-responses-container-mixed-direct-first",
       "file": "cross/nonstream/responses-to-responses-container-mixed-direct-first.json",
       "tags": [
@@ -5827,6 +5839,18 @@
         "N-R-15"
       ],
       "sha256": "ffc994bd2e2af0b9b4f9e880ae76c75f17c20a6ab710ee0c0badf1f57de6079b"
+    },
+    {
+      "name": "cross.nonstream.responses-to-responses-container-nested-same-name",
+      "file": "cross/nonstream/responses-to-responses-container-nested-same-name.json",
+      "tags": [
+        "cross",
+        "request",
+        "container",
+        "namespace",
+        "N-R-15"
+      ],
+      "sha256": "282bb92cf72bb83a2821565e16579cbf9e787a42f81b7ee2433f46a25e268cd8"
     },
     {
       "name": "cross.nonstream.responses-to-responses-same-name-distinct-containers",

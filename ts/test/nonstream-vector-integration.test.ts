@@ -31,7 +31,7 @@ test("preserves Responses instructions and composed losses across faces", () => 
       interactions,
       responses,
     }),
-    46,
+    48,
   );
 });
 
