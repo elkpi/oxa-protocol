@@ -1,6 +1,9 @@
 //! OpenAI Responses streaming encoder: converts IR events into Responses streaming events (IR → face).
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
+use oxa_ir::{
+    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory, Usage,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
+};
 
 use crate::config::Config;
 use crate::error::Error;
@@ -85,6 +88,7 @@ pub struct StreamEncoder {
     event_ordinal: usize,
     part_signature_reported: bool,
     part_signature_delta_seen: bool,
+    tool_calls: usize,
 }
 
 // Recomputes the terminal usage.total_tokens; a value outside int64 is
@@ -143,11 +147,23 @@ impl StreamEncoder {
             event_ordinal: 0,
             part_signature_reported: false,
             part_signature_delta_seen: false,
+            tool_calls: 0,
         }
     }
 
     /// Pushes one IR event and returns the emitted wire events and losses.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        self.apply_with_terminal(ev, None)
+    }
+
+    /// Pushes one IR event with an optional non-document terminal companion on
+    /// the final `MessageDelta` (spec/11 N-R-11 extension). `None` is exactly
+    /// the default entry.
+    pub fn apply_with_terminal(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if self.done || (self.delta && !matches!(ev, Event::MessageDone {})) {
             return Err(Error::new(
                 "responses: event applied after stream termination",
@@ -470,7 +486,7 @@ impl StreamEncoder {
                     StreamOutputItemKind::ApplyPatchResult => self.stop_apply_patch_result_block(),
                 }
             }
-            Event::MessageDelta { .. } => match self.terminal_delta(ev) {
+            Event::MessageDelta { .. } => match self.terminal_delta(ev, terminal) {
                 Ok(result) => Ok(result),
                 Err(error) => {
                     self.event_ordinal -= 1;
@@ -491,11 +507,50 @@ impl StreamEncoder {
     /// grammar order, usage shape, counts, derived total, or stop reason —
     /// happens before any state mutation, so the caller rolls the loss
     /// ordinal back and the event can be retried (spec/20 §2.2).
-    fn terminal_delta(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+    fn terminal_delta(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if !self.started || self.active_block.is_some() || self.delta {
             return Err(Error::new("responses: MessageDelta out of grammar order"));
         }
-        let (mut terminal, losses) = self.terminal(ev)?;
+        let Event::MessageDelta {
+            stop_reason, usage, ..
+        } = ev
+        else {
+            return Err(Error::new("responses: expected MessageDelta"));
+        };
+        if let Some(terminal) = terminal {
+            validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
+            validate_terminal(terminal, *stop_reason)
+                .map_err(|error| Error::new(error.to_string()))?;
+            match terminal.category {
+                TerminalCategory::Completed | TerminalCategory::Refusal => {}
+                TerminalCategory::RequiresAction => {
+                    if self.tool_calls == 0 {
+                        return Err(Error::new(
+                            "responses: requires_action terminal has no retained call",
+                        ));
+                    }
+                }
+                TerminalCategory::Incomplete
+                    if !matches!(
+                        terminal.native.as_deref(),
+                        Some("max_output_tokens" | "content_filter")
+                    ) =>
+                {
+                    self.delta = true;
+                    return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                }
+                TerminalCategory::Failed | TerminalCategory::Incomplete => {}
+                TerminalCategory::Cancelled | TerminalCategory::BudgetExceeded => {
+                    self.delta = true;
+                    return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                }
+            }
+        }
+        let (mut terminal, losses) = self.terminal(ev, terminal)?;
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {
@@ -680,6 +735,7 @@ impl StreamEncoder {
                 "responses: ToolUseBlock requires nonempty ID and name",
             ));
         }
+        self.tool_calls += 1;
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {
@@ -799,6 +855,7 @@ impl StreamEncoder {
                 "responses: CustomToolUseBlock requires nonempty ID and name",
             ));
         }
+        self.tool_calls += 1;
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {
@@ -1005,6 +1062,7 @@ impl StreamEncoder {
                 "responses: apply_patch_call requires nonempty id",
             ));
         }
+        let op_wire = crate::normalize::encode_apply_patch_operation(operation);
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {
@@ -1044,7 +1102,7 @@ impl StreamEncoder {
             citation_loss_seen: false,
         });
         self.active_apply_patch_call = Some(block.clone());
-        let op_wire = crate::normalize::encode_apply_patch_operation(operation);
+        self.tool_calls += 1;
         out.push(StreamEvent {
             kind: EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED.to_string(),
             output_index: Some(output_index),
@@ -1386,7 +1444,11 @@ impl StreamEncoder {
         event
     }
 
-    fn terminal(&self, delta: &Event) -> Result<(StreamEvent, Vec<Loss>), Error> {
+    fn terminal(
+        &self,
+        delta: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(StreamEvent, Vec<Loss>), Error> {
         let Event::MessageDelta {
             stop_reason, usage, ..
         } = delta
@@ -1416,6 +1478,46 @@ impl StreamEncoder {
             }),
             ..Default::default()
         };
+        if let Some(terminal) = terminal {
+            match terminal.category {
+                TerminalCategory::Incomplete => {
+                    response.status = STATUS_INCOMPLETE.to_string();
+                    response.incomplete_details = Some(IncompleteWire {
+                        reason: terminal.native.clone().unwrap_or_default(),
+                    });
+                    return Ok((
+                        StreamEvent {
+                            kind: EVENT_TYPE_RESPONSE_INCOMPLETE.to_string(),
+                            response: Some(response),
+                            ..Default::default()
+                        },
+                        Vec::new(),
+                    ));
+                }
+                TerminalCategory::Failed => {
+                    response.status = STATUS_FAILED.to_string();
+                    let has_refusal = self
+                        .completed
+                        .iter()
+                        .any(|item| item.content.iter().any(|part| part.kind == "refusal"));
+                    if has_refusal {
+                        response.error = Some(ErrorWire {
+                            code: "server_error".to_string(),
+                            message: String::new(),
+                        });
+                    }
+                    return Ok((
+                        StreamEvent {
+                            kind: EVENT_TYPE_RESPONSE_FAILED.to_string(),
+                            response: Some(response),
+                            ..Default::default()
+                        },
+                        Vec::new(),
+                    ));
+                }
+                _ => {}
+            }
+        }
         match stop_reason {
             StopReason::EndTurn | StopReason::ToolUse => {
                 response.status = STATUS_COMPLETED.to_string();
