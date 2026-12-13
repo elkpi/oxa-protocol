@@ -61,6 +61,10 @@ from oxa.ir import (
     CompactionItemBlock,
     ServerToolUseBlock,
     WebSearchToolResultBlock,
+    Terminal,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -99,12 +103,18 @@ class StreamEncoder:
         "_event_ordinal",
         "_part_signature_reported",
         "_part_signature_delta_seen",
+        "_terminal_facts",
+        "_call_blocks_seen",
+        "_refused",
     )
 
     _PART_SIGNATURE_DETAIL = "Anthropic carries no signature field on text or tool_use blocks"
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
+        self._refused = False
+        self._call_blocks_seen = False
         self._id = ""
         self._model = ""
         self._started = False
@@ -194,6 +204,8 @@ class StreamEncoder:
         if isinstance(ev, ContentBlockStart):
             if not self._started or self._open_index >= 0:
                 raise ValueError("anthropic: ContentBlockStart out of grammar order")
+            if isinstance(ev.block, (ToolUseBlock, CustomToolUseBlock, ApplyPatchToolUseBlock)):
+                self._call_blocks_seen = True
 
             if isinstance(ev.block, TextBlock):
                 self._open_index = ev.index
@@ -586,6 +598,14 @@ class StreamEncoder:
         if isinstance(ev, MessageDelta):
             if not self._started or self._open_index >= 0:
                 raise ValueError("anthropic: MessageDelta out of grammar order")
+            if self._terminal_facts and ev.terminal is not None:
+                try:
+                    gated = self._terminal_gate(ev)
+                except ValueError:
+                    self._event_ordinal -= 1
+                    raise
+                if gated is not None:
+                    return gated
             stop_reason = ev.stop_reason
             losses: list[Loss] = []
             if stop_reason == STOP_TOOL_USE and not self._tool_seen:
@@ -616,6 +636,33 @@ class StreamEncoder:
             if not self._delta_seen:
                 raise ValueError("anthropic: MessageDone out of grammar order")
             self._done = True
+            if self._refused:
+                return [], []
             return [{"type": EVENT_TYPE_MESSAGE_STOP}], []
 
         raise ValueError(f"anthropic: unknown event type {type(ev)}")
+
+    def _terminal_gate(
+        self, ev: MessageDelta
+    ) -> tuple[list[dict[str, Any]], list[Loss]] | None:
+        comp = ev.terminal
+        assert comp is not None
+        # Structural validation before any state mutation (spec/20 §2.2).
+        validate_usage(ev.usage)
+        validate_terminal(comp, ev.stop_reason)
+        category = comp.category
+        if category in ("completed", "refusal"):
+            return None
+        if category == "requires_action":
+            if not self._call_blocks_seen:
+                raise ValueError(
+                    "anthropic: requires_action terminal has no tool call block"
+                )
+            if not self._tool_seen:
+                self._delta_seen = True
+                self._refused = True
+                return [], [terminal_not_encodable_loss(comp)]
+            return None
+        self._delta_seen = True
+        self._refused = True
+        return [], [terminal_not_encodable_loss(comp)]

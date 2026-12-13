@@ -40,6 +40,7 @@ from oxa.anthropic.messages.encode import (
     encode_request_json_strict_schema,
     encode_request_strict_schema,
     encode_response,
+    encode_response_with_terminal,
 )
 from oxa.anthropic.messages.streamin import StreamDecoder
 from oxa.anthropic.messages.streamout import StreamEncoder
@@ -82,6 +83,7 @@ __all__ = [
     "encode_request_json_strict_schema",
     "encode_request_strict_schema",
     "encode_response",
+    "encode_response_with_terminal",
     # Streaming Classes
     "StreamDecoder",
     "StreamEncoder",

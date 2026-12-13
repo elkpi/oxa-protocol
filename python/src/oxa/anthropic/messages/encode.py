@@ -83,6 +83,10 @@ from oxa.ir import (
     CompactionItemBlock,
     ServerToolUseBlock,
     WebSearchToolResultBlock,
+    Terminal,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
 )
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -1289,3 +1293,27 @@ def encode_stop_reason(stop: str, seq: str | None) -> tuple[str, str | None]:
     if stop == STOP_REFUSAL:
         return STOP_REASON_REFUSAL, None
     raise ValueError(f"anthropic: stop reason {stop!r} has no Anthropic equivalent")
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/12, spec/22).
+
+    Anthropic Messages represents only ``completed``, ``requires_action``, and
+    ``refusal`` here; other categories are refused with one loss.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    category = terminal.category
+    if category in ("completed", "refusal"):
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise ValueError(
+                "anthropic: requires_action terminal has no tool call block"
+            )
+        if not presence.function_like:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    return None, [terminal_not_encodable_loss(terminal)]
