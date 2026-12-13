@@ -6,6 +6,7 @@ import {
   parseUsageInteger,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateUsage,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
@@ -711,13 +712,8 @@ export class ChatCompletionsStreamEncoder {
   }
 
   Apply(event: Event): ConversionResult<readonly ChatCompletionsChunk[]> {
-    if (this.#terminalRefused) {
-      if (event.type === "message_done") {
-        this.#done = true;
-        return this.#result([]);
-      }
+    if (this.#terminalRefused && event.type !== "message_done")
       this.#lifecycle("event after a refused terminal");
-    }
     if (this.#done || (this.#finished && event.type !== "message_done"))
       this.#lifecycle("event applied after stream termination");
     const ordinal = this.#eventOrdinal++;
@@ -729,11 +725,11 @@ export class ChatCompletionsStreamEncoder {
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
       case "content_block_start": {
-        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         this.#partSignatureDeltaSeen = false;
         this.#toolSignatureLossEmitted = false;
         this.#toolSignatureLossOrdinal = undefined;
         const result = this.#startBlock(event, ordinal);
+        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         const hasSignature =
           (event.block.type === "text" || event.block.type === "thinking") &&
           event.block.signature !== undefined;
@@ -793,7 +789,16 @@ export class ChatCompletionsStreamEncoder {
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
-        return this.#terminal(event.stop_reason, event.usage, event.terminal);
+        try {
+          return this.#terminal(
+            event.stop_reason,
+            event.usage,
+            this.#terminalFacts ? event.terminal : undefined,
+          );
+        } catch (error) {
+          this.#eventOrdinal--;
+          throw error;
+        }
       case "message_done":
         if (!this.#finished)
           this.#lifecycle("message_done out of grammar order");
@@ -1077,6 +1082,7 @@ export class ChatCompletionsStreamEncoder {
   ): ConversionResult<readonly ChatCompletionsChunk[]> {
     if (!this.#started || this.#active !== undefined)
       this.#lifecycle("message_delta out of grammar order");
+    validateUsage(usage);
     if (this.#terminalFacts && terminal !== undefined) {
       validateTerminal(terminal, stopReason);
       switch (terminal.category) {
@@ -1109,7 +1115,6 @@ export class ChatCompletionsStreamEncoder {
       usage.output_tokens,
       "usage.output_tokens",
     );
-    this.#finished = true;
     const losses: Loss[] = [];
     let effectiveStopReason = stopReason;
     if (stopReason === "tool_use" && !this.#toolSeen) {
@@ -1163,6 +1168,7 @@ export class ChatCompletionsStreamEncoder {
             }),
       },
     });
+    this.#finished = true;
     return { value: chunks, losses };
   }
 

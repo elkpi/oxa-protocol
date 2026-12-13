@@ -5,6 +5,7 @@ import {
   parseUsageInteger,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateUsage,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
@@ -662,13 +663,8 @@ export class AnthropicStreamEncoder {
   }
 
   Apply(event: Event): ConversionResult<readonly AnthropicStreamEvent[]> {
-    if (this.#terminalRefused) {
-      if (event.type === "message_done") {
-        this.#done = true;
-        return this.#result([]);
-      }
+    if (this.#terminalRefused && event.type !== "message_done")
       this.#lifecycle("event after a refused terminal");
-    }
     if (this.#done) this.#lifecycle("event applied after message_done");
     const ordinal = this.#eventOrdinal++;
     switch (event.type) {
@@ -690,8 +686,8 @@ export class AnthropicStreamEncoder {
           },
         ]);
       case "content_block_start": {
-        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         const result = this.#blockStart(event);
+        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         this.#partSignatureDeltaSeen = false;
         const hasSignature =
           (event.block.type === "text" || event.block.type === "tool_use") &&
@@ -742,7 +738,12 @@ export class AnthropicStreamEncoder {
       case "content_block_stop":
         return this.#blockStop(event.index);
       case "message_delta":
-        return this.#messageDelta(event);
+        try {
+          return this.#messageDelta(event);
+        } catch (error) {
+          this.#eventOrdinal--;
+          throw error;
+        }
       case "message_done":
         if (!this.#messageDeltaSeen)
           this.#lifecycle("message_done out of grammar order");
@@ -1133,6 +1134,7 @@ export class AnthropicStreamEncoder {
       this.#messageDeltaSeen
     )
       this.#lifecycle("message_delta out of grammar order");
+    validateUsage(event.usage);
     if (this.#terminalFacts && event.terminal !== undefined) {
       validateTerminal(event.terminal, event.stop_reason);
       switch (event.terminal.category) {

@@ -99,10 +99,11 @@ test("encodeResponseWithTerminal requires a retained call on Chat", () => {
 const irDelta = (
   stop: Response["stop_reason"],
   terminal?: Terminal,
+  usage: Response["usage"] = { input_tokens: 0n, output_tokens: 0n },
 ): Event => ({
   type: "message_delta",
   stop_reason: stop,
-  usage: { input_tokens: 0n, output_tokens: 0n },
+  usage,
   ...(terminal === undefined ? {} : { terminal }),
 });
 
@@ -470,4 +471,138 @@ test("stream encoder legacy ignores a supplied terminal on Gemini", () => {
     irDelta("end_turn", { category: "failed", native: "failed" }),
   );
   assert.equal(geminiFinish(result.value.at(-1) ?? null), "STOP");
+});
+
+const targetEncoders = {
+  chat: () => startChatEncoder({ terminalFacts: true }),
+  anthropic: () => startAnthropicEncoder({ terminalFacts: true }),
+  gemini: () => startGeminiEncoder({ terminalFacts: true }),
+} as const;
+
+test("permanent refusal validates usage before consuming the delta on every target", () => {
+  for (const [name, make] of Object.entries(targetEncoders)) {
+    const encoder = make();
+    const terminal: Terminal = { category: "cancelled", native: "cancelled" };
+    assert.throws(
+      () =>
+        encoder.Apply(
+          irDelta("other", terminal, { input_tokens: -1n, output_tokens: 0n }),
+        ),
+      (error: unknown) => error instanceof OxaError,
+    );
+    const retry = encoder.Apply(irDelta("other", terminal));
+    assert.deepEqual(retry.value, [], name);
+    assert.deepEqual(retry.losses, [terminalNotEncodableLoss(terminal)], name);
+    assert.deepEqual(encoder.Apply({ type: "message_done" }).value, [], name);
+  }
+});
+
+test("a second message_done after a permanent refusal errors on Chat and Anthropic", () => {
+  for (const make of [targetEncoders.chat, targetEncoders.anthropic]) {
+    const encoder = make();
+    encoder.Apply(irDelta("other", { category: "failed", native: "failed" }));
+    encoder.Apply({ type: "message_done" });
+    assert.throws(
+      () => encoder.Apply({ type: "message_done" }),
+      (error: unknown) => error instanceof OxaError,
+    );
+  }
+});
+
+test("a rejected tool start does not count as a call block on Chat and Anthropic", () => {
+  for (const make of [targetEncoders.chat, targetEncoders.anthropic]) {
+    const encoder = make();
+    assert.throws(() =>
+      encoder.Apply({
+        type: "content_block_start",
+        index: 3,
+        block: { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+      }),
+    );
+    assert.throws(
+      () =>
+        encoder.Apply(
+          irDelta("tool_use", {
+            category: "requires_action",
+            native: "requires_action",
+          }),
+        ),
+      (error: unknown) =>
+        error instanceof OxaError && error.message.includes("no call block"),
+    );
+    const retry = encoder.Apply(
+      irDelta("end_turn", { category: "completed", native: "completed" }),
+    );
+    assert.ok(retry.value.length > 0);
+  }
+});
+
+function signatureLossPath(
+  encoder: {
+    Apply: (event: Event) => {
+      readonly losses: readonly { readonly path: string }[];
+    };
+  },
+  options: { readonly citation: boolean },
+): string | undefined {
+  const start = encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "text", text: "", signature: "sig" },
+  });
+  if (!options.citation) return start.losses[0]?.path;
+  return encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: {
+      type: "citation_delta",
+      citation: { source: "openai", value: "{}" },
+    },
+  }).losses[0]?.path;
+}
+
+test("terminal rejection does not shift later loss ordinals", () => {
+  for (const [name, make] of Object.entries(targetEncoders)) {
+    const control = make();
+    const controlPath = signatureLossPath(control, {
+      citation: name === "gemini",
+    });
+    const encoder = make();
+    assert.throws(() =>
+      encoder.Apply(
+        irDelta("end_turn", { category: "failed", native: "failed" }),
+      ),
+    );
+    const path = signatureLossPath(encoder, {
+      citation: name === "gemini",
+    });
+    assert.equal(path, controlPath, name);
+  }
+});
+
+test("the default Chat encoder never reads the companion getter", () => {
+  const encoder = startChatEncoder();
+  const event = {
+    type: "message_delta",
+    stop_reason: "end_turn",
+    usage: { input_tokens: 0n, output_tokens: 0n },
+    get terminal(): never {
+      throw new Error("unexpected terminal access");
+    },
+  } as unknown as Event;
+  assert.doesNotThrow(() => encoder.Apply(event));
+});
+
+test("Gemini streaming rejects a non-tool block before terminal validation", () => {
+  const encoder = startGeminiEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "content_block_start",
+        index: 0,
+        block: applyPatch,
+      }),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("unsupported block"),
+  );
 });
