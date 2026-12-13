@@ -17,6 +17,8 @@ import { decodeTools } from "./tools.js";
 export interface GeminiOptions {
   readonly requestModel?: string;
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the streaming encoder. */
+  readonly terminalFacts?: boolean;
 }
 
 function object(value: JsonValue | undefined, path: string): JsonObject {

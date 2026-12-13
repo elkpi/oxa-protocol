@@ -1,5 +1,11 @@
 import { OxaError } from "../../error.js";
-import type { Block, Event } from "../../ir/index.js";
+import {
+  terminalNotEncodableLoss,
+  validateTerminal,
+  type Block,
+  type Event,
+  type Terminal,
+} from "../../ir/index.js";
 import {
   integer,
   isJsonArray,
@@ -29,6 +35,7 @@ export class GeminiStreamEncoder {
   #fragments: string[] = [];
   #citationSeen = false;
   #ordinal = 0;
+  #toolSeen = false;
   constructor(options: GeminiOptions = {}) {
     this.#options = options;
   }
@@ -71,6 +78,7 @@ export class GeminiStreamEncoder {
           this.#error("unsupported block type");
         this.#block = event.block;
         this.#index = event.index;
+        if (event.block.type === "tool_use") this.#toolSeen = true;
         this.#signature = event.block.signature;
         this.#signatureDelta = false;
         this.#fragments = [];
@@ -163,6 +171,28 @@ export class GeminiStreamEncoder {
       case "message_delta": {
         if (!this.#started || this.#block !== undefined)
           this.#error("terminal event before block stop");
+        if (
+          this.#options.terminalFacts === true &&
+          event.terminal !== undefined
+        ) {
+          const terminal: Terminal = event.terminal;
+          validateTerminal(terminal, event.stop_reason);
+          switch (terminal.category) {
+            case "completed":
+            case "refusal":
+              break;
+            case "requires_action":
+              if (!this.#toolSeen)
+                this.#error("requires_action terminal has no call block");
+              break;
+            default:
+              this.#terminal = true;
+              return {
+                value: [],
+                losses: [terminalNotEncodableLoss(terminal)],
+              };
+          }
+        }
         const losses: Loss[] = [];
         let reason: string;
         switch (event.stop_reason) {

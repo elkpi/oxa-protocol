@@ -17,6 +17,10 @@ import {
   AnthropicStreamEncoder,
   encodeResponseWithTerminal as encodeAnthropicResponseWithTerminal,
 } from "../src/anthropic/messages/index.js";
+import {
+  GeminiStreamEncoder,
+  encodeResponseWithTerminal as encodeGeminiResponseWithTerminal,
+} from "../src/google/gemini/index.js";
 
 const irResponse = (
   stop: Response["stop_reason"],
@@ -339,4 +343,131 @@ test("stream encoder retries after a terminal mismatch on Anthropic", () => {
   );
   assert.ok(retry.value.length > 0);
   assert.equal(encoder.Apply({ type: "message_done" }).value.length, 1);
+});
+
+const geminiFinish = (value: JsonObject | null): string | undefined =>
+  (value?.candidates as JsonObject[] | undefined)?.[0]?.finishReason as
+    | string
+    | undefined;
+
+test("encodeResponseWithTerminal delegates on Gemini for completed and refusal", () => {
+  const completed = encodeGeminiResponseWithTerminal(irResponse("end_turn"), {
+    category: "completed",
+    native: "completed",
+  });
+  assert.equal(geminiFinish(completed.value), "STOP");
+  const refusal = encodeGeminiResponseWithTerminal(
+    irResponse("refusal", [{ type: "refusal", refusal: "no" }]),
+    { category: "refusal", native: "refusal" },
+  );
+  assert.equal(geminiFinish(refusal.value), "SAFETY");
+});
+
+test("encodeResponseWithTerminal refuses failed on Gemini", () => {
+  const terminal: Terminal = { category: "failed", native: "failed" };
+  const result = encodeGeminiResponseWithTerminal(
+    irResponse("other"),
+    terminal,
+  );
+  assert.equal(result.value, null);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+});
+
+test("encodeResponseWithTerminal requires a retained function call on Gemini", () => {
+  const terminal: Terminal = {
+    category: "requires_action",
+    native: "requires_action",
+  };
+  assert.throws(
+    () => encodeGeminiResponseWithTerminal(irResponse("tool_use"), terminal),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no tool call block"),
+  );
+  const custom = encodeGeminiResponseWithTerminal(
+    irResponse("tool_use", [
+      { type: "custom_tool_use", id: "c", name: "f", input: "x" },
+    ]),
+    terminal,
+  );
+  assert.equal(custom.value, null);
+  assert.deepEqual(custom.losses, [terminalNotEncodableLoss(terminal)]);
+  const patch = encodeGeminiResponseWithTerminal(
+    irResponse("tool_use", [applyPatch]),
+    terminal,
+  );
+  assert.equal(patch.value, null);
+  assert.deepEqual(patch.losses, [terminalNotEncodableLoss(terminal)]);
+  const call = encodeGeminiResponseWithTerminal(
+    irResponse("tool_use", [toolCall]),
+    terminal,
+  );
+  assert.equal(geminiFinish(call.value), "STOP");
+  assert.equal(
+    call.losses.some((loss) => loss.path === "response.status"),
+    false,
+  );
+});
+
+function startGeminiEncoder(
+  options: {
+    readonly terminalFacts?: boolean;
+  } = {},
+): GeminiStreamEncoder {
+  const encoder = new GeminiStreamEncoder(options);
+  encoder.Apply({ type: "message_start", id: "s", model: "m" });
+  return encoder;
+}
+
+test("stream encoder refuses failed on Gemini and closes", () => {
+  const encoder = startGeminiEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "failed", native: "failed" };
+  const result = encoder.Apply(irDelta("other", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder rejects requires_action without a call on Gemini", () => {
+  const encoder = startGeminiEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(
+    irDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.ok(retry.value.length > 0);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder writes requires_action with a retained call on Gemini", () => {
+  const encoder = startGeminiEncoder({ terminalFacts: true });
+  encoder.Apply({ type: "content_block_start", index: 0, block: toolCall });
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const result = encoder.Apply(
+    irDelta("tool_use", {
+      category: "requires_action",
+      native: "requires_action",
+    }),
+  );
+  assert.equal(geminiFinish(result.value.at(-1) ?? null), "STOP");
+});
+
+test("stream encoder legacy ignores a supplied terminal on Gemini", () => {
+  const encoder = startGeminiEncoder();
+  const result = encoder.Apply(
+    irDelta("end_turn", { category: "failed", native: "failed" }),
+  );
+  assert.equal(geminiFinish(result.value.at(-1) ?? null), "STOP");
 });

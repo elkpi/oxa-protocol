@@ -1,10 +1,13 @@
 import { OxaError } from "../../error.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
+  classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
   responseFormatHost,
+  terminalNotEncodableLoss,
   toolHost,
+  validateTerminal,
   validateRequest,
   SCHEMA_DIALECT_GEMINI_SCHEMA,
   SCHEMA_TARGET_GEMINI,
@@ -12,6 +15,7 @@ import {
   type Request,
   type Response,
   type StrictRequestPlan,
+  type Terminal,
 } from "../../ir/index.js";
 import {
   canonicalJson,
@@ -731,4 +735,32 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Gemini encode entry reading the non-document terminal companion.
+ * Refusal returns no document and one response.status loss. */
+export function encodeResponseWithTerminal(
+  resp: Response,
+  terminal: Terminal,
+  options: GeminiOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, resp.stop_reason);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(resp, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(resp.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "gemini: requires_action terminal has no tool call block",
+        );
+      if (!calls.function)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(resp, options);
+    }
+    default:
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }

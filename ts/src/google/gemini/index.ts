@@ -36,6 +36,7 @@ export {
   encodeRequest,
   encodeRequestStrictSchema,
   encodeResponse,
+  encodeResponseWithTerminal,
 } from "./encode.js";
 export { GeminiStreamDecoder } from "./streamin.js";
 export { GeminiStreamEncoder } from "./streamout.js";
