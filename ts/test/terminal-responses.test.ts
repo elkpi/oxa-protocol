@@ -16,6 +16,9 @@ import {
   encodeResponseWithTerminal,
   ResponsesStreamDecoder,
   ResponsesStreamEncoder,
+  type ResponsesOutputContentPart,
+  type ResponsesOutputItem,
+  type ResponsesResponse,
   type ResponsesStreamEvent,
 } from "../src/openai/responses/index.js";
 
@@ -135,9 +138,18 @@ test("decodeResponseWithTerminal maps the Responses native statuses", () => {
   }
 });
 
-test("unknown Responses status stays a structural error", () => {
+test("unknown Responses status returns other with no companion", () => {
+  const result = decodeResponseWithTerminal(response("queued"));
+  assert.equal(result.value.stop_reason, "other");
+  assert.equal(result.terminal, undefined);
+  assert.equal(result.losses.length, 1);
+  assert.deepEqual(
+    [result.losses[0]!.path, result.losses[0]!.field, result.losses[0]!.reason],
+    ["status", "status", "unmapped-value"],
+  );
+  // The default entry keeps its existing structural rejection.
   assert.throws(
-    () => decodeResponseWithTerminal(response("queued")),
+    () => decodeResponse(response("queued")),
     (error: unknown) => error instanceof OxaError,
   );
 });
@@ -483,4 +495,117 @@ test("stream encoder writes a recognized incomplete terminal", () => {
   assert.deepEqual(result.value[0]!.response?.incomplete_details, {
     reason: "max_output_tokens",
   });
+});
+
+const refusalContent = [
+  { type: "refusal", refusal: "no" },
+] as unknown as readonly ResponsesOutputContentPart[];
+const refusalItem: ResponsesOutputItem = {
+  type: "message",
+  id: "msg",
+  status: "completed",
+  role: "assistant",
+  content: refusalContent,
+};
+
+function refusalStream(): ResponsesStreamEvent[] {
+  const wire: ResponsesResponse = {
+    id: "r",
+    object: "response",
+    status: "completed",
+    model: "m",
+    output: [refusalItem],
+  };
+  return [
+    created(),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...refusalItem, status: "in_progress", content: [] },
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: {
+        type: "refusal",
+        refusal: "no",
+      } as unknown as ResponsesOutputContentPart,
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: {
+        type: "refusal",
+        refusal: "no",
+      } as unknown as ResponsesOutputContentPart,
+    },
+    { type: "response.output_item.done", output_index: 0, item: refusalItem },
+    { type: "response.completed", response: wire },
+  ];
+}
+
+test("explicit stream decoder treats refusal content as refusal", () => {
+  const decoder = new ResponsesStreamDecoder({ terminalFacts: true });
+  const events = refusalStream().flatMap((event) => decoder.Feed(event));
+  const delta = terminalDelta(events);
+  assert.equal(delta.stop_reason, "refusal");
+  assert.deepEqual(delta.terminal, {
+    category: "refusal",
+    native: "refusal",
+  });
+});
+
+test("default stream decoder keeps skipping refusal content", () => {
+  const decoder = new ResponsesStreamDecoder();
+  const events = refusalStream().flatMap((event) => decoder.Feed(event));
+  assert.equal(terminalDelta(events).stop_reason, "end_turn");
+  assert.equal(terminalDelta(events).terminal, undefined);
+});
+
+test("a failed terminal with refusal content round-trips as failed", () => {
+  const responseIR = irResponse("other", [{ type: "refusal", refusal: "no" }]);
+  const encoded = encodeResponseWithTerminal(responseIR, {
+    category: "failed",
+    native: "failed",
+  });
+  assert.equal((encoded.value as JsonObject).status, "failed");
+  assert.notEqual((encoded.value as JsonObject).error, undefined);
+  const decoded = decodeResponseWithTerminal(encoded.value as JsonObject);
+  assert.equal(decoded.terminal?.category, "failed");
+});
+
+test("permanent refusal validates usage before consuming the delta", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "cancelled", native: "cancelled" };
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "other",
+        usage: { input_tokens: -1n, output_tokens: 0n },
+        terminal,
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(streamDelta("other", terminal));
+  assert.deepEqual(retry.value, []);
+  assert.deepEqual(retry.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("the default Responses encoder never reads the companion getter", () => {
+  const encoder = startEncoder();
+  const event = {
+    type: "message_delta",
+    stop_reason: "end_turn",
+    usage: { input_tokens: 0n, output_tokens: 0n },
+    get terminal(): never {
+      throw new Error("unexpected terminal access");
+    },
+  } as unknown as MessageDelta;
+  assert.doesNotThrow(() => encoder.Apply(event));
 });

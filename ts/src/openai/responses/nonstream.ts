@@ -1027,13 +1027,7 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const result = decodeResponseObject(wire, options);
-  const audit = auditWire(
-    wire,
-    RESPONSES_RESPONSE,
-    droppedUnits(result.losses),
-  );
-  return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
+  return decodeResponseWithStatusMode(wire, options, "error");
 }
 
 export function decodeResponseJSON(
@@ -1043,6 +1037,20 @@ export function decodeResponseJSON(
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
 }
 
+function decodeResponseWithStatusMode(
+  wire: JsonObject,
+  options: NonstreamOptions,
+  unknownStatus: "error" | "other",
+): ConversionResult<Response> {
+  const result = decodeResponseObject(wire, options, unknownStatus);
+  const audit = auditWire(
+    wire,
+    RESPONSES_RESPONSE,
+    droppedUnits(result.losses),
+  );
+  return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
+}
+
 /** Explicit Responses decode entry returning the non-document terminal
  * companion (spec/11 N-R-11 extension). The IR response and its losses are
  * unchanged; the companion is additive. */
@@ -1050,7 +1058,7 @@ export function decodeResponseWithTerminal(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResultWithTerminal<Response> {
-  const result = decodeResponse(wire, options);
+  const result = decodeResponseWithStatusMode(wire, options, "other");
   return {
     ...result,
     terminal: deriveTerminal(wire, result.value.stop_reason),
@@ -1113,6 +1121,7 @@ export function deriveTerminal(
 function decodeResponseObject(
   wire: JsonObject,
   options: NonstreamOptions = {},
+  unknownStatus: "error" | "other" = "error",
 ): ConversionResult<Response> {
   const losses: Loss[] = [];
   const texts: Block[] = [];
@@ -1382,6 +1391,14 @@ function decodeResponseObject(
   } else if (status === "failed") {
     stopReason = "other";
     losses.push(loss("error", "error", "unsupported-semantic"));
+  } else if (unknownStatus === "other") {
+    stopReason = "other";
+    losses.push({
+      path: "status",
+      field: "status",
+      reason: "unmapped-value",
+      detail: `Responses status ${JSON.stringify(status)} has no IR equivalent`,
+    });
   } else fail(`status ${status} has no IR equivalent`);
   const usage =
     wire.usage === undefined || wire.usage === null
@@ -2382,8 +2399,19 @@ export function encodeResponseWithTerminal(
         { ...response, stop_reason: "end_turn" },
         options,
       );
+      // A refusal part would otherwise decode back as `refusal`; the error
+      // object keeps the failed terminal stable across a round-trip (N-R-11).
+      const hasRefusal = response.content.some(
+        (block) => block.type === "refusal",
+      );
       return {
-        value: { ...(result.value as JsonObject), status: "failed" },
+        value: {
+          ...(result.value as JsonObject),
+          status: "failed",
+          ...(hasRefusal
+            ? { error: { code: "server_error", message: "" } }
+            : {}),
+        },
         losses: result.losses,
       };
     }

@@ -4,6 +4,7 @@ import {
   parseUsageInteger,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateUsage,
   type ApplyPatchOperation,
   type Block,
   type Event,
@@ -149,6 +150,7 @@ export class ResponsesStreamDecoder {
   #blockIndex = 0;
   #contentIndex = 0;
   #textDone = false;
+  #refusalSeen = false;
   #terminalFacts = false;
 
   constructor(options: ResponsesStreamDecoderOptions = {}) {
@@ -607,6 +609,8 @@ export class ResponsesStreamDecoder {
       return [];
     }
     if (event.part.type !== "output_text") {
+      if (this.#terminalFacts && (event.part.type as string) === "refusal")
+        this.#refusalSeen = true;
       this.#skipped = {
         kind: "part",
         outputIndex: this.#outputIndex,
@@ -1067,6 +1071,15 @@ export class ResponsesStreamDecoder {
           `${event.type} with status ${JSON.stringify(event.response.status)}`,
         );
     }
+    if (this.#terminalFacts) {
+      for (const item of event.response.output) {
+        if (
+          item.type === "message" &&
+          item.content?.some((part) => (part.type as string) === "refusal")
+        )
+          this.#refusalSeen = true;
+      }
+    }
     const [stopReason, losses] = this.#decodeStatus(event.response);
     // A null usage member is absent.
     // The usage member is absent, null, or an object; any other shape is a
@@ -1182,6 +1195,7 @@ export class ResponsesStreamDecoder {
           },
         ],
       ];
+    if (this.#terminalFacts && this.#refusalSeen) return ["refusal", []];
     if (response.status === "failed")
       return [
         "other",
@@ -1798,7 +1812,7 @@ export class ResponsesStreamEncoder {
         return this.#messageDelta(
           event.stop_reason,
           event.usage,
-          event.terminal,
+          this.#terminalFacts ? event.terminal : undefined,
         );
       case "message_done":
         if (!this.#terminal)
@@ -2544,6 +2558,7 @@ export class ResponsesStreamEncoder {
       // loss ordinal back, and can be retried (spec/20 §2.2).
       if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
         this.#lifecycle("message_delta out of grammar order");
+      validateUsage(usage);
       if (this.#terminalFacts && terminal !== undefined) {
         validateTerminal(terminal, stopReason);
         switch (terminal.category) {
