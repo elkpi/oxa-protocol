@@ -25,8 +25,11 @@ import type {
   StrictConversionResult,
 } from "../../loss.js";
 import {
+  classifyToolCalls,
   planStrictRequest,
   SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
   type ConversionResultWithTerminal,
   type Terminal,
 } from "../../ir/index.js";
@@ -555,6 +558,14 @@ export function encodeResponse(
   response: Response,
   options: InteractionsOptions = {},
 ): ConversionResult<JsonObject> {
+  return encodeResponseWithStatus(response, "", options);
+}
+
+function encodeResponseWithStatus(
+  response: Response,
+  statusOverride: string,
+  options: InteractionsOptions,
+): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
   losses.push(...usageLosses(response.usage));
   const steps = responseSteps(response.content, losses);
@@ -565,11 +576,13 @@ export function encodeResponse(
     fail("interactions: tool_use response has no retained function call");
   if (response.stop_reason === "end_turn" && calls > 0)
     fail("interactions: end_turn response contains a function call");
+  const status =
+    statusOverride === "" ? encodeStatus(response.stop_reason) : statusOverride;
   return {
     value: {
       id: response.id,
       model: mapModel(options.modelMapper, response.model),
-      status: encodeStatus(response.stop_reason),
+      status,
       steps,
       usage: {
         total_input_tokens: integer(response.usage.input_tokens),
@@ -578,6 +591,46 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Interactions encode entry reading the non-document terminal
+ * companion (spec/22 N-IX-13 extension). Refusal returns no document and one
+ * response.status loss; the default encoder never reads a companion. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: InteractionsOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  switch (terminal.category) {
+    case "completed":
+      return encodeResponse(response, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(response.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "interactions: requires_action terminal has no tool call block",
+        );
+      if (!calls.function)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(response, options);
+    }
+    case "failed":
+    case "cancelled":
+    case "budget_exceeded":
+    case "incomplete": {
+      const planned: Response = {
+        ...response,
+        stop_reason: classifyToolCalls(response.content).function
+          ? "tool_use"
+          : "end_turn",
+      };
+      return encodeResponseWithStatus(planned, terminal.category, options);
+    }
+    case "refusal":
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
