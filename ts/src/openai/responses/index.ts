@@ -3,6 +3,8 @@ export {
   decodeRequestJSON,
   decodeResponse,
   decodeResponseJSON,
+  decodeResponseJSONWithTerminal,
+  decodeResponseWithTerminal,
   encodeRequest,
   encodeRequestStrictSchema,
   encodeResponse,

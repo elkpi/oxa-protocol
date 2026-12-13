@@ -56,12 +56,14 @@ import { RESPONSES_REQUEST, RESPONSES_RESPONSE } from "./audit.js";
 import type {
   ApplyPatchOperation,
   Block,
+  ConversionResultWithTerminal,
   ImageBlock,
   Message,
   ReasoningEffort,
   Request,
   Response,
   ResponseFormat,
+  Terminal,
   Tool,
   ToolChoice,
   ToolResultBlock,
@@ -1036,6 +1038,69 @@ export function decodeResponseJSON(
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
+}
+
+/** Explicit Responses decode entry returning the non-document terminal
+ * companion (spec/11 N-R-11 extension). The IR response and its losses are
+ * unchanged; the companion is additive. */
+export function decodeResponseWithTerminal(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    terminal: deriveTerminal(wire, result.value.stop_reason),
+  };
+}
+
+export function decodeResponseJSONWithTerminal(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithTerminal<Response> {
+  return decodeResponseWithTerminal(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
+}
+
+/** internal; not public API. Derives the companion from the same validated
+ * response the IR projection used (spec/11 extended terminal table). */
+export function deriveTerminal(
+  wire: JsonObject,
+  stop: Response["stop_reason"],
+): Terminal | undefined {
+  const status = typeof wire.status === "string" ? wire.status : "";
+  switch (stop) {
+    case "refusal":
+      return { category: "refusal", native: "refusal" };
+    case "tool_use":
+      return { category: "requires_action", native: status };
+    case "max_tokens":
+      return { category: "incomplete", native: "max_output_tokens" };
+    case "end_turn":
+    case "stop_sequence":
+      return { category: "completed", native: status };
+    case "other": {
+      if (wire.error !== undefined && wire.error !== null)
+        return { category: "failed", native: "failed" };
+      if (status === "failed") return { category: "failed", native: "failed" };
+      if (status === "incomplete") {
+        const details = wire.incomplete_details;
+        const reason =
+          details !== undefined &&
+          details !== null &&
+          typeof details === "object" &&
+          !Array.isArray(details)
+            ? (details as JsonObject).reason
+            : undefined;
+        if (reason === "max_output_tokens" || reason === "content_filter")
+          return { category: "incomplete", native: reason };
+        return { category: "incomplete" };
+      }
+      return undefined;
+    }
+  }
 }
 
 function decodeResponseObject(
