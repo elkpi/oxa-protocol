@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason};
+use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Terminal};
 
 use crate::config::Config;
-use crate::decode::decode_status;
+use crate::decode::{decode_status, derive_terminal};
 use crate::error::Error;
 use crate::normalize::loss;
 use crate::types::{
@@ -88,6 +88,9 @@ pub struct StreamDecoder {
     block_index: i64,
     content_index: i64,
     text_done: bool,
+    terminal_facts: bool,
+    terminal: Option<Terminal>,
+    refusal_seen: bool,
 }
 
 /// Reads the native type of a snapshot part at index.
@@ -282,7 +285,23 @@ impl StreamDecoder {
             block_index: 0,
             content_index: 0,
             text_done: false,
+            terminal_facts: false,
+            terminal: None,
+            refusal_seen: false,
         }
+    }
+
+    /// Creates a decoder that attaches the non-document terminal companion to
+    /// the final `MessageDelta` (spec/11 N-R-11 extension).
+    pub fn with_terminal_facts(config: &Config) -> Self {
+        let mut decoder = Self::new(config);
+        decoder.terminal_facts = true;
+        decoder
+    }
+
+    /// The companion of the final terminal delta, when enabled.
+    pub fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
     }
 
     /// Pushes one Responses streaming event and returns any completed IR events.
@@ -484,6 +503,9 @@ impl StreamDecoder {
                     return Ok(Vec::new());
                 }
                 if part.kind != PART_TYPE_OUTPUT_TEXT {
+                    if self.terminal_facts && part.kind == "refusal" {
+                        self.refusal_seen = true;
+                    }
                     self.skipped_part = true;
                     self.open_skipped_member = "content".to_string();
                     // The part is carried as the event's `part` member and,
@@ -1186,6 +1208,31 @@ impl StreamDecoder {
                         ev.kind
                     )));
                 };
+                if self.terminal_facts && !response.status.is_empty() {
+                    let expected = match ev.kind.as_str() {
+                        EVENT_TYPE_RESPONSE_COMPLETED => Some("completed"),
+                        EVENT_TYPE_RESPONSE_INCOMPLETE => Some("incomplete"),
+                        EVENT_TYPE_RESPONSE_FAILED => Some("failed"),
+                        _ => None,
+                    };
+                    if let Some(expected) = expected
+                        && response.status != expected
+                    {
+                        return Err(Error::new(format!(
+                            "responses: {} with status {:?}",
+                            ev.kind, response.status
+                        )));
+                    }
+                }
+                if self.terminal_facts {
+                    for item in &response.output {
+                        if item.kind == ITEM_TYPE_MESSAGE
+                            && item.content.iter().any(|part| part.kind == "refusal")
+                        {
+                            self.refusal_seen = true;
+                        }
+                    }
+                }
                 validate_custom_terminal(response, &self.completed_custom_calls)?;
                 for it in &response.output {
                     if it.kind == crate::types::ITEM_TYPE_APPLY_PATCH_CALL
@@ -1227,12 +1274,21 @@ impl StreamDecoder {
                         }
                     }
                 }
-                let (stop, status_losses) =
+                let (mut stop, status_losses) =
                     decode_status(response, self.tool_use_seen, "response.")?;
+                if self.terminal_facts && self.refusal_seen && response.error.is_none() {
+                    stop = StopReason::Refusal;
+                }
+                let terminal = if self.terminal_facts {
+                    derive_terminal(response, stop)
+                } else {
+                    None
+                };
                 // The terminal state and its losses commit only after usage
                 // validates, so a rejected terminal event can be retried.
                 let usage = crate::decode::decode_usage(response.usage.as_ref())?;
                 self.losses.extend(status_losses);
+                self.terminal = terminal;
                 self.terminated = true;
                 Ok(vec![
                     Event::MessageDelta {
