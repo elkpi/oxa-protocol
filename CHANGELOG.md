@@ -16,9 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword. The strict entries change no default serialization. The shared
   suite is 998 vectors.
 
-- Response terminal states (spec/01, 02, 11, 20, 21, 22): Go and TypeScript
-  provide explicit entries that carry a non-document `Terminal` companion for
-  `completed`, `requires_action`, `incomplete`, `failed`, `cancelled`,
+- Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript, and
+  Rust provide explicit entries that carry a non-document `Terminal` companion
+  for `completed`, `requires_action`, `incomplete`, `failed`, `cancelled`,
   `budget_exceeded`, and `refusal`. Responses and Interactions map the
   categories their native statuses can represent; a target without a
   confirmed equivalent refuses with one `response.status` loss instead of

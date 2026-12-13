@@ -88,7 +88,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 Gemini 流式只接受 `text`、`thinking` 与普通 `tool_use` 块；custom 或 apply_patch 块在流式是结构错误。因此「调用全部被丢弃 → 终态拒绝」只适用于 Gemini 非流式；流式在出现这些块时即停止。
 
-来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段已有 Go 与 TypeScript 实现；Rust、Python、C++ 尚未交付 P1a。
+来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段已有 Go、TypeScript 与 Rust 实现；Python、C++ 尚未交付 P1a。
 
 ### 4.1 Gemini 扩展列（规范 3.4.0）
 
