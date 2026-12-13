@@ -208,24 +208,26 @@ structural error.
 same IR response and losses plus a `Terminal` whose category is the native
 status for `completed`, `requires_action`, `failed`, `cancelled`,
 `budget_exceeded`, and `incomplete`, with `Native` equal to that status.
-An unknown status keeps the existing `other` + `unmapped-value` behavior and
-returns no companion; `in_progress` and `queued` remain structural errors.
-`EncodeResponseJSONWithTerminal` writes the same status token for those six
-categories; `refusal` has no Interactions equivalent and is refused with one
-`unsupported-semantic` loss at `response.status` and no document. For
+`budget_exceeded` remains a recognized legacy decode token. An unknown status
+keeps the existing `other` + `unmapped-value` behavior and returns no
+companion; `in_progress` and `queued` remain structural errors.
+`EncodeResponseJSONWithTerminal` writes the same status token for those
+categories except `budget_exceeded`, which encodes as `incomplete` because
+`BUDGET_EXCEEDED` is deprecated and budget exhaustion now returns
+`INCOMPLETE`; `refusal` has no Interactions equivalent and is refused with
+one `unsupported-semantic` loss at `response.status` and no document. For
 `requires_action`, Interactions retains only `function_call` steps: a
 response with no call block at all is a structural error, and a response
 whose call blocks are all unrepresentable (custom or apply_patch) is refused
 with one `response.status` loss and no document instead of a success
 status. The default entries and their losses are unchanged.
 
-The official streaming documentation currently locks only `completed` and
-`requires_action` as `interaction.completed.interaction.status` values.
-The streaming carriers for `failed`, `cancelled`, `budget_exceeded`, and
-`incomplete` are not yet verified item by item; the Go and TypeScript
-references currently write them on `interaction.completed`, and another
-language MUST re-check
-the official event stream before porting that branch.
+The official `Interaction.Status` reference lists `FAILED`, `CANCELLED`,
+`INCOMPLETE`, and the deprecated `BUDGET_EXCEEDED`; a streaming
+`interaction.completed` carries the final interaction with that status.
+Those four states therefore use `interaction.completed.interaction.status`.
+`BUDGET_EXCEEDED` is not emitted; budget exhaustion is written as
+`INCOMPLETE`.
 
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer

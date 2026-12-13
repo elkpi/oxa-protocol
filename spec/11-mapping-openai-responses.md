@@ -239,7 +239,12 @@ response. The default `EncodeResponse` has no companion input. A default
 streaming encoder ignores companions on `MessageDelta`; an encoder opened
 with `WithTerminalFacts` applies the same table to the final `MessageDelta`
 and, on refusal, emits no terminal events and one `response.status` loss,
-and its `MessageDone` emits nothing.
+and its `MessageDone` emits nothing. That decoder also treats a refusal
+content part as a refusal signal: the final `MessageDelta` projects
+`stop_reason: "refusal"` and `Terminal` `refusal`, while the default stream
+profile keeps skipping the part with one `unsupported-semantic` loss. A
+non-refusal envelope error keeps precedence over refusal content, so a failed
+response with an error object remains `failed`.
 
 ## 5. Envelope rendering defaults (IR → RE)
 
