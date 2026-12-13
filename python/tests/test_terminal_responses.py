@@ -9,12 +9,20 @@ from oxa.ir import (
     STOP_OTHER,
     STOP_REFUSAL,
     STOP_TOOL_USE,
+    ApplyPatchCreateFileOperation,
+    ApplyPatchToolUseBlock,
+    RefusalBlock,
+    Response,
     Terminal,
+    TextBlock,
+    ToolUseBlock,
+    Usage,
 )
 from oxa.openai.responses import (
     decode_response,
     decode_response_json_with_terminal,
     decode_response_with_terminal,
+    encode_response_with_terminal,
 )
 
 
@@ -154,6 +162,97 @@ class DecodeWithTerminalTest(unittest.TestCase):
         assert terminal is not None
         self.assertEqual(terminal.category, "refusal")
         self.assertEqual(len(losses), 1)
+
+
+def _resp(content, stop_reason):
+    return Response(id="r", model="m", content=content, stop_reason=stop_reason, usage=Usage())
+
+
+class EncodeWithTerminalTest(unittest.TestCase):
+    def test_completed_and_refusal_delegate(self):
+        out, losses = encode_response_with_terminal(
+            _resp([TextBlock(text="hi")], STOP_END_TURN), Terminal("completed")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(losses, [])
+
+        out, losses = encode_response_with_terminal(
+            _resp([RefusalBlock(refusal="no")], STOP_REFUSAL), Terminal("refusal")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["error"], {"code": "refusal", "message": "no"})
+
+    def test_requires_action(self):
+        with self.assertRaises(ValueError):
+            encode_response_with_terminal(_resp([TextBlock(text="x")], STOP_TOOL_USE), Terminal("requires_action"))
+        out, _ = encode_response_with_terminal(
+            _resp([ToolUseBlock(id="c", name="f", input="{}")], STOP_TOOL_USE),
+            Terminal("requires_action", "completed"),
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "completed")
+        kinds = [item["type"] for item in out["output"]]
+        self.assertIn("function_call", kinds)
+
+    def test_requires_action_apply_patch_only_is_retained(self):
+        block = ApplyPatchToolUseBlock(
+            id="c", status="completed", operation=ApplyPatchCreateFileOperation(path="a", diff="b")
+        )
+        out, _ = encode_response_with_terminal(
+            _resp([block], STOP_TOOL_USE), Terminal("requires_action", "completed")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "completed")
+
+    def test_incomplete_reasons(self):
+        out, _ = encode_response_with_terminal(
+            _resp([TextBlock(text="x")], STOP_MAX_TOKENS), Terminal("incomplete", "max_output_tokens")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["incomplete_details"], {"reason": "max_output_tokens"})
+
+        out, _ = encode_response_with_terminal(
+            _resp([TextBlock(text="x")], STOP_OTHER), Terminal("incomplete", "content_filter")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["incomplete_details"], {"reason": "content_filter"})
+
+    def test_incomplete_unknown_native_refused(self):
+        out, losses = encode_response_with_terminal(
+            _resp([TextBlock(text="x")], STOP_OTHER), Terminal("incomplete", "future")
+        )
+        self.assertIsNone(out)
+        self.assertEqual(len(losses), 1)
+        self.assertEqual(losses[0].path, "response.status")
+
+    def test_failed(self):
+        out, _ = encode_response_with_terminal(_resp([TextBlock(text="x")], STOP_OTHER), Terminal("failed"))
+        assert out is not None
+        self.assertEqual(out["status"], "failed")
+
+    def test_failed_with_refusal_body_replays_as_failed(self):
+        out, _ = encode_response_with_terminal(
+            _resp([RefusalBlock(refusal="no")], STOP_OTHER), Terminal("failed")
+        )
+        assert out is not None
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["error"], {"code": "server_error", "message": ""})
+        # Round-trip: failed + refusal body must decode back to failed, not refusal.
+        _, terminal, _ = decode_response_with_terminal(out)
+        assert terminal is not None
+        self.assertEqual(terminal.category, "failed")
+
+    def test_cancelled_and_budget_exceeded_refused(self):
+        for category in ("cancelled", "budget_exceeded"):
+            with self.subTest(category=category):
+                out, losses = encode_response_with_terminal(_resp([TextBlock(text="x")], STOP_OTHER), Terminal(category))
+                self.assertIsNone(out)
+                self.assertEqual(len(losses), 1)
+                self.assertEqual(losses[0].detail, f'terminal state "{category}" has no equivalent on the target face')
 
 
 if __name__ == "__main__":

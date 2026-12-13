@@ -41,6 +41,15 @@ from oxa.ir import (
     WebSearchCallBlock,
     RefusalBlock,
     ToolReferenceBlock,
+    Terminal,
+    TERMINAL_COMPLETED,
+    TERMINAL_REQUIRES_ACTION,
+    TERMINAL_INCOMPLETE,
+    TERMINAL_FAILED,
+    TERMINAL_REFUSAL,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
 )
 from oxa.ir.native import omitted_native_request_losses
 from oxa.ir.codec import validate_citation
@@ -994,3 +1003,35 @@ def _encode_system_instructions(blocks):
         items.append({"role": role, "content": block.text})
         index += 1
     return instructions, items
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/11, spec/22).
+
+    A category the face cannot represent returns ``(None, [loss])``. The
+    default ``encode_response`` never consults a companion.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    category = terminal.category
+    if category in (TERMINAL_COMPLETED, TERMINAL_REFUSAL):
+        return encode_response(resp, table)
+    if category == TERMINAL_REQUIRES_ACTION:
+        if not classify_tool_calls(resp.content).any:
+            raise ValueError("responses: requires_action terminal has no tool call block")
+        return encode_response(resp, table)
+    if category == TERMINAL_INCOMPLETE:
+        if terminal.native in (INCOMPLETE_REASON_MAX_OUTPUT_TOKENS, "content_filter"):
+            out, losses = encode_response(replace(resp, stop_reason=STOP_END_TURN), table)
+            out["status"] = STATUS_INCOMPLETE
+            out["incomplete_details"] = {"reason": terminal.native}
+            return out, losses
+        return None, [terminal_not_encodable_loss(terminal)]
+    if category == TERMINAL_FAILED:
+        out, losses = encode_response(replace(resp, stop_reason=STOP_END_TURN), table)
+        out["status"] = STATUS_FAILED
+        if any(isinstance(b, RefusalBlock) for b in resp.content):
+            out["error"] = {"code": "server_error", "message": ""}
+        return out, losses
+    return None, [terminal_not_encodable_loss(terminal)]

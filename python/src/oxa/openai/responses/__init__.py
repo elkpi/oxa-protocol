@@ -46,6 +46,7 @@ from oxa.openai.responses.encode import (
     encode_request_json_strict_schema,
     encode_request_strict_schema,
     encode_response,
+    encode_response_with_terminal,
 )
 from oxa.openai.responses.streamin import StreamDecoder
 from oxa.openai.responses.streamout import StreamEncoder
@@ -101,6 +102,7 @@ __all__ = [
     "encode_request_json_strict_schema",
     "encode_request_strict_schema",
     "encode_response",
+    "encode_response_with_terminal",
     # Streaming Classes
     "StreamDecoder",
     "StreamEncoder",
