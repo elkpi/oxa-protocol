@@ -2,7 +2,8 @@
 
 use oxa_ir::{
     Block, Loss, LossReason, ReasoningEffort, Request as IrRequest, Response as IrResponse,
-    ResponseFormat, StopReason, Usage,
+    ResponseFormat, StopReason, Terminal, TerminalCategory, Usage, classify_tool_calls,
+    terminal_not_encodable_loss, validate_terminal,
 };
 
 use crate::config::Config;
@@ -707,6 +708,41 @@ pub(crate) fn encode_finish_reason(
         StopReason::Other => Err(Error::new(
             "chatcompletions: stop reason \"other\" has no Chat Completions equivalent",
         )),
+    }
+}
+
+/// Explicit Chat Completions encode entry reading the non-document terminal
+/// companion. A refused category returns no document and one response.status
+/// loss; the default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    resp: &IrResponse,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<Response>, Vec<Loss>), Error> {
+    validate_terminal(terminal, resp.stop_reason).map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&resp.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&resp.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "chatcompletions: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function_like {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Incomplete
+        | TerminalCategory::Cancelled
+        | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
     }
 }
 
