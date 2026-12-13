@@ -5,7 +5,10 @@ mod stream_impl;
 pub use stream_impl::{StreamDecoder, StreamEncoder};
 
 use crate::{Config, Error};
-use oxa_ir::{Loss, LossReason, Request, Response, ResponseFormat, Usage};
+use oxa_ir::{
+    Loss, LossReason, Request, Response, ResponseFormat, Terminal, TerminalCategory, Usage,
+    validate_usage,
+};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -386,6 +389,24 @@ pub(super) fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    let (response, _, losses) = decode_response_json_impl(raw, config, false)?;
+    Ok((response, losses))
+}
+
+/// Explicit decode entry returning the non-document terminal companion
+/// (spec/22 N-IX-13 extension).
+pub fn decode_response_json_with_terminal(
+    raw: &str,
+    config: &Config,
+) -> Result<(Response, Option<Terminal>, Vec<Loss>), Error> {
+    decode_response_json_impl(raw, config, true)
+}
+
+fn decode_response_json_impl(
+    raw: &str,
+    config: &Config,
+    with_terminal: bool,
+) -> Result<(Response, Option<Terminal>, Vec<Loss>), Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Value = serde_json::from_str(raw)?;
     let object = wire
@@ -544,7 +565,29 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
         "usage": usage,
     }))?;
     crate::decode::order_json_losses(raw, &mut losses)?;
-    Ok((response, losses))
+    let terminal = if with_terminal {
+        validate_usage(&usage).map_err(|error| Error::new(error.to_string()))?;
+        decode_terminal_status(status)
+    } else {
+        None
+    };
+    Ok((response, terminal, losses))
+}
+
+fn decode_terminal_status(status: &str) -> Option<Terminal> {
+    let category = match status {
+        "completed" => TerminalCategory::Completed,
+        "requires_action" => TerminalCategory::RequiresAction,
+        "failed" => TerminalCategory::Failed,
+        "cancelled" => TerminalCategory::Cancelled,
+        "budget_exceeded" => TerminalCategory::BudgetExceeded,
+        "incomplete" => TerminalCategory::Incomplete,
+        _ => return None,
+    };
+    Some(Terminal {
+        category,
+        native: Some(status.to_string()),
+    })
 }
 
 /// [`encode_request_json`] with strict schema handling (spec/23 N-SC-2).
