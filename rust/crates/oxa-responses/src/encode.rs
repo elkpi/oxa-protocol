@@ -4,7 +4,8 @@ use serde_json::Value;
 
 use oxa_ir::{
     Block, CustomToolOutput, Loss, LossReason, ReasoningEffort, Request as IrRequest,
-    Response as IrResponse, ResponseFormat, StopReason, ToolType, Usage,
+    Response as IrResponse, ResponseFormat, StopReason, Terminal, TerminalCategory, ToolType,
+    Usage, classify_tool_calls, terminal_not_encodable_loss, validate_terminal,
 };
 
 use crate::config::Config;
@@ -1017,6 +1018,64 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         },
         losses,
     ))
+}
+
+/// Explicit Responses encode entry reading the non-document terminal
+/// companion. A refused category returns no document and one response.status
+/// loss; the default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    resp: &IrResponse,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<Response>, Vec<Loss>), Error> {
+    validate_terminal(terminal, resp.stop_reason).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            if !classify_tool_calls(&resp.content).any {
+                return Err(Error::new(
+                    "responses: requires_action terminal has no tool call block",
+                ));
+            }
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Incomplete => {
+            let reason = terminal.native.as_deref();
+            if !matches!(reason, Some("max_output_tokens" | "content_filter")) {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            let mut planned = resp.clone();
+            planned.stop_reason = StopReason::EndTurn;
+            let (mut wire, losses) = encode_response(&planned, config)?;
+            wire.status = STATUS_INCOMPLETE.to_string();
+            wire.incomplete_details = Some(IncompleteWire {
+                reason: reason.unwrap_or_default().to_string(),
+            });
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Failed => {
+            let mut planned = resp.clone();
+            planned.stop_reason = StopReason::EndTurn;
+            let (mut wire, losses) = encode_response(&planned, config)?;
+            wire.status = STATUS_FAILED.to_string();
+            if resp
+                .content
+                .iter()
+                .any(|block| matches!(block, Block::Refusal { .. }))
+            {
+                wire.error = Some(ErrorWire {
+                    code: "server_error".to_string(),
+                    message: String::new(),
+                });
+            }
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Cancelled | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
+    }
 }
 
 fn parse_container_path(tool: &oxa_ir::Tool) -> Option<Vec<crate::decode::ContainerEntry>> {
