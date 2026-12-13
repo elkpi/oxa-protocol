@@ -1071,16 +1071,17 @@ export class ResponsesStreamDecoder {
           `${event.type} with status ${JSON.stringify(event.response.status)}`,
         );
     }
-    if (this.#terminalFacts) {
-      for (const item of event.response.output) {
-        if (
+    const snapshotRefusal =
+      this.#terminalFacts &&
+      event.response.output.some(
+        (item) =>
           item.type === "message" &&
-          item.content?.some((part) => (part.type as string) === "refusal")
-        )
-          this.#refusalSeen = true;
-      }
-    }
-    const [stopReason, losses] = this.#decodeStatus(event.response);
+          item.content?.some((part) => (part.type as string) === "refusal"),
+      );
+    const [stopReason, losses] = this.#decodeStatus(
+      event.response,
+      this.#refusalSeen || snapshotRefusal,
+    );
     // A null usage member is absent.
     // The usage member is absent, null, or an object; any other shape is a
     // structural error (spec/11 §4).
@@ -1164,6 +1165,7 @@ export class ResponsesStreamDecoder {
     // The terminal state and its losses commit only after the usage payload
     // validates, so a rejected event can be retried.
     this.#losses.push(...losses);
+    this.#refusalSeen ||= snapshotRefusal;
     this.#terminated = true;
     const terminal: Terminal | undefined = this.#terminalFacts
       ? deriveTerminal(event.response, stopReason)
@@ -1181,6 +1183,7 @@ export class ResponsesStreamDecoder {
 
   #decodeStatus(
     response: ResponsesResponse,
+    refusalSeen: boolean,
   ): readonly [StopReason, readonly Loss[]] {
     if (response.error?.code === "refusal") return ["refusal", []];
     if (response.error != null)
@@ -1195,7 +1198,7 @@ export class ResponsesStreamDecoder {
           },
         ],
       ];
-    if (this.#terminalFacts && this.#refusalSeen) return ["refusal", []];
+    if (this.#terminalFacts && refusalSeen) return ["refusal", []];
     if (response.status === "failed")
       return [
         "other",

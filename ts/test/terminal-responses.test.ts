@@ -665,3 +665,39 @@ test("a rejected apply_patch start does not count as a call", () => {
   );
   assert.equal(retry.value.length, 1);
 });
+
+test("rejected terminal refusal content does not poison retry", () => {
+  const decoder = new ResponsesStreamDecoder({ terminalFacts: true });
+  decoder.Feed(created());
+  const refusal = {
+    type: "message",
+    id: "msg",
+    status: "completed",
+    role: "assistant",
+    content: [{ type: "refusal", refusal: "no" }],
+  } as unknown as ResponsesOutputItem;
+  assert.throws(
+    () =>
+      decoder.Feed({
+        type: "response.completed",
+        response: {
+          id: "s",
+          object: "response",
+          status: "completed",
+          model: "m",
+          output: [refusal],
+          usage: { input_tokens: -1n, output_tokens: 0n, total_tokens: -1n },
+        },
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const events = decoder.Feed(
+    streamTerminal("response.completed", "completed"),
+  );
+  const delta = terminalDelta(events);
+  assert.equal(delta.stop_reason, "end_turn");
+  assert.deepEqual(delta.terminal, {
+    category: "completed",
+    native: "completed",
+  });
+});
