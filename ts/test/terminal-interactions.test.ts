@@ -151,7 +151,9 @@ test("encodeResponseWithTerminal writes the Interactions statuses", () => {
       name: "budget exceeded",
       response: irResponse("other"),
       terminal: { category: "budget_exceeded", native: "budget_exceeded" },
-      status: "budget_exceeded",
+      // BUDGET_EXCEEDED is deprecated; current Google responses use
+      // INCOMPLETE for budget exhaustion.
+      status: "incomplete",
       refused: false,
     },
     {
@@ -439,5 +441,83 @@ test("stream encoder legacy ignores a supplied terminal", () => {
   assert.equal(
     (result.value[0]!.interaction as JsonObject).status,
     "completed",
+  );
+});
+
+test("budget_exceeded encodes as incomplete in both entries", () => {
+  const terminal: Terminal = {
+    category: "budget_exceeded",
+    native: "budget_exceeded",
+  };
+  const nonstream = encodeResponseWithTerminal(irResponse("other"), terminal);
+  assert.equal((nonstream.value as JsonObject).status, "incomplete");
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  const stream = encoder.Apply(irDelta("other", terminal));
+  assert.equal(
+    (stream.value[0]!.interaction as JsonObject).status,
+    "incomplete",
+  );
+});
+
+test("explicit decode rejects a negative usage count", () => {
+  assert.throws(
+    () =>
+      decodeResponseJSONWithTerminal(
+        '{"id":"r","model":"m","status":"failed","usage":{"total_input_tokens":-1},"steps":[]}',
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+});
+
+test("stream terminal validation rejects an out-of-range usage count and retries", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "failed", native: "failed" };
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("other", terminal, {
+          input_tokens: 2n ** 63n,
+          output_tokens: 0n,
+        }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(irDelta("other", terminal));
+  assert.equal(retry.value.length, 1);
+});
+
+test("a rejected tool start does not count as a call block", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  assert.throws(() =>
+    encoder.Apply({
+      type: "content_block_start",
+      index: 0,
+      block: { type: "tool_use", id: "", name: "f", input: jsonText("{}") },
+    }),
+  );
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no call block"),
+  );
+  const retry = encoder.Apply(
+    irDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.equal(retry.value.length, 1);
+});
+
+test("a second message_done after a permanent refusal is an error", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  encoder.Apply(irDelta("refusal", { category: "refusal", native: "refusal" }));
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+  assert.throws(
+    () => encoder.Apply({ type: "message_done" }),
+    (error: unknown) => error instanceof OxaError,
   );
 });

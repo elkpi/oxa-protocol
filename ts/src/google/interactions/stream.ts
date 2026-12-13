@@ -2,6 +2,7 @@ import { OxaError } from "../../error.js";
 import {
   terminalNotEncodableLoss,
   validateTerminal,
+  validateUsage,
   type Block,
   type Delta,
   type Event,
@@ -524,6 +525,8 @@ export class InteractionsStreamDecoder {
           "interactions: interaction.completed model does not match the stream identity",
         );
     }
+    const parsed = usageOf(interaction.usage);
+    if (this.#terminalFacts) validateUsage(parsed.usage);
     const retainedCalls = this.#calls + (this.#open === "tool" ? 1 : 0);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
     if (status === "completed") {
@@ -542,7 +545,6 @@ export class InteractionsStreamDecoder {
         detail: `unmapped interaction status ${status}`,
       });
     }
-    const parsed = usageOf(interaction.usage);
     this.#losses.push(...parsed.losses);
     const events: Event[] = [];
     if (this.#open !== "") events.push(...this.#stop());
@@ -627,12 +629,6 @@ export class InteractionsStreamEncoder {
       this.#signatureSeen = false;
       const block = event.block as Block;
       this.#blockKind = streamBlockKind(block);
-      if (
-        this.#blockKind === "tool" ||
-        this.#blockKind === "custom" ||
-        this.#blockKind === "apply_patch"
-      )
-        this.#callBlocksSeen = true;
       this.#citationLossed = false;
       const startLosses: Loss[] = [];
       if (block.type === "text" && block.citations?.length) {
@@ -667,6 +663,7 @@ export class InteractionsStreamEncoder {
         this.#toolInput = block.input;
         this.#fragments = [];
         this.#open = "function_call";
+        this.#callBlocksSeen = true;
         return {
           value: [
             {
@@ -686,6 +683,7 @@ export class InteractionsStreamEncoder {
         this.#customInput = block.input;
         this.#fragments = [];
         this.#open = "drop";
+        this.#callBlocksSeen = true;
         return {
           value: [],
           losses: [
@@ -699,6 +697,7 @@ export class InteractionsStreamEncoder {
         };
       } else {
         this.#open = "drop";
+        if (this.#blockKind === "apply_patch") this.#callBlocksSeen = true;
         return {
           value: [],
           losses: [
@@ -860,6 +859,7 @@ export class InteractionsStreamEncoder {
       if (this.#open !== "")
         fail("interactions: message_delta with an open block");
       if (this.#finished) fail("interactions: duplicate message_delta");
+      validateUsage(event.usage);
       if (this.#terminalFacts && event.terminal !== undefined) {
         validateTerminal(event.terminal, event.stop_reason);
         switch (event.terminal.category) {
@@ -878,15 +878,20 @@ export class InteractionsStreamEncoder {
             break;
           case "failed":
           case "cancelled":
-          case "budget_exceeded":
           case "incomplete":
-            if (event.usage.input_tokens < 0n || event.usage.output_tokens < 0n)
-              fail("interactions: usage token counts must be non-negative");
             this.#finished = true;
             return {
               value: [
                 this.#completedEvent(event.terminal.category, event.usage),
               ],
+              losses: usageLosses(event.usage),
+            };
+          case "budget_exceeded":
+            // The status enum deprecates BUDGET_EXCEEDED; current Google
+            // streaming returns INCOMPLETE for budget exhaustion.
+            this.#finished = true;
+            return {
+              value: [this.#completedEvent("incomplete", event.usage)],
               losses: usageLosses(event.usage),
             };
           case "refusal":

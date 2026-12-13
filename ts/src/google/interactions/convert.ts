@@ -30,6 +30,7 @@ import {
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateUsage,
   type ConversionResultWithTerminal,
   type Terminal,
 } from "../../ir/index.js";
@@ -351,6 +352,7 @@ export function decodeResponseWithTerminal(
   options: InteractionsOptions = {},
 ): ConversionResultWithTerminal<Response> {
   const result = decodeResponse(wire, options);
+  validateUsage(result.value.usage);
   const status = typeof wire.status === "string" ? wire.status : "";
   return { ...result, terminal: decodeTerminalStatus(status) };
 }
@@ -605,6 +607,7 @@ export function encodeResponseWithTerminal(
   options: InteractionsOptions = {},
 ): ConversionResult<JsonObject | null> {
   validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
   switch (terminal.category) {
     case "completed":
       return encodeResponse(response, options);
@@ -621,7 +624,6 @@ export function encodeResponseWithTerminal(
     }
     case "failed":
     case "cancelled":
-    case "budget_exceeded":
     case "incomplete": {
       const planned: Response = {
         ...response,
@@ -630,6 +632,17 @@ export function encodeResponseWithTerminal(
           : "end_turn",
       };
       return encodeResponseWithStatus(planned, terminal.category, options);
+    }
+    case "budget_exceeded": {
+      // The status enum deprecates BUDGET_EXCEEDED; current Google responses
+      // return INCOMPLETE for budget exhaustion.
+      const planned: Response = {
+        ...response,
+        stop_reason: classifyToolCalls(response.content).function
+          ? "tool_use"
+          : "end_turn",
+      };
+      return encodeResponseWithStatus(planned, "incomplete", options);
     }
     case "refusal":
       return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
