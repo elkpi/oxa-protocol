@@ -991,21 +991,7 @@ class StreamEncoder:
     def _terminal(self, delta: MessageDelta) -> tuple[dict[str, Any], list[Loss]]:
         _terminal_stop_reason(delta.stop_reason)
         _terminal_usage(delta.usage)
-        usage: dict[str, Any] = {
-            "input_tokens": delta.usage.input_tokens,
-            "output_tokens": delta.usage.output_tokens,
-            "total_tokens": _derived_total(
-                delta.usage.input_tokens, delta.usage.output_tokens
-            ),
-        }
-        if delta.usage.input_tokens_details is not None:
-            usage["input_tokens_details"] = {
-                "cached_tokens": delta.usage.input_tokens_details.cached_tokens
-            }
-        if delta.usage.output_tokens_details is not None:
-            usage["output_tokens_details"] = {
-                "reasoning_tokens": delta.usage.output_tokens_details.reasoning_tokens
-            }
+        usage = self._usage_wire(delta.usage)
         resp: dict[str, Any] = {
             "id": self._id,
             "object": OBJECT_RESPONSE,

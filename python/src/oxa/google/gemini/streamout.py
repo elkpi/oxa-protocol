@@ -227,8 +227,11 @@ class StreamEncoder:
         comp = ev.terminal
         assert comp is not None
         # Structural validation before any state mutation (spec/20 §2.2).
-        validate_usage(ev.usage)
-        validate_terminal(comp, ev.stop_reason)
+        try:
+            validate_usage(ev.usage)
+            validate_terminal(comp, ev.stop_reason)
+        except ValueError as exc:
+            raise GeminiStreamEncodeError(str(exc)) from exc
         category = comp.category
         if category in ("completed", "refusal"):
             return None

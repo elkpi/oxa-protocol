@@ -50,6 +50,7 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    validate_usage,
 )
 from oxa.ir.native import omitted_native_request_losses
 from oxa.ir.codec import validate_citation
@@ -1014,6 +1015,7 @@ def encode_response_with_terminal(
     default ``encode_response`` never consults a companion.
     """
     validate_terminal(terminal, resp.stop_reason)
+    validate_usage(resp.usage)
     category = terminal.category
     if category in (TERMINAL_COMPLETED, TERMINAL_REFUSAL):
         return encode_response(resp, table)

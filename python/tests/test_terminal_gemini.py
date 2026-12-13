@@ -113,3 +113,23 @@ class EncodeGeminiStreamTerminalTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _gemini_stream_error():
+    from oxa.google.gemini.streamout import GeminiStreamEncodeError
+
+    return GeminiStreamEncodeError
+
+
+class GeminiStreamErrorTypeTest(unittest.TestCase):
+    def test_invalid_usage_raises_gemini_stream_error(self):
+        enc = StreamEncoder(terminal_facts=True)
+        enc.apply(MessageStart(id="r", model="m"))
+        with self.assertRaises(_gemini_stream_error()):
+            enc.apply(
+                MessageDelta(
+                    stop_reason=STOP_OTHER,
+                    usage=Usage(input_tokens=-1),
+                    terminal=Terminal("failed"),
+                )
+            )
