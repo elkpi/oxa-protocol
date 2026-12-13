@@ -99,3 +99,32 @@ func TestEncodeResponseWithTerminalRejectsRequiresActionWithoutCalls(t *testing.
 		t.Fatal("requires_action without a call block must be a structural error")
 	}
 }
+
+func TestFailedTerminalWithRefusalBodyRoundTripsAsFailed(t *testing.T) {
+	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopOther, Content: []ir.Block{ir.RefusalBlock{Refusal: "no"}}}
+	out, _, err := EncodeResponseWithTerminal(resp, &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out == nil || out.Status != StatusFailed {
+		t.Fatalf("out = %+v, want status failed", out)
+	}
+	if out.Error == nil || out.Error.Code != "server_error" {
+		t.Fatalf("error = %+v, want server_error", out.Error)
+	}
+	_, terminal, _, err := DecodeResponseWithTerminal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terminal == nil || terminal.Category != ir.TerminalFailed {
+		t.Fatalf("terminal = %+v, want failed", terminal)
+	}
+}
+
+func TestEncodeResponseWithTerminalRejectsInvalidUsage(t *testing.T) {
+	resp := &ir.Response{ID: "r", Model: "m", StopReason: ir.StopEndTurn,
+		Content: []ir.Block{ir.TextBlock{Text: "x"}}, Usage: ir.Usage{InputTokens: -1}}
+	if _, _, err := EncodeResponseWithTerminal(resp, &ir.Terminal{Category: ir.TerminalCompleted, Native: "completed"}); err == nil {
+		t.Fatal("want usage error")
+	}
+}

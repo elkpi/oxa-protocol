@@ -20,6 +20,9 @@ func EncodeResponseWithTerminal(resp *ir.Response, terminal *ir.Terminal, opts .
 	if err := ir.ValidateTerminal(terminal, resp.StopReason); err != nil {
 		return nil, nil, err
 	}
+	if err := ir.ValidateUsage(&resp.Usage); err != nil {
+		return nil, nil, err
+	}
 	switch terminal.Category {
 	case ir.TerminalRequiresAction:
 		if !ir.ClassifyToolCalls(resp.Content).Any {
@@ -49,6 +52,15 @@ func EncodeResponseWithTerminal(resp *ir.Response, terminal *ir.Terminal, opts .
 			return nil, nil, err
 		}
 		out.Status = StatusFailed
+		// A refusal part would otherwise decode back as refusal (the decoder
+		// gives refusal content priority when no error object is present); the
+		// error object keeps the failed terminal stable across a round-trip.
+		for _, block := range resp.Content {
+			if _, ok := block.(ir.RefusalBlock); ok {
+				out.Error = &ErrorWire{Code: "server_error", Message: ""}
+				break
+			}
+		}
 		return out, losses, nil
 	}
 	loss := ir.TerminalNotEncodableLoss(terminal)

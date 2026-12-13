@@ -441,10 +441,14 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	default:
 		return nil, nil, fmt.Errorf("chatcompletions: stop reason %q has no Chat Completions equivalent", resp.StopReason)
 	}
+	total, err := ir.DerivedUsageTotal(resp.Usage.InputTokens, resp.Usage.OutputTokens)
+	if err != nil {
+		return nil, nil, err
+	}
 	usage := &UsageWire{
 		PromptTokens:     resp.Usage.InputTokens,
 		CompletionTokens: resp.Usage.OutputTokens,
-		TotalTokens:      resp.Usage.InputTokens + resp.Usage.OutputTokens,
+		TotalTokens:      total,
 	}
 	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
 		usage.PromptTokensDetails = &PromptTokensDetailsWire{
