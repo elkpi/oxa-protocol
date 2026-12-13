@@ -222,8 +222,9 @@ status. The default entries and their losses are unchanged.
 The official streaming documentation currently locks only `completed` and
 `requires_action` as `interaction.completed.interaction.status` values.
 The streaming carriers for `failed`, `cancelled`, `budget_exceeded`, and
-`incomplete` are not yet verified item by item; the Go reference currently
-writes them on `interaction.completed`, and another language MUST re-check
+`incomplete` are not yet verified item by item; the Go and TypeScript
+references currently write them on `interaction.completed`, and another
+language MUST re-check
 the official event stream before porting that branch.
 
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and

@@ -84,7 +84,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 ² 只接受 `max_output_tokens` 与 `content_filter` 两个 `Native` 原因；其他 `incomplete` 原因不可编码。
 
-来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段只有 Go 实现；其他语言尚未交付 P1a。
+来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段已有 Go 与 TypeScript 实现；Rust、Python、C++ 尚未交付 P1a。
 
 ### 4.1 Gemini 扩展列（规范 3.4.0）
 
