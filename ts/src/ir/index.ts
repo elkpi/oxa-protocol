@@ -1,5 +1,14 @@
 export { assertEventSequence } from "./checker.js";
 export {
+  classifyToolCalls,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  type ConversionResultWithTerminal,
+  type Terminal,
+  type TerminalCategory,
+  type ToolCallPresence,
+} from "./terminal.js";
+export {
   ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL,
   SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
   SCHEMA_DIALECT_GEMINI_SCHEMA,

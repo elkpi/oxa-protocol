@@ -1,4 +1,5 @@
 import type { JsonObject, JsonText } from "../json/index.js";
+import type { Terminal } from "./terminal.js";
 
 export const specVersion = "0.3.0";
 
@@ -339,6 +340,9 @@ export interface MessageDelta {
   readonly stop_reason: StopReason;
   readonly stop_sequence?: string;
   readonly usage: Usage;
+  /** Non-document companion carried only by an explicit streaming entry; the
+   * IR codec never serializes it (spec/01 §5.1). */
+  readonly terminal?: Terminal;
 }
 export interface MessageDone {
   readonly type: "message_done";
