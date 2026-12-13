@@ -27,6 +27,10 @@ from oxa.ir import (
     ResponseFormatJsonSchema,
     ResponseFormatText,
     ToolResultBlock,
+    Terminal,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
 )
 from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
 from oxa.ir import (
@@ -496,3 +500,27 @@ def encode_finish_reason(stop: str) -> tuple[str, Loss | None]:
             ),
         )
     raise ValueError(f"chatcompletions: stop reason {stop!r} has no Chat Completions equivalent")
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/10, spec/22).
+
+    Chat Completions represents only ``completed``, ``requires_action``, and
+    ``refusal``; other categories are refused with one loss.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    category = terminal.category
+    if category in ("completed", "refusal"):
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise ValueError(
+                "chatcompletions: requires_action terminal has no tool call block"
+            )
+        if not presence.function_like:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    return None, [terminal_not_encodable_loss(terminal)]
