@@ -11,7 +11,11 @@ from oxa.ir import (
     STOP_TOOL_USE,
     ApplyPatchCreateFileOperation,
     ApplyPatchToolUseBlock,
+    ContentBlockStart,
+    ContentBlockStop,
     MessageDelta,
+    MessageDone,
+    MessageStart,
     RefusalBlock,
     Response,
     Terminal,
@@ -21,6 +25,7 @@ from oxa.ir import (
 )
 from oxa.openai.responses import (
     StreamDecoder,
+    StreamEncoder,
     decode_response,
     decode_response_json_with_terminal,
     decode_response_with_terminal,
@@ -354,6 +359,64 @@ class StreamDecodeTerminalFactsTest(unittest.TestCase):
         delta = next(e for e in out if isinstance(e, MessageDelta))
         self.assertEqual(delta.stop_reason, STOP_END_TURN)
         self.assertIsNone(delta.terminal)
+
+
+class StreamEncodeTerminalFactsTest(unittest.TestCase):
+    def _started(self, *, terminal_facts):
+        enc = StreamEncoder(terminal_facts=terminal_facts)
+        enc.apply(MessageStart(id="r", model="m"))
+        return enc
+
+    def test_failed_writes_response_failed(self):
+        enc = self._started(terminal_facts=True)
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("failed")))
+        self.assertEqual(out[-1]["type"], "response.failed")
+        self.assertEqual(out[-1]["response"]["status"], "failed")
+        self.assertEqual(losses, [])
+        events, _ = enc.apply(MessageDone())
+        self.assertEqual(events, [])
+
+    def test_cancelled_consumes_delta_with_one_loss(self):
+        enc = self._started(terminal_facts=True)
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("cancelled")))
+        self.assertEqual(out, [])
+        self.assertEqual(len(losses), 1)
+        self.assertEqual(losses[0].path, "response.status")
+        # MessageDone closes silently after a permanently refused delta.
+        self.assertEqual(enc.apply(MessageDone())[0], [])
+
+    def test_default_encoder_ignores_companion(self):
+        enc = self._started(terminal_facts=False)
+        out, losses = enc.apply(
+            MessageDelta(stop_reason=STOP_END_TURN, usage=Usage(), terminal=Terminal("cancelled"))
+        )
+        self.assertEqual(out[-1]["type"], "response.completed")
+        self.assertEqual(losses, [])
+
+    def test_requires_action_without_call_rejected_then_retried(self):
+        enc = self._started(terminal_facts=True)
+        with self.assertRaises(ValueError):
+            enc.apply(MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action", "completed")))
+        # Retry with a completed delta succeeds.
+        out, _ = enc.apply(MessageDelta(stop_reason=STOP_END_TURN, usage=Usage(), terminal=Terminal("completed")))
+        self.assertEqual(out[-1]["type"], "response.completed")
+
+    def test_requires_action_with_retained_call(self):
+        enc = self._started(terminal_facts=True)
+        enc.apply(ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="{}")))
+        enc.apply(ContentBlockStop(index=0))
+        out, _ = enc.apply(
+            MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action", "completed"))
+        )
+        self.assertEqual(out[-1]["type"], "response.completed")
+
+    def test_permanent_refusal_negative_usage_rejected_then_retried(self):
+        enc = self._started(terminal_facts=True)
+        with self.assertRaises(ValueError):
+            enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(input_tokens=-1), terminal=Terminal("cancelled")))
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("cancelled")))
+        self.assertEqual(out, [])
+        self.assertEqual(len(losses), 1)
 
 
 if __name__ == "__main__":
