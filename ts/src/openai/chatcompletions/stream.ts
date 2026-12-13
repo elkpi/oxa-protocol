@@ -1,13 +1,17 @@
 import { OxaError } from "../../error.js";
 import { classifyExtraContentValue } from "./extra-content.js";
 import {
+  classifyToolCalls,
   encodeUsageInteger,
   parseUsageInteger,
+  terminalNotEncodableLoss,
+  validateTerminal,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   type Event,
   type StopReason,
+  type Terminal,
   type Usage,
 } from "../../ir/index.js";
 import {
@@ -635,6 +639,8 @@ export interface ChatCompletionsStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
   /** N-CC-18: opts tool-call signatures into extra_content; default off. */
   readonly geminiCompatOutput?: boolean;
+  /** Enables the non-document terminal companion on message_delta input. */
+  readonly terminalFacts?: boolean;
 }
 
 type EncoderBlock =
@@ -694,13 +700,24 @@ export class ChatCompletionsStreamEncoder {
   #toolSignatureLossOrdinal: number | undefined;
   #toolSignatureLossEmitted = false;
   #partSignatureDeltaSeen = false;
+  #terminalFacts = false;
+  #terminalRefused = false;
+  #callBlocksSeen = false;
 
   constructor(options: ChatCompletionsStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
     this.#geminiCompatOutput = options.geminiCompatOutput === true;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ChatCompletionsChunk[]> {
+    if (this.#terminalRefused) {
+      if (event.type === "message_done") {
+        this.#done = true;
+        return this.#result([]);
+      }
+      this.#lifecycle("event after a refused terminal");
+    }
     if (this.#done || (this.#finished && event.type !== "message_done"))
       this.#lifecycle("event applied after stream termination");
     const ordinal = this.#eventOrdinal++;
@@ -712,6 +729,7 @@ export class ChatCompletionsStreamEncoder {
         this.#model = mapModel(this.#modelMapper, event.model);
         return this.#result([this.#chunk({ role: "assistant" })]);
       case "content_block_start": {
+        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         this.#partSignatureDeltaSeen = false;
         this.#toolSignatureLossEmitted = false;
         this.#toolSignatureLossOrdinal = undefined;
@@ -775,7 +793,7 @@ export class ChatCompletionsStreamEncoder {
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
-        return this.#terminal(event.stop_reason, event.usage);
+        return this.#terminal(event.stop_reason, event.usage, event.terminal);
       case "message_done":
         if (!this.#finished)
           this.#lifecycle("message_done out of grammar order");
@@ -1055,9 +1073,34 @@ export class ChatCompletionsStreamEncoder {
   #terminal(
     stopReason: StopReason,
     usage: Usage,
+    terminal?: Terminal,
   ): ConversionResult<readonly ChatCompletionsChunk[]> {
     if (!this.#started || this.#active !== undefined)
       this.#lifecycle("message_delta out of grammar order");
+    if (this.#terminalFacts && terminal !== undefined) {
+      validateTerminal(terminal, stopReason);
+      switch (terminal.category) {
+        case "completed":
+        case "refusal":
+          break;
+        case "requires_action":
+          if (!this.#callBlocksSeen)
+            this.#lifecycle("requires_action terminal has no call block");
+          if (!this.#toolSeen) {
+            this.#terminalRefused = true;
+            this.#finished = true;
+            return {
+              value: [],
+              losses: [terminalNotEncodableLoss(terminal)],
+            };
+          }
+          break;
+        default:
+          this.#terminalRefused = true;
+          this.#finished = true;
+          return { value: [], losses: [terminalNotEncodableLoss(terminal)] };
+      }
+    }
     const inputTokens = encodeUsageInteger(
       usage.input_tokens,
       "usage.input_tokens",
