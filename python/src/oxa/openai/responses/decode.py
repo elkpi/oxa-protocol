@@ -18,6 +18,7 @@ from oxa.ir import (
     STOP_MAX_TOKENS,
     STOP_OTHER,
     STOP_REFUSAL,
+    STOP_STOP_SEQUENCE,
     STOP_TOOL_USE,
     ApplyPatchToolResultBlock,
     ApplyPatchToolUseBlock,
@@ -50,6 +51,12 @@ from oxa.ir import (
     TOOL_CHOICE_AUTO,
     ToolUseBlock,
     Usage,
+    Terminal,
+    TERMINAL_COMPLETED,
+    TERMINAL_REQUIRES_ACTION,
+    TERMINAL_INCOMPLETE,
+    TERMINAL_FAILED,
+    TERMINAL_REFUSAL,
 )
 from oxa.ir import (
     ROLE_USER as IR_ROLE_USER,
@@ -1080,3 +1087,55 @@ def decode_request_json(raw_text: str, table: Table | None = None) -> tuple[Requ
 def decode_response_json(raw_text: str, table: Table | None = None) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_response(document.data, document, table)
+
+
+def derive_terminal(wire: dict[str, Any], stop: str) -> Terminal | None:
+    """Derive the native terminal companion from the decoded stop reason (spec/11)."""
+    status = wire.get("status", "")
+    if stop == STOP_REFUSAL:
+        return Terminal(TERMINAL_REFUSAL, "refusal")
+    if stop == STOP_TOOL_USE:
+        return Terminal(TERMINAL_REQUIRES_ACTION, status)
+    if stop == STOP_MAX_TOKENS:
+        return Terminal(TERMINAL_INCOMPLETE, "max_output_tokens")
+    if stop in (STOP_END_TURN, STOP_STOP_SEQUENCE):
+        return Terminal(TERMINAL_COMPLETED, status)
+    if stop == STOP_OTHER:
+        if wire.get("error") is not None or status == STATUS_FAILED:
+            return Terminal(TERMINAL_FAILED, "failed")
+        if status == STATUS_INCOMPLETE:
+            native: str | None = None
+            inc = wire.get("incomplete_details")
+            if isinstance(inc, dict):
+                reason = inc.get("reason")
+                if reason in (INCOMPLETE_REASON_MAX_OUTPUT_TOKENS, "content_filter"):
+                    native = reason
+            return Terminal(TERMINAL_INCOMPLETE, native)
+    return None
+
+
+def _attach_terminal(wire: dict[str, Any], resp: Response) -> Terminal | None:
+    terminal = derive_terminal(wire, resp.stop_reason)
+    # A refusal body without an error object takes priority over the envelope
+    # status (spec/11), matching the streaming decoder even when the status is
+    # failed or incomplete (which keep the default StopOther projection).
+    if wire.get("error") is None and any(isinstance(b, RefusalBlock) for b in resp.content):
+        terminal = Terminal(TERMINAL_REFUSAL, "refusal")
+    return terminal
+
+
+def decode_response_with_terminal(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, Terminal | None, list[Loss]]:
+    """``decode_response`` plus the native terminal companion (spec/11, spec/22)."""
+    resp, losses = decode_response(wire, raw_text, table)
+    return resp, _attach_terminal(wire, resp), losses
+
+
+def decode_response_json_with_terminal(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, Terminal | None, list[Loss]]:
+    """``decode_response_json`` plus the native terminal companion (spec/11)."""
+    document = RawDocument(raw_text)
+    resp, losses = decode_response(document.data, document, table)
+    return resp, _attach_terminal(document.data, resp), losses
