@@ -711,8 +711,12 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				if event.Usage.InputTokens < 0 || event.Usage.OutputTokens < 0 {
 					return nil, nil, fmt.Errorf("interactions: usage token counts must be non-negative")
 				}
+				status := string(event.Terminal.Category)
+				if event.Terminal.Category == ir.TerminalBudgetExceeded {
+					status = "incomplete"
+				}
 				e.finished = true
-				return []json.RawMessage{e.completedEvent(string(event.Terminal.Category), event.Usage)}, usageLosses(event.Usage), nil
+				return []json.RawMessage{e.completedEvent(status, event.Usage)}, usageLosses(event.Usage), nil
 			case ir.TerminalRefusal:
 				e.finished = true
 				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil

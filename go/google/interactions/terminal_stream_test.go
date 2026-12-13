@@ -186,3 +186,20 @@ func TestStreamEncoderTerminalValidatesUsage(t *testing.T) {
 		t.Fatalf("events = %+v losses = %+v", events, losses)
 	}
 }
+
+func TestStreamEncoderWritesIncompleteForBudget(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	events, losses, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopOther,
+		Terminal:   &ir.Terminal{Category: ir.TerminalBudgetExceeded, Native: "budget_exceeded"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 || interactionStatus(t, events) != "incomplete" {
+		t.Fatalf("events = %+v losses = %+v", events, losses)
+	}
+}

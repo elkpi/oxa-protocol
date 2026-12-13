@@ -45,7 +45,13 @@ func EncodeResponseJSONWithTerminal(resp *ir.Response, terminal *ir.Terminal, op
 		} else {
 			planned.StopReason = ir.StopEndTurn
 		}
-		return encodeResponseJSONWithStatus(&planned, string(terminal.Category), opts...)
+		status := string(terminal.Category)
+		if terminal.Category == ir.TerminalBudgetExceeded {
+			// BUDGET_EXCEEDED is deprecated; budget exhaustion encodes as
+			// INCOMPLETE (spec/22 N-IX-13).
+			status = "incomplete"
+		}
+		return encodeResponseJSONWithStatus(&planned, status, opts...)
 	}
 	loss := ir.TerminalNotEncodableLoss(terminal)
 	return nil, []ir.Loss{loss}, nil

@@ -37,7 +37,7 @@ func TestEncodeResponseJSONWithTerminalWritesNativeStatuses(t *testing.T) {
 		{"requires action", ir.StopToolUse, []ir.Block{ir.ToolUseBlock{ID: "c", Name: "f", Input: json.RawMessage(`"{}"`)}}, &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"}, "requires_action", false},
 		{"failed", ir.StopOther, nil, &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}, "failed", false},
 		{"cancelled", ir.StopOther, nil, &ir.Terminal{Category: ir.TerminalCancelled, Native: "cancelled"}, "cancelled", false},
-		{"budget exceeded", ir.StopOther, nil, &ir.Terminal{Category: ir.TerminalBudgetExceeded, Native: "budget_exceeded"}, "budget_exceeded", false},
+		{"budget exceeded", ir.StopOther, nil, &ir.Terminal{Category: ir.TerminalBudgetExceeded, Native: "budget_exceeded"}, "incomplete", false},
 		{"incomplete", ir.StopMaxTokens, nil, &ir.Terminal{Category: ir.TerminalIncomplete, Native: "incomplete"}, "incomplete", false},
 		{"refusal refuses", ir.StopRefusal, []ir.Block{ir.RefusalBlock{Refusal: "no"}}, &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}, "", true},
 	}
@@ -120,11 +120,12 @@ func TestEncodeResponseJSONWithTerminalPreservesArgumentBytes(t *testing.T) {
 	for _, tc := range []struct {
 		category ir.TerminalCategory
 		stop     ir.StopReason
+		status   string
 	}{
-		{ir.TerminalFailed, ir.StopOther},
-		{ir.TerminalCancelled, ir.StopOther},
-		{ir.TerminalIncomplete, ir.StopMaxTokens},
-		{ir.TerminalBudgetExceeded, ir.StopOther},
+		{ir.TerminalFailed, ir.StopOther, "failed"},
+		{ir.TerminalCancelled, ir.StopOther, "cancelled"},
+		{ir.TerminalIncomplete, ir.StopMaxTokens, "incomplete"},
+		{ir.TerminalBudgetExceeded, ir.StopOther, "incomplete"},
 	} {
 		t.Run(string(tc.category), func(t *testing.T) {
 			resp := &ir.Response{ID: "r", Model: "m", StopReason: tc.stop,
@@ -144,8 +145,8 @@ func TestEncodeResponseJSONWithTerminalPreservesArgumentBytes(t *testing.T) {
 			if err := json.Unmarshal(raw, &obj); err != nil {
 				t.Fatal(err)
 			}
-			if obj.Status != string(tc.category) {
-				t.Fatalf("status = %q, want %q", obj.Status, tc.category)
+			if obj.Status != tc.status {
+				t.Fatalf("status = %q, want %q", obj.Status, tc.status)
 			}
 			if len(obj.Steps) == 0 || obj.Steps[0].Arguments == nil {
 				t.Fatalf("steps = %+v", obj.Steps)
@@ -158,5 +159,19 @@ func TestEncodeResponseJSONWithTerminalPreservesArgumentBytes(t *testing.T) {
 				t.Fatalf("argument bytes changed: got %s (%x), want %s (%x)", got, got, want, want)
 			}
 		})
+	}
+}
+
+func TestEncodeResponseJSONWithTerminalWritesIncompleteForBudget(t *testing.T) {
+	resp := interactionsResponseIR(ir.StopOther)
+	raw, losses, err := EncodeResponseJSONWithTerminal(resp, &ir.Terminal{
+		Category: ir.TerminalBudgetExceeded,
+		Native:   "budget_exceeded",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(losses) != 0 || statusOf(t, raw) != "incomplete" {
+		t.Fatalf("raw = %s losses = %+v", raw, losses)
 	}
 }
