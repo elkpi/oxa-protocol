@@ -93,6 +93,7 @@ export {
   encodeUsageInteger,
   maxUsageTokens,
   parseUsageInteger,
+  validateUsage,
 } from "./usage.js";
 export {
   validateNativeRequest,
