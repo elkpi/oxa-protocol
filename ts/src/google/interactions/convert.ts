@@ -27,6 +27,8 @@ import type {
 import {
   planStrictRequest,
   SCHEMA_TARGET_JSON_SCHEMA,
+  type ConversionResultWithTerminal,
+  type Terminal,
 } from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
@@ -333,6 +335,52 @@ export function decodeResponse(
     },
     losses: orderJsonLosses(wire, losses),
   };
+}
+
+/** Explicit Interactions decode entry returning the non-document terminal
+ * companion. The companion comes from the same exact-name status the decoder
+ * validated (spec/22 N-IX-13 extension). */
+export function decodeResponseWithTerminal(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const result = decodeResponse(wire, options);
+  const status = typeof wire.status === "string" ? wire.status : "";
+  return { ...result, terminal: decodeTerminalStatus(status) };
+}
+
+export function decodeResponseJSONWithTerminal(
+  raw: string,
+  options: InteractionsOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const parsed = parseJson(raw);
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    isJsonArray(parsed) ||
+    isJsonNumber(parsed)
+  )
+    fail("interactions: response must be an object");
+  return decodeResponseWithTerminal(parsed as JsonObject, options);
+}
+
+function decodeTerminalStatus(status: string): Terminal | undefined {
+  switch (status) {
+    case "completed":
+      return { category: "completed", native: status };
+    case "requires_action":
+      return { category: "requires_action", native: status };
+    case "failed":
+      return { category: "failed", native: status };
+    case "cancelled":
+      return { category: "cancelled", native: status };
+    case "budget_exceeded":
+      return { category: "budget_exceeded", native: status };
+    case "incomplete":
+      return { category: "incomplete", native: status };
+    default:
+      return undefined;
+  }
 }
 
 /** encodeRequest with strict schema handling (spec/23 N-SC-2). Interactions

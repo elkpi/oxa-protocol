@@ -1,6 +1,8 @@
 export {
   decodeRequest,
   decodeResponse,
+  decodeResponseJSONWithTerminal,
+  decodeResponseWithTerminal,
   encodeRequest,
   encodeRequestStrictSchema,
   encodeResponse,
