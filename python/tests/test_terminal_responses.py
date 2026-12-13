@@ -11,6 +11,7 @@ from oxa.ir import (
     STOP_TOOL_USE,
     ApplyPatchCreateFileOperation,
     ApplyPatchToolUseBlock,
+    MessageDelta,
     RefusalBlock,
     Response,
     Terminal,
@@ -19,6 +20,7 @@ from oxa.ir import (
     Usage,
 )
 from oxa.openai.responses import (
+    StreamDecoder,
     decode_response,
     decode_response_json_with_terminal,
     decode_response_with_terminal,
@@ -253,6 +255,105 @@ class EncodeWithTerminalTest(unittest.TestCase):
                 self.assertIsNone(out)
                 self.assertEqual(len(losses), 1)
                 self.assertEqual(losses[0].detail, f'terminal state "{category}" has no equivalent on the target face')
+
+
+def _created():
+    return {
+        "type": "response.created",
+        "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []},
+    }
+
+
+def _refusal_stream():
+    part = {"type": "refusal", "refusal": "no"}
+    return [
+        _created(),
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []},
+        },
+        {"type": "response.content_part.added", "output_index": 0, "item_id": "msg_1", "content_index": 0, "part": part},
+        {"type": "response.content_part.done", "output_index": 0, "item_id": "msg_1", "content_index": 0, "part": part},
+        {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [part]},
+        },
+        {
+            "type": "response.completed",
+            "response": {
+                "id": "r",
+                "object": "response",
+                "status": "completed",
+                "model": "m",
+                "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [part]}],
+            },
+        },
+    ]
+
+
+def _feed(decoder, events):
+    out = []
+    for ev in events:
+        out.extend(decoder.feed(ev))
+    return out
+
+
+class StreamDecodeTerminalFactsTest(unittest.TestCase):
+    def test_failed_terminal_attached(self):
+        decoder = StreamDecoder(terminal_facts=True)
+        out = _feed(decoder, [
+            _created(),
+            {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "failed", "model": "m", "output": []}},
+        ])
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        assert delta.terminal is not None
+        self.assertEqual(delta.terminal.category, "failed")
+        self.assertEqual(delta.stop_reason, STOP_OTHER)
+        self.assertIsNotNone(decoder.terminal)
+        assert decoder.terminal is not None
+        self.assertEqual(decoder.terminal.category, "failed")
+
+    def test_default_decoder_has_no_terminal(self):
+        decoder = StreamDecoder()
+        out = _feed(decoder, [
+            _created(),
+            {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "failed", "model": "m", "output": []}},
+        ])
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        self.assertIsNone(delta.terminal)
+        self.assertIsNone(decoder.terminal)
+
+    def test_failed_event_with_completed_status_rejected_then_retried(self):
+        decoder = StreamDecoder(terminal_facts=True)
+        _feed(decoder, [_created()])
+        bad = {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "completed", "model": "m", "output": []}}
+        with self.assertRaises(ValueError):
+            decoder.feed(bad)
+        self.assertEqual(decoder.losses(), [])
+        self.assertIsNone(decoder.terminal)
+        good = {"type": "response.failed", "response": {"id": "r", "object": "response", "status": "failed", "model": "m", "output": []}}
+        out = decoder.feed(good)
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        assert delta.terminal is not None
+        self.assertEqual(delta.terminal.category, "failed")
+
+    def test_refusal_stream_terminal(self):
+        decoder = StreamDecoder(terminal_facts=True)
+        out = _feed(decoder, _refusal_stream())
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        self.assertEqual(delta.stop_reason, STOP_REFUSAL)
+        assert delta.terminal is not None
+        self.assertEqual(delta.terminal.category, "refusal")
+        self.assertEqual(delta.terminal.native, "refusal")
+
+    def test_refusal_stream_default_projection(self):
+        decoder = StreamDecoder()
+        out = _feed(decoder, _refusal_stream())
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        self.assertEqual(delta.stop_reason, STOP_END_TURN)
+        self.assertIsNone(delta.terminal)
 
 
 if __name__ == "__main__":
