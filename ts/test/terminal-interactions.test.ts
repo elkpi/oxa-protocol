@@ -4,6 +4,7 @@ import test from "node:test";
 import { OxaError } from "../src/error.js";
 import {
   terminalNotEncodableLoss,
+  type MessageDelta,
   type Response,
   type Terminal,
 } from "../src/ir/index.js";
@@ -18,7 +19,10 @@ import {
   decodeResponseWithTerminal,
   encodeResponse,
   encodeResponseWithTerminal,
+  InteractionsStreamDecoder,
+  InteractionsStreamEncoder,
 } from "../src/google/interactions/index.js";
+import type { Event } from "../src/ir/index.js";
 
 const interaction = (
   status: string,
@@ -260,4 +264,180 @@ test("the legacy Interactions encoder is unchanged", () => {
   const result = encodeResponse(irResponse("end_turn"));
   assert.equal(result.value.status, "completed");
   assert.equal(result.losses.length, 0);
+});
+
+const createdStream = {
+  event_type: "interaction.created",
+  interaction: { id: "s", model: "m" },
+} satisfies JsonObject;
+
+const completedStream = (status: string): JsonObject => ({
+  event_type: "interaction.completed",
+  interaction: { status },
+});
+
+function terminalEvent(events: readonly Event[]): MessageDelta {
+  const delta = events.find((event) => event.type === "message_delta");
+  assert.ok(delta !== undefined);
+  return delta as MessageDelta;
+}
+
+test("stream decoder with terminalFacts attaches the failed companion", () => {
+  const decoder = new InteractionsStreamDecoder({ terminalFacts: true });
+  decoder.Feed(createdStream);
+  const events = decoder.Feed(completedStream("failed"));
+  assert.deepEqual(terminalEvent(events).terminal, {
+    category: "failed",
+    native: "failed",
+  });
+});
+
+test("stream decoder legacy leaves the companion absent", () => {
+  const decoder = new InteractionsStreamDecoder();
+  decoder.Feed(createdStream);
+  const events = decoder.Feed(completedStream("failed"));
+  assert.equal(terminalEvent(events).terminal, undefined);
+});
+
+test("stream decoder early EOF remains an error", () => {
+  const decoder = new InteractionsStreamDecoder({ terminalFacts: true });
+  decoder.Feed(createdStream);
+  assert.throws(
+    () => decoder.Flush(),
+    (error: unknown) => error instanceof OxaError,
+  );
+});
+
+const irDelta = (
+  stop: Response["stop_reason"],
+  terminal?: Terminal,
+  usage: Response["usage"] = { input_tokens: 0n, output_tokens: 0n },
+): Event => ({
+  type: "message_delta",
+  stop_reason: stop,
+  usage,
+  ...(terminal === undefined ? {} : { terminal }),
+});
+
+function startInteractionEncoder(
+  options: { readonly terminalFacts?: boolean } = {},
+): InteractionsStreamEncoder {
+  const encoder = new InteractionsStreamEncoder(options);
+  encoder.Apply({ type: "message_start", id: "s", model: "m" });
+  return encoder;
+}
+
+test("stream encoder writes failed and closes", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  const result = encoder.Apply(
+    irDelta("other", { category: "failed", native: "failed" }),
+  );
+  assert.equal(result.value.length, 1);
+  assert.equal((result.value[0]!.interaction as JsonObject).status, "failed");
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder refuses refusal and closes", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "refusal", native: "refusal" };
+  const result = encoder.Apply(irDelta("refusal", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder validates usage before committing a terminal", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta(
+          "other",
+          { category: "failed", native: "failed" },
+          { input_tokens: -1n, output_tokens: 0n },
+        ),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(
+    irDelta(
+      "other",
+      { category: "failed", native: "failed" },
+      { input_tokens: 3n, output_tokens: 4n },
+    ),
+  );
+  assert.equal(retry.value.length, 1);
+});
+
+test("stream encoder requires a call block for requires_action", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no call block"),
+  );
+  const retry = encoder.Apply(
+    irDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.equal(retry.value.length, 1);
+});
+
+test("stream encoder refuses requires_action with only dropped calls", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "custom_tool_use", id: "c", name: "f", input: "x" },
+  });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const terminal: Terminal = {
+    category: "requires_action",
+    native: "requires_action",
+  };
+  const result = encoder.Apply(irDelta("tool_use", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder writes requires_action with a retained call", () => {
+  const encoder = startInteractionEncoder({ terminalFacts: true });
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+  });
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const result = encoder.Apply(
+    irDelta("tool_use", {
+      category: "requires_action",
+      native: "requires_action",
+    }),
+  );
+  assert.equal(
+    (result.value[0]!.interaction as JsonObject).status,
+    "requires_action",
+  );
+});
+
+test("stream encoder legacy ignores a supplied terminal", () => {
+  const encoder = startInteractionEncoder();
+  const result = encoder.Apply(
+    irDelta("end_turn", { category: "failed", native: "failed" }),
+  );
+  assert.equal(
+    (result.value[0]!.interaction as JsonObject).status,
+    "completed",
+  );
 });
