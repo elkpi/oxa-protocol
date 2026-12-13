@@ -25,7 +25,9 @@ from oxa.ir.types import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    Terminal,
 )
+from oxa.ir.terminal import validate_usage
 from oxa.modelmap import Table
 
 _SERVER = {
@@ -546,3 +548,33 @@ def _pairs(messages: list[Message]) -> None:
         if results != calls:
             raise InteractionsError("interactions: function results do not match the preceding calls")
         index += 2
+
+
+_TERMINAL_STATUS = {
+    "completed": "completed",
+    "requires_action": "requires_action",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "incomplete": "incomplete",
+    "budget_exceeded": "budget_exceeded",
+}
+
+
+def decode_response_with_terminal(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, Terminal | None, list[Loss]]:
+    """``decode_response`` plus the native terminal companion (spec/22).
+
+    The companion category mirrors the exact-name ``status``; an unknown status
+    yields ``None`` (the IR keeps ``other`` + the existing ``unmapped-value``
+    loss). Usage is validated before the companion is returned.
+    """
+    resp, losses = decode_response(wire, raw_text, table)
+    try:
+        validate_usage(resp.usage)
+    except ValueError as exc:
+        raise InteractionsError(str(exc)) from exc
+    status = wire.get("status")
+    category = _TERMINAL_STATUS.get(status) if isinstance(status, str) else None
+    terminal = Terminal(category, status) if category is not None else None
+    return resp, terminal, losses
