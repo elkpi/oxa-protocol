@@ -4,6 +4,7 @@ import test from "node:test";
 import { OxaError } from "../src/error.js";
 import {
   terminalNotEncodableLoss,
+  type Block,
   type MessageDelta,
   type Response,
   type Terminal,
@@ -628,5 +629,39 @@ test("Responses usage detail rejection leaves the terminal retryable", () => {
     (error: unknown) => error instanceof OxaError,
   );
   const retry = encoder.Apply(streamDelta("end_turn", terminal));
+  assert.equal(retry.value.length, 1);
+});
+
+test("a rejected apply_patch start does not count as a call", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const invalid = {
+    type: "apply_patch_tool_use",
+    id: "p",
+    status: "completed",
+    operation: { type: "future_operation" },
+  } as unknown as Block;
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "content_block_start",
+        index: 0,
+        block: invalid,
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  assert.throws(
+    () =>
+      encoder.Apply(
+        streamDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no retained call"),
+  );
+  const retry = encoder.Apply(
+    streamDelta("end_turn", { category: "completed", native: "completed" }),
+  );
   assert.equal(retry.value.length, 1);
 });

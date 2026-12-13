@@ -2120,7 +2120,7 @@ export class ResponsesStreamEncoder {
     index: number,
     block: Extract<Block, { type: "apply_patch_tool_use" }>,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
-    this.#toolCalls++;
+    const operation = encodeApplyPatchOperation(block.operation);
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind !== "message")
@@ -2138,6 +2138,7 @@ export class ResponsesStreamEncoder {
     };
     this.#activeItem = item;
     this.#activeBlock = { kind: "apply_patch_call", index, block };
+    this.#toolCalls++;
     events.push({
       type: "response.output_item.added",
       output_index: item.outputIndex,
@@ -2146,7 +2147,7 @@ export class ResponsesStreamEncoder {
         id: item.id,
         call_id: block.id,
         status: "in_progress",
-        operation: encodeApplyPatchOperation(block.operation),
+        operation,
       },
     });
     return this.#result(events);
