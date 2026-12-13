@@ -16,6 +16,7 @@ mod raw_schema;
 mod request;
 mod response;
 mod schema_dialect;
+mod terminal;
 mod tool_change;
 pub use tool_change::validate_tool_availability;
 mod web_search;
@@ -64,4 +65,8 @@ pub use schema_dialect::{
     StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
     response_schema_dialect, schema_loss, schema_source_matches_value, tool_schema_dialect,
     validate_schema_fallback_name, verify_schema_source,
+};
+pub use terminal::{
+    Terminal, TerminalCategory, ToolCallPresence, classify_tool_calls, terminal_not_encodable_loss,
+    validate_terminal, validate_usage,
 };
