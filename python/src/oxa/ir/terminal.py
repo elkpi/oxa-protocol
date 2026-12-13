@@ -117,6 +117,15 @@ def validate_usage(usage: Usage) -> None:
             "usage.output_tokens_details.reasoning_tokens",
         )
 
+def derived_usage_total(input_tokens: int, output_tokens: int) -> int:
+    """Sum usage totals, rejecting a total beyond signed int64 (spec/01 §4.2)."""
+    _check_count(input_tokens, "usage.input_tokens")
+    _check_count(output_tokens, "usage.output_tokens")
+    total = input_tokens + output_tokens
+    if total > _INT64_MAX:
+        raise ValueError("usage.total_tokens exceeds int64")
+    return total
+
 
 __all__ = [
     "ToolCallPresence",
@@ -124,4 +133,5 @@ __all__ = [
     "validate_terminal",
     "terminal_not_encodable_loss",
     "validate_usage",
+    "derived_usage_total",
 ]

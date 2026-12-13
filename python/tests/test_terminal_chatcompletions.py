@@ -104,3 +104,14 @@ class EncodeChatStreamTerminalTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatDerivedTotalTest(unittest.TestCase):
+    def test_rejects_derived_total_overflow(self):
+        resp = Response(
+            id="r", model="m", content=[TextBlock(text="x")],
+            stop_reason=STOP_END_TURN,
+            usage=Usage(input_tokens=2**63 - 1, output_tokens=1),
+        )
+        with self.assertRaises(ValueError):
+            encode_response_with_terminal(resp, Terminal("completed"))

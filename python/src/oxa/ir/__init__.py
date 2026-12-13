@@ -199,6 +199,7 @@ from oxa.ir.types import (
 )
 from oxa.ir.terminal import (
     ToolCallPresence,
+    derived_usage_total,
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
@@ -316,6 +317,7 @@ __all__ = [
     "terminal_not_encodable_loss",
     "validate_terminal",
     "validate_usage",
+    "derived_usage_total",
     "InputTokensDetails",
     "OutputTokensDetails",
     "Response",

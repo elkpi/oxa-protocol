@@ -31,6 +31,7 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    derived_usage_total,
 )
 from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
 from oxa.ir import (
@@ -450,7 +451,7 @@ def encode_response(
     usage: dict[str, Any] = {
         "prompt_tokens": resp.usage.input_tokens,
         "completion_tokens": resp.usage.output_tokens,
-        "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens,
+        "total_tokens": derived_usage_total(resp.usage.input_tokens, resp.usage.output_tokens),
     }
     if resp.usage.input_tokens_details is not None:
         usage["prompt_tokens_details"] = {

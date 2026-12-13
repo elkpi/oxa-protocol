@@ -43,6 +43,7 @@ from oxa.ir import (
     terminal_not_encodable_loss,
     validate_terminal,
     validate_usage,
+    derived_usage_total,
 )
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import (
@@ -419,7 +420,7 @@ class StreamEncoder:
             usage: dict[str, Any] = {
                 "prompt_tokens": ev.usage.input_tokens,
                 "completion_tokens": ev.usage.output_tokens,
-                "total_tokens": ev.usage.input_tokens + ev.usage.output_tokens,
+                "total_tokens": derived_usage_total(ev.usage.input_tokens, ev.usage.output_tokens),
             }
             if ev.usage.input_tokens_details is not None:
                 usage["prompt_tokens_details"] = {
