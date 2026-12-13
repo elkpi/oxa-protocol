@@ -380,3 +380,31 @@ fn terminal_rejection_does_not_shift_later_loss_ordinals() {
     );
     assert_eq!(signature_loss_path(&mut encoder), expected);
 }
+
+#[test]
+fn refused_terminal_rejects_further_events_until_done() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    encoder.apply(&start()).unwrap();
+    encoder
+        .apply_with_terminal(
+            &delta(StopReason::Other, Usage::default()),
+            Some(&make_terminal(TerminalCategory::Failed, None)),
+        )
+        .unwrap();
+    assert!(
+        encoder
+            .apply(&Event::ContentBlockStart {
+                index: 0,
+                block: Block::Text {
+                    text: String::new(),
+                    citations: None,
+                    logprobs: None,
+                    signature: None,
+                    native: Vec::new(),
+                },
+            })
+            .is_err()
+    );
+    assert!(encoder.apply(&Event::MessageDone {}).unwrap().0.is_empty());
+    assert!(encoder.apply(&Event::MessageDone {}).is_err());
+}

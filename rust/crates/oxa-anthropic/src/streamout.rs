@@ -102,6 +102,9 @@ impl StreamEncoder {
         ev: &Event,
         terminal: Option<&Terminal>,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        if self.refused && !matches!(ev, Event::MessageDone {}) {
+            return Err(Error::new("anthropic: event after a refused terminal"));
+        }
         if let Event::MessageDelta {
             stop_reason, usage, ..
         } = ev
