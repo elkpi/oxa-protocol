@@ -38,6 +38,9 @@ import { mapModel, type ModelMapper } from "../../modelmap.js";
 
 export interface InteractionsOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the streaming decoder
+   * and encoder. */
+  readonly terminalFacts?: boolean;
 }
 
 const servers = new Set([
@@ -367,7 +370,7 @@ export function decodeResponseJSONWithTerminal(
   return decodeResponseWithTerminal(parsed as JsonObject, options);
 }
 
-function decodeTerminalStatus(status: string): Terminal | undefined {
+export function decodeTerminalStatus(status: string): Terminal | undefined {
   switch (status) {
     case "completed":
       return { category: "completed", native: status };
