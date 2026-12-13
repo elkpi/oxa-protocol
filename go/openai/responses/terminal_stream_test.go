@@ -221,3 +221,72 @@ func TestStreamDecoderRejectsEventTypeStatusMismatch(t *testing.T) {
 		})
 	}
 }
+
+const refusalSnapshotItem = `{"type":"message","id":"msg","status":"completed","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}`
+
+func feedRefusalLifecycle(t *testing.T, d *StreamDecoder) {
+	t.Helper()
+	for _, raw := range []string{
+		`{"type":"response.created","response":{"id":"r","model":"m","status":"in_progress","output":[]}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","status":"in_progress","role":"assistant","content":[]}}`,
+		`{"type":"response.content_part.added","output_index":0,"item_id":"msg","content_index":0,"part":{"type":"refusal","refusal":"no"}}`,
+		`{"type":"response.content_part.done","output_index":0,"item_id":"msg","content_index":0,"part":{"type":"refusal","refusal":"no"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":` + refusalSnapshotItem + `}`,
+	} {
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStreamDecoderTerminalFactsTreatsRefusalContentAsRefusal(t *testing.T) {
+	for _, tc := range []struct{ eventType, status string }{
+		{"response.completed", StatusCompleted},
+		{"response.failed", StatusFailed},
+		{"response.incomplete", StatusIncomplete},
+	} {
+		t.Run(tc.eventType, func(t *testing.T) {
+			d := NewStreamDecoder(WithTerminalFacts())
+			feedRefusalLifecycle(t, d)
+			events, err := d.FeedJSON([]byte(`{"type":"` + tc.eventType + `","response":{"id":"r","model":"m","status":"` + tc.status + `","output":[` + refusalSnapshotItem + `]}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delta, ok := events[0].(ir.MessageDelta)
+			if !ok || delta.StopReason != ir.StopRefusal || delta.Terminal == nil || delta.Terminal.Category != ir.TerminalRefusal {
+				t.Fatalf("delta = %+v", events[0])
+			}
+		})
+	}
+}
+
+func TestRejectedTerminalRefusalDoesNotPoisonRetry(t *testing.T) {
+	d := NewStreamDecoder(WithTerminalFacts())
+	if _, err := d.FeedJSON([]byte(`{"type":"response.created","response":{"id":"r","model":"m","status":"in_progress","output":[]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.FeedJSON([]byte(`{"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[` + refusalSnapshotItem + `],"usage":{"input_tokens":-1,"output_tokens":0}}}`)); err == nil {
+		t.Fatal("negative usage must be rejected")
+	}
+	events, err := d.FeedJSON([]byte(`{"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta, ok := events[0].(ir.MessageDelta)
+	if !ok || delta.StopReason != ir.StopEndTurn || delta.Terminal == nil || delta.Terminal.Category != ir.TerminalCompleted {
+		t.Fatalf("delta = %+v", events[0])
+	}
+}
+
+func TestStreamDecoderDefaultKeepsSkippingRefusalContent(t *testing.T) {
+	d := NewStreamDecoder()
+	feedRefusalLifecycle(t, d)
+	events, err := d.FeedJSON([]byte(`{"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[` + refusalSnapshotItem + `]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta, ok := events[0].(ir.MessageDelta)
+	if !ok || delta.StopReason != ir.StopEndTurn || delta.Terminal != nil {
+		t.Fatalf("delta = %+v", events[0])
+	}
+}
