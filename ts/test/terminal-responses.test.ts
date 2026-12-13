@@ -15,6 +15,7 @@ import {
   decodeResponseWithTerminal,
   encodeResponseWithTerminal,
   ResponsesStreamDecoder,
+  ResponsesStreamEncoder,
   type ResponsesStreamEvent,
 } from "../src/openai/responses/index.js";
 
@@ -372,5 +373,114 @@ test("terminalFacts rejects an event type that contradicts its status", () => {
   assert.deepEqual(terminalDelta(events).terminal, {
     category: "failed",
     native: "failed",
+  });
+});
+
+const streamDelta = (
+  stop: Response["stop_reason"],
+  terminal?: Terminal,
+): {
+  readonly type: "message_delta";
+  readonly stop_reason: Response["stop_reason"];
+  readonly usage: Response["usage"];
+  readonly terminal?: Terminal;
+} => ({
+  type: "message_delta",
+  stop_reason: stop,
+  usage: { input_tokens: 0n, output_tokens: 0n },
+  ...(terminal === undefined ? {} : { terminal }),
+});
+
+function startEncoder(
+  options: { readonly terminalFacts?: boolean } = {},
+): ResponsesStreamEncoder {
+  const encoder = new ResponsesStreamEncoder(options);
+  encoder.Apply({ type: "message_start", id: "s", model: "m" });
+  return encoder;
+}
+
+test("stream encoder writes a failed terminal", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const result = encoder.Apply(
+    streamDelta("other", { category: "failed", native: "failed" }),
+  );
+  assert.equal(result.losses.length, 0);
+  assert.equal(result.value.length, 1);
+  assert.equal(result.value[0]!.type, "response.failed");
+  assert.equal(result.value[0]!.response?.status, "failed");
+});
+
+test("stream encoder refuses cancelled and closes without a terminal", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "cancelled", native: "cancelled" };
+  const result = encoder.Apply(streamDelta("other", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  const done = encoder.Apply({ type: "message_done" });
+  assert.deepEqual(done.value, []);
+  assert.deepEqual(done.losses, []);
+});
+
+test("stream encoder writes requires_action only with a retained call", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  encoder.Apply({
+    type: "content_block_start",
+    index: 0,
+    block: { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+  });
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const result = encoder.Apply(
+    streamDelta("tool_use", {
+      category: "requires_action",
+      native: "requires_action",
+    }),
+  );
+  assert.equal(result.losses.length, 0);
+  assert.equal(result.value.at(-1)?.type, "response.completed");
+});
+
+test("stream encoder rejects requires_action without any call", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        streamDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(
+    streamDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.equal(retry.value.at(-1)?.type, "response.completed");
+});
+
+test("stream encoder legacy ignores a supplied terminal", () => {
+  const encoder = startEncoder();
+  const result = encoder.Apply(
+    streamDelta("end_turn", { category: "failed", native: "failed" }),
+  );
+  assert.equal(result.value.at(-1)?.type, "response.completed");
+});
+
+test("stream encoder writes a recognized incomplete terminal", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const result = encoder.Apply(
+    streamDelta("max_tokens", {
+      category: "incomplete",
+      native: "max_output_tokens",
+    }),
+  );
+  assert.equal(result.value.length, 1);
+  assert.equal(result.value[0]!.type, "response.incomplete");
+  assert.deepEqual(result.value[0]!.response?.incomplete_details, {
+    reason: "max_output_tokens",
   });
 });

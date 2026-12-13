@@ -2,6 +2,8 @@ import { OxaError } from "../../error.js";
 import {
   encodeUsageInteger,
   parseUsageInteger,
+  terminalNotEncodableLoss,
+  validateTerminal,
   type ApplyPatchOperation,
   type Block,
   type Event,
@@ -1572,6 +1574,8 @@ function encodeApplyPatchOperation(
 
 export interface ResponsesStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on message_delta input. */
+  readonly terminalFacts?: boolean;
 }
 
 type EncoderItem =
@@ -1708,9 +1712,12 @@ export class ResponsesStreamEncoder {
   #eventOrdinal = 0;
   #partSignatureLossSeen = false;
   #partSignatureDeltaSeen = false;
+  #terminalFacts = false;
+  #toolCalls = 0;
 
   constructor(options: ResponsesStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ResponsesStreamEvent[]> {
@@ -1788,7 +1795,11 @@ export class ResponsesStreamEncoder {
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
-        return this.#messageDelta(event.stop_reason, event.usage);
+        return this.#messageDelta(
+          event.stop_reason,
+          event.usage,
+          event.terminal,
+        );
       case "message_done":
         if (!this.#terminal)
           this.#lifecycle("message_done out of grammar order");
@@ -2010,6 +2021,7 @@ export class ResponsesStreamEncoder {
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     if (callId === "" || name === "")
       this.#lifecycle("tool_use requires nonempty id and name");
+    this.#toolCalls++;
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "message") {
@@ -2049,6 +2061,7 @@ export class ResponsesStreamEncoder {
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     if (callId === "" || name === "")
       this.#lifecycle("custom_tool_use requires nonempty id and name");
+    this.#toolCalls++;
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "message") {
@@ -2093,6 +2106,7 @@ export class ResponsesStreamEncoder {
     index: number,
     block: Extract<Block, { type: "apply_patch_tool_use" }>,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
+    this.#toolCalls++;
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind !== "message")
@@ -2521,6 +2535,7 @@ export class ResponsesStreamEncoder {
   #messageDelta(
     stopReason: StopReason,
     usage: Usage,
+    terminal?: Terminal,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     try {
       // Build and fully validate the terminal event before mutating any
@@ -2529,7 +2544,43 @@ export class ResponsesStreamEncoder {
       // loss ordinal back, and can be retried (spec/20 §2.2).
       if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
         this.#lifecycle("message_delta out of grammar order");
-      const result = this.#terminalEvent(stopReason, usage);
+      if (this.#terminalFacts && terminal !== undefined) {
+        validateTerminal(terminal, stopReason);
+        switch (terminal.category) {
+          case "completed":
+          case "refusal":
+          case "failed":
+            break;
+          case "requires_action":
+            if (this.#toolCalls === 0)
+              this.#lifecycle("requires_action terminal has no retained call");
+            break;
+          case "incomplete":
+            if (
+              terminal.native !== "max_output_tokens" &&
+              terminal.native !== "content_filter"
+            ) {
+              this.#terminal = true;
+              return {
+                value: [],
+                losses: [terminalNotEncodableLoss(terminal)],
+              };
+            }
+            break;
+          case "cancelled":
+          case "budget_exceeded":
+            this.#terminal = true;
+            return {
+              value: [],
+              losses: [terminalNotEncodableLoss(terminal)],
+            };
+        }
+      }
+      const result = this.#terminalEvent(
+        stopReason,
+        usage,
+        this.#terminalFacts ? terminal : undefined,
+      );
       const events: ResponsesStreamEvent[] = [];
       if (this.#activeItem !== undefined) {
         if (this.#activeItem.kind === "message") {
@@ -2622,8 +2673,23 @@ export class ResponsesStreamEncoder {
   #terminalEvent(
     stopReason: StopReason,
     usage: Usage,
+    terminal?: Terminal,
   ): ConversionResult<ResponsesStreamEvent> {
     const response = this.#response("completed", usage, this.#completed);
+    if (terminal?.category === "failed")
+      return this.#result({
+        type: "response.failed",
+        response: { ...response, status: "failed" },
+      });
+    if (terminal?.category === "incomplete" && terminal.native !== undefined)
+      return this.#result({
+        type: "response.incomplete",
+        response: {
+          ...response,
+          status: "incomplete",
+          incomplete_details: { reason: terminal.native },
+        },
+      });
     switch (stopReason) {
       case "end_turn":
       case "tool_use":
