@@ -1029,6 +1029,9 @@ pub fn encode_response_with_terminal(
     config: &Config,
 ) -> Result<(Option<Response>, Vec<Loss>), Error> {
     validate_terminal(terminal, resp.stop_reason).map_err(|error| Error::new(error.to_string()))?;
+    // Validate usage before any terminal decision so a permanent refusal cannot
+    // mask invalid counts (spec/20 §2.2).
+    validate_usage(&resp.usage)?;
     match terminal.category {
         TerminalCategory::Completed | TerminalCategory::Refusal => {
             encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))

@@ -156,3 +156,18 @@ fn failed_with_refusal_content_round_trips_as_failed() {
         Some(TerminalCategory::Failed)
     );
 }
+
+#[test]
+fn terminal_rejects_invalid_usage_even_when_permanently_refused() {
+    let mut resp = ir_response(StopReason::Other, vec![text()]);
+    resp.usage = Usage {
+        input_tokens: -1,
+        ..Usage::default()
+    };
+    let result = encode_response_with_terminal(
+        &resp,
+        &make_terminal(TerminalCategory::Cancelled, Some("cancelled")),
+        &Config::default(),
+    );
+    assert!(result.is_err(), "invalid usage must be a structural error");
+}
