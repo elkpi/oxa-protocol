@@ -6,6 +6,7 @@ import {
   type Block,
   type Event,
   type StopReason,
+  type Terminal,
   type Usage,
 } from "../../ir/index.js";
 import {
@@ -28,7 +29,7 @@ import {
   inspectWebSearchCall,
   validateWebSearchExtra,
 } from "../../ir/web-search.js";
-import { decodeWebSearchCall } from "./nonstream.js";
+import { decodeWebSearchCall, deriveTerminal } from "./nonstream.js";
 import type {
   ApplyPatchOperationWire,
   ResponsesOutputContentPart,
@@ -40,6 +41,9 @@ import type {
 
 export interface ResponsesStreamDecoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the final message_delta
+   * and the event-type/status consistency check it depends on. */
+  readonly terminalFacts?: boolean;
 }
 
 interface FunctionCallState {
@@ -143,9 +147,11 @@ export class ResponsesStreamDecoder {
   #blockIndex = 0;
   #contentIndex = 0;
   #textDone = false;
+  #terminalFacts = false;
 
   constructor(options: ResponsesStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Feed(event: ResponsesStreamEvent): readonly Event[] {
@@ -1045,6 +1051,20 @@ export class ResponsesStreamDecoder {
       }
     }
 
+    if (this.#terminalFacts && event.response.status !== "") {
+      const expected =
+        event.type === "response.completed"
+          ? "completed"
+          : event.type === "response.incomplete"
+            ? "incomplete"
+            : event.type === "response.failed"
+              ? "failed"
+              : undefined;
+      if (expected !== undefined && event.response.status !== expected)
+        this.#lifecycle(
+          `${event.type} with status ${JSON.stringify(event.response.status)}`,
+        );
+    }
     const [stopReason, losses] = this.#decodeStatus(event.response);
     // A null usage member is absent.
     // The usage member is absent, null, or an object; any other shape is a
@@ -1130,8 +1150,16 @@ export class ResponsesStreamDecoder {
     // validates, so a rejected event can be retried.
     this.#losses.push(...losses);
     this.#terminated = true;
+    const terminal: Terminal | undefined = this.#terminalFacts
+      ? deriveTerminal(event.response, stopReason)
+      : undefined;
     return [
-      { type: "message_delta", stop_reason: stopReason, usage },
+      {
+        type: "message_delta",
+        stop_reason: stopReason,
+        usage,
+        ...(terminal === undefined ? {} : { terminal }),
+      },
       { type: "message_done" },
     ];
   }

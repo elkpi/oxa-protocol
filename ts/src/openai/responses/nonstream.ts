@@ -1070,7 +1070,11 @@ export function decodeResponseJSONWithTerminal(
 /** internal; not public API. Derives the companion from the same validated
  * response the IR projection used (spec/11 extended terminal table). */
 export function deriveTerminal(
-  wire: JsonObject,
+  wire: {
+    readonly status?: unknown;
+    readonly error?: unknown;
+    readonly incomplete_details?: unknown;
+  },
   stop: Response["stop_reason"],
 ): Terminal | undefined {
   const status = typeof wire.status === "string" ? wire.status : "";

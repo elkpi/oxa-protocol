@@ -4,6 +4,7 @@ import test from "node:test";
 import { OxaError } from "../src/error.js";
 import {
   terminalNotEncodableLoss,
+  type MessageDelta,
   type Response,
   type Terminal,
 } from "../src/ir/index.js";
@@ -13,6 +14,8 @@ import {
   decodeResponseJSONWithTerminal,
   decodeResponseWithTerminal,
   encodeResponseWithTerminal,
+  ResponsesStreamDecoder,
+  type ResponsesStreamEvent,
 } from "../src/openai/responses/index.js";
 
 const response = (status: string, extra: JsonObject = {}): JsonObject => ({
@@ -288,4 +291,86 @@ test("encodeResponseWithTerminal rejects mismatches and missing calls", () => {
     (error: unknown) =>
       error instanceof OxaError && error.message.includes("no tool call block"),
   );
+});
+
+const created = (): ResponsesStreamEvent => ({
+  type: "response.created",
+  response: {
+    id: "s",
+    object: "response",
+    status: "in_progress",
+    model: "m",
+    output: [],
+  },
+});
+
+const streamTerminal = (
+  type: string,
+  status: string,
+  extra: JsonObject = {},
+): ResponsesStreamEvent => ({
+  type,
+  response: {
+    id: "s",
+    object: "response",
+    status,
+    model: "m",
+    output: [],
+    ...extra,
+  },
+});
+
+function terminalDelta(events: readonly { type: string }[]): MessageDelta {
+  const delta = events.find((event) => event.type === "message_delta");
+  assert.ok(delta !== undefined);
+  return delta as MessageDelta;
+}
+
+test("stream decoder with terminalFacts attaches the failed companion", () => {
+  const decoder = new ResponsesStreamDecoder({ terminalFacts: true });
+  decoder.Feed(created());
+  const events = decoder.Feed(
+    streamTerminal("response.failed", "failed", {
+      error: { code: "server_error", message: "down" },
+    }),
+  );
+  assert.deepEqual(terminalDelta(events).terminal, {
+    category: "failed",
+    native: "failed",
+  });
+});
+
+test("stream decoder legacy leaves the companion absent", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.Feed(created());
+  const events = decoder.Feed(
+    streamTerminal("response.failed", "failed", {
+      error: { code: "server_error", message: "down" },
+    }),
+  );
+  assert.equal(terminalDelta(events).terminal, undefined);
+});
+
+test("default stream decoder keeps the legacy status projection", () => {
+  const decoder = new ResponsesStreamDecoder();
+  decoder.Feed(created());
+  const events = decoder.Feed(streamTerminal("response.failed", "completed"));
+  assert.equal(events.length, 2);
+  assert.equal(terminalDelta(events).stop_reason, "end_turn");
+  assert.deepEqual(decoder.Losses(), []);
+});
+
+test("terminalFacts rejects an event type that contradicts its status", () => {
+  const decoder = new ResponsesStreamDecoder({ terminalFacts: true });
+  decoder.Feed(created());
+  assert.throws(
+    () => decoder.Feed(streamTerminal("response.failed", "completed")),
+    (error: unknown) => error instanceof OxaError,
+  );
+  assert.deepEqual(decoder.Losses(), []);
+  const events = decoder.Feed(streamTerminal("response.failed", "failed"));
+  assert.deepEqual(terminalDelta(events).terminal, {
+    category: "failed",
+    native: "failed",
+  });
 });
