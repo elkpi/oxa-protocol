@@ -1224,12 +1224,13 @@ impl StreamDecoder {
                         )));
                     }
                 }
+                let mut snapshot_refusal = false;
                 if self.terminal_facts {
                     for item in &response.output {
                         if item.kind == ITEM_TYPE_MESSAGE
                             && item.content.iter().any(|part| part.kind == "refusal")
                         {
-                            self.refusal_seen = true;
+                            snapshot_refusal = true;
                         }
                     }
                 }
@@ -1276,7 +1277,10 @@ impl StreamDecoder {
                 }
                 let (mut stop, status_losses) =
                     decode_status(response, self.tool_use_seen, "response.")?;
-                if self.terminal_facts && self.refusal_seen && response.error.is_none() {
+                if self.terminal_facts
+                    && (self.refusal_seen || snapshot_refusal)
+                    && response.error.is_none()
+                {
                     stop = StopReason::Refusal;
                 }
                 let terminal = if self.terminal_facts {
@@ -1288,6 +1292,7 @@ impl StreamDecoder {
                 // validates, so a rejected terminal event can be retried.
                 let usage = crate::decode::decode_usage(response.usage.as_ref())?;
                 self.losses.extend(status_losses);
+                self.refusal_seen |= snapshot_refusal;
                 self.terminal = terminal;
                 self.terminated = true;
                 Ok(vec![

@@ -139,3 +139,24 @@ fn decode_response_json_with_terminal_delegates() {
         ))
     );
 }
+
+#[test]
+fn explicit_failed_with_refusal_content_is_refusal_but_default_is_unchanged() {
+    let wire = response(
+        "failed",
+        serde_json::json!({
+            "output": [{
+                "type": "message",
+                "content": [{"type": "refusal", "refusal": "no"}]
+            }]
+        }),
+    );
+    let (explicit, terminal, _) = decode_response_with_terminal(&wire, &Config::default()).unwrap();
+    assert_eq!(explicit.stop_reason, StopReason::Refusal);
+    assert_eq!(
+        terminal,
+        Some(make_terminal(TerminalCategory::Refusal, Some("refusal")))
+    );
+    let (default, _) = decode_response(&wire, &Config::default()).unwrap();
+    assert_eq!(default.stop_reason, StopReason::Other);
+}

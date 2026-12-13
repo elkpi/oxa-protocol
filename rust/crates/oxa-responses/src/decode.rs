@@ -1137,6 +1137,19 @@ fn decode_response_impl(
     if has_refusal && stop_reason == StopReason::EndTurn {
         stop_reason = StopReason::Refusal;
     }
+    // The explicit entry treats refusal content as a refusal signal for a
+    // recognized envelope status; a non-refusal error keeps precedence
+    // (spec/11 extended terminal table). An unknown status keeps `other`.
+    if allow_unknown_status
+        && has_refusal
+        && wire.error.is_none()
+        && matches!(
+            wire.status.as_str(),
+            STATUS_COMPLETED | STATUS_INCOMPLETE | STATUS_FAILED
+        )
+    {
+        stop_reason = StopReason::Refusal;
+    }
     if !has_refusal
         && stop_reason == StopReason::Refusal
         && let Some(ref err) = wire.error

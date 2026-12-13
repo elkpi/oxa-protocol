@@ -177,3 +177,46 @@ fn default_stream_decoder_keeps_skipping_refusal_content() {
     ));
     assert!(decoder.terminal().is_none());
 }
+
+#[test]
+fn rejected_terminal_refusal_content_does_not_poison_retry() {
+    let item = serde_json::json!({
+        "type": "message", "id": "msg", "status": "completed", "role": "assistant",
+        "content": [{"type": "refusal", "refusal": "no"}]
+    });
+    let mut decoder = StreamDecoder::with_terminal_facts(&Config::default());
+    decoder.feed(&created()).unwrap();
+    assert!(
+        decoder
+            .feed(&event(serde_json::json!({
+                "type": "response.completed",
+                "response": {
+                    "id": "r", "object": "response", "status": "completed", "model": "m",
+                    "output": [item],
+                    "usage": {"input_tokens": -1, "output_tokens": 0}
+                }
+            })))
+            .is_err()
+    );
+    assert!(decoder.terminal().is_none());
+    let events = decoder
+        .feed(&event(serde_json::json!({
+            "type": "response.completed",
+            "response": {
+                "id": "r", "object": "response", "status": "completed", "model": "m",
+                "output": []
+            }
+        })))
+        .unwrap();
+    assert!(matches!(
+        delta(&events),
+        Event::MessageDelta {
+            stop_reason: StopReason::EndTurn,
+            ..
+        }
+    ));
+    assert_eq!(
+        decoder.terminal().map(|terminal| terminal.category),
+        Some(TerminalCategory::Completed)
+    );
+}
