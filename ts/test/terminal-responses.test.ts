@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { OxaError } from "../src/error.js";
-import type { JsonObject } from "../src/json/index.js";
+import {
+  terminalNotEncodableLoss,
+  type Response,
+  type Terminal,
+} from "../src/ir/index.js";
+import { jsonText, type JsonObject } from "../src/json/index.js";
 import {
   decodeResponse,
   decodeResponseJSONWithTerminal,
   decodeResponseWithTerminal,
+  encodeResponseWithTerminal,
 } from "../src/openai/responses/index.js";
 
 const response = (status: string, extra: JsonObject = {}): JsonObject => ({
@@ -147,4 +153,139 @@ test("decodeResponseJSONWithTerminal returns the companion", () => {
     category: "completed",
     native: "completed",
   });
+});
+
+const irResponse = (
+  stop: Response["stop_reason"],
+  content: Response["content"] = [{ type: "text", text: "hi" }],
+): Response => ({
+  id: "r",
+  model: "m",
+  content,
+  stop_reason: stop,
+  usage: { input_tokens: 0n, output_tokens: 0n },
+});
+
+test("encodeResponseWithTerminal writes the Responses terminal table", () => {
+  const cases: readonly {
+    readonly name: string;
+    readonly response: Response;
+    readonly terminal: Terminal;
+    readonly status: string;
+    readonly reason?: string;
+    readonly code?: string;
+    readonly refused: boolean;
+  }[] = [
+    {
+      name: "completed",
+      response: irResponse("end_turn"),
+      terminal: { category: "completed", native: "completed" },
+      status: "completed",
+      refused: false,
+    },
+    {
+      name: "requires action",
+      response: irResponse("tool_use", [
+        { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+      ]),
+      terminal: { category: "requires_action", native: "requires_action" },
+      status: "completed",
+      refused: false,
+    },
+    {
+      name: "incomplete max tokens",
+      response: irResponse("max_tokens"),
+      terminal: { category: "incomplete", native: "max_output_tokens" },
+      status: "incomplete",
+      reason: "max_output_tokens",
+      refused: false,
+    },
+    {
+      name: "incomplete content filter",
+      response: irResponse("other"),
+      terminal: { category: "incomplete", native: "content_filter" },
+      status: "incomplete",
+      reason: "content_filter",
+      refused: false,
+    },
+    {
+      name: "incomplete unknown reason",
+      response: irResponse("other"),
+      terminal: { category: "incomplete" },
+      status: "",
+      refused: true,
+    },
+    {
+      name: "failed",
+      response: irResponse("other"),
+      terminal: { category: "failed", native: "failed" },
+      status: "failed",
+      refused: false,
+    },
+    {
+      name: "refusal",
+      response: irResponse("refusal", [{ type: "refusal", refusal: "no" }]),
+      terminal: { category: "refusal", native: "refusal" },
+      status: "failed",
+      code: "refusal",
+      refused: false,
+    },
+    {
+      name: "cancelled",
+      response: irResponse("other"),
+      terminal: { category: "cancelled", native: "cancelled" },
+      status: "",
+      refused: true,
+    },
+    {
+      name: "budget exceeded",
+      response: irResponse("other"),
+      terminal: { category: "budget_exceeded", native: "budget_exceeded" },
+      status: "",
+      refused: true,
+    },
+  ];
+  for (const tc of cases) {
+    const result = encodeResponseWithTerminal(tc.response, tc.terminal);
+    if (tc.refused) {
+      assert.equal(result.value, null, tc.name);
+      assert.deepEqual(
+        result.losses,
+        [terminalNotEncodableLoss(tc.terminal)],
+        tc.name,
+      );
+      continue;
+    }
+    assert.notEqual(result.value, null, tc.name);
+    const wire = result.value as JsonObject;
+    assert.equal(wire.status, tc.status, tc.name);
+    if (tc.reason !== undefined)
+      assert.equal(
+        (wire.incomplete_details as JsonObject).reason,
+        tc.reason,
+        tc.name,
+      );
+    if (tc.code !== undefined)
+      assert.equal((wire.error as JsonObject).code, tc.code, tc.name);
+  }
+});
+
+test("encodeResponseWithTerminal rejects mismatches and missing calls", () => {
+  assert.throws(
+    () =>
+      encodeResponseWithTerminal(irResponse("tool_use"), {
+        category: "completed",
+        native: "completed",
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  assert.throws(
+    () =>
+      encodeResponseWithTerminal(irResponse("tool_use"), {
+        category: "requires_action",
+        native: "requires_action",
+      }),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no tool call block"),
+  );
 });

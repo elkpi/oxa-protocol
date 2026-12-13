@@ -23,9 +23,12 @@ import type {
   StrictConversionResult,
 } from "../../loss.js";
 import {
+  classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
   SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
 } from "../../ir/index.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
@@ -2329,6 +2332,61 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Responses encode entry reading the non-document terminal
+ * companion (spec/11 N-R-11 extension). Refusal returns no document and one
+ * response.status loss; the default encoder never reads a companion. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(response, options);
+    case "requires_action":
+      if (!classifyToolCalls(response.content).any)
+        throw new OxaError(
+          "invalid-input",
+          "responses: requires_action terminal has no tool call block",
+        );
+      return encodeResponse(response, options);
+    case "incomplete": {
+      if (
+        terminal.native !== "max_output_tokens" &&
+        terminal.native !== "content_filter"
+      )
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      const result = encodeResponse(
+        { ...response, stop_reason: "end_turn" },
+        options,
+      );
+      return {
+        value: {
+          ...(result.value as JsonObject),
+          status: "incomplete",
+          incomplete_details: { reason: terminal.native },
+        },
+        losses: result.losses,
+      };
+    }
+    case "failed": {
+      const result = encodeResponse(
+        { ...response, stop_reason: "end_turn" },
+        options,
+      );
+      return {
+        value: { ...(result.value as JsonObject), status: "failed" },
+        losses: result.losses,
+      };
+    }
+    case "cancelled":
+    case "budget_exceeded":
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function encodeUserMessage(
