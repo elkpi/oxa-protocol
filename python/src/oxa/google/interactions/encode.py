@@ -19,6 +19,13 @@ from oxa.ir.types import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    Terminal,
+)
+from oxa.ir.terminal import (
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -190,7 +197,9 @@ def _usage_losses(usage: Usage) -> list[Loss]:
     return losses
 
 
-def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+def _encode_response_with_status(
+    resp: Response, status_override: str | None, table: Table | None
+) -> tuple[dict[str, Any], list[Loss]]:
     losses: list[Loss] = _usage_losses(resp.usage)
     steps = _response_steps(resp.content, losses)
     calls = sum(1 for step in steps if step.get("type") == "function_call")
@@ -198,7 +207,12 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         raise InteractionsError("interactions: tool_use response has no retained function call")
     if resp.stop_reason == "end_turn" and calls > 0:
         raise InteractionsError("interactions: end_turn response contains a function call")
-    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+    status = status_override if status_override is not None else _status(resp.stop_reason)
+    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": status, "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+
+
+def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    return _encode_response_with_status(resp, None, table)
 
 
 def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
@@ -339,3 +353,44 @@ def _status(stop: str) -> str:
     if stop == "tool_use":
         return "requires_action"
     raise InteractionsError(f"interactions: stop reason {stop} cannot be encoded")
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/22).
+
+    A category the face cannot represent returns ``(None, [loss])``.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    try:
+        validate_usage(resp.usage)
+    except ValueError as exc:
+        raise InteractionsError(str(exc)) from exc
+    category = terminal.category
+    if category == "completed":
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise InteractionsError(
+                "interactions: requires_action terminal has no function call"
+            )
+        if not presence.function:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    if category in ("failed", "cancelled", "incomplete"):
+        return _encode_response_with_status(resp, category, table)
+    if category == "budget_exceeded":
+        return _encode_response_with_status(resp, "incomplete", table)
+    return None, [terminal_not_encodable_loss(terminal)]
+
+
+def encode_response_json_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[str | None, list[Loss]]:
+    """``encode_response_json`` with a native terminal companion (spec/22)."""
+    wire, losses = encode_response_with_terminal(resp, terminal, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire), losses

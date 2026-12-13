@@ -8,6 +8,8 @@ from oxa.google.interactions.encode import (
     encode_request_strict_schema,
     encode_response,
     encode_response_json,
+    encode_response_with_terminal,
+    encode_response_json_with_terminal,
 )
 from oxa.google.interactions.stream import (
     InteractionsStreamError,
@@ -29,4 +31,6 @@ __all__ = [
     "encode_request_strict_schema",
     "encode_response",
     "encode_response_json",
+    "encode_response_with_terminal",
+    "encode_response_json_with_terminal",
 ]
