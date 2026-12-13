@@ -871,7 +871,29 @@ func DecodeResponseWithTerminal(wire *Response, opts ...Option) (*ir.Response, *
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return resp, decodeTerminal(wire, resp.StopReason), losses, nil
+	// A refusal signal takes priority over the envelope status when choosing
+	// the companion category (spec/11). The default stop projection keeps a
+	// failed or incomplete status at StopOther, so lift refusal content to
+	// StopRefusal for the companion only; the streaming decoder applies the
+	// same override (and also requires an absent error object).
+	terminalStop := resp.StopReason
+	if wire.Error == nil && hasRefusalContent(resp) {
+		terminalStop = ir.StopRefusal
+	}
+	return resp, decodeTerminal(wire, terminalStop), losses, nil
+}
+
+// hasRefusalContent reports whether the decoded IR response retained a refusal
+// block. A refusal block comes either from a refusal content part or from an
+// error object whose code is "refusal" (decode.go), and both are refusal
+// signals for the companion.
+func hasRefusalContent(resp *ir.Response) bool {
+	for _, b := range resp.Content {
+		if _, ok := b.(ir.RefusalBlock); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // DecodeResponse converts a Responses wire response to the IR (face -> IR).

@@ -78,6 +78,59 @@ func TestDecodeResponseLegacyEntry(t *testing.T) {
 	}
 }
 
+// refusalContentOutput builds an output array carrying one refusal message part.
+func refusalContentOutput() []OutputItem {
+	return []OutputItem{{Type: ItemTypeMessage, Content: []OutputContent{{Type: "refusal", Refusal: "no"}}}}
+}
+
+// TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope covers spec/11's
+// rule that a refusal signal takes priority over the envelope status when the
+// explicit entry chooses the companion category. The default stop projection and
+// losses are unchanged (same IR response as the default entry), so a failed or
+// incomplete status with refusal content keeps StopOther, but the companion
+// category must still be refusal, matching the streaming decoder.
+func TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope(t *testing.T) {
+	cases := []struct {
+		name string
+		wire *Response
+	}{
+		{"failed", &Response{ID: "r", Model: "m", Status: StatusFailed, Output: refusalContentOutput()}},
+		{"incomplete content filter", &Response{ID: "r", Model: "m", Status: StatusIncomplete,
+			IncompleteDetails: &IncompleteWire{Reason: IncompleteReasonContentFilter}, Output: refusalContentOutput()}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, terminal, _, err := DecodeResponseWithTerminal(tc.wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StopReason != ir.StopOther {
+				t.Fatalf("stop = %q, want other (default IR projection unchanged)", resp.StopReason)
+			}
+			if terminal == nil || terminal.Category != ir.TerminalRefusal || terminal.Native != "refusal" {
+				t.Fatalf("terminal = %+v, want refusal/refusal", terminal)
+			}
+		})
+	}
+}
+
+// TestDecodeResponseDefaultEntryIgnoresRefusalContentExtension pins that the
+// default (legacy) entry keeps its StopOther projection and single loss; only the
+// explicit companion entry classifies the refusal.
+func TestDecodeResponseDefaultEntryIgnoresRefusalContentExtension(t *testing.T) {
+	wire := &Response{ID: "r", Model: "m", Status: StatusFailed, Output: refusalContentOutput()}
+	resp, losses, err := DecodeResponse(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StopReason != ir.StopOther {
+		t.Fatalf("stop = %q, want other", resp.StopReason)
+	}
+	if len(losses) != 1 {
+		t.Fatalf("losses = %+v, want 1", losses)
+	}
+}
+
 func TestDecodeResponseJSONWithTerminalOmitsIRField(t *testing.T) {
 	raw := []byte(`{"id":"r","object":"response","status":"completed","model":"m","output":[]}`)
 	resp, terminal, _, err := DecodeResponseJSONWithTerminal(raw)
