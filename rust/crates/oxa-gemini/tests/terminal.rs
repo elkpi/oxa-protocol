@@ -320,3 +320,88 @@ fn terminal_rejection_does_not_shift_later_loss_ordinals() {
     );
     assert_eq!(stop_sequence_loss_path(&mut encoder), expected);
 }
+
+#[test]
+fn stream_rejects_reasoning_beyond_output_before_committing() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    encoder.apply(&start()).unwrap();
+    let bad = Usage {
+        output_tokens: 1,
+        output_tokens_details: Some(oxa_ir::OutputTokensDetails {
+            reasoning_tokens: 2,
+        }),
+        ..Usage::default()
+    };
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::EndTurn, bad),
+                Some(&make_terminal(
+                    TerminalCategory::Completed,
+                    Some("completed"),
+                ))
+            )
+            .is_err()
+    );
+    let (events, _) = encoder
+        .apply_with_terminal(
+            &delta(StopReason::EndTurn, Usage::default()),
+            Some(&make_terminal(
+                TerminalCategory::Completed,
+                Some("completed"),
+            )),
+        )
+        .unwrap();
+    assert_eq!(events[0].candidates[0].finish_reason, "STOP");
+}
+
+#[test]
+fn token_count_overflow_is_a_structural_error_not_a_panic() {
+    let huge = Usage {
+        input_tokens: i64::MAX,
+        output_tokens: 1,
+        ..Usage::default()
+    };
+    assert!(
+        encode_response_with_terminal(
+            &response(StopReason::EndTurn, Vec::new()),
+            &make_terminal(TerminalCategory::Completed, Some("completed")),
+            &Config::default(),
+        )
+        .is_ok()
+    );
+    let mut resp = response(StopReason::EndTurn, Vec::new());
+    resp.usage = huge;
+    assert!(
+        encode_response_with_terminal(
+            &resp,
+            &make_terminal(TerminalCategory::Completed, Some("completed")),
+            &Config::default(),
+        )
+        .is_err()
+    );
+    let mut encoder = StreamEncoder::new(&Config::default());
+    encoder.apply(&start()).unwrap();
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::EndTurn, huge),
+                Some(&make_terminal(
+                    TerminalCategory::Completed,
+                    Some("completed"),
+                ))
+            )
+            .is_err()
+    );
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::EndTurn, Usage::default()),
+                Some(&make_terminal(
+                    TerminalCategory::Completed,
+                    Some("completed"),
+                )),
+            )
+            .is_ok()
+    );
+}

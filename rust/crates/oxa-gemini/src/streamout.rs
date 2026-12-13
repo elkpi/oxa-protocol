@@ -345,10 +345,21 @@ impl StreamEncoder {
                     .output_tokens_details
                     .map(|details| details.reasoning_tokens)
                     .unwrap_or(0);
+                if reasoning > usage.output_tokens {
+                    return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
+                }
+                let candidates = usage
+                    .output_tokens
+                    .checked_sub(reasoning)
+                    .ok_or_else(|| Error::new("gemini: candidate token count exceeds int64"))?;
+                let total_tokens = usage
+                    .input_tokens
+                    .checked_add(usage.output_tokens)
+                    .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
                 let usage_metadata = UsageMetadata {
                     prompt_token_count: Some(usage.input_tokens),
-                    candidates_token_count: Some(usage.output_tokens - reasoning),
-                    total_token_count: Some(usage.input_tokens + usage.output_tokens),
+                    candidates_token_count: Some(candidates),
+                    total_token_count: Some(total_tokens),
                     thoughts_token_count: if usage.output_tokens_details.is_some() {
                         Some(reasoning)
                     } else {

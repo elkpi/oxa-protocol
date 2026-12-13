@@ -1287,10 +1287,15 @@ pub fn encode_response(
     if reasoning > response.usage.output_tokens {
         return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
     }
+    let total_tokens = response
+        .usage
+        .input_tokens
+        .checked_add(response.usage.output_tokens)
+        .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
     let usage = UsageMetadata {
         prompt_token_count: Some(response.usage.input_tokens),
         candidates_token_count: Some(response.usage.output_tokens - reasoning),
-        total_token_count: Some(response.usage.input_tokens + response.usage.output_tokens),
+        total_token_count: Some(total_tokens),
         thoughts_token_count: if response.usage.output_tokens_details.is_some() {
             Some(reasoning)
         } else {
