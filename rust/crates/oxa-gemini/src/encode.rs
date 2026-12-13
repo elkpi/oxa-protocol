@@ -2,7 +2,8 @@
 
 use oxa_ir::{
     AudioSource, Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role,
-    StopReason, ToolChoiceMode, ToolType,
+    StopReason, Terminal, TerminalCategory, ToolChoiceMode, ToolType, classify_tool_calls,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 use serde_json::{Map, Value, value::RawValue};
 
@@ -1320,6 +1321,42 @@ pub fn encode_response(
         },
         losses,
     ))
+}
+
+/// Explicit Gemini encode entry reading the non-document terminal companion.
+/// A refused category returns no document and one response.status loss; the
+/// default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    response: &oxa_ir::Response,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<WireResponse>, Vec<Loss>), Error> {
+    validate_terminal(terminal, response.stop_reason)
+        .map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&response.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&response.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "gemini: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Incomplete
+        | TerminalCategory::Cancelled
+        | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
+    }
 }
 
 pub fn encode_request_json_strict_schema(
