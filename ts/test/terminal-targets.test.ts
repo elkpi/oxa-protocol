@@ -13,6 +13,10 @@ import {
   ChatCompletionsStreamEncoder,
   encodeResponseWithTerminal,
 } from "../src/openai/chatcompletions/index.js";
+import {
+  AnthropicStreamEncoder,
+  encodeResponseWithTerminal as encodeAnthropicResponseWithTerminal,
+} from "../src/anthropic/messages/index.js";
 
 const irResponse = (
   stop: Response["stop_reason"],
@@ -191,4 +195,148 @@ test("stream encoder retries after a terminal mismatch on Chat", () => {
   );
   assert.ok(retry.value.length > 0);
   assert.ok(encoder.Apply({ type: "message_done" }).value.length === 0);
+});
+
+test("encodeResponseWithTerminal delegates on Anthropic for completed and refusal", () => {
+  const completed = encodeAnthropicResponseWithTerminal(
+    irResponse("end_turn"),
+    {
+      category: "completed",
+      native: "completed",
+    },
+  );
+  assert.equal(completed.value!.stop_reason, "end_turn");
+  const refusal = encodeAnthropicResponseWithTerminal(
+    irResponse("refusal", [{ type: "refusal", refusal: "no" }]),
+    { category: "refusal", native: "refusal" },
+  );
+  assert.equal(refusal.value!.stop_reason, "refusal");
+});
+
+test("encodeResponseWithTerminal refuses failed on Anthropic", () => {
+  const terminal: Terminal = { category: "failed", native: "failed" };
+  const result = encodeAnthropicResponseWithTerminal(
+    irResponse("other"),
+    terminal,
+  );
+  assert.equal(result.value, null);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+});
+
+test("encodeResponseWithTerminal requires a retained call on Anthropic", () => {
+  const terminal: Terminal = {
+    category: "requires_action",
+    native: "requires_action",
+  };
+  assert.throws(
+    () => encodeAnthropicResponseWithTerminal(irResponse("tool_use"), terminal),
+    (error: unknown) =>
+      error instanceof OxaError && error.message.includes("no tool call block"),
+  );
+  const patch = encodeAnthropicResponseWithTerminal(
+    irResponse("tool_use", [applyPatch]),
+    terminal,
+  );
+  assert.equal(patch.value, null);
+  assert.deepEqual(patch.losses, [terminalNotEncodableLoss(terminal)]);
+  const call = encodeAnthropicResponseWithTerminal(
+    irResponse("tool_use", [toolCall]),
+    terminal,
+  );
+  assert.equal(call.value!.stop_reason, "tool_use");
+});
+
+function startAnthropicEncoder(
+  options: {
+    readonly terminalFacts?: boolean;
+  } = {},
+): AnthropicStreamEncoder {
+  const encoder = new AnthropicStreamEncoder(options);
+  encoder.Apply({ type: "message_start", id: "s", model: "m" });
+  return encoder;
+}
+
+test("stream encoder refuses failed on Anthropic and closes", () => {
+  const encoder = startAnthropicEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "failed", native: "failed" };
+  const result = encoder.Apply(irDelta("other", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder rejects requires_action without a call on Anthropic", () => {
+  const encoder = startAnthropicEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("tool_use", {
+          category: "requires_action",
+          native: "requires_action",
+        }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(
+    irDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.ok(retry.value.length > 0);
+  assert.equal(encoder.Apply({ type: "message_done" }).value.length, 1);
+});
+
+test("stream encoder refuses requires_action with only dropped calls on Anthropic", () => {
+  const encoder = startAnthropicEncoder({ terminalFacts: true });
+  encoder.Apply({ type: "content_block_start", index: 0, block: applyPatch });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const terminal: Terminal = {
+    category: "requires_action",
+    native: "requires_action",
+  };
+  const result = encoder.Apply(irDelta("tool_use", terminal));
+  assert.deepEqual(result.value, []);
+  assert.deepEqual(result.losses, [terminalNotEncodableLoss(terminal)]);
+  assert.deepEqual(encoder.Apply({ type: "message_done" }).value, []);
+});
+
+test("stream encoder writes requires_action with a retained call on Anthropic", () => {
+  const encoder = startAnthropicEncoder({ terminalFacts: true });
+  encoder.Apply({ type: "content_block_start", index: 0, block: toolCall });
+  encoder.Apply({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: jsonText("{}") },
+  });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const result = encoder.Apply(
+    irDelta("tool_use", {
+      category: "requires_action",
+      native: "requires_action",
+    }),
+  );
+  const delta = result.value.find((event) => event.type === "message_delta");
+  assert.equal(delta?.delta?.stop_reason, "tool_use");
+});
+
+test("stream encoder legacy ignores a supplied terminal on Anthropic", () => {
+  const encoder = startAnthropicEncoder();
+  const result = encoder.Apply(
+    irDelta("end_turn", { category: "failed", native: "failed" }),
+  );
+  assert.ok(result.value.length > 0);
+});
+
+test("stream encoder retries after a terminal mismatch on Anthropic", () => {
+  const encoder = startAnthropicEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(
+        irDelta("end_turn", { category: "failed", native: "failed" }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(
+    irDelta("end_turn", { category: "completed", native: "completed" }),
+  );
+  assert.ok(retry.value.length > 0);
+  assert.equal(encoder.Apply({ type: "message_done" }).value.length, 1);
 });

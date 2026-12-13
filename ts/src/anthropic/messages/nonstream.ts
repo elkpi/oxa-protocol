@@ -21,9 +21,12 @@ import type {
   StrictConversionResult,
 } from "../../loss.js";
 import {
+  classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
   SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
 } from "../../ir/index.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
@@ -70,6 +73,7 @@ import type {
   ReasoningEffort,
   Request,
   Response,
+  Terminal,
   TextBlock,
   TextCitation,
   ThinkingBlock,
@@ -1377,6 +1381,35 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Anthropic Messages encode entry reading the non-document
+ * terminal companion. Refusal returns no document and one response.status
+ * loss. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(response, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(response.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "messages: requires_action terminal has no tool call block",
+        );
+      if (!calls.functionLike)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(response, options);
+    }
+    default:
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function decodeContent(
