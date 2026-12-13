@@ -7,7 +7,7 @@ pub use stream_impl::{StreamDecoder, StreamEncoder};
 use crate::{Config, Error};
 use oxa_ir::{
     Loss, LossReason, Request, Response, ResponseFormat, Terminal, TerminalCategory, Usage,
-    validate_usage,
+    classify_tool_calls, terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
@@ -907,6 +907,63 @@ pub fn encode_response_json(
     response: &Response,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
+    encode_response_json_with_status(response, None, config)
+}
+
+/// Explicit encode entry reading the non-document terminal companion
+/// (spec/22 N-IX-13 extension). A refused category returns no document and
+/// one response.status loss; the default encoder never reads a companion.
+pub fn encode_response_json_with_terminal(
+    response: &Response,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    validate_terminal(terminal, response.stop_reason)
+        .map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&response.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed => {
+            encode_response_json(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&response.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "interactions: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response_json(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Cancelled
+        | TerminalCategory::Incomplete
+        | TerminalCategory::BudgetExceeded => {
+            let mut planned = response.clone();
+            planned.stop_reason = if classify_tool_calls(&response.content).function {
+                oxa_ir::StopReason::ToolUse
+            } else {
+                oxa_ir::StopReason::EndTurn
+            };
+            let status = if terminal.category == TerminalCategory::BudgetExceeded {
+                "incomplete"
+            } else {
+                terminal.category.as_str()
+            };
+            let (wire, losses) = encode_response_json_with_status(&planned, Some(status), config)?;
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Refusal => Ok((None, vec![terminal_not_encodable_loss(terminal)])),
+    }
+}
+
+fn encode_response_json_with_status(
+    response: &Response,
+    status_override: Option<&str>,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
     if !matches!(
         response.stop_reason,
         oxa_ir::StopReason::EndTurn | oxa_ir::StopReason::ToolUse
@@ -917,11 +974,12 @@ pub fn encode_response_json(
         )));
     }
     let value = serde_json::to_value(response)?;
-    let status = if response.stop_reason == oxa_ir::StopReason::ToolUse {
-        "requires_action"
-    } else {
-        "completed"
-    };
+    let status =
+        status_override.unwrap_or(if response.stop_reason == oxa_ir::StopReason::ToolUse {
+            "requires_action"
+        } else {
+            "completed"
+        });
     let mut losses = Vec::new();
     let mut raw_arguments = Vec::new();
     let steps = response_steps(
