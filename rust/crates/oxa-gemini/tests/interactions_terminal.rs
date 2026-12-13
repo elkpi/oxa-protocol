@@ -215,3 +215,201 @@ fn encode_terminal_rejects_negative_usage() {
             .is_err()
     );
 }
+
+fn stream_delta(stop: StopReason, usage: oxa_ir::Usage) -> oxa_ir::Event {
+    oxa_ir::Event::MessageDelta {
+        stop_reason: stop,
+        stop_sequence: None,
+        usage,
+    }
+}
+
+#[test]
+fn stream_decoder_terminal_facts_attach_and_stay_optional() {
+    let created = serde_json::json!({"event_type":"interaction.created","interaction":{"id":"r","model":"m"}});
+    let completed =
+        serde_json::json!({"event_type":"interaction.completed","interaction":{"status":"failed"}});
+    let mut decoder = interactions::StreamDecoder::with_terminal_facts();
+    decoder.feed(&created).unwrap();
+    let events = decoder.feed(&completed).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, oxa_ir::Event::MessageDelta { .. }))
+    );
+    assert_eq!(
+        decoder.terminal().map(|terminal| terminal.category),
+        Some(TerminalCategory::Failed)
+    );
+
+    let mut legacy = interactions::StreamDecoder::new();
+    legacy.feed(&created).unwrap();
+    legacy.feed(&completed).unwrap();
+    assert!(legacy.terminal().is_none());
+}
+
+#[test]
+fn stream_encoder_writes_all_native_terminal_statuses() {
+    let cases = [
+        (TerminalCategory::Failed, "failed"),
+        (TerminalCategory::Cancelled, "cancelled"),
+        (TerminalCategory::Incomplete, "incomplete"),
+        (TerminalCategory::BudgetExceeded, "incomplete"),
+    ];
+    for (category, expected) in cases {
+        let mut encoder = interactions::StreamEncoder::new();
+        encoder
+            .apply(&oxa_ir::Event::MessageStart {
+                id: "r".into(),
+                model: "m".into(),
+            })
+            .unwrap();
+        let terminal = Terminal {
+            category,
+            native: Some(category.as_str().into()),
+        };
+        let (events, losses) = encoder
+            .apply_with_terminal(
+                &stream_delta(StopReason::Other, oxa_ir::Usage::default()),
+                Some(&terminal),
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1, "{category:?}");
+        assert_eq!(events[0]["interaction"]["status"], expected, "{category:?}");
+        assert!(losses.is_empty(), "{category:?}");
+    }
+}
+
+#[test]
+fn stream_encoder_refuses_refusal_and_requires_call_block() {
+    let mut encoder = interactions::StreamEncoder::new();
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    let terminal = Terminal {
+        category: TerminalCategory::Refusal,
+        native: Some("refusal".into()),
+    };
+    let (events, losses) = encoder
+        .apply_with_terminal(
+            &stream_delta(StopReason::Refusal, oxa_ir::Usage::default()),
+            Some(&terminal),
+        )
+        .unwrap();
+    assert!(events.is_empty());
+    assert_eq!(losses.len(), 1);
+    assert!(
+        encoder
+            .apply(&oxa_ir::Event::MessageDone {})
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert!(encoder.apply(&oxa_ir::Event::MessageDone {}).is_err());
+
+    let mut encoder = interactions::StreamEncoder::new();
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    let requires = Terminal {
+        category: TerminalCategory::RequiresAction,
+        native: Some("requires_action".into()),
+    };
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &stream_delta(StopReason::ToolUse, oxa_ir::Usage::default()),
+                Some(&requires)
+            )
+            .is_err()
+    );
+    let (events, _) = encoder
+        .apply_with_terminal(
+            &stream_delta(StopReason::EndTurn, oxa_ir::Usage::default()),
+            Some(&Terminal {
+                category: TerminalCategory::Completed,
+                native: Some("completed".into()),
+            }),
+        )
+        .unwrap();
+    assert_eq!(events[0]["interaction"]["status"], "completed");
+}
+
+#[test]
+fn stream_encoder_refuses_requires_action_with_only_dropped_calls() {
+    let mut encoder = interactions::StreamEncoder::new();
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    encoder
+        .apply(&oxa_ir::Event::ContentBlockStart {
+            index: 0,
+            block: oxa_ir::Block::CustomToolUse {
+                id: "c".into(),
+                name: "f".into(),
+                input: "x".into(),
+                native: Vec::new(),
+            },
+        })
+        .unwrap();
+    encoder
+        .apply(&oxa_ir::Event::ContentBlockStop { index: 0 })
+        .unwrap();
+    let terminal = Terminal {
+        category: TerminalCategory::RequiresAction,
+        native: Some("requires_action".into()),
+    };
+    let (events, losses) = encoder
+        .apply_with_terminal(
+            &stream_delta(StopReason::ToolUse, oxa_ir::Usage::default()),
+            Some(&terminal),
+        )
+        .unwrap();
+    assert!(events.is_empty());
+    assert_eq!(losses, vec![oxa_ir::terminal_not_encodable_loss(&terminal)]);
+}
+
+#[test]
+fn stream_encoder_validates_usage_before_committing() {
+    let mut encoder = interactions::StreamEncoder::new();
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    let terminal = Terminal {
+        category: TerminalCategory::Failed,
+        native: Some("failed".into()),
+    };
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &stream_delta(
+                    StopReason::Other,
+                    oxa_ir::Usage {
+                        input_tokens: -1,
+                        ..oxa_ir::Usage::default()
+                    }
+                ),
+                Some(&terminal),
+            )
+            .is_err()
+    );
+    let (events, _) = encoder
+        .apply_with_terminal(
+            &stream_delta(StopReason::Other, oxa_ir::Usage::default()),
+            Some(&terminal),
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+}

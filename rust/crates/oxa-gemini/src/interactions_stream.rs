@@ -1,9 +1,12 @@
 //! Interactions SSE events ↔ IR events (spec/22 §6).
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
+use oxa_ir::{
+    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory, Usage,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
+};
 use serde_json::{Map, Value, json};
 
-use super::{audit_unknown, usage_losses};
+use super::{audit_unknown, decode_terminal_status, usage_losses};
 use crate::{Config, Error};
 
 const SERVERS: &[&str] = &[
@@ -124,6 +127,8 @@ pub struct StreamDecoder {
     calls: i64,
     signature_seen: bool,
     losses: Vec<Loss>,
+    terminal_facts: bool,
+    terminal: Option<Terminal>,
 }
 
 impl StreamDecoder {
@@ -141,6 +146,29 @@ impl StreamDecoder {
 
     pub fn losses(&self) -> &[Loss] {
         &self.losses
+    }
+
+    /// Creates a decoder that attaches the non-document terminal companion to
+    /// the final `MessageDelta` (spec/22 N-IX-13 extension).
+    pub fn with_terminal_facts() -> Self {
+        Self {
+            terminal_facts: true,
+            ..Self::default()
+        }
+    }
+
+    /// Installs a configuration and enables terminal facts.
+    pub fn with_config_and_terminal_facts(config: Config) -> Self {
+        Self {
+            config,
+            terminal_facts: true,
+            ..Self::default()
+        }
+    }
+
+    /// The companion of the final terminal delta, when enabled.
+    pub fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
     }
 
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
@@ -533,6 +561,11 @@ impl StreamDecoder {
                 ));
             }
         }
+        let mut usage_losses = Vec::new();
+        let usage = usage_of(interaction.get("usage"), &mut usage_losses)?;
+        if self.terminal_facts {
+            validate_usage(&usage).map_err(|error| Error::new(error.to_string()))?;
+        }
         let retained_calls = self.calls + if self.open == "tool" { 1 } else { 0 };
         let stop_reason = match status.as_str() {
             "completed" => {
@@ -561,12 +594,18 @@ impl StreamDecoder {
                 StopReason::Other
             }
         };
-        let usage = usage_of(interaction.get("usage"), &mut self.losses)?;
         let mut events = Vec::new();
         if !self.open.is_empty() {
             events.extend(self.stop()?);
         }
+        self.losses.extend(usage_losses);
         self.completed = true;
+        let terminal = if self.terminal_facts {
+            decode_terminal_status(status.as_str())
+        } else {
+            None
+        };
+        self.terminal = terminal;
         events.push(Event::MessageDelta {
             stop_reason,
             stop_sequence: None,
@@ -594,6 +633,7 @@ pub struct StreamEncoder {
     custom_input: String,
     fragments: Vec<String>,
     calls: i64,
+    call_blocks_seen: bool,
     started: bool,
     finished: bool,
     done: bool,
@@ -655,6 +695,16 @@ impl StreamEncoder {
     }
 
     pub fn apply(&mut self, event: &Event) -> Result<(Vec<Value>, Vec<Loss>), Error> {
+        self.apply_with_terminal(event, None)
+    }
+
+    /// Pushes one IR event with an optional non-document terminal companion on
+    /// the final `MessageDelta` (spec/22 N-IX-13 extension).
+    pub fn apply_with_terminal(
+        &mut self,
+        event: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Value>, Vec<Loss>), Error> {
         let is_start = matches!(event, Event::MessageStart { .. });
         let is_done = matches!(event, Event::MessageDone { .. });
         if self.done || (self.finished && !is_done) {
@@ -759,6 +809,7 @@ impl StreamEncoder {
                         self.fragments.clear();
                         self.open = "function_call".into();
                         self.signature = signature.clone();
+                        self.call_blocks_seen = true;
                         return Ok((
                             vec![
                                 json!({"event_type":"step.start","index":self.next,"step":{"type":"function_call","id":id,"name":name,"arguments":{}}}),
@@ -770,6 +821,7 @@ impl StreamEncoder {
                         self.custom_input = input.clone();
                         self.fragments.clear();
                         self.open = "drop".into();
+                        self.call_blocks_seen = true;
                         return Ok((
                             Vec::new(),
                             vec![loss(
@@ -782,6 +834,9 @@ impl StreamEncoder {
                     }
                     _ => {
                         self.open = "drop".into();
+                        if self.block_kind == "apply_patch" {
+                            self.call_blocks_seen = true;
+                        }
                         return Ok((
                             Vec::new(),
                             vec![loss(
@@ -927,6 +982,47 @@ impl StreamEncoder {
                 if self.finished {
                     return Err(Error::new("interactions: duplicate message_delta"));
                 }
+                validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
+                if let Some(terminal) = terminal {
+                    validate_terminal(terminal, *stop_reason)
+                        .map_err(|error| Error::new(error.to_string()))?;
+                    match terminal.category {
+                        TerminalCategory::Completed => {}
+                        TerminalCategory::RequiresAction => {
+                            if !self.call_blocks_seen {
+                                return Err(Error::new(
+                                    "interactions: requires_action terminal has no call block",
+                                ));
+                            }
+                            if self.calls == 0 {
+                                self.finished = true;
+                                return Ok((
+                                    Vec::new(),
+                                    vec![terminal_not_encodable_loss(terminal)],
+                                ));
+                            }
+                        }
+                        TerminalCategory::Failed
+                        | TerminalCategory::Cancelled
+                        | TerminalCategory::Incomplete
+                        | TerminalCategory::BudgetExceeded => {
+                            let status = if terminal.category == TerminalCategory::BudgetExceeded {
+                                "incomplete"
+                            } else {
+                                terminal.category.as_str()
+                            };
+                            self.finished = true;
+                            return Ok((
+                                vec![self.completed_event(status, usage)],
+                                usage_losses(usage),
+                            ));
+                        }
+                        TerminalCategory::Refusal => {
+                            self.finished = true;
+                            return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                        }
+                    }
+                }
                 let status = match stop_reason {
                     StopReason::ToolUse => {
                         if self.calls == 0 {
@@ -952,12 +1048,7 @@ impl StreamEncoder {
                 };
                 self.finished = true;
                 let losses = usage_losses(usage);
-                Ok((
-                    vec![
-                        json!({"event_type":"interaction.completed","interaction":{"id":self.id,"status":status,"usage":{"total_input_tokens":usage.input_tokens,"total_output_tokens":usage.output_tokens}}}),
-                    ],
-                    losses,
-                ))
+                Ok((vec![self.completed_event(status, usage)], losses))
             }
             Event::MessageDone {} => {
                 if !self.finished {
@@ -969,5 +1060,19 @@ impl StreamEncoder {
                 Ok((Vec::new(), Vec::new()))
             }
         }
+    }
+
+    fn completed_event(&self, status: &str, usage: &Usage) -> Value {
+        json!({
+            "event_type": "interaction.completed",
+            "interaction": {
+                "id": self.id,
+                "status": status,
+                "usage": {
+                    "total_input_tokens": usage.input_tokens,
+                    "total_output_tokens": usage.output_tokens,
+                }
+            }
+        })
     }
 }

@@ -574,7 +574,7 @@ fn decode_response_json_impl(
     Ok((response, terminal, losses))
 }
 
-fn decode_terminal_status(status: &str) -> Option<Terminal> {
+pub(crate) fn decode_terminal_status(status: &str) -> Option<Terminal> {
     let category = match status {
         "completed" => TerminalCategory::Completed,
         "requires_action" => TerminalCategory::RequiresAction,
