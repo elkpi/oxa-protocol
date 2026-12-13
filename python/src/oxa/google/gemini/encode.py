@@ -32,6 +32,11 @@ from oxa.ir import (
     Tool,
     ToolResultBlock,
     ToolUseBlock,
+    Terminal,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
     validate_audio_source_value,
 )
 from oxa.ir.native import audio_native_omission_losses, validate_native_request
@@ -834,3 +839,42 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         },
         losses,
     )
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """``encode_response`` with a native terminal companion (spec/18, spec/22).
+
+    Gemini GenerateContent represents only ``completed``, ``requires_action``
+    (ordinary ``tool_use`` only), and ``refusal`` here; other categories are
+    refused with one loss.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    try:
+        validate_usage(resp.usage)
+    except ValueError as exc:
+        raise GeminiEncodeError(str(exc)) from exc
+    category = terminal.category
+    if category in ("completed", "refusal"):
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise GeminiEncodeError(
+                "gemini: requires_action terminal has no tool call block"
+            )
+        if not presence.function:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    return None, [terminal_not_encodable_loss(terminal)]
+
+
+def encode_response_json_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[str | None, list[Any]]:
+    """``encode_response_json`` with a native terminal companion (spec/22)."""
+    wire, losses = encode_response_with_terminal(resp, terminal, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire), losses

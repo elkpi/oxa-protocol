@@ -27,6 +27,10 @@ from oxa.ir import (
     TextBlock,
     ThinkingBlock,
     ToolUseBlock,
+    Terminal,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -38,8 +42,10 @@ class GeminiStreamEncodeError(ValueError):
 class StreamEncoder:
     """Incrementally renders ordered IR events as Gemini stream chunks."""
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
+        self._tool_seen = False
         self._started = False
         self._finished = False
         self._done = False
@@ -97,6 +103,7 @@ class StreamEncoder:
                 self._kind = "thinking"
             elif isinstance(block, ToolUseBlock):
                 self._kind = "tool"
+                self._tool_seen = True
             else:
                 self._error(f"unsupported stream block type {getattr(block, 'type', '?')}")
             self._index = ev.index
@@ -167,6 +174,14 @@ class StreamEncoder:
         if isinstance(ev, MessageDelta):
             if self._kind is not None:
                 self._error("message_delta with an open block")
+            if self._terminal_facts and ev.terminal is not None:
+                try:
+                    gated = self._terminal_gate(ev)
+                except ValueError:
+                    self._ordinal -= 1
+                    raise
+                if gated is not None:
+                    return gated
             losses: list[Loss] = []
             reason = _finish_reason(ev.stop_reason, losses)
             usage = ev.usage
@@ -205,6 +220,24 @@ class StreamEncoder:
             return [], []
         self._error("unsupported event")
         return [], []
+
+    def _terminal_gate(
+        self, ev: MessageDelta
+    ) -> tuple[list[dict[str, Any]], list[Loss]] | None:
+        comp = ev.terminal
+        assert comp is not None
+        # Structural validation before any state mutation (spec/20 §2.2).
+        validate_usage(ev.usage)
+        validate_terminal(comp, ev.stop_reason)
+        category = comp.category
+        if category in ("completed", "refusal"):
+            return None
+        if category == "requires_action":
+            if not self._tool_seen:
+                self._error("requires_action terminal has no tool call block")
+            return None
+        self._finished = True
+        return [], [terminal_not_encodable_loss(comp)]
 
 
 def _finish_reason(stop: str, losses: list[Loss]) -> str:
