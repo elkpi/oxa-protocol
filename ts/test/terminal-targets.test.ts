@@ -606,3 +606,41 @@ test("Gemini streaming rejects a non-tool block before terminal validation", () 
       error instanceof OxaError && error.message.includes("unsupported block"),
   );
 });
+
+test("usage detail rejection leaves the terminal retryable", () => {
+  const terminal: Terminal = { category: "completed", native: "completed" };
+  const cases = [
+    {
+      encoder: startChatEncoder({ terminalFacts: true }),
+      invalid: {
+        input_tokens: 0n,
+        output_tokens: 0n,
+        input_tokens_details: { cached_tokens: -1n },
+      },
+    },
+    {
+      encoder: startAnthropicEncoder({ terminalFacts: true }),
+      invalid: {
+        input_tokens: 0n,
+        output_tokens: 0n,
+        cache_creation_input_tokens: -1n,
+      },
+    },
+    {
+      encoder: startGeminiEncoder({ terminalFacts: true }),
+      invalid: {
+        input_tokens: 0n,
+        output_tokens: 0n,
+        output_tokens_details: { reasoning_tokens: -1n },
+      },
+    },
+  ];
+  for (const { encoder, invalid } of cases) {
+    assert.throws(
+      () => encoder.Apply(irDelta("end_turn", terminal, invalid)),
+      (error: unknown) => error instanceof OxaError,
+    );
+    const retry = encoder.Apply(irDelta("end_turn", terminal));
+    assert.ok(retry.value.length > 0);
+  }
+});

@@ -609,3 +609,24 @@ test("the default Responses encoder never reads the companion getter", () => {
   } as unknown as MessageDelta;
   assert.doesNotThrow(() => encoder.Apply(event));
 });
+
+test("Responses usage detail rejection leaves the terminal retryable", () => {
+  const encoder = startEncoder({ terminalFacts: true });
+  const terminal: Terminal = { category: "completed", native: "completed" };
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "message_delta",
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 0n,
+          output_tokens: 0n,
+          input_tokens_details: { cached_tokens: -1n },
+        },
+        terminal,
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  const retry = encoder.Apply(streamDelta("end_turn", terminal));
+  assert.equal(retry.value.length, 1);
+});
