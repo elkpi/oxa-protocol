@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { validateUsage } from "../../ir/usage.js";
 import {
   inspectWebSearchCall,
   validateWebSearchExtra,
@@ -2364,6 +2365,7 @@ export function encodeResponseWithTerminal(
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject | null> {
   validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
   switch (terminal.category) {
     case "completed":
     case "refusal":

@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { derivedUsageTotal, validateUsage } from "../../ir/usage.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -1143,7 +1144,10 @@ export function encodeResponse(
         prompt_tokens: integer(response.usage.input_tokens),
         completion_tokens: integer(response.usage.output_tokens),
         total_tokens: integer(
-          response.usage.input_tokens + response.usage.output_tokens,
+          derivedUsageTotal(
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+          ),
         ),
         ...(response.usage.input_tokens_details === undefined
           ? {}
@@ -1177,6 +1181,7 @@ export function encodeResponseWithTerminal(
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject | null> {
   validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
   switch (terminal.category) {
     case "completed":
     case "refusal":

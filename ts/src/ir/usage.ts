@@ -55,3 +55,13 @@ export function validateUsage(usage: Usage): void {
       "usage.output_tokens_details.reasoning_tokens",
     );
 }
+
+/** Sums input and output tokens, rejecting a total beyond signed int64. */
+export function derivedUsageTotal(input: bigint, output: bigint): bigint {
+  encodeUsageInteger(input, "usage.input_tokens");
+  encodeUsageInteger(output, "usage.output_tokens");
+  const total = input + output;
+  if (total > maxUsageTokens)
+    throw new OxaError("invalid-input", "usage.total_tokens exceeds int64");
+  return total;
+}

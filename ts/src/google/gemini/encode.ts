@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { validateUsage } from "../../ir/usage.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
   classifyToolCalls,
@@ -745,6 +746,7 @@ export function encodeResponseWithTerminal(
   options: GeminiOptions = {},
 ): ConversionResult<JsonObject | null> {
   validateTerminal(terminal, resp.stop_reason);
+  validateUsage(resp.usage);
   switch (terminal.category) {
     case "completed":
     case "refusal":

@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { derivedUsageTotal } from "../../ir/usage.js";
 import { classifyExtraContentValue } from "./extra-content.js";
 import {
   classifyToolCalls,
@@ -1145,7 +1146,7 @@ export class ChatCompletionsStreamEncoder {
       usage: {
         prompt_tokens: inputTokens,
         completion_tokens: outputTokens,
-        total_tokens: inputTokens + outputTokens,
+        total_tokens: derivedUsageTotal(inputTokens, outputTokens),
         ...(usage.input_tokens_details === undefined
           ? {}
           : {
