@@ -9,7 +9,12 @@ from oxa.ir import (
     STOP_TOOL_USE,
     ApplyPatchCreateFileOperation,
     ApplyPatchToolUseBlock,
+    ContentBlockStart,
+    ContentBlockStop,
     CustomToolUseBlock,
+    MessageDelta,
+    MessageDone,
+    MessageStart,
     Response,
     Terminal,
     TextBlock,
@@ -18,6 +23,9 @@ from oxa.ir import (
 )
 from oxa.google.interactions import (
     InteractionsError,
+    InteractionsStreamError,
+    StreamDecoder,
+    StreamEncoder,
     decode_response,
     decode_response_with_terminal,
     encode_response,
@@ -147,6 +155,93 @@ class EncodeInteractionsTerminalTest(unittest.TestCase):
             {"id": "i", "model": "m", "status": "future", "Status": "failed", "steps": []}
         )
         self.assertIsNone(terminal)
+
+
+def _created_event():
+    return {"event_type": "interaction.created", "interaction": {"id": "i", "model": "m", "status": "in_progress"}}
+
+
+def _completed_event(status):
+    return {"event_type": "interaction.completed", "interaction": {"id": "i", "model": "m", "status": status}}
+
+
+class StreamInteractionsTerminalTest(unittest.TestCase):
+    def _decode(self, status, *, terminal_facts):
+        dec = StreamDecoder(terminal_facts=terminal_facts)
+        dec.feed(_created_event())
+        out = dec.feed(_completed_event(status))
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        return dec, delta
+
+    def test_decoder_terminal(self):
+        dec, delta = self._decode("failed", terminal_facts=True)
+        assert delta.terminal is not None
+        self.assertEqual(delta.terminal.category, "failed")
+        assert dec.terminal is not None
+        self.assertEqual(dec.terminal.category, "failed")
+
+    def test_decoder_default_none(self):
+        _, delta = self._decode("failed", terminal_facts=False)
+        self.assertIsNone(delta.terminal)
+
+    def test_decoder_early_eof(self):
+        dec = StreamDecoder(terminal_facts=True)
+        dec.feed(_created_event())
+        with self.assertRaises(InteractionsStreamError):
+            dec.flush()
+
+    def _enc(self):
+        enc = StreamEncoder(terminal_facts=True)
+        enc.apply(MessageStart(id="i", model="m"))
+        return enc
+
+    def test_encoder_statuses(self):
+        cases = [("failed", "failed"), ("cancelled", "cancelled"), ("incomplete", "incomplete"), ("budget_exceeded", "incomplete")]
+        for category, status in cases:
+            with self.subTest(category=category):
+                enc = self._enc()
+                out, _ = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal(category, category)))
+                self.assertEqual(out[-1]["interaction"]["status"], status)
+                self.assertEqual(enc.apply(MessageDone())[0], [])
+
+    def test_encoder_refusal_consumes_delta(self):
+        enc = self._enc()
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_REFUSAL, usage=Usage(), terminal=Terminal("refusal", "refusal")))
+        self.assertEqual(out, [])
+        self.assertEqual(len(losses), 1)
+        self.assertEqual(enc.apply(MessageDone())[0], [])
+        with self.assertRaises(InteractionsStreamError):
+            enc.apply(MessageDone())
+
+    def test_encoder_requires_action_no_block(self):
+        enc = self._enc()
+        with self.assertRaises(InteractionsStreamError):
+            enc.apply(MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action", "requires_action")))
+        # Retry with a completed delta.
+        out, _ = enc.apply(MessageDelta(stop_reason=STOP_END_TURN, usage=Usage(), terminal=Terminal("completed", "completed")))
+        self.assertEqual(out[-1]["interaction"]["status"], "completed")
+
+    def test_encoder_requires_action_dropped_call(self):
+        enc = self._enc()
+        enc.apply(ContentBlockStart(index=0, block=CustomToolUseBlock(id="c", name="f", input="x")))
+        enc.apply(ContentBlockStop(index=0))
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action", "requires_action")))
+        self.assertEqual(out, [])
+        self.assertTrue(any(l.path == "response.status" for l in losses))
+
+    def test_encoder_requires_action_function_call(self):
+        enc = self._enc()
+        enc.apply(ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="{}")))
+        enc.apply(ContentBlockStop(index=0))
+        out, _ = enc.apply(MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action", "requires_action")))
+        self.assertEqual(out[-1]["interaction"]["status"], "requires_action")
+
+    def test_encoder_negative_usage_retry(self):
+        enc = self._enc()
+        with self.assertRaises(InteractionsStreamError):
+            enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(input_tokens=-1), terminal=Terminal("failed", "failed")))
+        out, _ = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("failed", "failed")))
+        self.assertEqual(out[-1]["interaction"]["status"], "failed")
 
 
 if __name__ == "__main__":
