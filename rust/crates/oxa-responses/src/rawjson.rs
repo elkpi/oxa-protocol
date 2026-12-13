@@ -1,4 +1,7 @@
-use crate::{Config, Error, Request, Response, decode_request, decode_response};
+use crate::{
+    Config, Error, Request, Response, decode_request, decode_response,
+    decode_response_with_terminal,
+};
 use oxa_ir::{Loss, Request as IrRequest, Response as IrResponse};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
@@ -116,6 +119,28 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
+    let wire = parse_response(raw)?;
+    let (value, losses) = decode_response(&wire, config)?;
+    Ok((
+        value,
+        crate::audit::audit_losses(raw, "response", losses, &[])?,
+    ))
+}
+
+pub fn decode_response_json_with_terminal(
+    raw: &str,
+    config: &Config,
+) -> Result<(IrResponse, Option<oxa_ir::Terminal>, Vec<Loss>), Error> {
+    let wire = parse_response(raw)?;
+    let (value, terminal, losses) = decode_response_with_terminal(&wire, config)?;
+    Ok((
+        value,
+        terminal,
+        crate::audit::audit_losses(raw, "response", losses, &[])?,
+    ))
+}
+
+fn parse_response(raw: &str) -> Result<Response, Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
@@ -129,9 +154,5 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, V
             }
         }
     }
-    let (value, losses) = decode_response(&wire, config)?;
-    Ok((
-        value,
-        crate::audit::audit_losses(raw, "response", losses, &[])?,
-    ))
+    Ok(wire)
 }
