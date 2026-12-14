@@ -413,3 +413,21 @@ fn stream_encoder_validates_usage_before_committing() {
         .unwrap();
     assert_eq!(events.len(), 1);
 }
+
+#[test]
+fn unknown_response_members_are_audited() {
+    let raw = response(
+        "completed",
+        serde_json::json!([]),
+        serde_json::json!({"STATUS": "failed", "vendor": true}),
+    );
+    let (_, terminal, losses) =
+        interactions::decode_response_json_with_terminal(&raw, &Config::default()).unwrap();
+    assert_eq!(
+        terminal.as_ref().map(|value| value.category),
+        Some(TerminalCategory::Completed)
+    );
+    let paths: Vec<&str> = losses.iter().map(|loss| loss.path.as_str()).collect();
+    assert!(paths.contains(&"STATUS"), "losses = {losses:?}");
+    assert!(paths.contains(&"vendor"), "losses = {losses:?}");
+}

@@ -557,6 +557,27 @@ fn decode_response_json_impl(
             }
         }
     }
+    for key in object.keys() {
+        if matches!(
+            key.as_str(),
+            "id" | "model"
+                | "status"
+                | "steps"
+                | "usage"
+                | "output_text"
+                | "output_image"
+                | "output_audio"
+                | "output_video"
+        ) {
+            continue;
+        }
+        losses.push(loss(
+            key,
+            key,
+            LossReason::UnmappedField,
+            &format!("Interactions {key} has no IR equivalent"),
+        ));
+    }
     let response = serde_json::from_value(json!({
         "id": id,
         "model": config.map_model(model),
