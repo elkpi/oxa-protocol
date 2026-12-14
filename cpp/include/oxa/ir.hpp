@@ -592,6 +592,49 @@ struct Response {
     Usage usage;
 };
 
+// ---- terminal companion (spec/01 §4.1) --------------------------------------
+//
+// Non-document companion data returned only by explicit response entries. It
+// is never an IR document field and never appears in IR JSON.
+
+inline constexpr std::string_view TERMINAL_COMPLETED = "completed";
+inline constexpr std::string_view TERMINAL_REQUIRES_ACTION = "requires_action";
+inline constexpr std::string_view TERMINAL_INCOMPLETE = "incomplete";
+inline constexpr std::string_view TERMINAL_FAILED = "failed";
+inline constexpr std::string_view TERMINAL_CANCELLED = "cancelled";
+inline constexpr std::string_view TERMINAL_BUDGET_EXCEEDED = "budget_exceeded";
+inline constexpr std::string_view TERMINAL_REFUSAL = "refusal";
+
+struct Terminal {
+    std::string category;               // closed set of TERMINAL_* values
+    std::optional<std::string> native;  // recognized source token; empty when none
+};
+
+// Explicit decode result: the same value and losses as the default entry plus
+// a non-document terminal companion.
+template <typename T>
+struct TerminalConversion {
+    T value;
+    std::optional<Terminal> terminal;
+    std::vector<Loss> losses;
+};
+
+// Tool-call block forms present in content. `any` covers all three forms;
+// `function_like` covers ordinary and custom calls; `function` only ordinary
+// calls.
+struct ToolCallPresence {
+    bool any = false;
+    bool function_like = false;
+    bool function = false;
+};
+
+ToolCallPresence classify_tool_calls(const std::vector<Block>& blocks);
+Status validate_terminal(const Terminal& terminal, std::string_view stop_reason);
+Loss terminal_not_encodable_loss(const Terminal& terminal);
+Status validate_usage(const Usage& usage);
+StatusOr<std::int64_t> derived_usage_total(std::int64_t input_tokens,
+                                           std::int64_t output_tokens);
+
 // ---- streaming events (spec/01 §5) ------------------------------------------
 
 struct TextDelta {
@@ -643,6 +686,9 @@ struct MessageDelta {
     std::string stop_reason;
     std::optional<std::string> stop_sequence;
     Usage usage;
+    // Non-document terminal companion (spec/01 §4.1, spec/20 §2.2). Never
+    // serialized by dump_event and never read by a default encoder.
+    std::optional<Terminal> terminal = std::nullopt;
 };
 
 struct MessageDone {};
