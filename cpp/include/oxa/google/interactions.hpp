@@ -16,6 +16,9 @@ namespace oxa::google::interactions {
 // (spec/03 §2), applied on both directions.
 struct Options {
     modelmap::Table model_map;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion; ignored by non-streaming entries.
+    bool terminal_facts = false;
 };
 
 StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
@@ -44,6 +47,7 @@ public:
     StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    const std::optional<ir::Terminal>& terminal() const noexcept { return terminal_; }
 
 private:
     StatusOr<std::vector<ir::Event>> feed_event(const json::Value& event, const std::string& kind);
@@ -69,6 +73,7 @@ private:
     int calls_ = 0;
     bool signature_seen_ = false;
     std::vector<ir::Loss> losses_;
+    std::optional<ir::Terminal> terminal_;
     Options opts_;
 };
 
@@ -95,6 +100,7 @@ private:
     bool started_ = false;
     bool finished_ = false;
     bool done_ = false;
+    bool call_blocks_seen_ = false;
     Options opts_;
 };
 

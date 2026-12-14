@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 using oxa::google::interactions::decode_response;
 using oxa::google::interactions::decode_response_with_terminal;
@@ -263,6 +264,229 @@ void encode_roundtrip_tests() {
     }
 }
 
+const oxa::ir::MessageDelta* find_delta(const std::vector<oxa::ir::Event>& events) {
+    for (const auto& event : events) {
+        if (const auto* delta = std::get_if<oxa::ir::MessageDelta>(&event)) return delta;
+    }
+    return nullptr;
+}
+
+void apply_ok(oxa::google::interactions::StreamEncoder& encoder,
+              const oxa::ir::Event& event) {
+    auto result = encoder.apply(event);
+    CHECK_MSG(result.ok(), std::string(result.status().message()));
+}
+
+void stream_decoder_terminal_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamDecoder;
+    constexpr std::string_view created =
+        R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m","status":"in_progress","object":"interaction"}})";
+    constexpr std::string_view completed_failed =
+        R"({"event_type":"interaction.completed","interaction":{"status":"failed"}})";
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        auto created_parsed = oxa::json::parse(created);
+        auto completed_parsed = oxa::json::parse(completed_failed);
+        CHECK(created_parsed.ok());
+        CHECK(completed_parsed.ok());
+        CHECK(decoder.feed(*created_parsed).ok());
+        auto events = decoder.feed(*completed_parsed);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "other");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "failed");
+            CHECK(delta->terminal->native.value_or("") == "failed");
+        }
+        CHECK(decoder.terminal().has_value());
+    }
+    {
+        StreamDecoder decoder;
+        auto created_parsed = oxa::json::parse(created);
+        auto completed_parsed = oxa::json::parse(completed_failed);
+        CHECK(created_parsed.ok());
+        CHECK(completed_parsed.ok());
+        CHECK(decoder.feed(*created_parsed).ok());
+        auto events = decoder.feed(*completed_parsed);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(!delta->terminal.has_value());
+        CHECK(!decoder.terminal().has_value());
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        auto created_parsed = oxa::json::parse(created);
+        CHECK(created_parsed.ok());
+        CHECK(decoder.feed(*created_parsed).ok());
+        CHECK(!decoder.flush().ok());
+    }
+}
+
+void stream_encoder_terminal_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamEncoder;
+    for (const auto& [category, status] :
+         std::initializer_list<std::pair<const char*, const char*>>{
+             {"failed", "failed"},
+             {"cancelled", "cancelled"},
+             {"incomplete", "incomplete"},
+             {"budget_exceeded", "incomplete"},
+         }) {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "other", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{category, category}});
+        CHECK_MSG(result.ok(), std::string(result.status().message()));
+        CHECK(result->value.size() == 1);
+        if (result->value.size() == 1) {
+            const auto& event = result->value[0];
+            CHECK(event.find("event_type")->as_string() == "interaction.completed");
+            CHECK(event.find("interaction")->find("status")->as_string() == status);
+        }
+        auto done = encoder.apply(oxa::ir::MessageDone{});
+        CHECK(done.ok());
+        CHECK(!encoder.apply(oxa::ir::MessageDone{}).ok());
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto refused = encoder.apply(oxa::ir::MessageDelta{
+            "refusal", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"refusal", "refusal"}});
+        CHECK(refused.ok());
+        CHECK(refused->value.empty());
+        CHECK(refused->losses.size() == 1);
+        if (refused->losses.size() == 1) {
+            CHECK(refused->losses[0].path == "response.status");
+        }
+        auto done = encoder.apply(oxa::ir::MessageDone{});
+        CHECK(done.ok());
+        CHECK(done->value.empty());
+        CHECK(!encoder.apply(oxa::ir::MessageDone{}).ok());
+    }
+}
+
+void stream_encoder_requires_action_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamEncoder;
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "tool_use", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"requires_action", "requires_action"}});
+        CHECK(!result.ok());
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        apply_ok(encoder,
+                 oxa::ir::ContentBlockStart{
+                     0, oxa::ir::CustomToolUseBlock{"c", "name", "input"}});
+        apply_ok(encoder, oxa::ir::ContentBlockStop{0});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "tool_use", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"requires_action", "requires_action"}});
+        CHECK(result.ok());
+        CHECK(result->value.empty());
+        CHECK(result->losses.size() == 1);
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        apply_ok(encoder, oxa::ir::ContentBlockStart{0, oxa::ir::ToolUseBlock{"c", "f", "{}"}});
+        apply_ok(encoder, oxa::ir::ContentBlockStop{0});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "tool_use", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"requires_action", "requires_action"}});
+        CHECK(result.ok());
+        CHECK(result->value.size() == 1);
+        if (result->value.size() == 1) {
+            CHECK(result->value[0].find("event_type")->as_string() ==
+                  "interaction.completed");
+            CHECK(result->value[0].find("interaction")->find("status")->as_string() ==
+                  "requires_action");
+        }
+    }
+}
+
+void stream_encoder_usage_retry_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!encoder
+               .apply(oxa::ir::MessageDelta{
+                   "other", std::nullopt, oxa::ir::Usage{-1, 0},
+                   oxa::ir::Terminal{"failed", "failed"}})
+               .ok());
+    oxa::ir::Usage negative_detail{1, 1};
+    negative_detail.output_tokens_details = oxa::ir::OutputTokensDetails{-1};
+    CHECK(!encoder
+               .apply(oxa::ir::MessageDelta{
+                   "other", std::nullopt, negative_detail,
+                   oxa::ir::Terminal{"failed", "failed"}})
+               .ok());
+    auto retry = encoder.apply(oxa::ir::MessageDelta{
+        "other", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"failed", "failed"}});
+    CHECK(retry.ok());
+    CHECK(retry->value.size() == 1);
+}
+
+void stream_encoder_invalid_start_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!encoder
+               .apply(oxa::ir::ContentBlockStart{
+                   0, oxa::ir::ToolUseBlock{"", "f", "{}"}})
+               .ok());
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "tool_use", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"requires_action", "requires_action"}});
+    CHECK(!result.ok());
+}
+
+void stream_encoder_legacy_tests() {
+    using oxa::google::interactions::StreamEncoder;
+    StreamEncoder encoder;
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "end_turn", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"failed", "failed"}});
+    CHECK(result.ok());
+    CHECK(result->value.size() == 1);
+    if (result->value.size() == 1) {
+        CHECK(result->value[0].find("interaction")->find("status")->as_string() ==
+              "completed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +501,12 @@ int main() {
     encode_usage_validation_tests();
     encode_arguments_preservation_tests();
     encode_roundtrip_tests();
+    stream_decoder_terminal_tests();
+    stream_encoder_terminal_tests();
+    stream_encoder_requires_action_tests();
+    stream_encoder_usage_retry_tests();
+    stream_encoder_invalid_start_tests();
+    stream_encoder_legacy_tests();
     std::printf("test_terminal_interactions: all checks passed\n");
     return 0;
 }
