@@ -1348,6 +1348,8 @@ function decodeResponseObject(
   const status = string(wire.status, "status");
   let stopReason: Response["stop_reason"];
   const hasRefusal = texts.some((b) => b.type === "refusal");
+  const recognizedStatus =
+    status === "completed" || status === "incomplete" || status === "failed";
   if (wire.error !== undefined && wire.error !== null) {
     const errObj = object(wire.error, "error");
     if (errObj.code === "refusal") {
@@ -1366,7 +1368,7 @@ function decodeResponseObject(
       stopReason = "other";
       losses.push(loss("error", "error", "unsupported-semantic"));
     }
-  } else if (hasRefusal) {
+  } else if (hasRefusal && (unknownStatus === "error" || recognizedStatus)) {
     stopReason = "refusal";
   } else if (status === "completed") {
     stopReason = calls.some(
@@ -1382,6 +1384,12 @@ function decodeResponseObject(
       wire.incomplete_details === undefined || wire.incomplete_details === null
         ? undefined
         : object(wire.incomplete_details, "incomplete_details");
+    if (
+      details?.reason !== undefined &&
+      details.reason !== null &&
+      typeof details.reason !== "string"
+    )
+      fail("incomplete_details.reason must be a string");
     if (details?.reason === "max_output_tokens") stopReason = "max_tokens";
     else {
       stopReason = "other";

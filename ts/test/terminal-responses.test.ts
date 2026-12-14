@@ -9,7 +9,7 @@ import {
   type Response,
   type Terminal,
 } from "../src/ir/index.js";
-import { jsonText, type JsonObject } from "../src/json/index.js";
+import { integer, jsonText, type JsonObject } from "../src/json/index.js";
 import {
   decodeResponse,
   decodeResponseJSONWithTerminal,
@@ -700,4 +700,40 @@ test("rejected terminal refusal content does not poison retry", () => {
     category: "completed",
     native: "completed",
   });
+});
+
+test("explicit refusal content keeps a valid pair only for recognized statuses", () => {
+  const refusalOutput = [
+    {
+      type: "message",
+      content: [{ type: "refusal", refusal: "no" }],
+    },
+  ];
+  const failed = decodeResponseWithTerminal(
+    response("failed", { output: refusalOutput }),
+  );
+  assert.equal(failed.value.stop_reason, "refusal");
+  assert.deepEqual(failed.terminal, {
+    category: "refusal",
+    native: "refusal",
+  });
+  assert.equal(failed.losses.length, 0);
+
+  const unknown = decodeResponseWithTerminal(
+    response("queued", { output: refusalOutput }),
+  );
+  assert.equal(unknown.value.stop_reason, "other");
+  assert.equal(unknown.terminal, undefined);
+  assert.equal(unknown.losses.length, 1);
+  assert.equal(unknown.losses[0]?.path, "status");
+});
+
+test("malformed incomplete reason is a structural error", () => {
+  assert.throws(
+    () =>
+      decodeResponseWithTerminal(
+        response("incomplete", { incomplete_details: { reason: integer(2n) } }),
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
 });
