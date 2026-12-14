@@ -160,3 +160,43 @@ func TestStreamEncoderTerminalRetryAfterMismatch(t *testing.T) {
 		t.Fatalf("MessageDone after corrected retry must emit stop: %+v %v", done, err)
 	}
 }
+
+func TestStreamEncoderTerminalRequiresMessageStart(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	terminal := &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	if _, _, err := e.Apply(ir.MessageDelta{StopReason: ir.StopOther, Terminal: terminal}); err == nil {
+		t.Fatal("terminal before message_start must be rejected")
+	}
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	events, losses, err := e.Apply(ir.MessageDelta{StopReason: ir.StopOther, Terminal: terminal})
+	if err != nil || len(events) != 0 || len(losses) != 1 {
+		t.Fatalf("events=%+v losses=%+v err=%v", events, losses, err)
+	}
+	if _, _, err := e.Apply(ir.MessageDone{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.MessageDone{}); err == nil {
+		t.Fatal("second MessageDone must be rejected")
+	}
+}
+
+func TestStreamEncoderTerminalRejectsNegativeUsage(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	terminal := &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	if _, _, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopOther, Usage: ir.Usage{InputTokens: -1}, Terminal: terminal,
+	}); err == nil {
+		t.Fatal("negative usage must be a structural error")
+	}
+	if _, _, err := e.Apply(ir.MessageDelta{StopReason: ir.StopOther, Terminal: terminal}); err != nil {
+		t.Fatalf("corrected terminal must be retryable: %v", err)
+	}
+	if _, _, err := e.Apply(ir.MessageDone{}); err != nil {
+		t.Fatal(err)
+	}
+}
