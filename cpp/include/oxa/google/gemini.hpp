@@ -21,6 +21,9 @@ struct Options {
     modelmap::Table model_map;
     std::string request_model;
     std::string tool_id_prefix = std::string(DEFAULT_TOOL_ID_PREFIX);
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion; ignored by non-streaming entries.
+    bool terminal_facts = false;
 };
 
 // Non-streaming converters (spec/18 §3–§6).
@@ -39,6 +42,13 @@ StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req,
                                                       std::string_view schema_fallback_name = {});
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+
+// Explicit encode entry with a non-document terminal companion; a category
+// Gemini GenerateContent cannot represent returns std::nullopt plus one
+// response.status loss (spec/21).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/20 N-S-12).
 class StreamDecoder {
@@ -90,6 +100,7 @@ private:
     bool started_ = false;
     bool finished_ = false;
     bool done_ = false;
+    bool tool_seen_ = false;
     std::string id_;
     std::string model_;
     std::int64_t next_index_ = 0;

@@ -399,6 +399,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             block_ = start->block;
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&start->block)) {
             kind_ = "tool";
+            tool_seen_ = true;
             signature_ = call->signature.value_or("");
             block_ = start->block;
         } else {
@@ -481,52 +482,90 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
     }
     if (const auto* terminal = std::get_if<ir::MessageDelta>(&event)) {
-        if (!kind_.empty()) return oxa::invalid_argument("gemini: message_delta with an open block");
-        std::string finish;
-        if (terminal->stop_reason == ir::STOP_END_TURN || terminal->stop_reason == ir::STOP_TOOL_USE) {
-            finish = "STOP";
-        } else if (terminal->stop_reason == ir::STOP_MAX_TOKENS) {
-            finish = "MAX_TOKENS";
-        } else if (terminal->stop_reason == ir::STOP_REFUSAL) {
-            finish = "SAFETY";
-        } else if (terminal->stop_reason == ir::STOP_STOP_SEQUENCE) {
-            finish = "STOP";
-            losses.push_back(make_loss("stop_reason", "stop_reason",
-                                       std::string(ir::LOSS_UNMAPPED_VALUE),
-                                       "Gemini has no stop sequence name"));
-        } else {
-            return oxa::invalid_argument("gemini: unsupported stop reason");
+        auto result = [&]() -> StatusOr<Conversion<std::vector<json::Value>>> {
+            if (!kind_.empty()) {
+                return oxa::invalid_argument("gemini: message_delta with an open block");
+            }
+            const ir::Terminal* companion = nullptr;
+            if (opts_.terminal_facts && terminal->terminal.has_value()) {
+                OXA_RETURN_IF_ERROR(ir::validate_usage(terminal->usage));
+                OXA_RETURN_IF_ERROR(
+                    ir::validate_terminal(*terminal->terminal, terminal->stop_reason));
+                companion = &*terminal->terminal;
+                if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                    if (!tool_seen_) {
+                        return oxa::invalid_argument(
+                            "gemini: requires_action terminal has no retained call");
+                    }
+                } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                           companion->category != ir::TERMINAL_REFUSAL) {
+                    finished_ = true;
+                    return Conversion<std::vector<json::Value>>{
+                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                }
+            }
+            std::string finish;
+            if (terminal->stop_reason == ir::STOP_END_TURN || terminal->stop_reason == ir::STOP_TOOL_USE) {
+                finish = "STOP";
+            } else if (terminal->stop_reason == ir::STOP_MAX_TOKENS) {
+                finish = "MAX_TOKENS";
+            } else if (terminal->stop_reason == ir::STOP_REFUSAL) {
+                finish = "SAFETY";
+            } else if (terminal->stop_reason == ir::STOP_STOP_SEQUENCE) {
+                finish = "STOP";
+                losses.push_back(make_loss("stop_reason", "stop_reason",
+                                           std::string(ir::LOSS_UNMAPPED_VALUE),
+                                           "Gemini has no stop sequence name"));
+            } else {
+                return oxa::invalid_argument("gemini: unsupported stop reason");
+            }
+            const ir::Usage& usage = terminal->usage;
+            OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
+                                 ir::derived_usage_total(usage.input_tokens,
+                                                         usage.output_tokens));
+            const std::int64_t reasoning =
+                usage.output_tokens_details.has_value()
+                    ? usage.output_tokens_details->reasoning_tokens
+                    : 0;
+            if (reasoning < 0) {
+                return oxa::invalid_argument(
+                    "gemini: reasoning tokens must be non-negative");
+            }
+            if (reasoning > usage.output_tokens) {
+                return oxa::invalid_argument(
+                    "gemini: reasoning tokens exceed output tokens");
+            }
+            json::Value usage_metadata = json::Value::object();
+            usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
+            usage_metadata.set("candidatesTokenCount",
+                               json::Value::integer(usage.output_tokens - reasoning));
+            usage_metadata.set("totalTokenCount", json::Value::integer(total_tokens));
+            if (usage.input_tokens_details.has_value()) {
+                usage_metadata.set("cachedContentTokenCount",
+                                   json::Value::integer(usage.input_tokens_details->cached_tokens));
+            }
+            if (usage.output_tokens_details.has_value()) {
+                usage_metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
+            }
+            json::Value candidate = json::Value::object();
+            candidate.set("index", json::Value::integer(0));
+            candidate.set("finishReason", json::Value::string(finish));
+            json::Value candidates = json::Value::array();
+            candidates.push_back(std::move(candidate));
+            json::Value chunk = json::Value::object();
+            chunk.set("responseId", json::Value::string(id_));
+            chunk.set("modelVersion", json::Value::string(model_));
+            chunk.set("candidates", std::move(candidates));
+            chunk.set("usageMetadata", std::move(usage_metadata));
+            chunks.push_back(std::move(chunk));
+            finished_ = true;
+            return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        }();
+        if (!result.ok()) {
+            ordinal_--;
+            return result.status();
         }
-        const ir::Usage& usage = terminal->usage;
-        std::int64_t reasoning = usage.output_tokens_details.has_value()
-                                     ? usage.output_tokens_details->reasoning_tokens
-                                     : 0;
-        json::Value usage_metadata = json::Value::object();
-        usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
-        usage_metadata.set("candidatesTokenCount",
-                           json::Value::integer(usage.output_tokens - reasoning));
-        usage_metadata.set("totalTokenCount",
-                           json::Value::integer(usage.input_tokens + usage.output_tokens));
-        if (usage.input_tokens_details.has_value()) {
-            usage_metadata.set("cachedContentTokenCount",
-                               json::Value::integer(usage.input_tokens_details->cached_tokens));
-        }
-        if (usage.output_tokens_details.has_value()) {
-            usage_metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
-        }
-        json::Value candidate = json::Value::object();
-        candidate.set("index", json::Value::integer(0));
-        candidate.set("finishReason", json::Value::string(finish));
-        json::Value candidates = json::Value::array();
-        candidates.push_back(std::move(candidate));
-        json::Value chunk = json::Value::object();
-        chunk.set("responseId", json::Value::string(id_));
-        chunk.set("modelVersion", json::Value::string(model_));
-        chunk.set("candidates", std::move(candidates));
-        chunk.set("usageMetadata", std::move(usage_metadata));
-        chunks.push_back(std::move(chunk));
-        finished_ = true;
-        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        return result;
     }
     if (std::holds_alternative<ir::MessageDone>(event)) {
         if (!finished_) return oxa::invalid_argument("gemini: message_done without message_delta");

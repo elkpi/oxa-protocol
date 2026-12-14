@@ -735,9 +735,15 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
                                      "\"");
     }
     const ir::Usage& usage = resp.usage;
-    std::int64_t reasoning = usage.output_tokens_details.has_value()
-                                 ? usage.output_tokens_details->reasoning_tokens
-                                 : 0;
+    OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
+                         ir::derived_usage_total(usage.input_tokens,
+                                                 usage.output_tokens));
+    const std::int64_t reasoning = usage.output_tokens_details.has_value()
+                                       ? usage.output_tokens_details->reasoning_tokens
+                                       : 0;
+    if (reasoning < 0) {
+        return oxa::invalid_argument("gemini: reasoning tokens must be non-negative");
+    }
     if (reasoning > usage.output_tokens) {
         return oxa::invalid_argument("gemini: reasoning tokens exceed output tokens");
     }
@@ -745,8 +751,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
     usage_metadata.set("candidatesTokenCount",
                        json::Value::integer(usage.output_tokens - reasoning));
-    usage_metadata.set("totalTokenCount",
-                       json::Value::integer(usage.input_tokens + usage.output_tokens));
+    usage_metadata.set("totalTokenCount", json::Value::integer(total_tokens));
     if (usage.input_tokens_details.has_value()) {
         usage_metadata.set("cachedContentTokenCount",
                            json::Value::integer(usage.input_tokens_details->cached_tokens));
@@ -771,6 +776,36 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     out.set("candidates", std::move(candidates));
     out.set("usageMetadata", std::move(usage_metadata));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(resp.content);
+        if (!calls.any) {
+            return oxa::invalid_argument(
+                "gemini: requires_action terminal has no tool call block");
+        }
+        if (!calls.function) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    return refuse();
 }
 
 }  // namespace oxa::google::gemini
