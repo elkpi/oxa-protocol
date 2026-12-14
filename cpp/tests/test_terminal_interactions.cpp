@@ -531,6 +531,33 @@ void stream_encoder_legacy_tests() {
     }
 }
 
+void unknown_member_audit_tests() {
+    auto result = decode_text(
+        R"({"id":"r","model":"m","status":"completed","STATUS":"failed","vendor":true})");
+    CHECK(result.ok());
+    CHECK(result->terminal.has_value());
+    if (result->terminal.has_value()) {
+        CHECK(result->terminal->category == "completed");
+    }
+    bool status_loss = false;
+    bool vendor_loss = false;
+    for (const auto& loss : result->losses) {
+        if (loss.path == "STATUS" && loss.reason == oxa::ir::LOSS_UNMAPPED_FIELD) {
+            status_loss = true;
+        }
+        if (loss.path == "vendor" && loss.reason == oxa::ir::LOSS_UNMAPPED_FIELD) {
+            vendor_loss = true;
+        }
+    }
+    CHECK(status_loss);
+    CHECK(vendor_loss);
+
+    auto helper = decode_text(
+        R"({"id":"r","model":"m","status":"completed","output_text":"ignored"})");
+    CHECK(helper.ok());
+    CHECK(helper->losses.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -545,6 +572,7 @@ int main() {
     encode_usage_validation_tests();
     encode_arguments_preservation_tests();
     encode_roundtrip_tests();
+    unknown_member_audit_tests();
     stream_decoder_terminal_tests();
     stream_decoder_usage_retry_tests();
     stream_encoder_terminal_tests();

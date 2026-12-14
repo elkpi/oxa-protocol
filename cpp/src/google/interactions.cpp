@@ -561,6 +561,14 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, cons
             else if (key != "total_input_tokens" && key != "total_output_tokens") losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions usage field " + key + " has no IR equivalent"));
         }
     }
+    for (const auto& [key, _] : wire.as_object()) {
+        if (key == "id" || key == "model" || key == "status" || key == "steps" ||
+            key == "usage" || key == "output_text") {
+            continue;
+        }
+        losses.push_back(make_loss(key, key, "unmapped-field",
+                                   "Interactions " + key + " has no IR equivalent"));
+    }
     oxa::google::detail::order_losses_by_source(wire, losses);
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
