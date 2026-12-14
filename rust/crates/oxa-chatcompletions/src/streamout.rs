@@ -176,7 +176,14 @@ impl StreamEncoder {
                 ));
             }
         }
-        let mut result = self.apply_inner(ev, terminal)?;
+        let before = self.event_ordinal;
+        let mut result = match self.apply_inner(ev, terminal) {
+            Ok(result) => result,
+            Err(error) => {
+                self.event_ordinal = before;
+                return Err(error);
+            }
+        };
         result.1.extend(std::mem::take(&mut self.deferred_losses));
         Ok(result)
     }
