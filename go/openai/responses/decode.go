@@ -878,7 +878,14 @@ func DecodeResponseWithTerminal(wire *Response, opts ...Option) (*ir.Response, *
 	// same override (and also requires an absent error object).
 	terminalStop := resp.StopReason
 	if wire.Error == nil && hasRefusalContent(resp) {
-		terminalStop = ir.StopRefusal
+		switch wire.Status {
+		case StatusCompleted, StatusIncomplete, StatusFailed:
+			// The explicit entry must return a stop reason that agrees with
+			// the refusal companion (spec/01 §4.1); a default entry keeps its
+			// old projection.
+			resp.StopReason = ir.StopRefusal
+			terminalStop = ir.StopRefusal
+		}
 	}
 	return resp, decodeTerminal(wire, terminalStop), losses, nil
 }

@@ -84,11 +84,9 @@ func refusalContentOutput() []OutputItem {
 }
 
 // TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope covers spec/11's
-// rule that a refusal signal takes priority over the envelope status when the
-// explicit entry chooses the companion category. The default stop projection and
-// losses are unchanged (same IR response as the default entry), so a failed or
-// incomplete status with refusal content keeps StopOther, but the companion
-// category must still be refusal, matching the streaming decoder.
+// rule that a refusal signal takes priority over the envelope status for the
+// explicit entry. The returned stop reason must agree with the companion
+// category; a default entry keeps its StopOther projection.
 func TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope(t *testing.T) {
 	cases := []struct {
 		name string
@@ -97,6 +95,8 @@ func TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope(t *testing.T) 
 		{"failed", &Response{ID: "r", Model: "m", Status: StatusFailed, Output: refusalContentOutput()}},
 		{"incomplete content filter", &Response{ID: "r", Model: "m", Status: StatusIncomplete,
 			IncompleteDetails: &IncompleteWire{Reason: IncompleteReasonContentFilter}, Output: refusalContentOutput()}},
+		{"incomplete max tokens", &Response{ID: "r", Model: "m", Status: StatusIncomplete,
+			IncompleteDetails: &IncompleteWire{Reason: IncompleteReasonMaxOutputTokens}, Output: refusalContentOutput()}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,13 +104,47 @@ func TestDecodeResponseWithTerminalRefusalContentWinsOverEnvelope(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resp.StopReason != ir.StopOther {
-				t.Fatalf("stop = %q, want other (default IR projection unchanged)", resp.StopReason)
+			if resp.StopReason != ir.StopRefusal {
+				t.Fatalf("stop = %q, want refusal", resp.StopReason)
 			}
 			if terminal == nil || terminal.Category != ir.TerminalRefusal || terminal.Native != "refusal" {
 				t.Fatalf("terminal = %+v, want refusal/refusal", terminal)
 			}
+			if err := ir.ValidateTerminal(terminal, resp.StopReason); err != nil {
+				t.Fatalf("terminal does not agree with stop: %v", err)
+			}
+			if tc.name == "failed" {
+				encoded, _, err := EncodeResponseWithTerminal(resp, terminal)
+				if err != nil {
+					t.Fatalf("explicit encode rejected a valid pair: %v", err)
+				}
+				replayed, replayedTerminal, _, err := DecodeResponseWithTerminal(encoded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if replayed.StopReason != ir.StopRefusal || replayedTerminal == nil ||
+					replayedTerminal.Category != ir.TerminalRefusal {
+					t.Fatalf("replay = %q/%+v, want refusal/refusal", replayed.StopReason, replayedTerminal)
+				}
+			}
 		})
+	}
+}
+
+// TestDecodeResponseWithTerminalUnknownStatusKeepsNoCompanion pins that an
+// unknown status never synthesizes a refusal companion that would disagree
+// with its StopOther projection.
+func TestDecodeResponseWithTerminalUnknownStatusKeepsNoCompanion(t *testing.T) {
+	wire := &Response{ID: "r", Model: "m", Status: "queued", Output: refusalContentOutput()}
+	resp, terminal, losses, err := DecodeResponseWithTerminal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StopReason != ir.StopOther || terminal != nil {
+		t.Fatalf("resp/terminal = %q/%+v, want other/nil", resp.StopReason, terminal)
+	}
+	if len(losses) != 1 || losses[0].Path != "status" || losses[0].Reason != ir.LossUnmappedValue {
+		t.Fatalf("losses = %+v, want one status unmapped-value", losses)
 	}
 }
 
