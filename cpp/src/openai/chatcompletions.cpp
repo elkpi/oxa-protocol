@@ -437,6 +437,29 @@ StatusOr<FinishReasonResult> encode_finish_reason(std::string_view stop_reason) 
                             "\" has no Chat Completions equivalent");
 }
 
+StatusOr<json::Value> encode_usage_wire(const ir::Usage& usage) {
+    OXA_ASSIGN_OR_RETURN(
+        const std::int64_t total,
+        ir::derived_usage_total(usage.input_tokens, usage.output_tokens));
+    json::Value out = json::Value::object();
+    out.set("prompt_tokens", json::Value::integer(usage.input_tokens));
+    out.set("completion_tokens", json::Value::integer(usage.output_tokens));
+    out.set("total_tokens", json::Value::integer(total));
+    if (usage.input_tokens_details.has_value()) {
+        json::Value details = json::Value::object();
+        details.set("cached_tokens",
+                    json::Value::integer(usage.input_tokens_details->cached_tokens));
+        out.set("prompt_tokens_details", std::move(details));
+    }
+    if (usage.output_tokens_details.has_value()) {
+        json::Value details = json::Value::object();
+        details.set("reasoning_tokens",
+                    json::Value::integer(usage.output_tokens_details->reasoning_tokens));
+        out.set("completion_tokens_details", std::move(details));
+    }
+    return out;
+}
+
 }  // namespace
 
 static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Value& wire,
@@ -2006,23 +2029,40 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     choices.push_back(std::move(choice));
     out.set("choices", std::move(choices));
 
-    json::Value usage = json::Value::object();
-    usage.set("prompt_tokens", json::Value::integer(resp.usage.input_tokens));
-    usage.set("completion_tokens", json::Value::integer(resp.usage.output_tokens));
-    usage.set("total_tokens", json::Value::integer(resp.usage.input_tokens + resp.usage.output_tokens));
-    if (resp.usage.input_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("cached_tokens", json::Value::integer(resp.usage.input_tokens_details->cached_tokens));
-        usage.set("prompt_tokens_details", std::move(details));
-    }
-    if (resp.usage.output_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("reasoning_tokens", json::Value::integer(resp.usage.output_tokens_details->reasoning_tokens));
-        usage.set("completion_tokens_details", std::move(details));
-    }
+    OXA_ASSIGN_OR_RETURN(json::Value usage, encode_usage_wire(resp.usage));
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(resp.content);
+        if (!calls.any) {
+            return invalid_argument(
+                "chatcompletions: requires_action terminal has no tool call block");
+        }
+        if (!calls.function_like) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    return refuse();
 }
 
 // ---- StreamDecoder --------------------------------------------------------
@@ -2510,7 +2550,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     std::vector<ir::Loss> losses;
 
     auto make_base_chunk = [&](json::Value delta, const std::string& finish_reason = "",
-                               const std::optional<ir::Usage>& usage = std::nullopt) -> json::Value {
+                               std::optional<json::Value> usage = std::nullopt) -> json::Value {
         json::Value chunk = json::Value::object();
         chunk.set("id", json::Value::string(id_));
         chunk.set("object", json::Value::string("chat.completion.chunk"));
@@ -2528,21 +2568,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         choices.push_back(std::move(ch));
         chunk.set("choices", std::move(choices));
         if (usage.has_value()) {
-            json::Value u = json::Value::object();
-            u.set("prompt_tokens", json::Value::integer(usage->input_tokens));
-            u.set("completion_tokens", json::Value::integer(usage->output_tokens));
-            u.set("total_tokens", json::Value::integer(usage->input_tokens + usage->output_tokens));
-            if (usage->input_tokens_details.has_value()) {
-                json::Value details = json::Value::object();
-                details.set("cached_tokens", json::Value::integer(usage->input_tokens_details->cached_tokens));
-                u.set("prompt_tokens_details", std::move(details));
-            }
-            if (usage->output_tokens_details.has_value()) {
-                json::Value details = json::Value::object();
-                details.set("reasoning_tokens", json::Value::integer(usage->output_tokens_details->reasoning_tokens));
-                u.set("completion_tokens_details", std::move(details));
-            }
-            chunk.set("usage", std::move(u));
+            chunk.set("usage", std::move(*usage));
         }
         return chunk;
     };
@@ -2625,6 +2651,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("chatcompletions: ToolUseBlock requires nonempty ID and name");
             }
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::Tool;
             act.index = cbs->index;
@@ -2649,6 +2676,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("chatcompletions: CustomToolUseBlock requires nonempty ID and name");
             }
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::CustomTool;
             act.index = cbs->index;
@@ -2661,6 +2689,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             (void)ap;
+            call_blocks_seen_ = true;
             losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tools are not implemented by this profile"));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
@@ -2919,6 +2948,29 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (!started_ || active_.has_value() || finished_) {
             return invalid_argument("chatcompletions: MessageDelta out of grammar order");
         }
+        const ir::Terminal* companion = nullptr;
+        if (opts_.terminal_facts && md->terminal.has_value()) {
+            OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
+            OXA_RETURN_IF_ERROR(ir::validate_terminal(*md->terminal, md->stop_reason));
+            companion = &*md->terminal;
+            if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                if (!call_blocks_seen_) {
+                    return invalid_argument(
+                        "chatcompletions: requires_action terminal has no call block");
+                }
+                if (!tool_seen_) {
+                    finished_ = true;
+                    return Conversion<std::vector<json::Value>>{
+                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                }
+            } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                       companion->category != ir::TERMINAL_REFUSAL) {
+                finished_ = true;
+                return Conversion<std::vector<json::Value>>{
+                    {}, {ir::terminal_not_encodable_loss(*companion)}};
+            }
+        }
+        OXA_ASSIGN_OR_RETURN(json::Value usage_wire, encode_usage_wire(md->usage));
         std::string effective_reason = md->stop_reason;
         if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
             effective_reason = std::string(ir::STOP_END_TURN);
@@ -2935,7 +2987,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         finished_ = true;
         chunks = std::move(pending_tools_);
         json::Value delta = json::Value::object();
-        chunks.push_back(make_base_chunk(std::move(delta), fr_res.first, md->usage));
+        chunks.push_back(make_base_chunk(std::move(delta), fr_res.first,
+                                         std::move(usage_wire)));
         return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
     }
 

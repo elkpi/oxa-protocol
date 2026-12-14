@@ -46,6 +46,9 @@ struct Options {
     // extra_content.google.thought_signature; default off so standard Chat
     // targets never receive the non-standard field.
     bool gemini_compat_output = false;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion; ignored by non-streaming entries.
+    bool terminal_facts = false;
 };
 
 // Non-streaming converters (spec/10 §4).
@@ -67,6 +70,13 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+
+// Explicit encode entry with a non-document terminal companion; a category
+// Chat Completions cannot represent returns std::nullopt plus one
+// response.status loss (spec/21).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/20).
 class StreamDecoder {
@@ -148,6 +158,7 @@ private:
     std::string model_;
     bool started_ = false;
     bool tool_seen_ = false;
+    bool call_blocks_seen_ = false;
     bool ordering_degrade_ = false;
     std::int64_t next_ir_index_ = 0;
     std::size_t next_native_tool_ = 0;
