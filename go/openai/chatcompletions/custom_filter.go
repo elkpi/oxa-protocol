@@ -135,7 +135,22 @@ func (f *customStreamFilter) filter(ev ir.Event) (ir.Event, []ir.Loss, error) {
 	}
 }
 
+func validStartBlock(block ir.Block) bool {
+	switch b := block.(type) {
+	case ir.ToolUseBlock:
+		return b.ID != "" && b.Name != ""
+	case ir.CustomToolUseBlock:
+		return b.ID != "" && b.Name != ""
+	case ir.ApplyPatchToolUseBlock:
+		return b.ID != ""
+	}
+	return false
+}
+
 func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
+	if e.done {
+		return nil, nil, fmt.Errorf("chatcompletions: event applied after MessageDone")
+	}
 	if e.terminalRefused {
 		if _, ok := ev.(ir.MessageDone); ok {
 			e.done = true
@@ -143,15 +158,18 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 		}
 		return nil, nil, fmt.Errorf("chatcompletions: event after a refused terminal")
 	}
-	if start, ok := ev.(ir.ContentBlockStart); ok {
-		if ir.ClassifyToolCalls([]ir.Block{start.Block}).Any {
-			e.callBlocksSeen = true
+	if !e.started {
+		if _, ok := ev.(ir.MessageStart); !ok {
+			return nil, nil, fmt.Errorf("chatcompletions: stream must start with message_start")
 		}
 	}
 	// Validate the terminal companion before the custom filter advances its
 	// phase, so a rejected terminal can be retried (spec/20 §2.2).
 	if e.terminalFacts {
 		if delta, ok := ev.(ir.MessageDelta); ok && delta.Terminal != nil {
+			if err := ir.ValidateUsage(&delta.Usage); err != nil {
+				return nil, nil, err
+			}
 			if err := ir.ValidateTerminal(delta.Terminal, delta.StopReason); err != nil {
 				return nil, nil, err
 			}
@@ -179,11 +197,17 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Chunk, []ir.Loss, error) {
 		return nil, nil, err
 	}
 	if filtered == nil {
+		if start, ok := ev.(ir.ContentBlockStart); ok && validStartBlock(start.Block) {
+			e.callBlocksSeen = true
+		}
 		return nil, losses, nil
 	}
 	out, other, err := e.apply(filtered, ordinal)
 	if err != nil {
 		return nil, nil, err
+	}
+	if start, ok := filtered.(ir.ContentBlockStart); ok && validStartBlock(start.Block) {
+		e.callBlocksSeen = true
 	}
 	return out, append(losses, other...), nil
 }
