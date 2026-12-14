@@ -5,12 +5,15 @@
 #include "test_util.hpp"
 
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 using oxa::google::interactions::decode_response;
 using oxa::google::interactions::decode_response_with_terminal;
+using oxa::google::interactions::encode_response_with_terminal;
 
 namespace {
 
@@ -124,6 +127,142 @@ void case_variant_tests() {
     }
 }
 
+oxa::ir::Response response_with_text(std::string stop_reason) {
+    oxa::ir::Response resp;
+    resp.id = "r";
+    resp.model = "m";
+    resp.stop_reason = std::move(stop_reason);
+    resp.content.push_back(oxa::ir::TextBlock{"ok"});
+    return resp;
+}
+
+void encode_status_tests() {
+    {
+        auto result = encode_response_with_terminal(
+            response_with_text("end_turn"), oxa::ir::Terminal{"completed", "completed"});
+        CHECK(result.ok());
+        CHECK(result->value.has_value());
+        if (result->value.has_value()) {
+            CHECK(result->value->find("status")->as_string() == "completed");
+        }
+    }
+    {
+        oxa::ir::Response resp;
+        resp.id = "r";
+        resp.model = "m";
+        resp.stop_reason = "tool_use";
+        resp.content.push_back(oxa::ir::ToolUseBlock{"c1", "weather", "{}"});
+        auto result = encode_response_with_terminal(
+            resp, oxa::ir::Terminal{"requires_action", "requires_action"});
+        CHECK(result.ok());
+        CHECK(result->value.has_value());
+        if (result->value.has_value()) {
+            CHECK(result->value->find("status")->as_string() == "requires_action");
+            const auto* steps = result->value->find("steps");
+            CHECK(steps != nullptr && steps->is_array() && steps->as_array().size() == 1);
+            if (steps != nullptr && steps->is_array() && steps->as_array().size() == 1) {
+                CHECK(steps->as_array()[0].find("type")->as_string() == "function_call");
+            }
+        }
+    }
+    for (const auto& [category, status] :
+         std::initializer_list<std::pair<const char*, const char*>>{
+             {"failed", "failed"},
+             {"cancelled", "cancelled"},
+             {"incomplete", "incomplete"},
+             {"budget_exceeded", "incomplete"},
+         }) {
+        auto result = encode_response_with_terminal(
+            response_with_text("other"), oxa::ir::Terminal{category, category});
+        CHECK_MSG(result.ok(), std::string(result.status().message()));
+        CHECK(result->value.has_value());
+        if (result->value.has_value()) {
+            CHECK(result->value->find("status")->as_string() == status);
+        }
+    }
+    {
+        auto refusal_response = response_with_text("refusal");
+        refusal_response.content.push_back(oxa::ir::RefusalBlock{"no"});
+        auto result = encode_response_with_terminal(
+            refusal_response, oxa::ir::Terminal{"refusal", "refusal"});
+        CHECK(result.ok());
+        CHECK(!result->value.has_value());
+        CHECK(result->losses.size() == 1);
+        if (result->losses.size() == 1) {
+            CHECK(result->losses[0].path == "response.status");
+        }
+    }
+}
+
+void encode_requires_action_tests() {
+    auto no_call = encode_response_with_terminal(
+        response_with_text("tool_use"),
+        oxa::ir::Terminal{"requires_action", "requires_action"});
+    CHECK(!no_call.ok());
+
+    {
+        auto resp = response_with_text("tool_use");
+        resp.content.push_back(oxa::ir::CustomToolUseBlock{"c1", "name", "input"});
+        auto result = encode_response_with_terminal(
+            resp, oxa::ir::Terminal{"requires_action", "requires_action"});
+        CHECK(result.ok());
+        CHECK(!result->value.has_value());
+        CHECK(result->losses.size() == 1);
+    }
+    {
+        auto resp = response_with_text("tool_use");
+        resp.content.push_back(oxa::ir::ApplyPatchToolUseBlock{
+            "c1", "completed", oxa::ir::DeleteFileOperation{"a"}});
+        auto result = encode_response_with_terminal(
+            resp, oxa::ir::Terminal{"requires_action", "requires_action"});
+        CHECK(result.ok());
+        CHECK(!result->value.has_value());
+        CHECK(result->losses.size() == 1);
+    }
+}
+
+void encode_usage_validation_tests() {
+    auto negative_total = response_with_text("end_turn");
+    negative_total.usage.input_tokens = -1;
+    CHECK(!encode_response_with_terminal(
+               negative_total, oxa::ir::Terminal{"completed", "completed"})
+               .ok());
+
+    auto negative_detail = response_with_text("end_turn");
+    negative_detail.usage.output_tokens_details = oxa::ir::OutputTokensDetails{-1};
+    CHECK(!encode_response_with_terminal(
+               negative_detail, oxa::ir::Terminal{"completed", "completed"})
+               .ok());
+}
+
+void encode_arguments_preservation_tests() {
+    const std::string arguments = R"({ "city": "Paris", "n": 1e+01 })";
+    auto resp = response_with_text("tool_use");
+    resp.content.push_back(oxa::ir::ToolUseBlock{"c1", "weather", arguments});
+    auto result = encode_response_with_terminal(
+        resp, oxa::ir::Terminal{"requires_action", "requires_action"});
+    CHECK(result.ok());
+    CHECK(result->value.has_value());
+    if (result->value.has_value()) {
+        CHECK(oxa::json::serialize(*result->value).find(arguments) != std::string::npos);
+    }
+}
+
+void encode_roundtrip_tests() {
+    auto encoded = encode_response_with_terminal(
+        response_with_text("other"), oxa::ir::Terminal{"failed", "failed"});
+    CHECK(encoded.ok());
+    CHECK(encoded->value.has_value());
+    if (!encoded->value.has_value()) return;
+    auto decoded = decode_response_with_terminal(*encoded->value);
+    CHECK(decoded.ok());
+    CHECK(decoded->terminal.has_value());
+    if (decoded->terminal.has_value()) {
+        CHECK(decoded->terminal->category == "failed");
+        CHECK(decoded->terminal->native.value_or("") == "failed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -133,6 +272,11 @@ int main() {
     usage_validation_tests();
     default_entry_tests();
     case_variant_tests();
+    encode_status_tests();
+    encode_requires_action_tests();
+    encode_usage_validation_tests();
+    encode_arguments_preservation_tests();
+    encode_roundtrip_tests();
     std::printf("test_terminal_interactions: all checks passed\n");
     return 0;
 }

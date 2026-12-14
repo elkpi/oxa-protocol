@@ -29,6 +29,12 @@ StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request
                                                       const Options& opts = {},
                                                       std::string_view schema_fallback_name = {});
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts = {});
+// Explicit encode entry with a non-document terminal companion; refusal has
+// no Interactions equivalent and is refused with one response.status loss
+// (spec/22 N-IX-13 Extended terminal entries).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& response, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/22 §6).
 class StreamDecoder {
