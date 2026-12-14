@@ -20,6 +20,10 @@ struct Options {
 
 StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts = {});
+// Explicit decode entry with the native Interaction status as a non-document
+// terminal companion (spec/22 N-IX-13 Extended terminal entries).
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts = {});
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts = {});
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request,
                                                       const Options& opts = {},

@@ -564,6 +564,30 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, cons
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    const Status usage_status = ir::validate_usage(conversion.value.usage);
+    if (!usage_status.ok()) {
+        return invalid("interactions: " + std::string(usage_status.message()));
+    }
+    std::optional<ir::Terminal> terminal;
+    if (const json::Value* status_value = wire.get("status");
+        status_value != nullptr && status_value->is_string()) {
+        const std::string status = status_value->as_string();
+        const bool known =
+            status == "completed" || status == "requires_action" ||
+            status == "failed" || status == "cancelled" ||
+            status == "incomplete" || status == "budget_exceeded";
+        if (known) {
+            terminal = ir::Terminal{status, status};
+        }
+    }
+    return ir::TerminalConversion<ir::Response>{
+        std::move(conversion.value), std::move(terminal),
+        std::move(conversion.losses)};
+}
+
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
