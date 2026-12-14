@@ -299,6 +299,7 @@ private:
     std::optional<StreamEncodeBlock> active_block_;
     std::vector<json::Value> completed_;
     std::size_t event_ordinal_ = 0;
+    std::size_t tool_calls_ = 0;
 
     std::pair<StreamOutputItem, json::Value> open_message_item();
     std::pair<StreamOutputItem, json::Value> open_reasoning_item();
@@ -324,7 +325,8 @@ private:
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_custom_tool_call_block();
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_apply_patch_call_block();
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_apply_patch_result_block();
-    StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> terminal(const ir::MessageDelta& delta);
+    StatusOr<std::pair<std::optional<json::Value>, std::vector<ir::Loss>>> terminal(
+        const ir::MessageDelta& delta);
 };
 
 }  // namespace oxa::openai::responses

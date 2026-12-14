@@ -475,6 +475,206 @@ void stream_decoder_usage_retry_tests() {
     }
 }
 
+void apply_ok(oxa::openai::responses::StreamEncoder& encoder,
+              const oxa::ir::Event& event) {
+    auto result = encoder.apply(event);
+    CHECK_MSG(result.ok(), std::string(result.status().message()));
+}
+
+std::string signature_loss_path(const std::vector<oxa::ir::Loss>& losses) {
+    for (const auto& loss : losses) {
+        if (loss.field == "signature") return loss.path;
+    }
+    return {};
+}
+
+void stream_encoder_terminal_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamEncoder;
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "other", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"failed", "failed"}});
+        CHECK(result.ok());
+        CHECK(result->value.size() == 1);
+        if (result->value.size() == 1) {
+            CHECK(result->value[0].find("type")->as_string() == "response.failed");
+            CHECK(result->value[0].find("response")->find("status")->as_string() ==
+                  "failed");
+        }
+        auto done = encoder.apply(oxa::ir::MessageDone{});
+        CHECK(done.ok());
+        CHECK(done->value.empty());
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "other", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"incomplete", "content_filter"}});
+        CHECK(result.ok());
+        CHECK(result->value.size() == 1);
+        if (result->value.size() == 1) {
+            CHECK(result->value[0].find("type")->as_string() == "response.incomplete");
+            const auto* response = result->value[0].find("response");
+            CHECK(response->find("status")->as_string() == "incomplete");
+            CHECK(response->find("incomplete_details")->find("reason")->as_string() ==
+                  "content_filter");
+        }
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "other", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"cancelled", "cancelled"}});
+        CHECK(result.ok());
+        CHECK(result->value.empty());
+        CHECK(result->losses.size() == 1);
+        if (result->losses.size() == 1) {
+            CHECK(result->losses[0].path == "response.status");
+        }
+        auto done = encoder.apply(oxa::ir::MessageDone{});
+        CHECK(done.ok());
+        CHECK(done->value.empty());
+    }
+}
+
+void stream_encoder_requires_action_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamEncoder;
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        auto bad = encoder.apply(oxa::ir::MessageDelta{
+            "tool_use", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"requires_action", "completed"}});
+        CHECK(!bad.ok());
+        auto retry = encoder.apply(oxa::ir::MessageDelta{
+            "end_turn", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"completed", "completed"}});
+        CHECK(retry.ok());
+        CHECK(retry->value.size() == 1);
+        if (retry->value.size() == 1) {
+            CHECK(retry->value[0].find("type")->as_string() == "response.completed");
+        }
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamEncoder encoder(opts);
+        apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+        apply_ok(encoder, oxa::ir::ContentBlockStart{0, oxa::ir::ToolUseBlock{"c", "f", "{}"}});
+        apply_ok(encoder, oxa::ir::ContentBlockStop{0});
+        auto result = encoder.apply(oxa::ir::MessageDelta{
+            "tool_use", std::nullopt, oxa::ir::Usage{},
+            oxa::ir::Terminal{"requires_action", "completed"}});
+        CHECK(result.ok());
+        CHECK(result->value.size() == 1);
+        if (result->value.size() == 1) {
+            CHECK(result->value[0].find("type")->as_string() == "response.completed");
+        }
+    }
+}
+
+void stream_encoder_legacy_tests() {
+    using oxa::openai::responses::StreamEncoder;
+    StreamEncoder encoder;
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "end_turn", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"failed", "failed"}});
+    CHECK(result.ok());
+    CHECK(result->value.size() == 1);
+    if (result->value.size() == 1) {
+        CHECK(result->value[0].find("type")->as_string() == "response.completed");
+    }
+}
+
+void stream_encoder_usage_validation_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+
+    auto negative_total = encoder.apply(oxa::ir::MessageDelta{
+        "other", std::nullopt, oxa::ir::Usage{-1, 0},
+        oxa::ir::Terminal{"cancelled", "cancelled"}});
+    CHECK(!negative_total.ok());
+
+    oxa::ir::Usage negative_detail{1, 1};
+    negative_detail.output_tokens_details = oxa::ir::OutputTokensDetails{-1};
+    auto bad_detail = encoder.apply(oxa::ir::MessageDelta{
+        "other", std::nullopt, negative_detail,
+        oxa::ir::Terminal{"cancelled", "cancelled"}});
+    CHECK(!bad_detail.ok());
+
+    auto retry = encoder.apply(oxa::ir::MessageDelta{
+        "other", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"cancelled", "cancelled"}});
+    CHECK(retry.ok());
+    CHECK(retry->value.empty());
+    CHECK(retry->losses.size() == 1);
+}
+
+void stream_encoder_invalid_start_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!encoder
+               .apply(oxa::ir::ContentBlockStart{
+                   0, oxa::ir::ApplyPatchToolUseBlock{
+                          "", "completed", oxa::ir::DeleteFileOperation{"a"}}})
+               .ok());
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "tool_use", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"requires_action", "completed"}});
+    CHECK(!result.ok());
+}
+
+void stream_encoder_ordinal_stability_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamEncoder;
+    oxa::ir::TextBlock signed_text{"x"};
+    signed_text.signature = "sig";
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder with_error(opts);
+    apply_ok(with_error, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!with_error
+               .apply(oxa::ir::MessageDelta{
+                   "tool_use", std::nullopt, oxa::ir::Usage{},
+                   oxa::ir::Terminal{"requires_action", "completed"}})
+               .ok());
+    auto start_error = with_error.apply(oxa::ir::ContentBlockStart{0, signed_text});
+    CHECK(start_error.ok());
+
+    StreamEncoder control(opts);
+    apply_ok(control, oxa::ir::MessageStart{"r", "m"});
+    auto start_control = control.apply(oxa::ir::ContentBlockStart{0, signed_text});
+    CHECK(start_control.ok());
+
+    const std::string error_path = signature_loss_path(start_error->losses);
+    const std::string control_path = signature_loss_path(start_control->losses);
+    CHECK(error_path == "events[1].block");
+    CHECK(error_path == control_path);
+}
+
 }  // namespace
 
 int main() {
@@ -490,6 +690,12 @@ int main() {
     stream_decoder_status_consistency_tests();
     stream_decoder_refusal_tests();
     stream_decoder_usage_retry_tests();
+    stream_encoder_terminal_tests();
+    stream_encoder_requires_action_tests();
+    stream_encoder_legacy_tests();
+    stream_encoder_usage_validation_tests();
+    stream_encoder_invalid_start_tests();
+    stream_encoder_ordinal_stability_tests();
     std::printf("test_terminal_responses: all checks passed\n");
     return 0;
 }

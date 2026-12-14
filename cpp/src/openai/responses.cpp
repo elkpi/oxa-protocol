@@ -5256,7 +5256,35 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     return std::make_pair(std::vector<json::Value>{std::move(event)}, std::vector<ir::Loss>{});
 }
 
-StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(const ir::MessageDelta& delta) {
+StatusOr<std::pair<std::optional<json::Value>, std::vector<ir::Loss>>> StreamEncoder::terminal(const ir::MessageDelta& delta) {
+    const ir::Terminal* companion = nullptr;
+    if (opts_.terminal_facts && delta.terminal.has_value()) {
+        OXA_RETURN_IF_ERROR(ir::validate_usage(delta.usage));
+        OXA_RETURN_IF_ERROR(ir::validate_terminal(*delta.terminal, delta.stop_reason));
+        companion = &*delta.terminal;
+        if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+            if (tool_calls_ == 0) {
+                return invalid_argument(
+                    "responses: requires_action terminal has no retained call");
+            }
+        } else if (companion->category == ir::TERMINAL_CANCELLED ||
+                   companion->category == ir::TERMINAL_BUDGET_EXCEEDED) {
+            return std::make_pair(
+                std::optional<json::Value>{std::nullopt},
+                std::vector<ir::Loss>{ir::terminal_not_encodable_loss(*companion)});
+        } else if (companion->category == ir::TERMINAL_INCOMPLETE) {
+            const bool recognized =
+                companion->native.has_value() &&
+                (*companion->native == "max_output_tokens" ||
+                 *companion->native == "content_filter");
+            if (!recognized) {
+                return std::make_pair(
+                    std::optional<json::Value>{std::nullopt},
+                    std::vector<ir::Loss>{ir::terminal_not_encodable_loss(*companion)});
+            }
+        }
+    }
+
     json::Value resp = json::Value::object();
     resp.set("id", json::Value::string(id_));
     resp.set("object", json::Value::string("response"));
@@ -5296,6 +5324,24 @@ StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(
     std::vector<ir::Loss> losses;
     json::Value event = json::Value::object();
 
+    if (companion != nullptr && companion->category == ir::TERMINAL_INCOMPLETE) {
+        resp.set("status", json::Value::string("incomplete"));
+        json::Value inc = json::Value::object();
+        inc.set("reason", json::Value::string(*companion->native));
+        resp.set("incomplete_details", std::move(inc));
+        event.set("type", json::Value::string("response.incomplete"));
+        event.set("response", std::move(resp));
+        return std::make_pair(std::optional<json::Value>{std::move(event)},
+                              std::move(losses));
+    }
+    if (companion != nullptr && companion->category == ir::TERMINAL_FAILED) {
+        resp.set("status", json::Value::string("failed"));
+        event.set("type", json::Value::string("response.failed"));
+        event.set("response", std::move(resp));
+        return std::make_pair(std::optional<json::Value>{std::move(event)},
+                              std::move(losses));
+    }
+
     if (delta.stop_reason == ir::STOP_END_TURN || delta.stop_reason == ir::STOP_TOOL_USE) {
         resp.set("status", json::Value::string("completed"));
         event.set("type", json::Value::string("response.completed"));
@@ -5326,7 +5372,8 @@ StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(
         return invalid_argument("responses: stop reason \"" + std::string(delta.stop_reason) + "\" has no Responses equivalent");
     }
 
-    return std::make_pair(std::move(event), std::move(losses));
+    return std::make_pair(std::optional<json::Value>{std::move(event)},
+                          std::move(losses));
 }
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
@@ -5393,6 +5440,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_function_call_block(cbs->index, *tu));
+            ++tool_calls_;
             if (tu->signature && !tu->signature->empty()) {
                 active_block_->part_signature_reported = true;
                 res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
@@ -5401,10 +5449,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_custom_tool_call_block(cbs->index, *custom));
+            ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_apply_patch_call_block(cbs->index, *ap));
+            ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* apr = std::get_if<ir::ApplyPatchToolResultBlock>(&cbs->block)) {
@@ -5562,6 +5612,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("responses: MessageDelta out of grammar order");
             }
             OXA_ASSIGN_OR_RETURN(auto terminal_result, terminal(*md));
+            if (!terminal_result.first.has_value()) {
+                delta_ = true;
+                return Conversion<std::vector<json::Value>>{
+                    {}, std::move(terminal_result.second)};
+            }
             std::vector<json::Value> out;
             if (active_item_.has_value()) {
                 if (active_item_->kind == OutputItemKind::Message) {
@@ -5573,9 +5628,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 }
             }
             auto res = std::move(terminal_result);
+            json::Value terminal_event = std::move(*res.first);
             // The terminal response was built before the items closed; fill its
             // output snapshot from the completed list exactly once.
-            if (auto* resp = res.first.find("response"); resp != nullptr && resp->is_object()) {
+            if (auto* resp = terminal_event.find("response"); resp != nullptr && resp->is_object()) {
                 json::Value output_arr = json::Value::array();
                 for (const auto& item : completed_) {
                     output_arr.push_back(item);
@@ -5583,7 +5639,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 resp->set("output", std::move(output_arr));
             }
             delta_ = true;
-            out.push_back(std::move(res.first));
+            out.push_back(std::move(terminal_event));
             return Conversion<std::vector<json::Value>>{std::move(out), std::move(res.second)};
         }();
         if (!result.ok()) {
