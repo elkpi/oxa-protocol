@@ -110,6 +110,29 @@ class EncodeGeminiStreamTerminalTest(unittest.TestCase):
         self.assertEqual(out, [])
         self.assertEqual(len(losses), 1)
 
+    def test_requires_message_start(self):
+        enc = StreamEncoder(terminal_facts=True)
+        with self.assertRaises(ValueError):
+            enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("failed")))
+        enc.apply(MessageStart(id="r", model="m"))
+        out, losses = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("failed")))
+        self.assertEqual(out, [])
+        self.assertEqual(len(losses), 1)
+
+    def test_empty_tool_name_rejected(self):
+        enc = self._enc(True)
+        with self.assertRaises(ValueError):
+            enc.apply(ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="", input="{}")))
+        enc.apply(ContentBlockStart(index=0, block=ToolUseBlock(id="c", name="f", input="{}")))
+        enc.apply(ContentBlockStop(index=0))
+        out, _ = enc.apply(MessageDelta(stop_reason=STOP_TOOL_USE, usage=Usage(), terminal=Terminal("requires_action")))
+        self.assertEqual(out[-1]["candidates"][0]["finishReason"], "STOP")
+        with self.assertRaises(ValueError):
+            encode_response_with_terminal(
+                _resp([ToolUseBlock(id="c", name="", input="{}")], STOP_TOOL_USE),
+                Terminal("requires_action"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,8 @@ class StreamEncoder:
         return [_dump_wire(chunk) for chunk in chunks], losses
 
     def apply(self, ev: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
+        if not self._started and not isinstance(ev, (MessageStart, MessageDone)):
+            self._error("stream must start with message_start")
         ordinal = self._ordinal
         self._ordinal += 1
         if self._done or (self._finished and not isinstance(ev, MessageDone)):
@@ -102,6 +104,8 @@ class StreamEncoder:
             elif isinstance(block, ThinkingBlock):
                 self._kind = "thinking"
             elif isinstance(block, ToolUseBlock):
+                if not block.id or not block.name:
+                    self._error("functionCall requires non-empty id and name")
                 self._kind = "tool"
                 self._tool_seen = True
             else:

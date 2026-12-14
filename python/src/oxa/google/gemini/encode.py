@@ -228,6 +228,8 @@ def _encode_parts(
             else:
                 _fail(f"{loc} document carries neither data nor url")
         elif isinstance(block, ToolUseBlock):
+            if not block.id or not block.name:
+                _fail(f"gemini: {loc} functionCall requires non-empty id and name")
             if not saw_call[0] and block.signature is None:
                 losses.append(
                     _loss(
