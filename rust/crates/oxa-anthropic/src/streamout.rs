@@ -102,6 +102,19 @@ impl StreamEncoder {
         ev: &Event,
         terminal: Option<&Terminal>,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        let before = self.event_ordinal;
+        let result = self.apply_with_terminal_inner(ev, terminal);
+        if result.is_err() {
+            self.event_ordinal = before;
+        }
+        result
+    }
+
+    fn apply_with_terminal_inner(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if self.refused && !matches!(ev, Event::MessageDone {}) {
             return Err(Error::new("anthropic: event after a refused terminal"));
         }
