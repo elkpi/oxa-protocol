@@ -61,6 +61,9 @@ inline constexpr std::string_view TYPE_MESSAGE = "message";
 
 struct Options {
     modelmap::Table model_map;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion; ignored by non-streaming entries.
+    bool terminal_facts = false;
 };
 
 // Non-streaming converters (spec/12 §4).
@@ -84,6 +87,13 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+
+// Explicit encode entry with a non-document terminal companion; a category
+// Anthropic Messages cannot represent returns std::nullopt plus one
+// response.status loss (spec/21).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/20).
 class StreamDecoder {
@@ -145,6 +155,8 @@ private:
     bool open_custom_ = false;
     bool open_redacted_ = false;
     bool tool_seen_ = false;
+    bool call_blocks_seen_ = false;
+    bool terminal_refused_ = false;
     bool citation_loss_seen_ = false;
     std::string thinking_input_;
     std::optional<std::string> thinking_signature_;
