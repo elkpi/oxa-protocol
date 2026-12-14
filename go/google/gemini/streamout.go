@@ -75,6 +75,9 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			e.activeKind = "thinking"
 			e.signature = b.Signature
 		case ir.ToolUseBlock:
+			if b.ID == "" || b.Name == "" {
+				return nil, nil, fmt.Errorf("gemini: functionCall requires non-empty id and name")
+			}
 			e.activeKind = "tool"
 			call := b
 			e.activeTool = &call

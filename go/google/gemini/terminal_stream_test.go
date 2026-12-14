@@ -100,3 +100,53 @@ func TestStreamEncoderLegacyIgnoresTerminalOnGemini(t *testing.T) {
 		t.Fatalf("legacy: %+v %v", events, err)
 	}
 }
+
+func TestStreamEncoderTerminalRequiresMessageStart(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	terminal := &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+	if _, _, err := e.Apply(ir.MessageDelta{StopReason: ir.StopOther, Terminal: terminal}); err == nil {
+		t.Fatal("terminal before message_start must be rejected")
+	}
+	if _, _, err := e.Apply(ir.MessageStart{ID: "s", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.MessageDelta{StopReason: ir.StopOther, Terminal: terminal}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStreamEncoderRejectsEmptyToolName(t *testing.T) {
+	e := NewStreamEncoder(WithTerminalFacts())
+	if _, _, err := e.Apply(ir.MessageStart{ID: "r", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
+		ID: "c", Name: "", Input: json.RawMessage(`"{}"`),
+	}}); err == nil {
+		t.Fatal("empty functionCall name must be a structural error")
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStart{Index: 0, Block: ir.ToolUseBlock{
+		ID: "c", Name: "f", Input: json.RawMessage(`"{}"`),
+	}}); err != nil {
+		t.Fatalf("corrected start must be retryable: %v", err)
+	}
+	if _, _, err := e.Apply(ir.ContentBlockStop{Index: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Apply(ir.MessageDelta{
+		StopReason: ir.StopToolUse,
+		Terminal:   &ir.Terminal{Category: ir.TerminalRequiresAction, Native: "requires_action"},
+	}); err != nil {
+		t.Fatalf("requires_action with a retained call must succeed: %v", err)
+	}
+
+	resp := &ir.Response{
+		ID: "r", Model: "m", StopReason: ir.StopToolUse,
+		Content: []ir.Block{ir.ToolUseBlock{ID: "c", Name: "", Input: json.RawMessage(`"{}"`)}},
+	}
+	if _, _, err := EncodeResponseWithTerminal(resp, &ir.Terminal{
+		Category: ir.TerminalRequiresAction, Native: "requires_action",
+	}); err == nil {
+		t.Fatal("non-streaming empty functionCall name must be a structural error")
+	}
+}

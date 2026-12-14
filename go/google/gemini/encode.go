@@ -314,6 +314,9 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 			return nil, nil, fmt.Errorf("gemini: %s document carries neither data nor url", path)
 		}
 	case ir.ToolUseBlock:
+		if b.ID == "" || b.Name == "" {
+			return nil, nil, fmt.Errorf("gemini: %s functionCall requires non-empty id and name", path)
+		}
 		if !*sawCall && b.Signature == "" {
 			losses = append(losses, loss(path, "signature", ir.LossDegraded,
 				"function call history carries no thought signature"))
