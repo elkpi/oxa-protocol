@@ -177,6 +177,9 @@ func decodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal,
 	if err != nil {
 		return nil, nil, d.losses, err
 	}
+	if err := ir.ValidateUsage(&usage); err != nil {
+		return nil, nil, d.losses, err
+	}
 	for _, key := range sortedKeys(obj) {
 		switch key {
 		case "id", "model", "status", "steps", "usage", "output_text", "output_image", "output_audio", "output_video":

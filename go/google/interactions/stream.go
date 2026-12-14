@@ -371,6 +371,9 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 			return nil, err
 		}
 	}
+	if err := ir.ValidateUsage(&usage); err != nil {
+		return nil, err
+	}
 	var events []ir.Event
 	if d.open != "" {
 		stopped, err := d.stop()

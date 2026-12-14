@@ -203,3 +203,45 @@ func TestStreamEncoderWritesIncompleteForBudget(t *testing.T) {
 		t.Fatalf("events = %+v losses = %+v", events, losses)
 	}
 }
+
+func TestStreamDecoderTerminalRejectsNegativeUsageAndRetries(t *testing.T) {
+	d := NewStreamDecoder(WithTerminalFacts())
+	feed := func(raw string) ([]ir.Event, error) { return d.FeedJSON([]byte(raw)) }
+	for _, raw := range []string{
+		`{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+		`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hi"}}`,
+	} {
+		if _, err := feed(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(d.Losses())
+	if _, err := feed(`{"event_type":"interaction.completed","interaction":{"status":"failed","usage":{"total_input_tokens":-1}}}`); err == nil {
+		t.Fatal("negative usage must be a structural error")
+	}
+	if len(d.Losses()) != before {
+		t.Fatalf("rejected terminal committed losses: %+v", d.Losses())
+	}
+	events, err := feed(`{"event_type":"interaction.completed","interaction":{"status":"failed"}}`)
+	if err != nil {
+		t.Fatalf("corrected terminal must be retryable: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want stop + delta + done", len(events))
+	}
+	if len(d.Losses()) != before+1 {
+		t.Fatalf("losses = %+v, want one status loss", d.Losses())
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDecodeResponseJSONWithTerminalRejectsNegativeUsage(t *testing.T) {
+	if _, _, _, err := DecodeResponseJSONWithTerminal([]byte(
+		`{"id":"r","model":"m","status":"failed","usage":{"total_input_tokens":-1}}`,
+	)); err == nil {
+		t.Fatal("negative usage must be a structural error")
+	}
+}
