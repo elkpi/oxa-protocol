@@ -117,6 +117,57 @@ void encode_usage_validation_tests() {
                .ok());
 }
 
+void tool_argument_fidelity_tests() {
+    const std::string args = R"({ "key": 1e+01, "b": "A" })";
+    oxa::ir::Response resp;
+    resp.id = "r";
+    resp.model = "m";
+    resp.stop_reason = "tool_use";
+    resp.content.push_back(oxa::ir::ToolUseBlock{"c", "f", args});
+    auto encoded = encode_response_with_terminal(
+        resp, oxa::ir::Terminal{"requires_action", "requires_action"});
+    CHECK(encoded.ok());
+    CHECK(encoded->value.has_value());
+    if (encoded->value.has_value()) {
+        const auto* input = encoded->value->find("content")->as_array()[0].find("input");
+        CHECK(input != nullptr);
+        if (input != nullptr) CHECK(oxa::json::serialize(*input) == args);
+    }
+    for (const char* bad : {"{", "[]"}) {
+        oxa::ir::Response invalid = resp;
+        invalid.content = {oxa::ir::ToolUseBlock{"c", "f", bad}};
+        CHECK(!encode_response(invalid).ok());
+        CHECK(!encode_response_with_terminal(
+                   invalid, oxa::ir::Terminal{"requires_action", "requires_action"})
+                   .ok());
+    }
+
+    using oxa::anthropic::messages::Options;
+    using oxa::anthropic::messages::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!encoder
+               .apply(oxa::ir::ContentBlockStart{
+                   0, oxa::ir::ToolUseBlock{"c", "f", "{"}})
+               .ok());
+    apply_ok(encoder, oxa::ir::ContentBlockStart{0, oxa::ir::ToolUseBlock{"c", "f", args}});
+    auto stopped = encoder.apply(oxa::ir::ContentBlockStop{0});
+    CHECK(stopped.ok());
+    bool found_fragment = false;
+    for (const auto& chunk : stopped->value) {
+        const auto* type = chunk.find("type");
+        if (type == nullptr || type->as_string() != "content_block_delta") continue;
+        const auto* delta = chunk.find("delta");
+        if (delta != nullptr && delta->find("partial_json") != nullptr &&
+            delta->find("partial_json")->as_string() == args) {
+            found_fragment = true;
+        }
+    }
+    CHECK(found_fragment);
+}
+
 void stream_terminal_tests() {
     using oxa::anthropic::messages::Options;
     using oxa::anthropic::messages::StreamEncoder;
@@ -307,6 +358,7 @@ int main() {
     encode_status_tests();
     encode_requires_action_tests();
     encode_usage_validation_tests();
+    tool_argument_fidelity_tests();
     stream_terminal_tests();
     stream_refusal_tests();
     stream_legacy_tests();

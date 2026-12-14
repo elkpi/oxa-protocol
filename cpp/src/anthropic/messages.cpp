@@ -1658,11 +1658,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     bw.set("id", json::Value::string(tu->id));
                     bw.set("name", json::Value::string(tu->name));
                     auto inp_res = json::parse(tu->input);
-                    if (inp_res.ok() && inp_res->is_object()) {
-                        bw.set("input", std::move(*inp_res));
-                    } else {
-                        bw.set("input", json::Value::raw(tu->input));
+                    if (!inp_res.ok() || !inp_res->is_object()) {
+                        return invalid_argument(
+                            "anthropic: messages[" + std::to_string(i) + "].content[" +
+                            std::to_string(bi) + "].input must be a JSON object");
                     }
+                    // INV-1: preserve the raw object text verbatim.
+                    bw.set("input", json::Value::raw(tu->input));
                     if (auto cc = get_block_cache_control(tu->native)) {
                         bw.set("cache_control", std::move(*cc));
                     }
@@ -2132,11 +2134,13 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             bw.set("id", json::Value::string(tu->id));
             bw.set("name", json::Value::string(tu->name));
             auto inp_res = json::parse(tu->input);
-            if (inp_res.ok() && inp_res->is_object()) {
-                bw.set("input", std::move(*inp_res));
-            } else {
-                bw.set("input", json::Value::raw(tu->input));
+            if (!inp_res.ok() || !inp_res->is_object()) {
+                return invalid_argument(
+                    "anthropic: content[" + std::to_string(i) +
+                    "].input must be a JSON object");
             }
+            // INV-1: preserve the raw object text verbatim.
+            bw.set("input", json::Value::raw(tu->input));
             content_arr.push_back(std::move(bw));
             retained_tool_use = true;
         } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
@@ -2733,6 +2737,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument(
                     "anthropic: ContentBlockStart tool_use name is required");
             }
+            auto input_check = json::parse(tool_check->input);
+            if (!input_check.ok() || !input_check->is_object()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use input must be a JSON object");
+            }
         }
         next_ir_index_++;
         block_open_ = true;
@@ -2820,6 +2829,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             if (tu->id.empty()) return invalid_argument("anthropic: ContentBlockStart tool_use id is required");
             if (tu->name.empty()) return invalid_argument("anthropic: ContentBlockStart tool_use name is required");
+            auto inp_res = json::parse(tu->input);
+            if (!inp_res.ok() || !inp_res->is_object()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use input must be a JSON object");
+            }
             open_tool_ = true;
             open_thinking_ = false;
             open_redacted_ = false;
