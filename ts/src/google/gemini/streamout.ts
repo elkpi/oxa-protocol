@@ -54,6 +54,12 @@ export class GeminiStreamEncoder {
     };
   }
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
+    if (
+      !this.#started &&
+      event.type !== "message_start" &&
+      event.type !== "message_done"
+    )
+      this.#error("stream must start with message_start");
     const ordinal = this.#ordinal++;
     if (this.#done || (this.#terminal && event.type !== "message_done"))
       this.#error("event after terminal");
@@ -77,6 +83,11 @@ export class GeminiStreamEncoder {
           event.block.type !== "tool_use"
         )
           this.#error("unsupported block type");
+        if (
+          event.block.type === "tool_use" &&
+          (event.block.id === "" || event.block.name === "")
+        )
+          this.#error("functionCall requires non-empty id and name");
         this.#block = event.block;
         this.#index = event.index;
         if (event.block.type === "tool_use") this.#toolSeen = true;

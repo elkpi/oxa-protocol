@@ -644,3 +644,56 @@ test("usage detail rejection leaves the terminal retryable", () => {
     assert.ok(retry.value.length > 0);
   }
 });
+
+test("gemini requires message_start before a terminal", () => {
+  const encoder = new GeminiStreamEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply(irDelta("other", { category: "failed", native: "failed" })),
+    (error: unknown) => error instanceof OxaError,
+  );
+  encoder.Apply({ type: "message_start", id: "s", model: "m" });
+  const result = encoder.Apply(
+    irDelta("other", { category: "failed", native: "failed" }),
+  );
+  assert.deepEqual(result.value, []);
+  assert.equal(result.losses.length, 1);
+});
+
+test("gemini rejects empty function-call ids and names", () => {
+  const encoder = startGeminiEncoder({ terminalFacts: true });
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "content_block_start",
+        index: 0,
+        block: { ...toolCall, name: "" },
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  assert.throws(
+    () =>
+      encoder.Apply({
+        type: "content_block_start",
+        index: 0,
+        block: { ...toolCall, id: "" },
+      }),
+    (error: unknown) => error instanceof OxaError,
+  );
+  encoder.Apply({ type: "content_block_start", index: 0, block: toolCall });
+  encoder.Apply({ type: "content_block_stop", index: 0 });
+  const terminal: Terminal = {
+    category: "requires_action",
+    native: "requires_action",
+  };
+  const result = encoder.Apply(irDelta("tool_use", terminal));
+  assert.equal(geminiFinish(result.value.at(-1) ?? null), "STOP");
+  assert.throws(
+    () =>
+      encodeGeminiResponseWithTerminal(
+        irResponse("tool_use", [{ ...toolCall, name: "" }]),
+        terminal,
+      ),
+    (error: unknown) => error instanceof OxaError,
+  );
+});

@@ -175,6 +175,8 @@ function encodeParts(
         break;
       }
       case "tool_use": {
+        if (block.id === "" || block.name === "")
+          fail(`${loc} functionCall requires non-empty id and name`);
         if (!sawCall && block.signature === undefined)
           losses.push({
             path: loc,
