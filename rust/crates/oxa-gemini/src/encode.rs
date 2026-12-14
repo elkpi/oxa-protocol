@@ -306,6 +306,11 @@ fn encode_parts(
                 signature,
                 ..
             } => {
+                if id.is_empty() || name.is_empty() {
+                    return Err(Error::new(format!(
+                        "gemini: {loc} functionCall requires non-empty id and name"
+                    )));
+                }
                 if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
                     losses.push(loss(
                         &loc,

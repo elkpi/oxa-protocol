@@ -405,3 +405,87 @@ fn token_count_overflow_is_a_structural_error_not_a_panic() {
             .is_ok()
     );
 }
+
+#[test]
+fn stream_requires_message_start_before_terminal() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::EndTurn, Usage::default()),
+                Some(&make_terminal(
+                    TerminalCategory::Completed,
+                    Some("completed"),
+                )),
+            )
+            .is_err()
+    );
+    encoder.apply(&start()).unwrap();
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::EndTurn, Usage::default()),
+                Some(&make_terminal(
+                    TerminalCategory::Completed,
+                    Some("completed"),
+                )),
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn empty_tool_name_is_structural() {
+    let mut encoder = StreamEncoder::new(&Config::default());
+    encoder.apply(&start()).unwrap();
+    let bad = Event::ContentBlockStart {
+        index: 0,
+        block: Block::ToolUse {
+            id: "c".to_string(),
+            name: String::new(),
+            input: "{}".to_string(),
+            signature: None,
+            native: Vec::new(),
+        },
+    };
+    assert!(encoder.apply(&bad).is_err());
+    encoder
+        .apply(&Event::ContentBlockStart {
+            index: 0,
+            block: tool_use_block(),
+        })
+        .unwrap();
+    encoder
+        .apply(&Event::ContentBlockStop { index: 0 })
+        .unwrap();
+    assert!(
+        encoder
+            .apply_with_terminal(
+                &delta(StopReason::ToolUse, Usage::default()),
+                Some(&make_terminal(
+                    TerminalCategory::RequiresAction,
+                    Some("requires_action"),
+                )),
+            )
+            .is_ok()
+    );
+
+    let invalid = response(
+        StopReason::ToolUse,
+        vec![Block::ToolUse {
+            id: "c".to_string(),
+            name: String::new(),
+            input: "{}".to_string(),
+            signature: None,
+            native: Vec::new(),
+        }],
+    );
+    assert!(
+        encode_response_with_terminal(
+            &invalid,
+            &make_terminal(TerminalCategory::RequiresAction, Some("requires_action")),
+            &Config::default(),
+        )
+        .is_err()
+    );
+}

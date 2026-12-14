@@ -111,6 +111,22 @@ impl StreamEncoder {
         event: &Event,
         terminal: Option<&Terminal>,
     ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        let before = self.ordinal;
+        let result = self.apply_with_terminal_inner(event, terminal);
+        if result.is_err() {
+            self.ordinal = before;
+        }
+        result
+    }
+
+    fn apply_with_terminal_inner(
+        &mut self,
+        event: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        if !self.started && !matches!(event, Event::MessageStart { .. } | Event::MessageDone {}) {
+            return Err(Error::new("gemini: stream must start with message_start"));
+        }
         if let Event::MessageDelta {
             stop_reason, usage, ..
         } = event
@@ -162,6 +178,11 @@ impl StreamEncoder {
                         signature,
                         ..
                     } => {
+                        if id.is_empty() || name.is_empty() {
+                            return Err(Error::new(
+                                "gemini: functionCall requires non-empty id and name",
+                            ));
+                        }
                         self.kind = Some(Kind::Tool);
                         self.tool_seen = true;
                         self.active_tool = Some(StashedTool {
