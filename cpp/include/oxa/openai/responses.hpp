@@ -114,6 +114,13 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
 
+// Explicit encode entry with a non-document terminal companion; a category
+// Responses cannot represent returns std::nullopt plus one response.status
+// loss (spec/11 Extended terminal entries).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal,
+    const Options& opts = {});
+
 // Streaming converters (spec/20).
 class StreamDecoder {
 public:

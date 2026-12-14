@@ -8,9 +8,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 using oxa::openai::responses::decode_response;
 using oxa::openai::responses::decode_response_with_terminal;
+using oxa::openai::responses::encode_response_with_terminal;
 
 namespace {
 
@@ -114,6 +116,133 @@ void string_overload_tests() {
     CHECK(value_result->losses.size() == text_result->losses.size());
 }
 
+oxa::ir::Response base_response(std::string stop_reason) {
+    oxa::ir::Response resp;
+    resp.id = "r";
+    resp.model = "m";
+    resp.stop_reason = std::move(stop_reason);
+    resp.content.push_back(oxa::ir::TextBlock{"ok"});
+    return resp;
+}
+
+std::string encoded_status(
+    const oxa::Conversion<std::optional<oxa::json::Value>>& conversion) {
+    CHECK(conversion.value.has_value());
+    const auto* status = conversion.value->find("status");
+    CHECK(status != nullptr);
+    return status->as_string();
+}
+
+void encode_terminal_table_tests() {
+    auto completed = encode_response_with_terminal(
+        base_response("end_turn"), oxa::ir::Terminal{"completed", "completed"});
+    CHECK(completed.ok());
+    CHECK(encoded_status(*completed) == "completed");
+
+    auto max_tokens = encode_response_with_terminal(
+        base_response("max_tokens"),
+        oxa::ir::Terminal{"incomplete", "max_output_tokens"});
+    CHECK(max_tokens.ok());
+    CHECK(encoded_status(*max_tokens) == "incomplete");
+    CHECK(max_tokens->value->find("incomplete_details")->find("reason")->as_string() ==
+          "max_output_tokens");
+
+    auto content_filter = encode_response_with_terminal(
+        base_response("other"),
+        oxa::ir::Terminal{"incomplete", "content_filter"});
+    CHECK(content_filter.ok());
+    CHECK(encoded_status(*content_filter) == "incomplete");
+    CHECK(content_filter->value->find("incomplete_details")->find("reason")->as_string() ==
+          "content_filter");
+
+    auto unknown_native = encode_response_with_terminal(
+        base_response("other"), oxa::ir::Terminal{"incomplete", "future_reason"});
+    CHECK(unknown_native.ok());
+    CHECK(!unknown_native->value.has_value());
+    CHECK(unknown_native->losses.size() == 1);
+    CHECK(unknown_native->losses[0].path == "response.status");
+
+    auto failed = encode_response_with_terminal(
+        base_response("other"), oxa::ir::Terminal{"failed", "failed"});
+    CHECK(failed.ok());
+    CHECK(encoded_status(*failed) == "failed");
+    CHECK(failed->value->find("error") == nullptr);
+
+    for (const char* category : {"cancelled", "budget_exceeded"}) {
+        auto refused = encode_response_with_terminal(
+            base_response("other"), oxa::ir::Terminal{category, category});
+        CHECK(refused.ok());
+        CHECK(!refused->value.has_value());
+        CHECK(refused->losses.size() == 1);
+        CHECK(refused->losses[0].detail ==
+              "terminal state \"" + std::string(category) +
+                  "\" has no equivalent on the target face");
+    }
+}
+
+void encode_requires_action_tests() {
+    auto no_call = encode_response_with_terminal(
+        base_response("tool_use"), oxa::ir::Terminal{"requires_action", "completed"});
+    CHECK(!no_call.ok());
+
+    auto apply_patch = base_response("tool_use");
+    apply_patch.content.push_back(oxa::ir::ApplyPatchToolUseBlock{
+        "c", "completed", oxa::ir::DeleteFileOperation{"a"}});
+    auto apply_patch_result = encode_response_with_terminal(
+        apply_patch, oxa::ir::Terminal{"requires_action", "completed"});
+    CHECK(apply_patch_result.ok());
+    CHECK(encoded_status(*apply_patch_result) == "completed");
+
+    auto tool_call = base_response("tool_use");
+    tool_call.content.push_back(oxa::ir::ToolUseBlock{"c", "f", "{}"});
+    auto tool_result = encode_response_with_terminal(
+        tool_call, oxa::ir::Terminal{"requires_action", "completed"});
+    CHECK(tool_result.ok());
+    CHECK(encoded_status(*tool_result) == "completed");
+}
+
+void encode_failed_refusal_roundtrip_tests() {
+    auto with_refusal = base_response("other");
+    with_refusal.content.push_back(oxa::ir::RefusalBlock{"no"});
+    auto encoded = encode_response_with_terminal(
+        with_refusal, oxa::ir::Terminal{"failed", "failed"});
+    CHECK(encoded.ok());
+    CHECK(encoded->value.has_value());
+    const auto* error = encoded->value->find("error");
+    CHECK(error != nullptr);
+    if (error != nullptr) {
+        CHECK(error->find("code")->as_string() == "server_error");
+    }
+    auto decoded = decode_response_with_terminal(*encoded->value);
+    CHECK(decoded.ok());
+    CHECK(decoded->terminal.has_value());
+    if (decoded->terminal.has_value()) {
+        CHECK(decoded->terminal->category == "failed");
+    }
+
+    auto refusal_response = base_response("refusal");
+    refusal_response.content.push_back(oxa::ir::RefusalBlock{"no"});
+    auto refusal = encode_response_with_terminal(
+        refusal_response, oxa::ir::Terminal{"refusal", "refusal"});
+    CHECK(refusal.ok());
+    CHECK(encoded_status(*refusal) == "failed");
+    CHECK(refusal->value->find("error")->find("code")->as_string() == "refusal");
+}
+
+void encode_usage_validation_tests() {
+    auto negative_total = base_response("end_turn");
+    negative_total.usage.input_tokens = -1;
+    CHECK(!encode_response_with_terminal(
+               negative_total, oxa::ir::Terminal{"completed", "completed"})
+               .ok());
+
+    auto negative_detail = base_response("end_turn");
+    negative_detail.usage.output_tokens_details = oxa::ir::OutputTokensDetails{-1};
+    CHECK(!encode_response_with_terminal(
+               negative_detail, oxa::ir::Terminal{"completed", "completed"})
+               .ok());
+}
+
 }  // namespace
 
 int main() {
@@ -121,6 +250,10 @@ int main() {
     refusal_priority_tests();
     unknown_status_tests();
     string_overload_tests();
+    encode_terminal_table_tests();
+    encode_requires_action_tests();
+    encode_failed_refusal_roundtrip_tests();
+    encode_usage_validation_tests();
     std::printf("test_terminal_responses: all checks passed\n");
     return 0;
 }

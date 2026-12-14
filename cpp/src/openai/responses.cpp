@@ -3550,6 +3550,73 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+
+    const auto finish = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        if (!ir::classify_tool_calls(resp.content).any) {
+            return invalid_argument(
+                "responses: requires_action terminal has no tool call block");
+        }
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_INCOMPLETE) {
+        const bool recognized =
+            terminal.native.has_value() &&
+            (*terminal.native == "max_output_tokens" ||
+             *terminal.native == "content_filter");
+        if (!recognized) return refuse();
+        ir::Response planned = resp;
+        planned.stop_reason = std::string(ir::STOP_END_TURN);
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(planned, opts));
+        encoded.value.set("status", json::Value::string("incomplete"));
+        json::Value details = json::Value::object();
+        details.set("reason", json::Value::string(*terminal.native));
+        encoded.value.set("incomplete_details", std::move(details));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_FAILED) {
+        ir::Response planned = resp;
+        planned.stop_reason = std::string(ir::STOP_END_TURN);
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(planned, opts));
+        encoded.value.set("status", json::Value::string("failed"));
+        // A refusal part would otherwise decode back as refusal (the decoder
+        // gives refusal content priority when no error object is present); the
+        // error object keeps the failed terminal stable across a round-trip.
+        const bool has_refusal =
+            std::any_of(resp.content.begin(), resp.content.end(),
+                        [](const ir::Block& block) {
+                            return std::holds_alternative<ir::RefusalBlock>(block);
+                        });
+        if (has_refusal) {
+            json::Value error = json::Value::object();
+            error.set("code", json::Value::string("server_error"));
+            error.set("message", json::Value::string(""));
+            encoded.value.set("error", std::move(error));
+        }
+        return finish(std::move(encoded));
+    }
+    // cancelled and budget_exceeded have no Responses equivalent.
+    return refuse();
+}
+
 // ---- StreamDecoder --------------------------------------------------------
 
 StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
