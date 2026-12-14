@@ -4014,6 +4014,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         std::string ptype;
         if (const auto* pt = part->find("type"); pt && pt->is_string()) ptype = pt->as_string();
         if (ptype != "output_text") {
+            if (opts_.terminal_facts && ptype == "refusal") refusal_seen_ = true;
             skipped_part_ = true;
             open_skipped_member_ = "content";
             // The part is carried as the event's `part` member and, on the
@@ -4465,6 +4466,22 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         const auto* resp = chunk.find("response");
         if (!resp || !resp->is_object()) return invalid_argument("responses: " + type + " without response");
 
+        if (opts_.terminal_facts) {
+            const auto* status_value = resp->find("status");
+            if (status_value != nullptr && status_value->is_string() &&
+                !status_value->as_string().empty()) {
+                const std::string& status = status_value->as_string();
+                const bool valid =
+                    (type == "response.completed" && status == "completed") ||
+                    (type == "response.incomplete" && status == "incomplete") ||
+                    (type == "response.failed" && status == "failed");
+                if (!valid) {
+                    return invalid_argument("responses: " + type + " with status \"" +
+                                            status + "\"");
+                }
+            }
+        }
+
         if (const auto* out_arr = resp->find("output"); out_arr && out_arr->is_array()) {
             for (const auto& it : out_arr->as_array()) {
                 const auto* it_type = it.find("type");
@@ -4523,7 +4540,33 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        bool snapshot_refusal = false;
+        if (opts_.terminal_facts) {
+            if (const auto* out_arr = resp->find("output"); out_arr && out_arr->is_array()) {
+                for (const auto& it : out_arr->as_array()) {
+                    const auto* it_type = it.find("type");
+                    if (!it_type || !it_type->is_string() ||
+                        it_type->as_string() != "message") {
+                        continue;
+                    }
+                    const auto* content = it.find("content");
+                    if (!content || !content->is_array()) continue;
+                    for (const auto& part : content->as_array()) {
+                        const auto* pt = part.find("type");
+                        if (pt && pt->is_string() && pt->as_string() == "refusal") {
+                            snapshot_refusal = true;
+                        }
+                    }
+                }
+            }
+        }
         auto [stop_reason, s_losses] = decode_status(*resp, tool_use_seen_, "response.");
+        if (opts_.terminal_facts && (refusal_seen_ || snapshot_refusal)) {
+            const auto* err = resp->find("error");
+            if (!(err != nullptr && err->is_object())) {
+                stop_reason = std::string(ir::STOP_REFUSAL);
+            }
+        }
 
         ir::Usage usage;
         if (const auto* uv = resp->find("usage"); uv && !uv->is_null()) {
@@ -4548,9 +4591,14 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        std::optional<ir::Terminal> terminal;
+        if (opts_.terminal_facts) {
+            terminal = derive_terminal(*resp, stop_reason);
+        }
         losses_.insert(losses_.end(), s_losses.begin(), s_losses.end());
         terminated_ = true;
-        events.push_back(ir::MessageDelta{stop_reason, std::nullopt, usage});
+        terminal_ = terminal;
+        events.push_back(ir::MessageDelta{stop_reason, std::nullopt, usage, std::move(terminal)});
         events.push_back(ir::MessageDone{});
         return events;
     }

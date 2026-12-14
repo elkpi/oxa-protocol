@@ -85,6 +85,10 @@ struct Options {
     // inline audio as the nested input_audio {data, format} object; default
     // off, so inline audio stays an audio_url data URL.
     bool official_audio_output = false;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion and refusal-content terminal facts; ignored by non-streaming
+    // entries.
+    bool terminal_facts = false;
 };
 
 // Non-streaming converters (spec/11 §4).
@@ -130,6 +134,7 @@ public:
     StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    const std::optional<ir::Terminal>& terminal() const noexcept { return terminal_; }
 
 private:
     StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& event);
@@ -184,6 +189,8 @@ private:
     std::int64_t block_index_ = 0;
     std::int64_t content_index_ = 0;
     bool text_done_ = false;
+    bool refusal_seen_ = false;
+    std::optional<ir::Terminal> terminal_;
 
     Status require_started(std::string_view event_type);
     Status require_active_item(const json::Value& ev, std::string_view event_type);

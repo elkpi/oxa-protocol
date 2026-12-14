@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 using oxa::openai::responses::decode_response;
 using oxa::openai::responses::decode_response_with_terminal;
@@ -243,6 +244,237 @@ void encode_usage_validation_tests() {
                .ok());
 }
 
+const oxa::ir::MessageDelta* find_delta(const std::vector<oxa::ir::Event>& events) {
+    for (const auto& event : events) {
+        if (const auto* delta = std::get_if<oxa::ir::MessageDelta>(&event)) return delta;
+    }
+    return nullptr;
+}
+
+constexpr std::string_view kCreated =
+    R"({"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}})";
+
+void feed_refusal_lifecycle(oxa::openai::responses::StreamDecoder& decoder) {
+    CHECK(decoder.feed(kCreated).ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}})"))
+              .ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no"}})"))
+              .ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"type":"response.content_part.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"refusal","refusal":"no"}})"))
+              .ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}})"))
+              .ok());
+}
+
+void stream_decoder_terminal_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamDecoder;
+    constexpr std::string_view failed =
+        R"({"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"failed","model":"m","output":[]}})";
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        CHECK(decoder.feed(kCreated).ok());
+        auto events = decoder.feed(failed);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "other");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "failed");
+            CHECK(delta->terminal->native.value_or("") == "failed");
+        }
+        CHECK(decoder.terminal().has_value());
+    }
+    {
+        StreamDecoder decoder;
+        CHECK(decoder.feed(kCreated).ok());
+        auto events = decoder.feed(failed);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(!delta->terminal.has_value());
+        CHECK(!decoder.terminal().has_value());
+    }
+}
+
+void stream_decoder_status_consistency_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamDecoder;
+    constexpr std::string_view mismatch =
+        R"({"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[]}})";
+    {
+        StreamDecoder legacy;
+        CHECK(legacy.feed(kCreated).ok());
+        auto events = legacy.feed(mismatch);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "end_turn");
+        CHECK(legacy.losses().empty());
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        CHECK(decoder.feed(kCreated).ok());
+        auto bad = decoder.feed(mismatch);
+        CHECK(!bad.ok());
+        CHECK(decoder.losses().empty());
+        CHECK(!decoder.terminal().has_value());
+        auto retry = decoder.feed(std::string_view(
+            R"({"type":"response.completed","sequence_number":2,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[]}})"));
+        CHECK(retry.ok());
+        const auto* delta = find_delta(*retry);
+        CHECK(delta != nullptr);
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "completed");
+        }
+    }
+    constexpr std::string_view queued_completed =
+        R"({"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":"queued","model":"m","output":[]}})";
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        CHECK(decoder.feed(kCreated).ok());
+        CHECK(!decoder.feed(queued_completed).ok());
+        CHECK(decoder.losses().empty());
+    }
+    {
+        StreamDecoder legacy;
+        CHECK(legacy.feed(kCreated).ok());
+        auto events = legacy.feed(queued_completed);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "other");
+        CHECK(!delta->terminal.has_value());
+        CHECK(legacy.losses().size() == 1);
+        if (legacy.losses().size() == 1) {
+            CHECK(legacy.losses()[0].path == "response.status");
+            CHECK(legacy.losses()[0].reason == oxa::ir::LOSS_UNMAPPED_VALUE);
+        }
+    }
+}
+
+void stream_decoder_refusal_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamDecoder;
+    constexpr std::string_view completed_refusal =
+        R"({"type":"response.completed","sequence_number":5,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}]}})";
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        feed_refusal_lifecycle(decoder);
+        auto events = decoder.feed(completed_refusal);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "refusal");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "refusal");
+            CHECK(delta->terminal->native.value_or("") == "refusal");
+        }
+        CHECK(decoder.losses().size() == 1);
+    }
+    {
+        StreamDecoder decoder;
+        feed_refusal_lifecycle(decoder);
+        auto events = decoder.feed(completed_refusal);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "end_turn");
+        CHECK(!delta->terminal.has_value());
+        CHECK(decoder.losses().size() == 1);
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        CHECK(decoder.feed(kCreated).ok());
+        auto events = decoder.feed(completed_refusal);
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "refusal");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "refusal");
+        }
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        feed_refusal_lifecycle(decoder);
+        auto events = decoder.feed(std::string_view(
+            R"({"type":"response.failed","sequence_number":5,"response":{"id":"r","object":"response","status":"failed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}]}})"));
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "refusal");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "refusal");
+        }
+    }
+    {
+        Options opts;
+        opts.terminal_facts = true;
+        StreamDecoder decoder(opts);
+        feed_refusal_lifecycle(decoder);
+        auto events = decoder.feed(std::string_view(
+            R"({"type":"response.failed","sequence_number":5,"response":{"id":"r","object":"response","status":"failed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}],"error":{"code":"server_error","message":"down"}}})"));
+        CHECK(events.ok());
+        const auto* delta = find_delta(*events);
+        CHECK(delta != nullptr);
+        CHECK(delta->stop_reason == "other");
+        CHECK(delta->terminal.has_value());
+        if (delta->terminal.has_value()) {
+            CHECK(delta->terminal->category == "failed");
+        }
+    }
+}
+
+void stream_decoder_usage_retry_tests() {
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamDecoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamDecoder decoder(opts);
+    CHECK(decoder.feed(kCreated).ok());
+    auto bad = decoder.feed(std::string_view(
+        R"({"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}],"usage":{"input_tokens":-1,"output_tokens":0}}})"));
+    CHECK(!bad.ok());
+    CHECK(decoder.losses().empty());
+    CHECK(!decoder.terminal().has_value());
+    auto retry = decoder.feed(std::string_view(
+        R"({"type":"response.completed","sequence_number":2,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[]}})"));
+    CHECK(retry.ok());
+    const auto* delta = find_delta(*retry);
+    CHECK(delta != nullptr);
+    CHECK(delta->stop_reason == "end_turn");
+    CHECK(delta->terminal.has_value());
+    if (delta->terminal.has_value()) {
+        CHECK(delta->terminal->category == "completed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -254,6 +486,10 @@ int main() {
     encode_requires_action_tests();
     encode_failed_refusal_roundtrip_tests();
     encode_usage_validation_tests();
+    stream_decoder_terminal_tests();
+    stream_decoder_status_consistency_tests();
+    stream_decoder_refusal_tests();
+    stream_decoder_usage_retry_tests();
     std::printf("test_terminal_responses: all checks passed\n");
     return 0;
 }
