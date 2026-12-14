@@ -330,6 +330,50 @@ void stream_decoder_terminal_tests() {
     }
 }
 
+void stream_decoder_usage_retry_tests() {
+    using oxa::google::interactions::Options;
+    using oxa::google::interactions::StreamDecoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamDecoder decoder(opts);
+    auto created = oxa::json::parse(
+        R"({"event_type":"interaction.created","interaction":{"id":"r","model":"m","status":"in_progress","object":"interaction"}})");
+    auto start = oxa::json::parse(
+        R"({"event_type":"step.start","index":0,"step":{"type":"model_output"}})");
+    auto delta = oxa::json::parse(
+        R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hi"}})");
+    CHECK(created.ok());
+    CHECK(start.ok());
+    CHECK(delta.ok());
+    CHECK(decoder.feed(*created).ok());
+    CHECK(decoder.feed(*start).ok());
+    CHECK(decoder.feed(*delta).ok());
+    const std::size_t losses_before = decoder.losses().size();
+
+    auto bad = oxa::json::parse(
+        R"({"event_type":"interaction.completed","interaction":{"status":"failed","usage":{"total_input_tokens":-1}}})");
+    CHECK(bad.ok());
+    CHECK(!decoder.feed(*bad).ok());
+    CHECK(decoder.losses().size() == losses_before);
+    CHECK(!decoder.terminal().has_value());
+
+    auto retry = oxa::json::parse(
+        R"({"event_type":"interaction.completed","interaction":{"status":"failed"}})");
+    CHECK(retry.ok());
+    auto events = decoder.feed(*retry);
+    CHECK(events.ok());
+    CHECK(decoder.losses().size() == losses_before + 1);
+    int stops = 0;
+    const auto* message_delta = find_delta(*events);
+    CHECK(message_delta != nullptr);
+    for (const auto& event : *events) {
+        if (std::holds_alternative<oxa::ir::ContentBlockStop>(event)) ++stops;
+    }
+    CHECK(stops == 1);
+    CHECK(message_delta != nullptr && message_delta->terminal.has_value());
+    CHECK(decoder.flush().ok());
+}
+
 void stream_encoder_terminal_tests() {
     using oxa::google::interactions::Options;
     using oxa::google::interactions::StreamEncoder;
@@ -502,6 +546,7 @@ int main() {
     encode_arguments_preservation_tests();
     encode_roundtrip_tests();
     stream_decoder_terminal_tests();
+    stream_decoder_usage_retry_tests();
     stream_encoder_terminal_tests();
     stream_encoder_requires_action_tests();
     stream_encoder_usage_retry_tests();

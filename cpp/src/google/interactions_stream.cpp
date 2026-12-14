@@ -313,6 +313,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
         losses_.push_back(make_loss("interaction.status", "status", "unmapped-value", "unmapped interaction status " + status));
     }
     OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
+    const Status usage_status = ir::validate_usage(usage);
+    if (!usage_status.ok()) {
+        return invalid("interactions: " + std::string(usage_status.message()));
+    }
     std::vector<ir::Event> events;
     if (!open_.empty()) {
         OXA_ASSIGN_OR_RETURN(auto stopped, stop());
