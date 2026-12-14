@@ -3064,11 +3064,6 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 OXA_RETURN_IF_ERROR(
                     ir::validate_terminal(*md->terminal, md->stop_reason));
                 companion = &*md->terminal;
-                if (companion->category == ir::TERMINAL_REFUSAL) {
-                    terminal_refused_ = true;
-                    return Conversion<std::vector<json::Value>>{
-                        {}, {ir::terminal_not_encodable_loss(*companion)}};
-                }
                 if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
                     if (!call_blocks_seen_) {
                         return invalid_argument(
@@ -3079,7 +3074,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                         return Conversion<std::vector<json::Value>>{
                             {}, {ir::terminal_not_encodable_loss(*companion)}};
                     }
-                } else if (companion->category != ir::TERMINAL_COMPLETED) {
+                } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                           companion->category != ir::TERMINAL_REFUSAL) {
                     terminal_refused_ = true;
                     return Conversion<std::vector<json::Value>>{
                         {}, {ir::terminal_not_encodable_loss(*companion)}};

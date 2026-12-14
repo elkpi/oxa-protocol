@@ -246,6 +246,33 @@ void stream_usage_validation_tests() {
     CHECK(retry->value.empty());
 }
 
+void stream_refusal_tests() {
+    using oxa::anthropic::messages::Options;
+    using oxa::anthropic::messages::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "refusal", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"refusal", "refusal"}});
+    CHECK(result.ok());
+    CHECK(result->value.size() == 1);
+    CHECK(result->losses.empty());
+    if (result->value.size() == 1) {
+        CHECK(result->value[0].find("type")->as_string() == "message_delta");
+        CHECK(result->value[0].find("delta")->find("stop_reason")->as_string() ==
+              "refusal");
+    }
+    auto done = encoder.apply(oxa::ir::MessageDone{});
+    CHECK(done.ok());
+    CHECK(done->value.size() == 1);
+    if (done->value.size() == 1) {
+        CHECK(done->value[0].find("type")->as_string() == "message_stop");
+    }
+    CHECK(done->losses.empty());
+}
+
 void stream_invalid_start_tests() {
     using oxa::anthropic::messages::Options;
     using oxa::anthropic::messages::StreamEncoder;
@@ -271,6 +298,7 @@ int main() {
     encode_requires_action_tests();
     encode_usage_validation_tests();
     stream_terminal_tests();
+    stream_refusal_tests();
     stream_legacy_tests();
     stream_usage_validation_tests();
     stream_invalid_start_tests();
