@@ -87,6 +87,7 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    validate_usage,
 )
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -771,12 +772,11 @@ def input_from_ir_string(input_str: str, path: str) -> dict[str, Any]:
     trimmed = input_str.strip()
     if not (trimmed.startswith("{") and trimmed.endswith("}")):
         raise ValueError(f"anthropic: {path}.input must be a JSON object")
+    from oxa._wire import RawJSONObject
+
     try:
-        data = json.loads(trimmed)
-        if not isinstance(data, dict):
-            raise ValueError(f"anthropic: {path}.input must be a JSON object")
-        return data
-    except json.JSONDecodeError as exc:
+        return RawJSONObject(trimmed, f"{path}.input")
+    except ValueError as exc:
         raise ValueError(f"anthropic: {path}.input is not valid JSON") from exc
 
 
@@ -1304,6 +1304,7 @@ def encode_response_with_terminal(
     ``refusal`` here; other categories are refused with one loss.
     """
     validate_terminal(terminal, resp.stop_reason)
+    validate_usage(resp.usage)
     category = terminal.category
     if category in ("completed", "refusal"):
         return encode_response(resp, table)

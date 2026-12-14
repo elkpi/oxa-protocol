@@ -337,6 +337,16 @@ class StreamEncoder:
             if isinstance(ev.block, ToolUseBlock):
                 if not ev.block.id or not ev.block.name:
                     raise ValueError("anthropic: ToolUseBlock requires nonempty ID and name")
+                try:
+                    parsed_input = json.loads(ev.block.input)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "anthropic: ToolUseBlock input must be a JSON object"
+                    ) from exc
+                if not isinstance(parsed_input, dict):
+                    raise ValueError(
+                        "anthropic: ToolUseBlock input must be a JSON object"
+                    )
                 self._open_index = ev.index
                 self._native_index = self._next_native_index
                 self._next_native_index += 1
