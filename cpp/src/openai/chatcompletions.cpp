@@ -2945,51 +2945,58 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     }
 
     if (const auto* md = std::get_if<ir::MessageDelta>(&event)) {
-        if (!started_ || active_.has_value() || finished_) {
-            return invalid_argument("chatcompletions: MessageDelta out of grammar order");
-        }
-        const ir::Terminal* companion = nullptr;
-        if (opts_.terminal_facts && md->terminal.has_value()) {
-            OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
-            OXA_RETURN_IF_ERROR(ir::validate_terminal(*md->terminal, md->stop_reason));
-            companion = &*md->terminal;
-            if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
-                if (!call_blocks_seen_) {
-                    return invalid_argument(
-                        "chatcompletions: requires_action terminal has no call block");
-                }
-                if (!tool_seen_) {
+        auto result = [&]() -> StatusOr<Conversion<std::vector<json::Value>>> {
+            if (!started_ || active_.has_value() || finished_) {
+                return invalid_argument("chatcompletions: MessageDelta out of grammar order");
+            }
+            const ir::Terminal* companion = nullptr;
+            if (opts_.terminal_facts && md->terminal.has_value()) {
+                OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
+                OXA_RETURN_IF_ERROR(ir::validate_terminal(*md->terminal, md->stop_reason));
+                companion = &*md->terminal;
+                if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                    if (!call_blocks_seen_) {
+                        return invalid_argument(
+                            "chatcompletions: requires_action terminal has no call block");
+                    }
+                    if (!tool_seen_) {
+                        finished_ = true;
+                        return Conversion<std::vector<json::Value>>{
+                            {}, {ir::terminal_not_encodable_loss(*companion)}};
+                    }
+                } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                           companion->category != ir::TERMINAL_REFUSAL) {
                     finished_ = true;
                     return Conversion<std::vector<json::Value>>{
                         {}, {ir::terminal_not_encodable_loss(*companion)}};
                 }
-            } else if (companion->category != ir::TERMINAL_COMPLETED &&
-                       companion->category != ir::TERMINAL_REFUSAL) {
-                finished_ = true;
-                return Conversion<std::vector<json::Value>>{
-                    {}, {ir::terminal_not_encodable_loss(*companion)}};
             }
+            OXA_ASSIGN_OR_RETURN(json::Value usage_wire, encode_usage_wire(md->usage));
+            std::string effective_reason = md->stop_reason;
+            if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
+                effective_reason = std::string(ir::STOP_END_TURN);
+                losses.push_back(make_cc_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
+                    "tool_use was downgraded to end_turn because no supported function call remains"));
+            }
+            OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
+            if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
+            if (ordering_degrade_) {
+                losses.push_back(make_cc_loss(
+                    "events", "ordering", ir::LOSS_DEGRADED,
+                    "N-S-10: the text block after a tool block is normalized ahead of the tool calls; IR source order is not preserved"));
+            }
+            finished_ = true;
+            chunks = std::move(pending_tools_);
+            json::Value delta = json::Value::object();
+            chunks.push_back(make_base_chunk(std::move(delta), fr_res.first,
+                                             std::move(usage_wire)));
+            return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        }();
+        if (!result.ok()) {
+            event_ordinal_--;
+            return result.status();
         }
-        OXA_ASSIGN_OR_RETURN(json::Value usage_wire, encode_usage_wire(md->usage));
-        std::string effective_reason = md->stop_reason;
-        if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
-            effective_reason = std::string(ir::STOP_END_TURN);
-            losses.push_back(make_cc_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
-                "tool_use was downgraded to end_turn because no supported function call remains"));
-        }
-        OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
-        if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
-        if (ordering_degrade_) {
-            losses.push_back(make_cc_loss(
-                "events", "ordering", ir::LOSS_DEGRADED,
-                "N-S-10: the text block after a tool block is normalized ahead of the tool calls; IR source order is not preserved"));
-        }
-        finished_ = true;
-        chunks = std::move(pending_tools_);
-        json::Value delta = json::Value::object();
-        chunks.push_back(make_base_chunk(std::move(delta), fr_res.first,
-                                         std::move(usage_wire)));
-        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        return result;
     }
 
     if (std::holds_alternative<ir::MessageDone>(event)) {

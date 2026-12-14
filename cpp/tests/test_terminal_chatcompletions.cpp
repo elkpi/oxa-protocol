@@ -259,6 +259,42 @@ void stream_invalid_start_tests() {
     CHECK(!result.ok());
 }
 
+std::string signature_loss_path(const std::vector<oxa::ir::Loss>& losses) {
+    for (const auto& loss : losses) {
+        if (loss.field == "signature") return loss.path;
+    }
+    return {};
+}
+
+void stream_terminal_ordinal_rollback_tests() {
+    using oxa::openai::chatcompletions::Options;
+    using oxa::openai::chatcompletions::StreamEncoder;
+    oxa::ir::TextBlock signed_text{"x"};
+    signed_text.signature = "sig";
+    Options opts;
+    opts.terminal_facts = true;
+
+    StreamEncoder with_error(opts);
+    apply_ok(with_error, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!with_error
+               .apply(oxa::ir::MessageDelta{
+                   "end_turn", std::nullopt, oxa::ir::Usage{},
+                   oxa::ir::Terminal{"failed", "failed"}})
+               .ok());
+    auto started = with_error.apply(oxa::ir::ContentBlockStart{0, signed_text});
+    CHECK(started.ok());
+
+    StreamEncoder control(opts);
+    apply_ok(control, oxa::ir::MessageStart{"r", "m"});
+    auto control_start = control.apply(oxa::ir::ContentBlockStart{0, signed_text});
+    CHECK(control_start.ok());
+
+    const std::string error_path = signature_loss_path(started->losses);
+    const std::string control_path = signature_loss_path(control_start->losses);
+    CHECK(error_path == "events[1].block");
+    CHECK(error_path == control_path);
+}
+
 void stream_retry_loss_tests() {
     using oxa::openai::chatcompletions::Options;
     using oxa::openai::chatcompletions::StreamEncoder;
@@ -296,6 +332,7 @@ int main() {
     stream_legacy_tests();
     stream_usage_validation_tests();
     stream_invalid_start_tests();
+    stream_terminal_ordinal_rollback_tests();
     stream_retry_loss_tests();
     std::printf("test_terminal_chatcompletions: all checks passed\n");
     return 0;
