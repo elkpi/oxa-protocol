@@ -131,6 +131,36 @@ void encode_usage_validation_tests() {
     CHECK(!encode_response(overflow).ok());
 }
 
+void tool_name_validation_tests() {
+    using oxa::google::gemini::Options;
+    using oxa::google::gemini::StreamEncoder;
+    auto nonstream = response_with_text("tool_use");
+    nonstream.content.push_back(oxa::ir::ToolUseBlock{"c", "", "{}"});
+    CHECK(!encode_response(nonstream).ok());
+    CHECK(!encode_response_with_terminal(
+               nonstream, oxa::ir::Terminal{"requires_action", "requires_action"})
+               .ok());
+
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    CHECK(!encoder
+               .apply(oxa::ir::ContentBlockStart{
+                   0, oxa::ir::ToolUseBlock{"c", "", "{}"}})
+               .ok());
+    CHECK(!encoder
+               .apply(oxa::ir::ContentBlockStart{
+                   0, oxa::ir::ToolUseBlock{"", "f", "{}"}})
+               .ok());
+    apply_ok(encoder, oxa::ir::ContentBlockStart{0, oxa::ir::ToolUseBlock{"c", "f", "{}"}});
+    apply_ok(encoder, oxa::ir::ContentBlockStop{0});
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "tool_use", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"requires_action", "requires_action"}});
+    CHECK(result.ok());
+}
+
 void stream_terminal_tests() {
     using oxa::google::gemini::Options;
     using oxa::google::gemini::StreamEncoder;
@@ -301,6 +331,7 @@ int main() {
     encode_status_tests();
     encode_requires_action_tests();
     encode_usage_validation_tests();
+    tool_name_validation_tests();
     stream_terminal_tests();
     stream_requires_start_tests();
     stream_legacy_tests();

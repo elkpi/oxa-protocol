@@ -241,6 +241,10 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             parts.push_back(std::move(part));
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
+            if (call->id.empty() || call->name.empty()) {
+                return oxa::invalid_argument("gemini: " + loc +
+                                             " functionCall requires non-empty id and name");
+            }
             if (!*saw_call && !call->signature.has_value()) {
                 losses->push_back(make_loss(loc, "signature", std::string(ir::LOSS_DEGRADED),
                                             "function call history carries no thought signature"));

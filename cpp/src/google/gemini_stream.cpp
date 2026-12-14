@@ -403,6 +403,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             signature_ = thinking->signature.value_or("");
             block_ = start->block;
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&start->block)) {
+            if (call->id.empty() || call->name.empty()) {
+                return oxa::invalid_argument(
+                    "gemini: functionCall requires non-empty id and name");
+            }
             kind_ = "tool";
             tool_seen_ = true;
             signature_ = call->signature.value_or("");
