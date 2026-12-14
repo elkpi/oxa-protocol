@@ -705,6 +705,42 @@ void stream_encoder_ordinal_stability_tests() {
     CHECK(error_path == control_path);
 }
 
+void terminal_field_type_tests() {
+    const std::string_view malformed[] = {
+        R"({"id":"r","object":"response","status":42,"model":"m","output":[]})",
+        R"({"id":"r","object":"response","status":"completed","error":"bad","model":"m","output":[]})",
+        R"({"id":"r","object":"response","status":"incomplete","incomplete_details":{"reason":2},"model":"m","output":[]})",
+        R"({"id":"r","object":"response","status":"completed","error":{"code":5},"model":"m","output":[]})",
+    };
+    for (std::string_view wire : malformed) {
+        CHECK(!decode_response(wire).ok());
+        CHECK(!decode_response_with_terminal(wire).ok());
+    }
+    auto null_error = decode_response_with_terminal(
+        R"({"id":"r","object":"response","status":"completed","error":null,"model":"m","output":[]})");
+    CHECK(null_error.ok());
+    CHECK(null_error->terminal.has_value());
+
+    using oxa::openai::responses::Options;
+    using oxa::openai::responses::StreamDecoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamDecoder decoder(opts);
+    CHECK(decoder.feed(kCreated).ok());
+    const std::size_t losses_before = decoder.losses().size();
+    CHECK(!decoder
+               .feed(std::string_view(
+                   R"({"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":42,"model":"m","output":[]}})"))
+               .ok());
+    CHECK(decoder.losses().size() == losses_before);
+    CHECK(!decoder.terminal().has_value());
+    auto retry = decoder.feed(std::string_view(
+        R"({"type":"response.completed","sequence_number":2,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[]}})"));
+    CHECK(retry.ok());
+    CHECK(decoder.terminal().has_value());
+    CHECK(decoder.flush().ok());
+}
+
 }  // namespace
 
 int main() {
@@ -720,6 +756,7 @@ int main() {
     stream_decoder_status_consistency_tests();
     stream_decoder_refusal_tests();
     stream_decoder_usage_retry_tests();
+    terminal_field_type_tests();
     stream_encoder_terminal_tests();
     stream_encoder_requires_action_tests();
     stream_encoder_legacy_tests();

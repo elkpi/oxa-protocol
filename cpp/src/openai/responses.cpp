@@ -749,6 +749,46 @@ std::pair<std::optional<ir::ToolChoice>, std::vector<ir::Loss>> decode_tool_choi
                             "Responses tool_choice has no IR equivalent")}};
 }
 
+// Terminal-related members are typed by the protocol: a known member with
+// the wrong shape is a structural error, not an unrecognized value (spec/02
+// §4). A null member remains absent.
+Status validate_response_terminal_types(const json::Value& wire,
+                                        std::string_view prefix) {
+    const std::string root(prefix);
+    if (const auto* status = wire.find("status");
+        status != nullptr && !status->is_null() && !status->is_string()) {
+        return invalid_argument("responses: " + root + "status must be a string");
+    }
+    if (const auto* error = wire.find("error"); error != nullptr && !error->is_null()) {
+        if (!error->is_object()) {
+            return invalid_argument("responses: " + root + "error must be an object");
+        }
+        if (const auto* code = error->find("code");
+            code != nullptr && !code->is_null() && !code->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "error.code must be a string");
+        }
+        if (const auto* message = error->find("message");
+            message != nullptr && !message->is_null() && !message->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "error.message must be a string");
+        }
+    }
+    if (const auto* details = wire.find("incomplete_details");
+        details != nullptr && !details->is_null()) {
+        if (!details->is_object()) {
+            return invalid_argument("responses: " + root +
+                                    "incomplete_details must be an object");
+        }
+        if (const auto* reason = details->find("reason");
+            reason != nullptr && !reason->is_null() && !reason->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "incomplete_details.reason must be a string");
+        }
+    }
+    return ok_status();
+}
+
 std::pair<std::string, std::vector<ir::Loss>> decode_status(
     const json::Value& wire, bool has_tool_use, std::string_view prefix = "") {
     const std::string root(prefix);
@@ -2992,6 +3032,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::Value& wire,
                                                   const Options& opts) {
     if (!wire.is_object()) return invalid_argument("responses: response must be an object");
+    OXA_RETURN_IF_ERROR(validate_response_terminal_types(wire, ""));
     std::vector<ir::Loss> losses;
     ir::Response resp;
 
@@ -4475,6 +4516,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         const auto* resp = chunk.find("response");
         if (!resp || !resp->is_object()) return invalid_argument("responses: " + type + " without response");
+        OXA_RETURN_IF_ERROR(validate_response_terminal_types(*resp, "response."));
 
         if (opts_.terminal_facts) {
             const auto* status_value = resp->find("status");
