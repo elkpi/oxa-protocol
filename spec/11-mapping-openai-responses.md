@@ -204,9 +204,9 @@ these losses are rooted at that event's `response` member (for example
 streaming source document nests the response object.
 
 **Extended terminal entries.** `DecodeResponseWithTerminal` (and its JSON
-form) returns the same IR response and losses plus a `Terminal`; a default
-entry returns neither. The companion is derived from the same validated
-response as the IR projection:
+form) returns the same losses plus a `Terminal`; a default entry returns
+neither and keeps its old projection. The companion is derived from the same
+validated response as the IR projection:
 
 | Responses input | Category | Native |
 |---|---|---|
@@ -221,9 +221,14 @@ response as the IR projection:
 
 A refusal signal takes priority over the envelope status when choosing
 `Native`; the distinction between an error-code refusal, refusal content,
-and `status: "failed"` is not preserved beyond `Category`. An unknown status
-keeps the existing `other` stop reason and `unmapped-value` loss and returns
-no companion; it is not a structural error.
+and `status: "failed"` is not preserved beyond `Category`. When a recognized
+envelope status carries refusal content and no error object, the explicit
+entry also returns `stop_reason: "refusal"` so the companion category agrees
+with the response stop reason (the default entry keeps its old projection).
+An unknown status keeps the existing `other` stop reason and `unmapped-value`
+loss and returns no companion; it is not a structural error. A known field
+with the wrong JSON type (`status`, `error`, `error.code`, `error.message`,
+`incomplete_details`, or `incomplete_details.reason`) is a structural error.
 
 `EncodeResponseWithTerminal` consults the companion only there:
 `completed` → `status: "completed"`; `requires_action` →

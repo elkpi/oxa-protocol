@@ -26,7 +26,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writing a success terminal. `requires_action` requires a retained call on
   every target, including Responses streaming; when every call would be
   dropped, the target refuses the companion instead of writing a success
-  terminal. IR JSON and all default entries are unchanged.
+  terminal. IR JSON is unchanged. Default entries keep their existing
+  projections except the structural corrections listed under Fixed.
+
+### Fixed
+
+- Explicit Responses refusal decoding now returns a stop reason and
+  companion category that agree (`refusal`/`refusal`) for a recognized
+  envelope status; an unknown status keeps `other` plus its loss and returns
+  no companion. Applied across Go, TypeScript, Rust, Python, and C++.
+- Streaming terminal validation now rejects negative usage, missing
+  `message_start`, invalid terminal field types, and duplicate `MessageDone`
+  before committing native state, across the five implementations.
+- Anthropic streaming accepts `refusal` terminals again, and C++/Python
+  preserve raw tool-argument bytes while rejecting non-object inputs.
+- Gemini rejects empty function-call ids and names; C++/Rust audit unknown
+  Interactions response members; Chat and Gemini derived token totals and
+  Responses unknown-status losses are structural-error aligned.
 
 ### Changed
 
