@@ -23,6 +23,7 @@ from oxa.ir import (
     ToolUseBlock,
     Usage,
 )
+from oxa.ir.terminal import validate_terminal
 from oxa.openai.responses import (
     StreamDecoder,
     StreamEncoder,
@@ -140,7 +141,7 @@ class DecodeWithTerminalTest(unittest.TestCase):
         self._check(
             "failed + refusal content",
             _wire("failed", output=_refusal_output()),
-            STOP_OTHER,
+            STOP_REFUSAL,
             "refusal",
             "refusal",
             True,
@@ -149,12 +150,39 @@ class DecodeWithTerminalTest(unittest.TestCase):
         self._check(
             "incomplete content_filter + refusal content",
             _wire("incomplete", incomplete_reason="content_filter", output=_refusal_output()),
-            STOP_OTHER,
+            STOP_REFUSAL,
             "refusal",
             "refusal",
             True,
             1,
         )
+        self._check(
+            "incomplete max_output_tokens + refusal content",
+            _wire("incomplete", incomplete_reason="max_output_tokens", output=_refusal_output()),
+            STOP_REFUSAL,
+            "refusal",
+            "refusal",
+            True,
+            0,
+        )
+
+    def test_unknown_status_refusal_has_no_companion(self):
+        resp, terminal, losses = decode_response_with_terminal(
+            _wire("queued", output=_refusal_output())
+        )
+        self.assertEqual(resp.stop_reason, STOP_OTHER)
+        self.assertIsNone(terminal)
+        self.assertEqual(len(losses), 1)
+
+    def test_explicit_refusal_pair_reencodes(self):
+        resp, terminal, _ = decode_response_with_terminal(
+            _wire("failed", output=_refusal_output())
+        )
+        assert terminal is not None
+        validate_terminal(terminal, resp.stop_reason)
+        out, _ = encode_response_with_terminal(resp, terminal)
+        self.assertIsNotNone(out)
+        self.assertEqual(out["status"], "failed")
 
     def test_default_entry_unchanged_for_failed_refusal_content(self):
         resp, losses = decode_response(_wire("failed", output=_refusal_output()))
@@ -164,7 +192,7 @@ class DecodeWithTerminalTest(unittest.TestCase):
     def test_json_entry_matches(self):
         wire = _wire("failed", output=_refusal_output())
         resp, terminal, losses = decode_response_json_with_terminal(json.dumps(wire))
-        self.assertEqual(resp.stop_reason, STOP_OTHER)
+        self.assertEqual(resp.stop_reason, STOP_REFUSAL)
         self.assertIsNotNone(terminal)
         assert terminal is not None
         self.assertEqual(terminal.category, "refusal")
@@ -431,3 +459,42 @@ class EncodeResponsesUsageTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             encode_response_with_terminal(resp, Terminal("completed"))
+
+
+class ResponsesTerminalFieldTypeTest(unittest.TestCase):
+    def test_malformed_terminal_members_are_structural(self):
+        cases = [
+            {"id": "r", "object": "response", "status": 42, "model": "m", "output": []},
+            {"id": "r", "object": "response", "status": "completed", "error": "bad",
+             "model": "m", "output": []},
+            {"id": "r", "object": "response", "status": "incomplete",
+             "incomplete_details": {"reason": 2}, "model": "m", "output": []},
+            {"id": "r", "object": "response", "status": "completed",
+             "error": {"code": 5}, "model": "m", "output": []},
+        ]
+        for wire in cases:
+            with self.subTest(wire=wire):
+                with self.assertRaises(ValueError):
+                    decode_response(wire)
+                with self.assertRaises(ValueError):
+                    decode_response_with_terminal(wire)
+
+    def test_stream_malformed_status_rejected_then_retried(self):
+        dec = StreamDecoder(terminal_facts=True)
+        dec.feed({"type": "response.created", "response": {
+            "id": "r", "model": "m", "status": "in_progress", "output": [],
+        }})
+        before = len(dec.losses())
+        with self.assertRaises(ValueError):
+            dec.feed({"type": "response.completed", "response": {
+                "id": "r", "object": "response", "status": 42, "model": "m", "output": [],
+            }})
+        self.assertEqual(len(dec.losses()), before)
+        self.assertIsNone(dec.terminal)
+        out = dec.feed({"type": "response.completed", "response": {
+            "id": "r", "object": "response", "status": "completed", "model": "m", "output": [],
+        }})
+        delta = next(e for e in out if isinstance(e, MessageDelta))
+        self.assertEqual(delta.stop_reason, STOP_END_TURN)
+        self.assertIsNotNone(delta.terminal)
+        dec.flush()

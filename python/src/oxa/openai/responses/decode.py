@@ -822,10 +822,16 @@ def _usage_details(
 def decode_status(
     wire: dict[str, Any], has_tool_use: bool, prefix: str = ""
 ) -> tuple[str, list[Loss]]:
-    if wire.get("error"):
-        error = wire["error"]
+    error = wire.get("error")
+    if error is not None and not isinstance(error, dict):
+        raise ValueError("responses: error must be an object")
+    if error is not None:
         code = error.get("code")
-        msg = error.get("message", "")
+        message = error.get("message", "")
+        if code is not None and not isinstance(code, str):
+            raise ValueError("responses: error.code must be a string")
+        if message is not None and not isinstance(message, str):
+            raise ValueError("responses: error.message must be a string")
         if code == "refusal":
             return STOP_REFUSAL, []
         return (
@@ -835,19 +841,27 @@ def decode_status(
                     f"{prefix}error",
                     "error",
                     LOSS_UNSUPPORTED_SEMANTIC,
-                    f"failed Responses response carries error {code!r}: {msg}",
+                    f"failed Responses response carries error {code!r}: {message}",
                 )
             ],
         )
 
-    status = wire.get("status", "")
+    status_value = wire.get("status")
+    if status_value is not None and not isinstance(status_value, str):
+        raise ValueError("responses: status must be a string")
+    status = status_value or ""
     if status == STATUS_COMPLETED:
         return (STOP_TOOL_USE if has_tool_use else STOP_END_TURN), []
     if status == STATUS_INCOMPLETE:
-        reason = ""
-        inc = wire.get("incomplete_details")
-        if isinstance(inc, dict):
-            reason = inc.get("reason", "")
+        details = wire.get("incomplete_details")
+        if details is not None and not isinstance(details, dict):
+            raise ValueError("responses: incomplete_details must be an object")
+        reason_value = details.get("reason") if isinstance(details, dict) else None
+        if reason_value is not None and not isinstance(reason_value, str):
+            raise ValueError(
+                "responses: incomplete_details.reason must be a string"
+            )
+        reason = reason_value or ""
         if reason == INCOMPLETE_REASON_MAX_OUTPUT_TOKENS:
             return STOP_MAX_TOKENS, []
         return STOP_OTHER, [
@@ -1114,14 +1128,22 @@ def derive_terminal(wire: dict[str, Any], stop: str) -> Terminal | None:
     return None
 
 
-def _attach_terminal(wire: dict[str, Any], resp: Response) -> Terminal | None:
-    terminal = derive_terminal(wire, resp.stop_reason)
-    # A refusal body without an error object takes priority over the envelope
-    # status (spec/11), matching the streaming decoder even when the status is
-    # failed or incomplete (which keep the default StopOther projection).
-    if wire.get("error") is None and any(isinstance(b, RefusalBlock) for b in resp.content):
-        terminal = Terminal(TERMINAL_REFUSAL, "refusal")
-    return terminal
+def _attach_terminal(
+    wire: dict[str, Any], resp: Response
+) -> tuple[Response, Terminal | None]:
+    """Attach the explicit-entry companion and align the returned stop reason.
+
+    A refusal body without an error object takes priority over a recognized
+    envelope status (spec/11); the response stop reason is updated so the
+    companion category agrees with it. A default entry is untouched, and an
+    unknown status keeps ``other`` plus its loss with no companion.
+    """
+    status = wire.get("status")
+    recognized = status in (STATUS_COMPLETED, STATUS_INCOMPLETE, STATUS_FAILED)
+    has_refusal = any(isinstance(b, RefusalBlock) for b in resp.content)
+    if wire.get("error") is None and has_refusal and recognized:
+        resp = replace(resp, stop_reason=STOP_REFUSAL)
+    return resp, derive_terminal(wire, resp.stop_reason)
 
 
 def decode_response_with_terminal(
@@ -1129,7 +1151,8 @@ def decode_response_with_terminal(
 ) -> tuple[Response, Terminal | None, list[Loss]]:
     """``decode_response`` plus the native terminal companion (spec/11, spec/22)."""
     resp, losses = decode_response(wire, raw_text, table)
-    return resp, _attach_terminal(wire, resp), losses
+    resp, terminal = _attach_terminal(wire, resp)
+    return resp, terminal, losses
 
 
 def decode_response_json_with_terminal(
@@ -1138,4 +1161,5 @@ def decode_response_json_with_terminal(
     """``decode_response_json`` plus the native terminal companion (spec/11)."""
     document = RawDocument(raw_text)
     resp, losses = decode_response(document.data, document, table)
-    return resp, _attach_terminal(document.data, resp), losses
+    resp, terminal = _attach_terminal(document.data, resp)
+    return resp, terminal, losses
