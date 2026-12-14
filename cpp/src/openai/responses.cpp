@@ -5461,9 +5461,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("responses: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_block_index_));
         }
-        next_block_index_++;
+        // Commit the block index only after the block is accepted, so a
+        // rejected structural start leaves the stream position unchanged.
+        const auto accept = [this]() { ++next_block_index_; };
         if (const auto* tb = std::get_if<ir::TextBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_text_block(cbs->index, *tb, ordinal));
+            accept();
             if (tb->signature && !tb->signature->empty()) {
                 active_block_->part_signature_reported = true;
                 res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
@@ -5472,26 +5475,32 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* ws = std::get_if<ir::WebSearchCallBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_web_search_block(cbs->index, *ws));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ci = std::get_if<ir::CompactionItemBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_compaction_block(cbs->index, *ci));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ec = std::get_if<ir::EncryptedContentBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_encrypted_content_block(cbs->index, *ec));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (std::holds_alternative<ir::RedactedThinkingBlock>(cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_redacted_block(cbs->index, ordinal));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_thinking_block(cbs->index, *thinking, ordinal));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_function_call_block(cbs->index, *tu));
+            accept();
             ++tool_calls_;
             if (tu->signature && !tu->signature->empty()) {
                 active_block_->part_signature_reported = true;
@@ -5501,16 +5510,19 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_custom_tool_call_block(cbs->index, *custom));
+            accept();
             ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_apply_patch_call_block(cbs->index, *ap));
+            accept();
             ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* apr = std::get_if<ir::ApplyPatchToolResultBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_apply_patch_result_block(cbs->index, *apr));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         return invalid_argument("responses: ContentBlockStart carries unsupported block");

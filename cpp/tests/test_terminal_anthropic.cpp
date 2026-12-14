@@ -284,11 +284,21 @@ void stream_invalid_start_tests() {
                .apply(oxa::ir::ContentBlockStart{
                    0, oxa::ir::ToolUseBlock{"", "f", "{}"}})
                .ok());
+    auto retried_start =
+        encoder.apply(oxa::ir::ContentBlockStart{0, oxa::ir::TextBlock{"ok"}});
+    CHECK(retried_start.ok());
+    auto retried_stop = encoder.apply(oxa::ir::ContentBlockStop{0});
+    CHECK(retried_stop.ok());
     CHECK(!encoder
                .apply(oxa::ir::MessageDelta{
                    "tool_use", std::nullopt, oxa::ir::Usage{},
                    oxa::ir::Terminal{"requires_action", "requires_action"}})
                .ok());
+    auto completed = encoder.apply(oxa::ir::MessageDelta{
+        "end_turn", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"completed", "completed"}});
+    CHECK(completed.ok());
+    CHECK(encoder.apply(oxa::ir::MessageDone{}).ok());
 }
 
 }  // namespace

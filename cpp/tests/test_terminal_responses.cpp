@@ -671,10 +671,20 @@ void stream_encoder_invalid_start_tests() {
                    0, oxa::ir::ApplyPatchToolUseBlock{
                           "", "completed", oxa::ir::DeleteFileOperation{"a"}}})
                .ok());
-    auto result = encoder.apply(oxa::ir::MessageDelta{
+    auto retried_start =
+        encoder.apply(oxa::ir::ContentBlockStart{0, oxa::ir::TextBlock{"ok"}});
+    CHECK(retried_start.ok());
+    auto retried_stop = encoder.apply(oxa::ir::ContentBlockStop{0});
+    CHECK(retried_stop.ok());
+    auto need = encoder.apply(oxa::ir::MessageDelta{
         "tool_use", std::nullopt, oxa::ir::Usage{},
         oxa::ir::Terminal{"requires_action", "completed"}});
-    CHECK(!result.ok());
+    CHECK(!need.ok());
+    auto completed = encoder.apply(oxa::ir::MessageDelta{
+        "end_turn", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"completed", "completed"}});
+    CHECK(completed.ok());
+    CHECK(encoder.apply(oxa::ir::MessageDone{}).ok());
 }
 
 void stream_encoder_ordinal_stability_tests() {

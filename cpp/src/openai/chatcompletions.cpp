@@ -2594,7 +2594,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("chatcompletions: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_ir_index_));
         }
-        next_ir_index_++;
+        // Commit the IR index only after the block is accepted, so a rejected
+        // structural start leaves the stream position unchanged.
+        const auto accept = [this]() { ++next_ir_index_; };
         if (const auto* tb = std::get_if<ir::TextBlock>(&cbs->block)) {
             if (tool_seen_) {
                 ordering_degrade_ = true;
@@ -2616,6 +2618,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     "anthropic text citations; the target face cannot preserve source locations and replay metadata"));
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (std::holds_alternative<ir::RedactedThinkingBlock>(cbs->block) || std::holds_alternative<ir::EncryptedContentBlock>(cbs->block) || std::holds_alternative<ir::WebSearchCallBlock>(cbs->block)) {
@@ -2631,6 +2634,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
@@ -2644,6 +2648,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                                               "Chat Completions carries no signature field on content parts or tool_calls"));
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
@@ -2669,6 +2674,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 }
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
@@ -2685,6 +2691,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.tool_input = custom->input;
             act.native_index = next_native_tool_++;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
@@ -2694,6 +2701,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tools are not implemented by this profile"));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* apr = std::get_if<ir::ApplyPatchToolResultBlock>(&cbs->block)) {
@@ -2702,6 +2710,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tool results are not implemented by this profile"));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (std::holds_alternative<ir::CompactionItemBlock>(cbs->block) ||
@@ -2714,6 +2723,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         return invalid_argument("chatcompletions: ContentBlockStart carries unsupported block");

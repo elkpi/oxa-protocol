@@ -2715,6 +2715,25 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("anthropic: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_ir_index_));
         }
+        // Validate the block's required fields before committing the IR index
+        // or native block lifecycle, so a rejected start can be retried.
+        if (const auto* custom_check = std::get_if<ir::CustomToolUseBlock>(&cbs->block);
+            custom_check != nullptr &&
+            (custom_check->id.empty() || custom_check->name.empty())) {
+            return invalid_argument(
+                "anthropic: ContentBlockStart custom_tool_use id and name are required");
+        }
+        if (const auto* tool_check = std::get_if<ir::ToolUseBlock>(&cbs->block);
+            tool_check != nullptr) {
+            if (tool_check->id.empty()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use id is required");
+            }
+            if (tool_check->name.empty()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use name is required");
+            }
+        }
         next_ir_index_++;
         block_open_ = true;
         open_ir_index_ = cbs->index;
