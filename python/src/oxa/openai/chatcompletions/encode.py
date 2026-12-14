@@ -31,6 +31,7 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    validate_usage,
     derived_usage_total,
 )
 from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
@@ -512,6 +513,7 @@ def encode_response_with_terminal(
     ``refusal``; other categories are refused with one loss.
     """
     validate_terminal(terminal, resp.stop_reason)
+    validate_usage(resp.usage)
     category = terminal.category
     if category in ("completed", "refusal"):
         return encode_response(resp, table)

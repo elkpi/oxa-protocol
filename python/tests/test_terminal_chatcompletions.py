@@ -1,6 +1,7 @@
 """Chat Completions explicit terminal entries (spec/10, spec/21)."""
 
 import unittest
+from dataclasses import replace
 
 from oxa.ir import (
     STOP_END_TURN,
@@ -14,6 +15,7 @@ from oxa.ir import (
     MessageDelta,
     MessageDone,
     MessageStart,
+    OutputTokensDetails,
     RefusalBlock,
     Response,
     Terminal,
@@ -112,6 +114,16 @@ class ChatDerivedTotalTest(unittest.TestCase):
             id="r", model="m", content=[TextBlock(text="x")],
             stop_reason=STOP_END_TURN,
             usage=Usage(input_tokens=2**63 - 1, output_tokens=1),
+        )
+        with self.assertRaises(ValueError):
+            encode_response_with_terminal(resp, Terminal("completed"))
+
+
+class ChatExplicitUsageTest(unittest.TestCase):
+    def test_negative_usage_detail_rejected(self):
+        resp = replace(
+            _resp([TextBlock(text="hi")], STOP_END_TURN),
+            usage=Usage(output_tokens_details=OutputTokensDetails(reasoning_tokens=-1)),
         )
         with self.assertRaises(ValueError):
             encode_response_with_terminal(resp, Terminal("completed"))
