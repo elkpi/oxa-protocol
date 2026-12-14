@@ -69,7 +69,13 @@ void refusal_priority_tests() {
     expect_terminal(failed_refusal, "refusal", "refusal", 1);
     auto explicit_result = decode_response_with_terminal(failed_refusal);
     CHECK(explicit_result.ok());
-    CHECK(explicit_result->value.stop_reason == "other");
+    CHECK(explicit_result->value.stop_reason == "refusal");
+    CHECK(oxa::ir::validate_terminal(*explicit_result->terminal,
+                                     explicit_result->value.stop_reason)
+              .ok());
+    auto replay = encode_response_with_terminal(explicit_result->value,
+                                                *explicit_result->terminal);
+    CHECK(replay.ok());
     auto default_result = decode_response(failed_refusal);
     CHECK(default_result.ok());
     CHECK(default_result->value.stop_reason == "other");
@@ -78,6 +84,30 @@ void refusal_priority_tests() {
     const std::string_view incomplete_refusal =
         R"({"id":"r","object":"response","status":"incomplete","incomplete_details":{"reason":"content_filter"},"model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}]})";
     expect_terminal(incomplete_refusal, "refusal", "refusal", 1);
+    auto incomplete_result = decode_response_with_terminal(incomplete_refusal);
+    CHECK(incomplete_result.ok());
+    CHECK(incomplete_result->value.stop_reason == "refusal");
+    CHECK(oxa::ir::validate_terminal(*incomplete_result->terminal,
+                                     incomplete_result->value.stop_reason)
+              .ok());
+
+    const std::string_view incomplete_max_tokens_refusal =
+        R"({"id":"r","object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}]})";
+    auto max_tokens_result = decode_response_with_terminal(incomplete_max_tokens_refusal);
+    CHECK(max_tokens_result.ok());
+    CHECK(max_tokens_result->value.stop_reason == "refusal");
+    CHECK(max_tokens_result->terminal.has_value());
+    CHECK(oxa::ir::validate_terminal(*max_tokens_result->terminal,
+                                     max_tokens_result->value.stop_reason)
+              .ok());
+
+    const std::string_view unknown_refusal =
+        R"({"id":"r","object":"response","status":"queued","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}]})";
+    auto unknown_result = decode_response_with_terminal(unknown_refusal);
+    CHECK(unknown_result.ok());
+    CHECK(!unknown_result->terminal.has_value());
+    CHECK(unknown_result->value.stop_reason == "other");
+    CHECK(unknown_result->losses.size() == 1);
 }
 
 void unknown_status_tests() {

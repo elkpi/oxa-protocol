@@ -3256,9 +3256,9 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
     const json::Value& wire, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
     // A refusal signal takes priority over the envelope status when choosing
-    // the companion (spec/11). The default stop projection keeps a failed or
-    // incomplete status at StopOther, so lift refusal content to StopRefusal
-    // for the companion only; a non-refusal envelope error keeps precedence.
+    // both the companion and the returned stop reason (spec/11). A default
+    // entry keeps its old projection; the explicit entry must return a
+    // companion whose category agrees with the response stop reason.
     std::string terminal_stop = conversion.value.stop_reason;
     const auto* err = wire.find("error");
     const bool has_error_object = err != nullptr && err->is_object();
@@ -3267,8 +3267,18 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
                     [](const ir::Block& block) {
                         return std::holds_alternative<ir::RefusalBlock>(block);
                     });
-    if (!has_error_object && has_refusal) {
-        terminal_stop = std::string(ir::STOP_REFUSAL);
+    const std::string status =
+        [&wire]() {
+            const auto* status_value = wire.find("status");
+            return status_value != nullptr && status_value->is_string()
+                       ? status_value->as_string()
+                       : std::string();
+        }();
+    const bool recognized_status =
+        status == "completed" || status == "incomplete" || status == "failed";
+    if (!has_error_object && has_refusal && recognized_status) {
+        conversion.value.stop_reason = std::string(ir::STOP_REFUSAL);
+        terminal_stop = conversion.value.stop_reason;
     }
     return ir::TerminalConversion<ir::Response>{
         std::move(conversion.value), derive_terminal(wire, terminal_stop),
