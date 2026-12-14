@@ -104,6 +104,13 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
 
+// Explicit entries: the same IR response and losses plus a non-document
+// terminal companion (spec/11 Extended terminal entries).
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts = {});
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    std::string_view wire_json, const Options& opts = {});
+
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
 

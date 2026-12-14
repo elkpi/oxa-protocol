@@ -791,7 +791,56 @@ std::pair<std::string, std::vector<ir::Loss>> decode_status(
             "failed Responses response carries no error object"));
         return {std::string(ir::STOP_OTHER), losses};
     }
+    losses.push_back(make_resp_loss(
+        root + "status", "status", ir::LOSS_UNMAPPED_VALUE,
+        "Responses status \"" + st + "\" has no IR equivalent"));
     return {std::string(ir::STOP_OTHER), losses};
+}
+
+// The companion is derived from the same validated response as the IR
+// projection (spec/11 Extended terminal entries).
+std::optional<ir::Terminal> derive_terminal(const json::Value& wire,
+                                            std::string_view stop) {
+    std::optional<std::string> status;
+    if (const auto* sv = wire.find("status"); sv != nullptr && sv->is_string()) {
+        status = sv->as_string();
+    }
+    if (stop == ir::STOP_REFUSAL) {
+        return ir::Terminal{std::string(ir::TERMINAL_REFUSAL), std::string("refusal")};
+    }
+    if (stop == ir::STOP_TOOL_USE) {
+        return ir::Terminal{std::string(ir::TERMINAL_REQUIRES_ACTION), status};
+    }
+    if (stop == ir::STOP_MAX_TOKENS) {
+        return ir::Terminal{std::string(ir::TERMINAL_INCOMPLETE),
+                            std::string("max_output_tokens")};
+    }
+    if (stop == ir::STOP_END_TURN || stop == ir::STOP_STOP_SEQUENCE) {
+        return ir::Terminal{std::string(ir::TERMINAL_COMPLETED), status};
+    }
+    if (stop != ir::STOP_OTHER) return std::nullopt;
+
+    if (const auto* err = wire.find("error"); err != nullptr && err->is_object()) {
+        return ir::Terminal{std::string(ir::TERMINAL_FAILED), std::string("failed")};
+    }
+    if (status.has_value() && *status == "failed") {
+        return ir::Terminal{std::string(ir::TERMINAL_FAILED), std::string("failed")};
+    }
+    if (status.has_value() && *status == "incomplete") {
+        std::optional<std::string> native;
+        if (const auto* details = wire.find("incomplete_details");
+            details != nullptr && details->is_object()) {
+            if (const auto* reason = details->find("reason");
+                reason != nullptr && reason->is_string()) {
+                if (reason->as_string() == "max_output_tokens" ||
+                    reason->as_string() == "content_filter") {
+                    native = reason->as_string();
+                }
+            }
+        }
+        return ir::Terminal{std::string(ir::TERMINAL_INCOMPLETE), std::move(native)};
+    }
+    return std::nullopt;
 }
 
 std::vector<ir::Block> decode_reasoning_summary(
@@ -3201,6 +3250,35 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts) {
     OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
     return decode_response(v, opts);
+}
+
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    // A refusal signal takes priority over the envelope status when choosing
+    // the companion (spec/11). The default stop projection keeps a failed or
+    // incomplete status at StopOther, so lift refusal content to StopRefusal
+    // for the companion only; a non-refusal envelope error keeps precedence.
+    std::string terminal_stop = conversion.value.stop_reason;
+    const auto* err = wire.find("error");
+    const bool has_error_object = err != nullptr && err->is_object();
+    const bool has_refusal =
+        std::any_of(conversion.value.content.begin(), conversion.value.content.end(),
+                    [](const ir::Block& block) {
+                        return std::holds_alternative<ir::RefusalBlock>(block);
+                    });
+    if (!has_error_object && has_refusal) {
+        terminal_stop = std::string(ir::STOP_REFUSAL);
+    }
+    return ir::TerminalConversion<ir::Response>{
+        std::move(conversion.value), derive_terminal(wire, terminal_stop),
+        std::move(conversion.losses)};
+}
+
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
+    return decode_response_with_terminal(v, opts);
 }
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
