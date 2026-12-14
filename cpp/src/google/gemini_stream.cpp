@@ -355,6 +355,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
 StreamEncoder::StreamEncoder(Options opts) : opts_(std::move(opts)) {}
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
+    const bool is_start = std::holds_alternative<ir::MessageStart>(event);
+    const bool is_done = std::holds_alternative<ir::MessageDone>(event);
+    if (!started_ && !is_start && !is_done) {
+        return oxa::invalid_argument("gemini: stream must start with message_start");
+    }
     const std::size_t ordinal = ordinal_++;
     std::vector<json::Value> chunks;
     std::vector<ir::Loss> losses;

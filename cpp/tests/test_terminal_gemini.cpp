@@ -199,6 +199,30 @@ void stream_terminal_tests() {
     }
 }
 
+void stream_requires_start_tests() {
+    using oxa::google::gemini::Options;
+    using oxa::google::gemini::StreamEncoder;
+    Options opts;
+    opts.terminal_facts = true;
+    StreamEncoder encoder(opts);
+    CHECK(!encoder
+               .apply(oxa::ir::MessageDelta{
+                   "end_turn", std::nullopt, oxa::ir::Usage{},
+                   oxa::ir::Terminal{"completed", "completed"}})
+               .ok());
+    CHECK(!encoder
+               .apply(oxa::ir::MessageDelta{
+                   "other", std::nullopt, oxa::ir::Usage{},
+                   oxa::ir::Terminal{"failed", "failed"}})
+               .ok());
+    apply_ok(encoder, oxa::ir::MessageStart{"r", "m"});
+    auto result = encoder.apply(oxa::ir::MessageDelta{
+        "end_turn", std::nullopt, oxa::ir::Usage{},
+        oxa::ir::Terminal{"completed", "completed"}});
+    CHECK(result.ok());
+    CHECK(result->value.size() == 1);
+}
+
 void stream_legacy_tests() {
     using oxa::google::gemini::StreamEncoder;
     StreamEncoder encoder;
@@ -278,6 +302,7 @@ int main() {
     encode_requires_action_tests();
     encode_usage_validation_tests();
     stream_terminal_tests();
+    stream_requires_start_tests();
     stream_legacy_tests();
     stream_usage_validation_tests();
     stream_unsupported_block_tests();
