@@ -427,6 +427,10 @@ class StreamDecoder:
         if "usage" in interaction:
             usage, losses = _usage(interaction["usage"])
             self._losses.extend(losses)
+        try:
+            validate_usage(usage)
+        except ValueError as exc:
+            raise InteractionsStreamError(str(exc)) from exc
         events: list[Event] = []
         if self._open:
             events.extend(self._stop())

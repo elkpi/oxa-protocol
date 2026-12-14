@@ -243,6 +243,22 @@ class StreamInteractionsTerminalTest(unittest.TestCase):
         out, _ = enc.apply(MessageDelta(stop_reason=STOP_OTHER, usage=Usage(), terminal=Terminal("failed", "failed")))
         self.assertEqual(out[-1]["interaction"]["status"], "failed")
 
+    def test_decoder_negative_usage_retry(self):
+        dec = StreamDecoder(terminal_facts=True)
+        dec.feed(_created_event())
+        dec.feed({"event_type": "step.start", "index": 0, "step": {"type": "model_output"}})
+        dec.feed({"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "hi"}})
+        before = len(dec.losses())
+        with self.assertRaises(InteractionsStreamError):
+            dec.feed({"event_type": "interaction.completed", "interaction": {
+                "status": "failed", "usage": {"total_input_tokens": -1},
+            }})
+        self.assertEqual(len(dec.losses()), before)
+        out = dec.feed({"event_type": "interaction.completed", "interaction": {"status": "failed"}})
+        self.assertEqual(len(out), 3)
+        self.assertEqual(len(dec.losses()), before + 1)
+        dec.flush()
+
 
 if __name__ == "__main__":
     unittest.main()
