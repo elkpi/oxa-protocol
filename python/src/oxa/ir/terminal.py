@@ -20,7 +20,7 @@ _INT64_MAX = 2**63 - 1
 
 # The set of IR stop reasons each terminal category may accompany.
 _ALLOWED_STOPS: dict[str, frozenset[str]] = {
-    "completed": frozenset({"end_turn", "stop_sequence"}),
+    "completed": frozenset({"end_turn"}),
     "requires_action": frozenset({"tool_use"}),
     "incomplete": frozenset({"max_tokens", "other"}),
     "failed": frozenset({"other"}),

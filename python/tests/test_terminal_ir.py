@@ -73,7 +73,6 @@ class ValidateTerminalTest(unittest.TestCase):
     def test_ok_combinations(self):
         cases = [
             ("completed", "end_turn"),
-            ("completed", "stop_sequence"),
             ("requires_action", "tool_use"),
             ("incomplete", "max_tokens"),
             ("incomplete", "other"),
@@ -89,6 +88,7 @@ class ValidateTerminalTest(unittest.TestCase):
     def test_mismatches(self):
         for category, stop in [
             ("completed", "tool_use"),
+            ("completed", "stop_sequence"),
             ("failed", "end_turn"),
             ("refusal", "other"),
         ]:
