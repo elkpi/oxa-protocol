@@ -27,6 +27,8 @@ import type {
 import {
   classifyToolCalls,
   planStrictRequest,
+  requestSignatureGate,
+  requestSignatureRef,
   responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
@@ -34,6 +36,8 @@ import {
   validateUsage,
   type ConversionResultWithSignatureBindings,
   type ConversionResultWithTerminal,
+  type SignatureBinding,
+  type SignatureGate,
   type SignatureOrigin,
   type Terminal,
 } from "../../ir/index.js";
@@ -47,6 +51,11 @@ export interface InteractionsOptions {
   readonly terminalFacts?: boolean;
   /** Declares the protocol of unbound request signatures. */
   readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface InteractionsEncodeOptions extends InteractionsOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 const servers = new Set([
@@ -427,7 +436,7 @@ export function decodeTerminalStatus(status: string): Terminal | undefined {
  * needs no response format name. */
 export function encodeRequestStrictSchema(
   request: Request,
-  options: InteractionsOptions = {},
+  options: InteractionsEncodeOptions = {},
 ): StrictConversionResult<JsonObject> {
   // N-SC-12: structural errors outrank a schema refusal. Probe only when the
   // plan refuses, so a successful strict encode runs once and maps the model
@@ -445,9 +454,15 @@ export function encodeRequestStrictSchema(
 
 export function encodeRequest(
   request: Request,
-  options: InteractionsOptions = {},
+  options: InteractionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
+  const gate = requestSignatureGate(
+    request,
+    "interactions",
+    "interactions",
+    options,
+  );
   const out: Record<string, JsonValue> = {
     model: mapModel(options.modelMapper, request.model),
   };
@@ -466,7 +481,7 @@ export function encodeRequest(
         return block.text;
       })
       .join("\n\n");
-  const requestStepValues = requestSteps(request.messages, losses);
+  const requestStepValues = requestSteps(request.messages, losses, gate);
   if (!requestStepValues.length)
     fail("interactions: request has no encodable input");
   if ((requestStepValues[0] as JsonObject).type !== "user_input")
@@ -1300,6 +1315,7 @@ function validate(messages: readonly Message[]): void {
 function requestSteps(
   messages: readonly Message[],
   losses: Loss[],
+  gate?: SignatureGate,
 ): JsonValue[] {
   const stepsOut: JsonValue[] = [];
   messages.forEach((message, i) => {
@@ -1355,9 +1371,32 @@ function requestSteps(
             type: "model_output",
             content: [{ type: "text", text: block.text }],
           });
-        } else if (block.type === "thinking")
-          stepsOut.push(encodeThought(block));
-        else if (block.type === "tool_use") {
+        } else if (block.type === "thinking") {
+          const path = `messages[${i}].content[${j}]`;
+          let signature = block.signature;
+          let rejected = false;
+          if (gate !== undefined) {
+            const resolved = gate.resolve(
+              requestSignatureRef(i, j),
+              block,
+              path,
+            );
+            if (resolved.loss !== undefined) {
+              losses.push(resolved.loss);
+              rejected = true;
+            }
+            signature =
+              resolved.signature === "" ? undefined : resolved.signature;
+          }
+          if (!(rejected && !block.thinking))
+            stepsOut.push(
+              encodeThought(
+                signature === undefined
+                  ? { type: "thinking", thinking: block.thinking }
+                  : { type: "thinking", thinking: block.thinking, signature },
+              ),
+            );
+        } else if (block.type === "tool_use") {
           if (!block.id || !block.name)
             fail("interactions: tool_use requires id and name");
           if (block.signature)
