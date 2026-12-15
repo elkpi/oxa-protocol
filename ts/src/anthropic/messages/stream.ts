@@ -1,6 +1,7 @@
 import { OxaError } from "../../error.js";
 import {
   classifyToolCalls,
+  createSignatureCollector,
   encodeUsageInteger,
   parseUsageInteger,
   terminalNotEncodableLoss,
@@ -10,6 +11,9 @@ import {
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type SignatureOrigin,
   type StopReason,
   type Terminal,
   type TextCitation,
@@ -39,11 +43,15 @@ import type { AnthropicStreamEvent } from "./types.js";
 
 export interface AnthropicStreamDecoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 /** Incrementally converts Anthropic Messages event objects to IR events. */
 export class AnthropicStreamDecoder {
   readonly #modelMapper: ModelMapper | undefined;
+  readonly #signatures: SignatureCollector | undefined;
   #losses: Loss[] = [];
   #started = false;
   #stopped = false;
@@ -72,6 +80,7 @@ export class AnthropicStreamDecoder {
 
   constructor(options: AnthropicStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#signatures = createSignatureCollector("anthropic", options);
   }
 
   Feed(event: AnthropicStreamEvent): readonly Event[] {
@@ -81,6 +90,7 @@ export class AnthropicStreamDecoder {
     const audit = auditWire(event, ANTHROPIC_STREAM_EVENT, droppedUnits(added));
     const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
+    this.#signatures?.observe(events);
     return events;
   }
 
@@ -126,6 +136,10 @@ export class AnthropicStreamDecoder {
 
   Losses(): readonly Loss[] {
     return [...this.#losses];
+  }
+
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 
   #messageStart(event: AnthropicStreamEvent): readonly Event[] {

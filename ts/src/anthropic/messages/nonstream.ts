@@ -25,6 +25,7 @@ import {
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
+  responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
@@ -36,6 +37,8 @@ import {
   validateRequest,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
+  type ConversionResultWithSignatureBindings,
+  type SignatureOrigin,
 } from "../../ir/index.js";
 import {
   auditWire,
@@ -303,6 +306,8 @@ function extractCustomInput(input: JsonObject): string | undefined {
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** Declares the protocol of unbound request signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 export function decodeRequest(
@@ -726,6 +731,28 @@ export function decodeResponseJSON(
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
+}
+
+/** Explicit Anthropic decode entry returning native signature bindings. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    bindings: responseSignatureBindings(result.value, "anthropic"),
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  return decodeResponseWithSignatureBindings(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
 }
 
 function decodeResponseObject(
