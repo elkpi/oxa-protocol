@@ -5,6 +5,8 @@ import {
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
   responseFormatHost,
   terminalNotEncodableLoss,
   toolHost,
@@ -15,6 +17,8 @@ import {
   type Block,
   type Request,
   type Response,
+  type SignatureBinding,
+  type SignatureGate,
   type StrictRequestPlan,
   type Terminal,
 } from "../../ir/index.js";
@@ -36,6 +40,11 @@ import type {
 } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
+
+export interface GeminiEncodeOptions extends GeminiOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
+}
 
 type Call = { readonly name: string; readonly native: boolean };
 function fail(message: string): never {
@@ -74,17 +83,36 @@ function encodeParts(
   calls: Map<string, Call>,
   losses: Loss[],
   allowAudio = false,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonObject[] {
   const parts: JsonObject[] = [];
   let sawCall = false;
   for (const [i, block] of blocks.entries()) {
     const loc = `${path}[${i}]`;
+    const resolved =
+      gate !== undefined && messageIndex !== undefined
+        ? gate.resolve(requestSignatureRef(messageIndex, i), block, loc)
+        : undefined;
+    if (resolved?.loss !== undefined) losses.push(resolved.loss);
+    const originalSignature =
+      block.type === "text" ||
+      block.type === "thinking" ||
+      block.type === "tool_use"
+        ? block.signature
+        : undefined;
+    const signature =
+      resolved === undefined
+        ? originalSignature
+        : resolved.signature === ""
+          ? undefined
+          : resolved.signature;
     switch (block.type) {
       case "text":
         if (
           blocks.length > 1 &&
           block.text === "" &&
-          block.signature === undefined &&
+          signature === undefined &&
           !block.citations?.length &&
           !block.native?.length
         )
@@ -98,18 +126,14 @@ function encodeParts(
           });
         parts.push({
           text: block.text,
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       case "thinking":
         parts.push({
           text: block.thinking,
           thought: true,
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       case "audio":
@@ -177,7 +201,7 @@ function encodeParts(
       case "tool_use": {
         if (block.id === "" || block.name === "")
           fail(`${loc} functionCall requires non-empty id and name`);
-        if (!sawCall && block.signature === undefined)
+        if (!sawCall && !block.signature)
           losses.push({
             path: loc,
             field: "signature",
@@ -199,9 +223,7 @@ function encodeParts(
             name: block.name,
             args,
           },
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       }
@@ -283,8 +305,11 @@ function encodeParts(
   return parts;
 }
 
-export function encodeRequest(req: Request): ConversionResult<JsonObject> {
-  return encodeRequestWithPlan(req, undefined);
+export function encodeRequest(
+  req: Request,
+  options: GeminiEncodeOptions = {},
+): ConversionResult<JsonObject> {
+  return encodeRequestWithPlan(req, undefined, options);
 }
 
 /** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
@@ -293,6 +318,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
  * refusal has no value and only its refusal losses. */
 export function encodeRequestStrictSchema(
   req: Request,
+  options: GeminiEncodeOptions = {},
 ): StrictConversionResult<JsonObject> {
   // N-SC-12: a structural error from the default encoder outranks a schema
   // refusal. Probe only when the plan refuses, so a successful encode runs once.
@@ -304,10 +330,10 @@ export function encodeRequestStrictSchema(
     responseFormatNameRequired: false,
   });
   if (!plan.request) {
-    encodeRequest(req);
+    encodeRequest(req, options);
     return { value: null, losses: plan.losses };
   }
-  return encodeRequestWithPlan(plan.request, plan);
+  return encodeRequestWithPlan(plan.request, plan, options);
 }
 
 function encodeRequestWithPlan(
@@ -315,8 +341,10 @@ function encodeRequestWithPlan(
   // plan, when set, is the strict-schema plan whose hosts select the schema
   // member of each site.
   plan: StrictRequestPlan | undefined,
+  options: GeminiEncodeOptions,
 ): ConversionResult<JsonObject> {
   validateRequest(req);
+  const gate = requestSignatureGate(req, "generate_content", "gemini", options);
   const losses: Loss[] = [];
   const calls = new Map<string, Call>();
   for (const message of req.messages)
@@ -336,6 +364,8 @@ function encodeRequestWithPlan(
       calls,
       losses,
       message.role !== "assistant",
+      gate,
+      i,
     );
     const last = contents.at(-1);
     if (last !== undefined && last.role === role && !last.hasResults) {

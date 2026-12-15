@@ -4,17 +4,30 @@ import test from "node:test";
 import {
   bindSignature,
   callFingerprint,
+  moveSignatureBinding,
+  requestSignatureRef,
   responseSignatureRef,
   signatureBindingMatches,
   signatureFingerprint,
+  type Block,
+  type Request,
   type Response,
 } from "../src/ir/index.js";
-import { jsonText, parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  jsonText,
+  parseJson,
+  stringifyJson,
+  type JsonObject,
+} from "../src/json/index.js";
 import {
   decodeResponseJSONWithSignatureBindings,
   decodeResponseWithSignatureBindings,
+  encodeRequest,
+  encodeRequestStrictSchema,
   GeminiStreamDecoder,
 } from "../src/google/gemini/index.js";
+
+type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
 
 function object(value: unknown): JsonObject {
   assert.ok(value !== null && typeof value === "object");
@@ -115,4 +128,170 @@ test("Gemini signature binding matches an IR tool block", () => {
     ),
     true,
   );
+});
+
+test("Gemini request encoding gates signatures by origin and position", () => {
+  const tool: ToolUseBlock = {
+    type: "tool_use",
+    id: "c",
+    name: "f",
+    input: jsonText("{ }"),
+    signature: "SIG_CALL",
+  };
+  const request: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "assistant", content: [tool] },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "c", content: [] }],
+      },
+    ],
+  };
+  const origin = "generate_content" as const;
+  const binding = bindSignature(origin, requestSignatureRef(1, 0), tool);
+  assert.ok(binding);
+  const stale = {
+    ...binding,
+    callFingerprint: callFingerprint(tool.name, "{}"),
+  };
+  const foreign = { ...binding, origin: "interactions" as const };
+  const cases: readonly {
+    readonly name: string;
+    readonly options: Parameters<typeof encodeRequest>[1];
+    readonly allow: boolean;
+  }[] = [
+    { name: "legacy", options: {}, allow: true },
+    { name: "bound", options: { signatureBindings: [binding] }, allow: true },
+    {
+      name: "declared",
+      options: { expectedSignatureOrigin: origin },
+      allow: true,
+    },
+    {
+      name: "unverified",
+      options: { signatureBindings: [] },
+      allow: false,
+    },
+    {
+      name: "invalid",
+      options: { expectedSignatureOrigin: "google" as never },
+      allow: false,
+    },
+    {
+      name: "moved",
+      options: {
+        signatureBindings: [
+          moveSignatureBinding(binding, requestSignatureRef(1, 1)),
+        ],
+      },
+      allow: false,
+    },
+    {
+      name: "stale",
+      options: {
+        signatureBindings: [stale],
+        expectedSignatureOrigin: origin,
+      },
+      allow: false,
+    },
+    {
+      name: "foreign",
+      options: {
+        expectedSignatureOrigin: origin,
+        signatureBindings: [foreign],
+      },
+      allow: false,
+    },
+  ];
+  for (const tc of cases) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, tc.options);
+      assert.ok(result.value, tc.name);
+      const raw = stringifyJson(result.value);
+      assert.equal(
+        raw.includes(tool.signature!),
+        tc.allow,
+        `${tc.name}: signature`,
+      );
+      assert.equal(
+        raw.includes('"thoughtSignature"'),
+        tc.allow,
+        `${tc.name}: field`,
+      );
+      if (tc.allow) assert.equal(result.losses.length, 0, tc.name);
+      else {
+        assert.equal(result.losses.length, 1, tc.name);
+        assert.equal(
+          result.losses[0]!.path,
+          "messages[1].content[0].signature",
+          tc.name,
+        );
+        assert.equal(result.losses[0]!.reason, "unmapped-field", tc.name);
+        assert.equal(
+          result.losses[0]!.detail?.includes(tool.signature!),
+          false,
+          tc.name,
+        );
+      }
+    }
+  }
+  assert.throws(() =>
+    encodeRequest(request, { signatureBindings: [binding, binding] }),
+  );
+  const { signature: _signature, ...unsignedTool } = tool;
+  const unsignedRequest: Request = {
+    ...request,
+    messages: [
+      request.messages[0]!,
+      { role: "assistant", content: [unsignedTool] },
+      request.messages[2]!,
+    ],
+  };
+  const unsigned = encodeRequest(unsignedRequest, {
+    signatureBindings: [binding],
+  });
+  assert.equal(
+    stringifyJson(unsigned.value).includes("thoughtSignature"),
+    false,
+  );
+  assert.equal(unsigned.losses.length, 1);
+  assert.equal(unsigned.losses[0]!.reason, "degraded");
+});
+
+test("Gemini request encoding gates at original positions after merging", () => {
+  const text = {
+    type: "text" as const,
+    text: "A",
+    signature: "TEXT",
+  };
+  const thought = {
+    type: "thinking" as const,
+    thinking: "B",
+    signature: "THINK",
+  };
+  const request: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "assistant", content: [text] },
+      { role: "assistant", content: [thought] },
+    ],
+  };
+  const binding = bindSignature(
+    "generate_content",
+    requestSignatureRef(2, 0),
+    thought,
+  );
+  assert.ok(binding);
+  const result = encodeRequest(request, { signatureBindings: [binding] });
+  assert.equal(result.losses.length, 1);
+  assert.equal(result.losses[0]!.path, "messages[1].content[0].signature");
+  const contents = result.value.contents as readonly JsonObject[];
+  assert.equal(contents.length, 2);
+  const parts = contents[1]!.parts as readonly JsonObject[];
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0]!.thoughtSignature, undefined);
+  assert.equal(parts[1]!.thoughtSignature, "THINK");
 });
