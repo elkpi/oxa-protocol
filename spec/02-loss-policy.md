@@ -178,6 +178,25 @@ without a native terminal. A structural rejection — for example a
 companion/stop-reason mismatch — instead leaves the stream position
 unchanged so the caller can retry the same event.
 
+### 4.3 Signature origin rejection
+
+For a nonempty signature with a target host, checked request encoding
+(spec/01 §3.10) omits the credential and reports one `unmapped-field` at
+`messages[i].content[j].signature`, field `signature`, in original block
+order. Use the first applicable detail below. Target names are `gemini`,
+`chatcompletions`, `anthropic`, `interactions`. Render any unrecognized
+origin as `unknown` and never interpolate a caller token or fingerprint.
+
+- No evidence — `signature origin is not verified for target "<target>"`
+- Wrong protocol — `signature origin "<origin>" is not accepted by target "<target>"`
+- Stale binding — `signature binding does not match this block`
+
+This loss takes the place of an unsigned-block warning caused by that
+omission. The remaining output does not establish replayability. Callers
+requiring signed replay must check losses before sending it. Never fabricate
+a placeholder. Originally unsigned blocks and blocks with no target host
+keep the existing mapping and loss rules.
+
 ## 5. Streaming
 
 During a streaming conversion, losses accumulate as they are discovered.

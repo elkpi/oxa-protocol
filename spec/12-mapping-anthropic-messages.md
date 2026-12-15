@@ -482,6 +482,11 @@ Each rule has a stable ID usable as a vector tag.
   - **Encode (IR → Messages).** `ToolReferenceBlock` encodes as `{"type": "tool_reference", "tool_name": b.ToolName}`; an empty `ToolName` is a structural error. If a `cache_control` native annotation is attached, it is emitted on the wire block.
   - **Cross-face.** Target faces without tool search reference representation (OpenAI Chat Completions, OpenAI Responses) omit the block and emit exactly one `unsupported-semantic` loss; annotations attached to the dropped block are part of the whole-block loss and MUST NOT be reported a second time.
 
+**N-AN-11, explicit signature origins.** Bind native thinking signatures to
+`anthropic` in explicit response and stream decoding. Checked requests accept
+only this origin for `thinking` (spec/01 §3.10). On rejection keep the
+thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
+
 ## 8. Loss Catalog
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and

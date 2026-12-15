@@ -147,6 +147,16 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-62.** IR stream grammar is that of [20](20-streaming-semantics.md). `signature_delta` closes a text or tool_use block and emits nothing.
 
+**N-GM-26/27, explicit signature origins.** Explicit response and stream
+decoders bind native text, thought and function-call signatures to
+`generate_content`. Checked requests accept only this protocol on those
+three hosts. Use the original IR positions even after N-GM-20 merging. On
+rejection omit `thoughtSignature` and apply spec/02 §4.3 once. Apply the
+N-GM-26 empty text rule to the remaining part, retaining the rejection loss
+even if the part is omitted. L17 still applies to a first call that was
+unsigned in IR. A retained binding can be
+used after compatibility transport only if the call and token still match.
+
 ## 8. Loss catalog
 
 Paths are relative to the input document unless stated. `D` = decode, `E` = encode, `SD`/`SE` = stream decode/encode.

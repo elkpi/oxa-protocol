@@ -115,6 +115,19 @@ Gemini 流式只接受 `text`、`thinking` 与普通 `tool_use` 块；custom 或
 - **⁶ safetySettings**：`unsupported-semantic | native[i] | safety_settings`（L26）。
 - **⁷ topK/thinking kinds**：`topK` 到 AN 为 P，到 CC/RE 为 U（`unmapped-field`，L29）；`thinking_budget` 为 D/U（L19/L20），`thinking_include_thoughts` 为 U（`unmapped-field`，L28），`thinking_level` 已投影为 P。
 
+### 显式签名来源检查（Go 参考实现）
+
+以上各格仍描述默认路径。显式响应解码和流式收集提供块级来源，调用方将绑定移动到请求位置。仅下表列出的目标宿主支持受控回放（spec/01 §3.10）。
+
+| 来源 | 目标请求 | 已验证子集 |
+|---|---|---|
+| GenerateContent | GenerateContent | text、thinking、tool_use，含经受控 Chat 兼容流返回的函数调用 |
+| GenerateContent | Chat Completions | 仅开启 `gemini_compat_output` 的 tool_use |
+| Anthropic | Anthropic | thinking |
+| Interactions | Interactions | thought，流式 text 和 function_call 的签名在请求侧无宿主 |
+
+Chat 扩展没有原生来源证明。受控通道须由调用方声明来源或携带留存的绑定。异源、未核验或失效的签名按块省略并报损（spec/02 §4.3），包括两个 Google 协议之间的转换。
+
 ## 5. 响应转换矩阵（4×4）
 
 | 语义 | R→R | R→A | R→C | A→R | A→C | A→A | C→R | C→A | C→C |

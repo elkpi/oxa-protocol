@@ -433,6 +433,14 @@ losses from one event follow the JSON member encounter order. Earlier events'
 losses stay in their original order. Completion status and usage losses
 use `interaction.status` and `interaction.usage.<field>` as their paths.
 
+**N-IX-6/20, explicit signature origins.** Bind native thought signatures
+and N-IX-20 stream signatures to `interactions`. Only `thought` can host a
+signature in a request, and checked requests require this origin. On
+rejection apply spec/02 §4.3 and keep any summary. Drop a signature-only
+step if rejection removed its only content. A thought originally empty in
+IR remains a structural error. Text and function calls keep their existing
+no-host losses.
+
 ## 7. Not lossless
 
 URI media, non-string function results, `incomplete`, server-tool steps,

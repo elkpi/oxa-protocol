@@ -385,6 +385,14 @@ Each rule has a stable ID usable as a vector tag.
     `TextBlock` signatures and reasoning signatures remain `unmapped-field`
     losses in both modes. Vectors opt in via the `gemini-compat-encode` tag.
 
+**N-CC-18, explicit signature origins.** A compatibility extension conveys
+only the value. Explicit response decoding and opted-in stream collection
+bind signed function calls only with a valid caller declaration of the
+compatibility channel's origin. Absent or invalid declarations leave the IR
+value unbound. For checked requests, `gemini_compat_output` must still be
+enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
+§4.3). Response and stream encoding retain the existing opt-in behavior.
+
 ## 8. Loss Catalog
 
 | `tool_change_groups[i].parts[j]` (text part) | unsupported-semantic | IR → request | positional system text has no equivalent on the target face |
