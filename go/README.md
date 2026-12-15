@@ -47,3 +47,29 @@ Zero third-party runtime dependencies. Standard library only (`encoding/json`, `
 它们保留未映射字段的存在信息和 Anthropic tool input 原文；不要先
 `json.Unmarshal` 到 wire struct 后再期待 converter 恢复已丢失的字段。
 原有 typed 接口保留给程序内构造的输入。
+
+## 签名工具回合
+
+使用 `DecodeResponseJSONWithSignatureBindings` 同时取得响应和来源绑定。流式解码在 `NewStreamDecoder` 上加 `WithSignatureBindings()`，消费 `Feed` / `FeedJSON` 和 `Flush` 后读取 `SignatureBindings()`。快照只包含已关闭的块。绑定属于调用方，IR JSON 不保存它。
+
+例如，将 GenerateContent 响应的所有块按原序追加到 `req.Messages`，再追加调用方准备的 `results`（`[]ir.Block`，与工具调用逐一配对）。
+
+```go
+resp, bindings, losses, err := gemini.DecodeResponseJSONWithSignatureBindings(raw)
+if err != nil || len(losses) != 0 {
+    return nil, losses, err
+}
+assistant := len(req.Messages)
+req.Messages = append(req.Messages,
+    ir.Message{Role: ir.RoleAssistant, Content: resp.Content},
+    ir.Message{Role: ir.RoleUser, Content: results},
+)
+for _, b := range bindings {
+    history = append(history, b.At(ir.RequestSignatureRef(assistant, b.Ref.BlockIndex)))
+}
+return gemini.EncodeRequestJSON(req, gemini.WithSignatureBindings(history...))
+```
+
+`history` 是 `[]ir.SignatureBinding`，包含已有历史的绑定。若块被重排，请按实际的新位置调用 `At`。传入空列表也会启用检查。发送前检查 `losses`，要求签名回放的调用方遇到签名损失时应停止发送。
+
+Chat 兼容流输出仍需 `chatcompletions.WithGeminiCompatOutput()`。返回时可携带原生绑定，或在受控通道解码时同时使用 `WithSignatureBindings()` 和 `WithExpectedSignatureOrigin(ir.SignatureOriginGenerateContent)`。单独的 `extra_content.google.thought_signature` 无法证明来源。请求编码时的声明覆盖所有未绑定的签名宿主，混合历史建议只传逐块绑定。指纹用于发现编辑，不能鉴别伪造的绑定或验证提供方签名。完整示例见[跨回合测试](internal/vectest/signature_loop_test.go)。
