@@ -3,6 +3,7 @@ import { derivedUsageTotal } from "../../ir/usage.js";
 import { classifyExtraContentValue } from "./extra-content.js";
 import {
   classifyToolCalls,
+  createSignatureCollector,
   encodeUsageInteger,
   parseUsageInteger,
   terminalNotEncodableLoss,
@@ -12,6 +13,9 @@ import {
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type SignatureOrigin,
   type StopReason,
   type Terminal,
   type Usage,
@@ -77,6 +81,10 @@ export interface ChatCompletionsUsage {
 }
 export interface ChatCompletionsStreamDecoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+  /** Declares the protocol of the compatibility channel's tool signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 interface ToolExtensionOccurrence {
   readonly marker: Loss;
@@ -105,6 +113,7 @@ function toolExtensionLoss(path: string): Loss {
 /** Incrementally converts Chat Completions chunks to IR stream events. */
 export class ChatCompletionsStreamDecoder {
   readonly #modelMapper: ModelMapper | undefined;
+  readonly #signatures: SignatureCollector | undefined;
   #losses: Loss[] = [];
   #stagedExtensions = new Map<Loss, ToolCall>();
   #resolutionQueue = new Set<ToolCall>();
@@ -133,6 +142,7 @@ export class ChatCompletionsStreamDecoder {
 
   constructor(options: ChatCompletionsStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#signatures = createSignatureCollector("", options);
   }
 
   Feed(chunk: ChatCompletionsChunk): readonly Event[] {
@@ -157,6 +167,7 @@ export class ChatCompletionsStreamDecoder {
       // quadratic.
       this.#losses.length = before;
       for (const loss of produced) this.#losses.push(loss);
+      this.#signatures?.observe(events);
       return events;
     } finally {
       this.#finishToolExtensions(before);
@@ -366,7 +377,12 @@ export class ChatCompletionsStreamDecoder {
       },
       { type: "message_done" },
     );
+    this.#signatures?.observe(events);
     return events;
+  }
+
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 
   Losses(): readonly Loss[] {
