@@ -34,6 +34,29 @@ export {
   type StrictRequestPlan,
 } from "./schema-dialect.js";
 export {
+  SignatureCollector,
+  SignatureGate,
+  bindSignature,
+  callFingerprint,
+  createSignatureCollector,
+  isSignatureOrigin,
+  moveSignatureBinding,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseSignatureBindings,
+  responseSignatureRef,
+  signatureBindingMatches,
+  signatureFingerprint,
+  signatureRefBlockPath,
+  type ConversionResultWithSignatureBindings,
+  type SignatureBinding,
+  type SignatureCollectionOptions,
+  type SignatureOrigin,
+  type SignatureRef,
+  type SignatureRequestOptions,
+  type SignatureTargetName,
+} from "./signature.js";
+export {
   decodeRequest,
   decodeResponse,
   encodeRequest,
@@ -41,6 +64,7 @@ export {
   validateCitation,
   validateCitationValue,
   validateRequest,
+  validateToolPairs,
 } from "./nonstream.js";
 export { decodeEventStream, encodeEventStream } from "./codec.js";
 export {

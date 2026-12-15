@@ -744,21 +744,32 @@ function rejectRequestAudio(blocks: readonly Block[], path: string): void {
   }
 }
 
+/** Enforces INV-3/INV-4 tool call/result pairing and call identity rules. */
+export function validateToolPairs(request: Request): void {
+  for (let index = 0; index < request.messages.length; index += 1)
+    validateToolTurn(request.messages, index);
+}
+
 function validateToolTurn(messages: Request["messages"], index: number): void {
   const message = messages[index]!;
-  const toolUses =
-    message.role === "assistant"
-      ? message.content.filter(
-          (block) =>
-            block.type === "tool_use" ||
-            block.type === "custom_tool_use" ||
-            block.type === "apply_patch_tool_use",
-        )
-      : [];
+  const toolUses = message.content.filter(
+    (block) =>
+      block.type === "tool_use" ||
+      block.type === "custom_tool_use" ||
+      block.type === "apply_patch_tool_use",
+  );
   const toolResults = topLevelToolResults(message.content);
 
+  if (message.role !== "assistant" && toolUses.length > 0)
+    invalid("INV-3: tool calls require assistant role");
   if (message.role !== "user" && toolResults.length > 0)
     invalid("INV-3: tool results must appear in a user message");
+  const seenCallIds = new Set<string>();
+  for (const toolUse of toolUses) {
+    if (toolUse.id === "" || seenCallIds.has(toolUse.id))
+      invalid("INV-3: duplicate or empty call id");
+    seenCallIds.add(toolUse.id);
+  }
 
   if (toolUses.length > 0) {
     const following = messages[index + 1];
