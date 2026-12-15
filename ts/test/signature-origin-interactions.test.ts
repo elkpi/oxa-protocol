@@ -2,15 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  bindSignature,
   callFingerprint,
+  requestSignatureRef,
   responseSignatureRef,
   signatureBindingMatches,
   signatureFingerprint,
+  type Request,
 } from "../src/ir/index.js";
-import { parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  parseJson,
+  stringifyJson,
+  type JsonObject,
+} from "../src/json/index.js";
 import {
   decodeResponseJSONWithSignatureBindings,
   decodeResponseWithSignatureBindings,
+  encodeRequest,
+  encodeRequestStrictSchema,
   InteractionsStreamDecoder,
 } from "../src/google/interactions/index.js";
 
@@ -83,4 +92,71 @@ test("Interactions stream publishes bindings only at successful block stops", ()
     ),
   );
   assert.deepEqual(legacy.SignatureBindings(), []);
+});
+
+test("Interactions request encoding gates thought signatures and drops empty steps", () => {
+  const thought = {
+    type: "thinking" as const,
+    thinking: "",
+    signature: "SIG",
+  };
+  const request: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      {
+        role: "assistant",
+        content: [thought, { type: "text", text: "A", signature: "no-host" }],
+      },
+    ],
+  };
+  const binding = bindSignature(
+    "interactions",
+    requestSignatureRef(1, 0),
+    thought,
+  );
+  assert.ok(binding);
+  for (const options of [
+    { signatureBindings: [binding] },
+    { expectedSignatureOrigin: "interactions" as const },
+  ]) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, options);
+      assert.ok(result.value);
+      assert.equal(
+        stringifyJson(result.value).includes('"signature":"SIG"'),
+        true,
+      );
+      assert.equal(result.losses.length, 1);
+      assert.equal(result.losses[0]!.path, "messages[1].content[1]");
+    }
+  }
+  for (const options of [
+    { signatureBindings: [] },
+    { expectedSignatureOrigin: "generate_content" as const },
+  ]) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, options);
+      assert.ok(result.value);
+      const raw = stringifyJson(result.value);
+      assert.equal(raw.includes('"thought"'), false);
+      assert.equal(raw.includes('"A"'), true);
+      assert.equal(result.losses.length, 2);
+      assert.equal(result.losses[0]!.path, "messages[1].content[0].signature");
+      assert.equal(result.losses[1]!.path, "messages[1].content[1]");
+    }
+  }
+  const emptyRequest: Request = {
+    ...request,
+    messages: [
+      request.messages[0]!,
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "" }],
+      },
+    ],
+  };
+  assert.throws(() =>
+    encodeRequest(emptyRequest, { signatureBindings: [binding] }),
+  );
 });

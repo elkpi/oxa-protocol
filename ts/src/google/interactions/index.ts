@@ -9,6 +9,7 @@ export {
   encodeRequestStrictSchema,
   encodeResponse,
   encodeResponseWithTerminal,
+  type InteractionsEncodeOptions,
   type InteractionsOptions,
 } from "./convert.js";
 export {
