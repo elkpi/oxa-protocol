@@ -23,6 +23,8 @@ import {
   isSignatureOrigin,
   planStrictRequest,
   requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
   responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
@@ -43,6 +45,8 @@ import {
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
   type ConversionResultWithSignatureBindings,
   type NativeAnnotation,
+  type SignatureBinding,
+  type SignatureGate,
   type SignatureOrigin,
 } from "../../ir/index.js";
 import {
@@ -80,6 +84,11 @@ export interface NonstreamOptions {
   readonly schemaFallbackName?: string;
   /** Declares the protocol of the compatibility channel's tool signatures. */
   readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface ChatCompletionsEncodeOptions extends NonstreamOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 import { classifyExtraContentValue } from "./extra-content.js";
@@ -712,7 +721,7 @@ function getPromptCacheBreakpoint(item: {
  * is refused. A refusal has no value and only its refusal losses. */
 export function encodeRequestStrictSchema(
   request: Request,
-  options: NonstreamOptions = {},
+  options: ChatCompletionsEncodeOptions = {},
 ): StrictConversionResult<JsonObject> {
   // N-SC-12: structural errors outrank a schema refusal. Probe only when the
   // plan refuses, so a successful strict encode runs once and maps the model
@@ -739,7 +748,7 @@ export function encodeRequestStrictSchema(
 
 export function encodeRequest(
   request: Request,
-  options: NonstreamOptions = {},
+  options: ChatCompletionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
   const losses: Loss[] = [];
@@ -772,6 +781,12 @@ export function encodeRequest(
       }),
     );
   });
+  const gate = requestSignatureGate(
+    request,
+    "generate_content",
+    "chatcompletions",
+    options,
+  );
   const messages: JsonValue[] = [];
   if (request.system !== undefined && request.system.length > 0) {
     const hasDeveloper = request.system.some(
@@ -815,6 +830,8 @@ export function encodeRequest(
           `messages[${index}].content`,
           losses,
           options.geminiCompatOutput === true,
+          gate,
+          index,
         ),
       );
       continue;
@@ -1679,6 +1696,8 @@ function encodeAssistant(
   path: string,
   losses: Loss[],
   geminiCompatOutput = false,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonObject {
   let content = "";
   let hasText = false;
@@ -1777,19 +1796,41 @@ function encodeAssistant(
     } else if (block.type === "tool_use") {
       if (block.signature !== undefined && block.signature !== "") {
         if (geminiCompatOutput) {
-          toolCalls.push({
-            id: block.id,
-            type: "function",
-            function: { name: block.name, arguments: block.input },
-            extra_content: {
-              google: { thought_signature: block.signature },
-            },
-          });
-          continue;
+          if (gate !== undefined && messageIndex !== undefined) {
+            const resolved = gate.resolve(
+              requestSignatureRef(messageIndex, index),
+              block,
+              `${path}[${index}]`,
+            );
+            if (resolved.loss !== undefined) {
+              losses.push(resolved.loss);
+            } else if (resolved.signature !== "") {
+              toolCalls.push({
+                id: block.id,
+                type: "function",
+                function: { name: block.name, arguments: block.input },
+                extra_content: {
+                  google: { thought_signature: resolved.signature },
+                },
+              });
+              continue;
+            }
+          } else {
+            toolCalls.push({
+              id: block.id,
+              type: "function",
+              function: { name: block.name, arguments: block.input },
+              extra_content: {
+                google: { thought_signature: block.signature },
+              },
+            });
+            continue;
+          }
+        } else {
+          losses.push(
+            loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+          );
         }
-        losses.push(
-          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
-        );
       }
       toolCalls.push({
         id: block.id,

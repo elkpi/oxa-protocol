@@ -2,18 +2,32 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  bindSignature,
   callFingerprint,
+  moveSignatureBinding,
+  requestSignatureRef,
   responseSignatureRef,
   signatureBindingMatches,
   signatureFingerprint,
+  type Block,
+  type Request,
 } from "../src/ir/index.js";
-import { parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  jsonText,
+  parseJson,
+  stringifyJson,
+  type JsonObject,
+} from "../src/json/index.js";
 import {
   ChatCompletionsStreamDecoder,
   decodeResponseJSONWithSignatureBindings,
   decodeResponseWithSignatureBindings,
+  encodeRequest,
+  encodeRequestStrictSchema,
   type ChatCompletionsChunk,
 } from "../src/openai/chatcompletions/index.js";
+
+type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
 
 function object(value: unknown): JsonObject {
   assert.ok(value !== null && typeof value === "object");
@@ -162,4 +176,126 @@ test("Chat stream publishes compat bindings at Flush for closed tool blocks", ()
     start.block.type === "tool_use" ? start.block.signature : undefined,
     "S",
   );
+});
+
+test("Chat request encoding gates compat tool signatures only when enabled", () => {
+  const tool: ToolUseBlock = {
+    type: "tool_use",
+    id: "c",
+    name: "f",
+    input: jsonText("{}"),
+    signature: "T",
+  };
+  const request: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "A", signature: "S" }, tool],
+      },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "c", content: [] }],
+      },
+    ],
+  };
+  const binding = bindSignature(
+    "generate_content",
+    requestSignatureRef(1, 1),
+    tool,
+  );
+  assert.ok(binding);
+  const cases: readonly {
+    readonly name: string;
+    readonly options: Parameters<typeof encodeRequest>[1];
+    readonly allow: boolean;
+  }[] = [
+    {
+      name: "standard",
+      options: { signatureBindings: [binding] },
+      allow: false,
+    },
+    { name: "compat", options: { geminiCompatOutput: true }, allow: true },
+    {
+      name: "bound",
+      options: {
+        signatureBindings: [binding],
+        geminiCompatOutput: true,
+      },
+      allow: true,
+    },
+    {
+      name: "declared",
+      options: {
+        expectedSignatureOrigin: "generate_content",
+        geminiCompatOutput: true,
+      },
+      allow: true,
+    },
+    {
+      name: "foreign",
+      options: {
+        expectedSignatureOrigin: "interactions",
+        geminiCompatOutput: true,
+      },
+      allow: false,
+    },
+    {
+      name: "empty",
+      options: { signatureBindings: [], geminiCompatOutput: true },
+      allow: false,
+    },
+    {
+      name: "moved",
+      options: {
+        signatureBindings: [
+          moveSignatureBinding(binding, requestSignatureRef(1, 0)),
+        ],
+        geminiCompatOutput: true,
+      },
+      allow: false,
+    },
+  ];
+  for (const tc of cases) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, tc.options);
+      assert.ok(result.value, tc.name);
+      const messages = result.value.messages as readonly JsonObject[];
+      const assistant = messages[1]!;
+      const calls = assistant.tool_calls as readonly JsonObject[];
+      const call = calls[0]!;
+      const extra = call.extra_content as
+        | { google?: { thought_signature?: string } }
+        | undefined;
+      const signature = extra?.google?.thought_signature;
+      assert.equal(signature, tc.allow ? tool.signature : undefined, tc.name);
+      assert.equal(
+        result.losses[0]!.path,
+        "messages[1].content[0].signature",
+        tc.name,
+      );
+      if (tc.allow) {
+        assert.equal(result.losses.length, 1, tc.name);
+      } else {
+        assert.equal(result.losses.length, 2, tc.name);
+        assert.equal(
+          result.losses[1]!.path,
+          "messages[1].content[1].signature",
+          tc.name,
+        );
+        assert.equal(result.losses[1]!.reason, "unmapped-field", tc.name);
+        assert.equal(
+          stringifyJson(result.value).includes("thought_signature"),
+          false,
+          tc.name,
+        );
+        assert.equal(
+          result.losses[1]!.detail?.includes(tool.signature!) ?? false,
+          false,
+          tc.name,
+        );
+      }
+    }
+  }
 });
