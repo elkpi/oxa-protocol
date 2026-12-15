@@ -1,11 +1,15 @@
 import { OxaError } from "../../error.js";
 import {
+  createSignatureCollector,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
   type Block,
   type Delta,
   type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type SignatureOrigin,
   type Terminal,
   type Usage,
 } from "../../ir/index.js";
@@ -174,8 +178,15 @@ function citationLoss(): Loss {
   };
 }
 
+export interface InteractionsStreamDecoderOptions extends InteractionsOptions {
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+  readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
 export class InteractionsStreamDecoder {
   #modelMapper: ModelMapper | undefined;
+  readonly #signatures: SignatureCollector | undefined;
   #id = "";
   #model = "";
   #started = false;
@@ -193,13 +204,18 @@ export class InteractionsStreamDecoder {
   readonly #losses: Loss[] = [];
   #terminalFacts = false;
 
-  constructor(options: InteractionsOptions = {}) {
+  constructor(options: InteractionsStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
     this.#terminalFacts = options.terminalFacts === true;
+    this.#signatures = createSignatureCollector("interactions", options);
   }
 
   Losses(): readonly Loss[] {
     return this.#losses;
+  }
+
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 
   Feed(event: JsonObject): readonly Event[] {
@@ -216,6 +232,7 @@ export class InteractionsStreamDecoder {
     this.#auditEvent(event, kind, wasDropped);
     const ordered = orderJsonLosses(event, this.#losses.splice(before));
     for (const item of ordered) this.#losses.push(item);
+    this.#signatures?.observe(events);
     return events;
   }
 

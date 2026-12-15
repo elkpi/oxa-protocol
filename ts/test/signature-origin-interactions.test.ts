@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  callFingerprint,
+  responseSignatureRef,
+  signatureBindingMatches,
+  signatureFingerprint,
+} from "../src/ir/index.js";
+import { parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  decodeResponseJSONWithSignatureBindings,
+  decodeResponseWithSignatureBindings,
+  InteractionsStreamDecoder,
+} from "../src/google/interactions/index.js";
+
+function object(value: unknown): JsonObject {
+  assert.ok(value !== null && typeof value === "object");
+  return value as JsonObject;
+}
+
+test("Interactions explicit decode binds native thought signatures", () => {
+  const raw =
+    '{"id":"r","model":"m","status":"completed","steps":[{"type":"thought","signature":"S"}]}';
+  const decoded = decodeResponseJSONWithSignatureBindings(raw);
+  assert.equal(decoded.losses.length, 0);
+  assert.equal(decoded.bindings.length, 1);
+  assert.equal(decoded.bindings[0]!.origin, "interactions");
+  assert.equal(
+    signatureBindingMatches(
+      decoded.bindings[0]!,
+      responseSignatureRef(0),
+      decoded.value.content[0]!,
+    ),
+    true,
+  );
+  const typed = decodeResponseWithSignatureBindings(object(parseJson(raw)));
+  assert.deepEqual(typed.bindings, decoded.bindings);
+});
+
+test("Interactions stream publishes bindings only at successful block stops", () => {
+  const typed = decodeResponseJSONWithSignatureBindings(
+    '{"id":"r","model":"m","status":"completed","steps":[{"type":"thought","signature":"S"}]}',
+  );
+  const decoder = new InteractionsStreamDecoder({
+    signatureBindings: true,
+    terminalFacts: true,
+  });
+  for (const event of [
+    '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+    '{"event_type":"step.start","index":4,"step":{"type":"thought"}}',
+    '{"event_type":"step.delta","index":4,"delta":{"type":"thought_signature","signature":"S"}}',
+  ]) {
+    decoder.Feed(object(parseJson(event)));
+  }
+  assert.throws(() =>
+    decoder.Feed(object(parseJson('{"event_type":"step.stop","index":5}'))),
+  );
+  assert.equal(decoder.SignatureBindings().length, 0);
+  decoder.Feed(object(parseJson('{"event_type":"step.stop","index":4}')));
+  assert.deepEqual(decoder.SignatureBindings(), typed.bindings);
+
+  for (const event of [
+    '{"event_type":"step.start","index":7,"step":{"type":"function_call","id":"call","name":"f"}}',
+    '{"event_type":"step.delta","index":7,"delta":{"type":"arguments_delta","arguments":"{ }"}}',
+    '{"event_type":"step.delta","index":7,"delta":{"type":"thought_signature","signature":"T"}}',
+    '{"event_type":"step.stop","index":7}',
+  ]) {
+    decoder.Feed(object(parseJson(event)));
+  }
+  const bindings = decoder.SignatureBindings();
+  assert.equal(bindings.length, 2);
+  assert.equal(bindings[1]!.origin, "interactions");
+  assert.deepEqual(bindings[1]!.ref, responseSignatureRef(1));
+  assert.equal(bindings[1]!.callFingerprint, callFingerprint("f", "{ }"));
+  assert.equal(bindings[1]!.signatureFingerprint, signatureFingerprint("T"));
+  const legacy = new InteractionsStreamDecoder();
+  legacy.Feed(
+    object(
+      parseJson(
+        '{"event_type":"interaction.created","interaction":{"id":"r","model":"m"}}',
+      ),
+    ),
+  );
+  assert.deepEqual(legacy.SignatureBindings(), []);
+});

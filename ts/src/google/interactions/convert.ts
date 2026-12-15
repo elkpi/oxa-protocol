@@ -27,11 +27,14 @@ import type {
 import {
   classifyToolCalls,
   planStrictRequest,
+  responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
+  type ConversionResultWithSignatureBindings,
   type ConversionResultWithTerminal,
+  type SignatureOrigin,
   type Terminal,
 } from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
@@ -42,6 +45,8 @@ export interface InteractionsOptions {
   /** Enables the non-document terminal companion on the streaming decoder
    * and encoder. */
   readonly terminalFacts?: boolean;
+  /** Declares the protocol of unbound request signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 const servers = new Set([
@@ -370,6 +375,33 @@ export function decodeResponseJSONWithTerminal(
   )
     fail("interactions: response must be an object");
   return decodeResponseWithTerminal(parsed as JsonObject, options);
+}
+
+/** Explicit Interactions decode entry returning native signature bindings. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    bindings: responseSignatureBindings(result.value, "interactions"),
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: InteractionsOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const parsed = parseJson(raw);
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    isJsonArray(parsed) ||
+    isJsonNumber(parsed)
+  )
+    fail("interactions: response must be an object");
+  return decodeResponseWithSignatureBindings(parsed as JsonObject, options);
 }
 
 export function decodeTerminalStatus(status: string): Terminal | undefined {
