@@ -950,17 +950,21 @@ export function encodeRequest(
         }
       });
     }
+    // The shorthand changes only the wire shape. The blocks are still encoded
+    // so a signature without a host field keeps reporting its loss (spec/01
+    // §3.4) instead of being dropped silently.
+    const encodedBlocks = encodeContent(
+      message.content,
+      `messages[${index}].content`,
+      losses,
+      true,
+      true,
+      gate,
+      index,
+    );
     const encoded = shorthand
       ? (message.content[0] as { readonly text: string }).text
-      : encodeContent(
-          message.content,
-          `messages[${index}].content`,
-          losses,
-          true,
-          true,
-          gate,
-          index,
-        );
+      : encodedBlocks;
     return {
       role: message.role,
       content:
