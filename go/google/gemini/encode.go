@@ -59,13 +59,18 @@ func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Re
 		}
 	}
 
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginGenerateContent, "gemini")
+	if err != nil {
+		return nil, nil, err
+	}
+	o.signatureGate = gate
 	calls, err := indexCalls(o, req.Messages)
 	if err != nil {
 		return nil, nil, err
 	}
 	merged := mergeSameRole(req.Messages)
 	for i := range merged {
-		content, cl, err := encodeMessage(o, &merged[i].message, merged[i].paths, calls)
+		content, cl, err := encodeMessage(o, &merged[i].message, merged[i].refs, calls)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -201,26 +206,26 @@ func indexCalls(o *options, messages []ir.Message) (map[string]encodedCall, erro
 // carries a tool result (spec/18 N-GM-20).
 type mergedMessage struct {
 	message ir.Message
-	paths   []string
+	refs    []ir.SignatureRef
 }
 
 func mergeSameRole(messages []ir.Message) []mergedMessage {
 	var out []mergedMessage
 	for i, msg := range messages {
-		paths := make([]string, len(msg.Content))
+		refs := make([]ir.SignatureRef, len(msg.Content))
 		for j := range msg.Content {
-			paths[j] = fmt.Sprintf("messages[%d].content[%d]", i, j)
+			refs[j] = ir.RequestSignatureRef(i, j)
 		}
 		if len(out) > 0 {
 			last := &out[len(out)-1]
 			if msg.Role == last.message.Role && (msg.Role != ir.RoleUser || !hasToolResult(last.message.Content)) {
 				last.message.Content = append(last.message.Content, msg.Content...)
-				last.paths = append(last.paths, paths...)
+				last.refs = append(last.refs, refs...)
 				continue
 			}
 		}
 		content := append([]ir.Block(nil), msg.Content...)
-		out = append(out, mergedMessage{message: ir.Message{Role: msg.Role, Content: content}, paths: paths})
+		out = append(out, mergedMessage{message: ir.Message{Role: msg.Role, Content: content}, refs: refs})
 	}
 	return out
 }
@@ -234,7 +239,7 @@ func hasToolResult(blocks []ir.Block) bool {
 	return false
 }
 
-func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string]encodedCall) (Content, []ir.Loss, error) {
+func encodeMessage(o *options, msg *ir.Message, refs []ir.SignatureRef, calls map[string]encodedCall) (Content, []ir.Loss, error) {
 	role := "user"
 	if msg.Role == ir.RoleAssistant {
 		role = "model"
@@ -244,8 +249,7 @@ func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string
 	sawCall := false
 	for j := range msg.Content {
 		block := msg.Content[j]
-		path := paths[j]
-		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role, len(msg.Content) == 1)
+		parts, bl, err := encodeBlock(o, block, refs[j], calls, &sawCall, msg.Role, len(msg.Content) == 1)
 		if err != nil {
 			return Content{}, nil, err
 		}
@@ -258,14 +262,19 @@ func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string
 	return content, losses, nil
 }
 
-func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
+func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
+	path := ref.BlockPath()
 	var parts []Part
 	var losses []ir.Loss
+	signature, rejected := o.signatureGate.Resolve(ref, block, path)
+	if rejected != nil {
+		losses = append(losses, *rejected)
+	}
 	switch b := block.(type) {
 	case ir.TextBlock:
 		// Preserve an empty standalone text block; omit placeholders next to other blocks.
-		if !keepSoleEmptyText && b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
-			return nil, nil, nil
+		if !keepSoleEmptyText && b.Text == "" && signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
+			return nil, losses, nil
 		}
 		if len(b.Citations) > 0 {
 			losses = append(losses, loss(path+".citations", "citations",
@@ -274,11 +283,11 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		for _, ann := range b.Native {
 			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
 		}
-		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(b.Signature)})
+		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(signature)})
 	case ir.ThinkingBlock:
 		thought := true
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
-			ThoughtSignature: optString(b.Signature)})
+			ThoughtSignature: optString(signature)})
 	case ir.AudioBlock:
 		if err := b.Source.Validate(); err != nil {
 			return nil, nil, fmt.Errorf("gemini: %s: %w", path, err)
@@ -330,7 +339,7 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		if !o.isSyntheticID(b.ID) {
 			call.ID = b.ID
 		}
-		parts = append(parts, Part{FunctionCall: call, ThoughtSignature: optString(b.Signature)})
+		parts = append(parts, Part{FunctionCall: call, ThoughtSignature: optString(signature)})
 	case ir.ToolResultBlock:
 		call, ok := calls[b.ToolUseID]
 		if !ok {
@@ -941,8 +950,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	sawCall := false
 	for i := range resp.Content {
 		block := resp.Content[i]
-		path := fmt.Sprintf("content[%d]", i)
-		parts, bl, err := encodeBlock(o, block, path, nil, &sawCall, ir.RoleAssistant, len(resp.Content) == 1)
+		parts, bl, err := encodeBlock(o, block, ir.ResponseSignatureRef(i), nil, &sawCall, ir.RoleAssistant, len(resp.Content) == 1)
 		if err != nil {
 			return nil, nil, err
 		}
