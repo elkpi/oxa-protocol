@@ -12,6 +12,7 @@ import (
 
 // StreamDecoder converts parsed Interactions SSE payloads into IR events.
 type StreamDecoder struct {
+	signatures         *ir.SignatureCollector
 	o                  *options
 	id, model          string
 	started, completed bool
@@ -27,8 +28,16 @@ type StreamDecoder struct {
 	losses             []ir.Loss
 }
 
+// SignatureBindings returns a snapshot of bindings for closed IR blocks.
+func (d *StreamDecoder) SignatureBindings() []ir.SignatureBinding {
+	return d.signatures.Bindings()
+}
+
 // NewStreamDecoder returns a decoder for one Interactions event stream.
-func NewStreamDecoder(opts ...Option) *StreamDecoder { return &StreamDecoder{o: newOptions(opts...)} }
+func NewStreamDecoder(opts ...Option) *StreamDecoder {
+	o := newOptions(opts...)
+	return &StreamDecoder{signatures: o.signatures.Collector(ir.SignatureOriginInteractions), o: o}
+}
 
 // FeedJSON accepts one parsed SSE data object.
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
@@ -70,6 +79,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	auditStreamEvent(&audit, event, kind, wasDropped, d.open == "drop")
 	d.losses = audit.losses
 	ir.OrderJSONLosses(raw, d.losses[before:])
+	d.signatures.Observe(events)
 	return events, nil
 }
 

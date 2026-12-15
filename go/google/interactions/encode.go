@@ -38,6 +38,10 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
 	o := newOptions(opts...)
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginInteractions, "interactions")
+	if err != nil {
+		return nil, nil, err
+	}
 	enc := &encoder{}
 	out := map[string]any{"model": o.models.Map(req.Model)}
 	if len(req.System) > 0 {
@@ -50,7 +54,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 		}
 		out["system_instruction"] = strings.Join(parts, "\n\n")
 	}
-	steps, err := enc.requestSteps(req.Messages)
+	steps, err := enc.requestSteps(req.Messages, gate)
 	if err != nil {
 		return nil, enc.losses, err
 	}
@@ -247,7 +251,7 @@ func (e *encoder) citationLoss(path string) {
 	e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
 }
 
-func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
+func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any, error) {
 	var steps []any
 	for i, msg := range msgs {
 		if msg.Role == ir.RoleUser {
@@ -291,6 +295,14 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 				}
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
+				sig, rejected := gate.Resolve(ir.RequestSignatureRef(i, j), block, path)
+				if rejected != nil {
+					e.losses = append(e.losses, *rejected)
+					if block.Thinking == "" {
+						continue
+					}
+				}
+				block.Signature = sig
 				step, err := thoughtStep(block, path)
 				if err != nil {
 					return nil, err

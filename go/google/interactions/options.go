@@ -1,6 +1,9 @@
 package interactions
 
-import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
+import (
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
+)
 
 // Option configures an Interactions converter. Options cover the
 // caller-supplied model-name table (spec/03 §2) and the streaming terminal
@@ -8,7 +11,8 @@ import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 type Option func(*options)
 
 type options struct {
-	models modelmap.Table
+	signatures ir.SignatureOptions
+	models     modelmap.Table
 	// terminalFacts enables the non-document terminal companion on streaming
 	// entries (spec/22 N-IX-13 extension).
 	terminalFacts bool
@@ -42,4 +46,21 @@ func newOptions(opts ...Option) *options {
 		opt(o)
 	}
 	return o
+}
+
+// WithSignatureBindings collects closed stream bindings or selects checked
+// request encoding with the supplied request positions. An empty list still
+// enables checks. Repeated options accumulate bindings.
+func WithSignatureBindings(bindings ...ir.SignatureBinding) Option {
+	saved := append([]ir.SignatureBinding(nil), bindings...)
+	return func(o *options) {
+		o.signatures.Collect = true
+		o.signatures.Bindings = append(o.signatures.Bindings, saved...)
+	}
+}
+
+// WithExpectedSignatureOrigin declares the protocol of unbound request
+// signatures. A binding at the same position always takes precedence.
+func WithExpectedSignatureOrigin(origin ir.SignatureOrigin) Option {
+	return func(o *options) { o.signatures.Expected = &origin }
 }
