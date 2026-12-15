@@ -3,6 +3,8 @@ export {
   decodeRequestJSON,
   decodeResponse,
   decodeResponseJSON,
+  decodeResponseJSONWithSignatureBindings,
+  decodeResponseWithSignatureBindings,
   encodeRequest,
   encodeRequestStrictSchema,
   encodeResponse,
