@@ -355,6 +355,38 @@ An empty string `content` is invalid. The presence of optional fields and the
 ordered tool changes must survive Anthropic round trips; `tool_changes` are not
 duplicated in the group list.
 
+### 3.10 Signature origin bindings (explicit entries)
+
+A response decoder may return a separate, in-memory list of bindings for
+nonempty `text`, `thinking` and `tool_use` signatures. The origin names the
+credential protocol, one of `generate_content`, `anthropic`, `interactions`.
+Neither vendor, model, call ID nor IR JSON establishes origin. Bindings are
+absent from IR documents and events. Compaction, encrypted content and
+redacted thinking retain their own replay rules.
+
+A binding records origin, block type, position and signature fingerprint.
+Response positions use message index −1 and the final zero-based IR block
+index. For the next request the caller moves each retained binding to the
+original `(message index, content index)` in `messages`, before target
+merging or filtering. Moving a binding changes only its position. Tool calls
+also match the ID and a fingerprint of the name, one NUL byte, then the exact
+argument text (unwrap the IR string token once). Both fingerprints use
+FNV-1a 64 over UTF-8, rendered as 16 lower-case hex digits. These are change
+checks within a trusted caller context. They cannot authenticate a token or
+an untrusted binding. Never store signature text in a binding or diagnostic.
+
+Providing bindings (even an empty list) or declaring an expected origin
+selects checked request encoding. At a supported host, resolve only the
+binding at that position. Its origin and block metadata must match. A stale
+or foreign binding cannot fall back to a declaration. Only an unbound block
+may use the caller's explicit declaration, which applies to all unbound
+hosts in that request. Use saved bindings alone for mixed histories.
+No lookup by call ID and no transfer of signature bytes between blocks is
+allowed. Validate tool pairing (INV-3/4) before checked replay. Duplicate
+binding positions and negative request coordinates are structural errors.
+Other positions grant nothing. See [02 §4.3](02-loss-policy.md#43-signature-origin-rejection).
+Default conversion, including Chat's compatibility switch alone, is unchanged.
+
 ## 4. Response-side types
 
 ### 4.1 Response

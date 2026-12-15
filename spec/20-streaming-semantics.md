@@ -171,6 +171,16 @@ use them. Protocol envelope defaults have their native form: AN
 response/chunk envelopes. Optional native sequence numbers are envelope data
 and have no IR equivalent.
 
+### 2.6 Signature binding collection
+
+An opted-in decoder exposes a snapshot of bindings for closed blocks in IR
+order (spec/01 §3.10). Observe only successful event batches, including
+buffered calls delivered by `Flush`. Use the emitted IR index after dropped
+blocks, the complete call input and the nonempty start signature, otherwise
+the signature delta. Publish at `content_block_stop` only. An open block,
+failed feed or unowned delta contributes no binding. This changes neither
+INV-5/6 nor timing, losses, events or terminal facts.
+
 ## 3. Chat Completions profile — N-S-5
 
 CC chunks describe one flattened assistant text channel, not native content
