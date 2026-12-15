@@ -559,3 +559,32 @@ func openAIMetadata(v any) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+func declaredSignatureOrigin(opts []Option) ir.SignatureOrigin {
+	if expected := newOptions(opts...).signatures.Expected; expected != nil {
+		return *expected
+	}
+	return ""
+}
+
+// DecodeResponseWithSignatureBindings returns DecodeResponse's result plus
+// non-document bindings at final response block positions.
+// Without a valid declared origin the signatures remain unbound.
+func DecodeResponseWithSignatureBindings(wire *Response, opts ...Option) (*ir.Response, []ir.SignatureBinding, []ir.Loss, error) {
+	resp, losses, err := DecodeResponse(wire, opts...)
+	if err != nil {
+		return nil, nil, losses, err
+	}
+	return resp, ir.ResponseSignatureBindings(resp, declaredSignatureOrigin(opts)), losses, nil
+}
+
+// DecodeResponseJSONWithSignatureBindings returns DecodeResponseJSON's result plus
+// non-document bindings at final response block positions.
+// Without a valid declared origin the signatures remain unbound.
+func DecodeResponseJSONWithSignatureBindings(raw []byte, opts ...Option) (*ir.Response, []ir.SignatureBinding, []ir.Loss, error) {
+	resp, losses, err := DecodeResponseJSON(raw, opts...)
+	if err != nil {
+		return nil, nil, losses, err
+	}
+	return resp, ir.ResponseSignatureBindings(resp, declaredSignatureOrigin(opts)), losses, nil
+}

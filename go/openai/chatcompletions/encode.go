@@ -49,6 +49,10 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		}
 	}
 	o := newOptions(opts...)
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginGenerateContent, "chatcompletions")
+	if err != nil {
+		return nil, nil, err
+	}
 	out := &Request{Model: o.models.Map(req.Model)}
 	if req.Params.Logprobs != nil {
 		out.Logprobs = *req.Params.Logprobs
@@ -165,7 +169,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	for i, message := range req.Messages {
 		switch message.Role {
 		case ir.RoleAssistant:
-			assistant, messageLosses, err := encodeAssistantMessage(message.Content, fmt.Sprintf("messages[%d].content", i), o.geminiCompatOutput)
+			assistant, messageLosses, err := encodeAssistantMessage(message.Content, i, o.geminiCompatOutput, gate)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -402,7 +406,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		return nil, nil, fmt.Errorf("chatcompletions: nil response")
 	}
 	o := newOptions(opts...)
-	message, losses, err := encodeAssistantMessage(resp.Content, "content", o.geminiCompatOutput)
+	message, losses, err := encodeAssistantMessage(resp.Content, -1, o.geminiCompatOutput, nil)
 	if err != nil {
 		return nil, nil, err
 	}

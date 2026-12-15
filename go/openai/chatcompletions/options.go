@@ -1,13 +1,17 @@
 package chatcompletions
 
-import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
+import (
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
+)
 
 // options carries per-converter configuration. The package-level conversion
 // functions accept variadic Options; with none supplied the model table
 // defaults to the identity (no table installed is exactly an empty table,
 // spec/03 s2).
 type options struct {
-	models modelmap.Table
+	signatures ir.SignatureOptions
+	models     modelmap.Table
 	// geminiCompatOutput enables rendering ToolUseBlock signatures as the
 	// Gemini extension extra_content.google.thought_signature on encode
 	// (spec/10 N-CC-18). Decode always recognizes the extension. Default off:
@@ -64,4 +68,22 @@ func newOptions(opts ...Option) *options {
 		opt(o)
 	}
 	return o
+}
+
+// WithSignatureBindings collects closed stream bindings or selects checked
+// request encoding with the supplied request positions. An empty list still
+// enables checks. Repeated options accumulate bindings.
+func WithSignatureBindings(bindings ...ir.SignatureBinding) Option {
+	saved := append([]ir.SignatureBinding(nil), bindings...)
+	return func(o *options) {
+		o.signatures.Collect = true
+		o.signatures.Bindings = append(o.signatures.Bindings, saved...)
+	}
+}
+
+// WithExpectedSignatureOrigin declares the protocol of unbound request
+// signatures. A binding at the same position always takes precedence.
+// On explicit decode it identifies the caller-controlled compatibility channel.
+func WithExpectedSignatureOrigin(origin ir.SignatureOrigin) Option {
+	return func(o *options) { o.signatures.Expected = &origin }
 }
