@@ -20,8 +20,10 @@ import type {
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   classifyToolCalls,
+  isSignatureOrigin,
   planStrictRequest,
   requestSchemaSites,
+  responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
@@ -39,7 +41,9 @@ import {
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   NATIVE_KIND_PROMPT_CACHE_OPTIONS,
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
+  type ConversionResultWithSignatureBindings,
   type NativeAnnotation,
+  type SignatureOrigin,
 } from "../../ir/index.js";
 import {
   auditWire,
@@ -74,6 +78,8 @@ export interface NonstreamOptions {
   /** Names an anonymous json_schema response format. Only the strict-schema
    * entry point reads it (spec/24 N-SC-17). */
   readonly schemaFallbackName?: string;
+  /** Declares the protocol of the compatibility channel's tool signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 import { classifyExtraContentValue } from "./extra-content.js";
@@ -548,6 +554,33 @@ export function decodeResponseJSON(
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
+}
+
+/** Explicit Chat Completions decode entry returning signature bindings only
+ * for a valid declared compatibility-channel origin. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  const origin = options.expectedSignatureOrigin;
+  return {
+    ...result,
+    bindings:
+      origin !== undefined && isSignatureOrigin(origin)
+        ? responseSignatureBindings(result.value, origin)
+        : [],
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  return decodeResponseWithSignatureBindings(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
 }
 
 function decodeResponseObject(
