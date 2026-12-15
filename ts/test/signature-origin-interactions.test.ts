@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { OxaError } from "../src/error.js";
 import {
   bindSignature,
   callFingerprint,
@@ -11,6 +12,7 @@ import {
   type Request,
 } from "../src/ir/index.js";
 import {
+  jsonText,
   parseJson,
   stringifyJson,
   type JsonObject,
@@ -159,4 +161,74 @@ test("Interactions request encoding gates thought signatures and drops empty ste
   assert.throws(() =>
     encodeRequest(emptyRequest, { signatureBindings: [binding] }),
   );
+});
+
+test("Interactions checked encoding adds the INV-3 call identity check", () => {
+  const call = {
+    type: "tool_use" as const,
+    id: "c",
+    name: "f",
+    input: jsonText("{}"),
+  };
+  const result = { type: "text" as const, text: "r" };
+  const duplicateCall: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "assistant", content: [call, call] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "c", content: [result] },
+          { type: "tool_result", tool_use_id: "c", content: [result] },
+        ],
+      },
+    ],
+  };
+  const callInUser: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "user", content: [call] },
+    ],
+  };
+  for (const request of [duplicateCall, callInUser]) {
+    // Default conversion does not gain the checked-path validation.
+    assert.doesNotThrow(() => encodeRequest(request));
+    assert.throws(
+      () => encodeRequest(request, { signatureBindings: [] }),
+      (error: unknown) =>
+        error instanceof OxaError && error.code === "invalid-input",
+    );
+  }
+});
+
+test("Interactions rejection keeps the thought summary and drops the signature", () => {
+  const request: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "plan", signature: "SIG" }],
+      },
+    ],
+  };
+  const rejected = encodeRequest(request, { signatureBindings: [] });
+  assert.ok(rejected.value);
+  assert.deepEqual(rejected.value.input, [
+    { type: "user_input", content: [{ type: "text", text: "Q" }] },
+    { type: "thought", summary: [{ type: "text", text: "plan" }] },
+  ]);
+  assert.equal(rejected.losses.length, 1);
+  assert.equal(rejected.losses[0]!.path, "messages[1].content[0].signature");
+  const accepted = encodeRequest(request, {
+    expectedSignatureOrigin: "interactions",
+  });
+  assert.ok(accepted.value);
+  assert.equal(
+    stringifyJson(accepted.value).includes('"signature":"SIG"'),
+    true,
+  );
+  assert.equal(accepted.losses.length, 0);
 });
