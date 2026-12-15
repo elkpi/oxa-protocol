@@ -187,6 +187,9 @@ for (const name of [
 for (const [name, mode] of [
   ["gemini.nonstream.text-request-from-ir", "request"],
   ["gemini.nonstream.tool-loop-request-from-ir", "request"],
+  ["gemini.nonstream.signature-origin-accepted-from-ir", "request"],
+  ["gemini.nonstream.signature-origin-foreign-rejected-from-ir", "request"],
+  ["gemini.nonstream.signature-origin-unverified-rejected-from-ir", "request"],
   ["gemini.nonstream.text-response-from-ir", "response"],
   ["gemini.nonstream.tool-response-from-ir", "response"],
   ["gemini.nonstream.multimodal-request-from-ir", "request"],

@@ -1,0 +1,130 @@
+{
+  "name": "gemini.nonstream.signature-origin-foreign-rejected-from-ir",
+  "description": "Legacy gemini request paired with the foreign-rejected signature-origin check in testdata/signature-origin/request-cases.json.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Checking",
+            "signature": "SIG_TEXT"
+          },
+          {
+            "type": "thinking",
+            "thinking": "Check",
+            "signature": "SIG_THINK"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "weather",
+            "input": "{\"city\":\"Paris\"}",
+            "signature": "SIG_CALL"
+          },
+          {
+            "type": "text",
+            "text": "",
+            "signature": "SIG_EMPTY"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+              {
+                "type": "text",
+                "text": "18 C"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Checking",
+            "thoughtSignature": "SIG_TEXT"
+          },
+          {
+            "text": "Check",
+            "thought": true,
+            "thoughtSignature": "SIG_THINK"
+          },
+          {
+            "functionCall": {
+              "id": "call_1",
+              "name": "weather",
+              "args": {
+                "city": "Paris"
+              }
+            },
+            "thoughtSignature": "SIG_CALL"
+          },
+          {
+            "text": "",
+            "thoughtSignature": "SIG_EMPTY"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_1",
+              "name": "weather",
+              "response": {
+                "output": "18 C"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "signature",
+    "signature-origin"
+  ]
+}
