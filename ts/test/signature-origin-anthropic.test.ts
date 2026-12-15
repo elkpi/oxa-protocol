@@ -2,15 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  bindSignature,
+  moveSignatureBinding,
+  requestSignatureRef,
   responseSignatureRef,
   signatureBindingMatches,
   signatureFingerprint,
+  type Request,
 } from "../src/ir/index.js";
-import { parseJson, type JsonObject } from "../src/json/index.js";
+import {
+  parseJson,
+  stringifyJson,
+  type JsonObject,
+} from "../src/json/index.js";
 import {
   AnthropicStreamDecoder,
   decodeResponseJSONWithSignatureBindings,
   decodeResponseWithSignatureBindings,
+  encodeRequest,
+  encodeRequestStrictSchema,
 } from "../src/anthropic/messages/index.js";
 
 function object(value: unknown): JsonObject {
@@ -62,4 +72,64 @@ test("Anthropic stream publishes thinking bindings at content_block_stop", () =>
     '{"type":"message_start","message":{"id":"r","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}',
   );
   assert.deepEqual(legacy.SignatureBindings(), []);
+});
+
+test("Anthropic request encoding gates thinking signatures by origin", () => {
+  const thought = {
+    type: "thinking" as const,
+    thinking: "plan",
+    signature: "SIG",
+  };
+  const request: Request = {
+    model: "m",
+    params: { max_tokens: 10n },
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      {
+        role: "assistant",
+        content: [thought, { type: "thinking", thinking: "unsigned" }],
+      },
+    ],
+  };
+  const binding = bindSignature(
+    "anthropic",
+    requestSignatureRef(1, 0),
+    thought,
+  );
+  assert.ok(binding);
+  for (const options of [
+    { signatureBindings: [binding] },
+    { expectedSignatureOrigin: "anthropic" as const },
+  ]) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, options);
+      assert.ok(result.value);
+      assert.equal(
+        stringifyJson(result.value).includes('"signature":"SIG"'),
+        true,
+      );
+      assert.equal(result.losses.length, 1);
+      assert.equal(result.losses[0]!.reason, "degraded");
+    }
+  }
+  for (const options of [
+    { signatureBindings: [] },
+    { expectedSignatureOrigin: "interactions" as const },
+    {
+      signatureBindings: [
+        moveSignatureBinding(binding, requestSignatureRef(1, 1)),
+      ],
+    },
+  ]) {
+    for (const encode of [encodeRequest, encodeRequestStrictSchema]) {
+      const result = encode(request, options);
+      assert.ok(result.value);
+      const raw = stringifyJson(result.value);
+      assert.equal(raw.includes('"signature"'), false);
+      assert.equal(raw.includes('"plan"'), true);
+      assert.equal(result.losses.length, 2);
+      assert.equal(result.losses[0]!.reason, "unmapped-field");
+      assert.equal(result.losses[1]!.reason, "degraded");
+    }
+  }
 });

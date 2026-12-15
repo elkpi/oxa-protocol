@@ -25,6 +25,8 @@ import {
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
   responseSignatureBindings,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
@@ -38,6 +40,8 @@ import {
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   type ConversionResultWithSignatureBindings,
+  type SignatureBinding,
+  type SignatureGate,
   type SignatureOrigin,
 } from "../../ir/index.js";
 import {
@@ -308,6 +312,11 @@ export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
   /** Declares the protocol of unbound request signatures. */
   readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface AnthropicEncodeOptions extends NonstreamOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 export function decodeRequest(
@@ -869,7 +878,7 @@ function decodeResponseObject(
  * Messages needs no response format name. */
 export function encodeRequestStrictSchema(
   request: Request,
-  options: NonstreamOptions = {},
+  options: AnthropicEncodeOptions = {},
 ): StrictConversionResult<JsonObject> {
   // N-SC-12: structural errors outrank a schema refusal. Probe only when the
   // plan refuses, so a successful strict encode runs once and maps the model
@@ -891,7 +900,7 @@ export function encodeRequestStrictSchema(
 
 export function encodeRequest(
   request: Request,
-  options: NonstreamOptions = {},
+  options: AnthropicEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
   const losses: Loss[] = [];
@@ -903,6 +912,7 @@ export function encodeRequest(
       detail: COMPACTION_ITEM_LOSS_DETAIL,
     }),
   );
+  const gate = requestSignatureGate(request, "anthropic", "anthropic", options);
   const metadata = encodeAnthropicMetadata(request.metadata, losses);
   const maxTokens = request.params?.max_tokens ?? 4096n;
   if (request.params?.max_tokens === undefined)
@@ -948,6 +958,8 @@ export function encodeRequest(
           losses,
           true,
           true,
+          gate,
+          index,
         );
     return {
       role: message.role,
@@ -1911,6 +1923,8 @@ function encodeContent(
   losses: Loss[],
   replay: boolean,
   isRequest: boolean,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonValue[] {
   const output: JsonValue[] = [];
   for (let index = 0; index < blocks.length; index += 1) {
@@ -2041,15 +2055,30 @@ function encodeContent(
         ...(cc ? { cache_control: cc } : {}),
       });
     } else if (block.type === "thinking") {
+      let signature = block.signature;
+      let rejected = false;
+      if (isRequest && gate !== undefined && messageIndex !== undefined) {
+        const resolved = gate.resolve(
+          requestSignatureRef(messageIndex, index),
+          block,
+          `${path}[${index}]`,
+        );
+        if (resolved.loss !== undefined) {
+          losses.push(resolved.loss);
+          rejected = true;
+        }
+        signature = resolved.signature === "" ? undefined : resolved.signature;
+      }
       output.push({
         type: "thinking",
         thinking: block.thinking,
-        ...(block.signature === undefined
-          ? {}
-          : { signature: block.signature }),
+        ...(signature === undefined ? {} : { signature }),
         ...(cc ? { cache_control: cc } : {}),
       });
-      if (block.signature === undefined)
+      if (
+        !rejected &&
+        (block.signature === undefined || block.signature === "")
+      )
         losses.push({
           path: `${path}[${index}]`,
           field: "signature",
