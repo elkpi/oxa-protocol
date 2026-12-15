@@ -245,6 +245,12 @@ func ValidateCustomConversation(req *Request) error {
 	if !validFirst {
 		return fmt.Errorf("ir: first message must be user or assistant web search history (INV-2)")
 	}
+	return validateToolPairs(req)
+}
+
+// validateToolPairs checks INV-3/4 for all call types, including plain
+// function-only histories used by checked signature replay.
+func validateToolPairs(req *Request) error {
 	type call struct{ id, kind string }
 	var pending []call
 	for i, m := range req.Messages {
