@@ -874,7 +874,11 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 
 // N-CC-9 renders assistant text and ToolUseBlocks, preserving the opaque
 // function.arguments text while unwrapping only the IR JSON string envelope.
-func encodeAssistantMessage(blocks []ir.Block, path string, geminiCompatOutput bool) (Message, []ir.Loss, error) {
+func encodeAssistantMessage(blocks []ir.Block, messageIndex int, geminiCompatOutput bool, gate *ir.SignatureGate) (Message, []ir.Loss, error) {
+	path := "content"
+	if messageIndex >= 0 {
+		path = fmt.Sprintf("messages[%d].content", messageIndex)
+	}
 	out := Message{Role: RoleAssistant}
 	text := ""
 	hasText := false
@@ -943,7 +947,13 @@ func encodeAssistantMessage(blocks []ir.Block, path string, geminiCompatOutput b
 			}
 			if value.Signature != "" {
 				if geminiCompatOutput {
-					call.ExtraContent = signatureExtraContent(value.Signature)
+					ref := ir.RequestSignatureRef(messageIndex, i)
+					sig, rejected := gate.Resolve(ref, value, ref.BlockPath())
+					if rejected != nil {
+						losses = append(losses, *rejected)
+					} else {
+						call.ExtraContent = signatureExtraContent(sig)
+					}
 				} else {
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
 				}
