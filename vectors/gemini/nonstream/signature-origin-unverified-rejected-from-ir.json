@@ -1,0 +1,100 @@
+{
+  "name": "gemini.nonstream.signature-origin-unverified-rejected-from-ir",
+  "description": "Legacy gemini request paired with the unverified-rejected signature-origin check in testdata/signature-origin/request-cases.json.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "gemini_call_1_0",
+            "name": "weather",
+            "input": "{\"city\":\"Paris\"}",
+            "signature": "SIG_CALL"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "gemini_call_1_0",
+            "content": [
+              {
+                "type": "text",
+                "text": "18 C"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "name": "weather",
+              "args": {
+                "city": "Paris"
+              }
+            },
+            "thoughtSignature": "SIG_CALL"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "name": "weather",
+              "response": {
+                "output": "18 C"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "signature",
+    "signature-origin"
+  ]
+}

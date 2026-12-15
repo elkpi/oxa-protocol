@@ -171,7 +171,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 152);
+    CHECK(rep_res->executed == 153);
 
     // Test non-positive budget rejection in enabled thinking
     {

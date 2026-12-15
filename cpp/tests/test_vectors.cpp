@@ -407,7 +407,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 99);
+        CHECK(r->executed == 100);
     }
 
     // 2. Anthropic nonstream
@@ -420,7 +420,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 152);
+        CHECK(r->executed == 153);
     }
 
     // 3. Responses nonstream
@@ -460,7 +460,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 55);
+        CHECK(r->executed == 58);
     }
 
     // 5. Cross-protocol nonstream
@@ -771,6 +771,6 @@ int main() {
         CHECK(!(*dec_unknown->value.tools)[0].format.has_value());
     }
 
-    std::puts("test_vectors: all 241 nonstream vectors passed");
+    std::puts("test_vectors: all nonstream vectors passed");
     return 0;
 }
