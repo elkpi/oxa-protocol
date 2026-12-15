@@ -1146,6 +1146,16 @@
       "sha256": "89d8082605e3a34b2c6b5fcd31d0626798399a89bf433cc7faf9e6d0062fb7dc"
     },
     {
+      "name": "anthropic.nonstream.shorthand-signed-text-request-from-ir",
+      "file": "anthropic/nonstream/shorthand-signed-text-request-from-ir.json",
+      "tags": [
+        "text",
+        "request",
+        "signature"
+      ],
+      "sha256": "fa3caf860a8fd9655914574c9dbd1b1db84bfcc915d5d359fd66627460b36ed7"
+    },
+    {
       "name": "anthropic.nonstream.signature-origin-foreign-rejected-from-ir",
       "file": "anthropic/nonstream/signature-origin-foreign-rejected-from-ir.json",
       "tags": [
