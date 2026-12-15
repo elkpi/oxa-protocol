@@ -1,5 +1,13 @@
 import { OxaError } from "../../error.js";
-import type { Block, Event, StopReason, Usage } from "../../ir/index.js";
+import {
+  createSignatureCollector,
+  type Block,
+  type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type StopReason,
+  type Usage,
+} from "../../ir/index.js";
 type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
 import {
   isJsonArray,
@@ -27,9 +35,15 @@ function object(value: JsonValue | undefined, path: string): JsonObject {
   return value;
 }
 
+export interface GeminiStreamDecoderOptions extends GeminiOptions {
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+}
+
 /** Incrementally decode Gemini chunks into ordered IR events. */
 export class GeminiStreamDecoder {
   readonly #options: GeminiOptions;
+  readonly #signatures: SignatureCollector | undefined;
   readonly #calls = new CallRegistry();
   readonly #buffered: ToolUseBlock[] = [];
   readonly #skippedCalls = new Set<string>();
@@ -54,8 +68,9 @@ export class GeminiStreamDecoder {
   #openIndex = -1;
   #openKind: "text" | "thinking" | undefined;
   #usage: Usage = { input_tokens: 0n, output_tokens: 0n };
-  constructor(options: GeminiOptions = {}) {
+  constructor(options: GeminiStreamDecoderOptions = {}) {
     this.#options = options;
+    this.#signatures = createSignatureCollector("generate_content", options);
   }
   #error(message: string): never {
     throw new OxaError("stream-lifecycle", `gemini: ${message}`);
@@ -69,6 +84,11 @@ export class GeminiStreamDecoder {
     return this.Feed(object(parseJson(raw), "stream chunk"));
   }
   Feed(chunk: JsonObject): readonly Event[] {
+    const events = this.#feed(chunk);
+    this.#signatures?.observe(events);
+    return events;
+  }
+  #feed(chunk: JsonObject): readonly Event[] {
     if (this.#terminal || this.#flushed)
       this.#error("chunk after stream termination");
     const id = chunk.responseId === undefined ? "" : chunk.responseId;
@@ -310,5 +330,8 @@ export class GeminiStreamDecoder {
   }
   Losses(): readonly Loss[] {
     return [...this.#losses];
+  }
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 }

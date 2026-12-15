@@ -7,7 +7,10 @@ import {
 } from "../../json/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
 import { decodeRequest, type GeminiOptions } from "./request.js";
-import { decodeResponse } from "./response.js";
+import {
+  decodeResponse,
+  decodeResponseWithSignatureBindings,
+} from "./response.js";
 
 function parseObject(raw: string): JsonObject {
   const value = parseJson(raw);
@@ -31,7 +34,21 @@ export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {
   const result = decodeResponse(wire, options);
   return { ...result, losses: orderJsonLosses(wire, result.losses) };
 }
-export { decodeRequest, decodeResponse, type GeminiOptions };
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: GeminiOptions = {},
+) {
+  const wire = parseObject(raw);
+  const result = decodeResponseWithSignatureBindings(wire, options);
+  return { ...result, losses: orderJsonLosses(wire, result.losses) };
+}
+export {
+  decodeRequest,
+  decodeResponse,
+  decodeResponseWithSignatureBindings,
+  type GeminiOptions,
+};
+export type { GeminiStreamDecoderOptions } from "./streamin.js";
 export {
   encodeRequest,
   encodeRequestStrictSchema,

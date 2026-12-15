@@ -1,7 +1,9 @@
 import { OxaError } from "../../error.js";
 import {
   parseUsageInteger,
+  responseSignatureBindings,
   type Block,
+  type ConversionResultWithSignatureBindings,
   type Response,
   type StopReason,
   type Usage,
@@ -289,5 +291,17 @@ export function decodeResponse(
       usage: usage.value,
     },
     losses,
+  };
+}
+
+/** Explicit Gemini decode entry returning native signature bindings. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: GeminiOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    bindings: responseSignatureBindings(result.value, "generate_content"),
   };
 }
