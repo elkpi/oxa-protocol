@@ -1,7 +1,9 @@
 export {
   decodeRequest,
   decodeResponse,
+  decodeResponseJSONWithSignatureBindings,
   decodeResponseJSONWithTerminal,
+  decodeResponseWithSignatureBindings,
   decodeResponseWithTerminal,
   encodeRequest,
   encodeRequestStrictSchema,
@@ -12,4 +14,5 @@ export {
 export {
   InteractionsStreamDecoder,
   InteractionsStreamEncoder,
+  type InteractionsStreamDecoderOptions,
 } from "./stream.js";
