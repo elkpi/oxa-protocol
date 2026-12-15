@@ -133,3 +133,44 @@ test("Anthropic request encoding gates thinking signatures by origin", () => {
     }
   }
 });
+
+test("Anthropic string shorthand still reports the text signature loss", () => {
+  const request: Request = {
+    model: "m",
+    params: { max_tokens: 100n },
+    messages: [
+      {
+        role: "user",
+        content: [{ type: "text", text: "Weather?", signature: "SIG_TEXT" }],
+      },
+    ],
+  };
+  // Default and checked conversion agree: text has no host field, so the
+  // signature is omitted with exactly one loss instead of silently dropped.
+  for (const options of [
+    {},
+    { signatureBindings: [] },
+    { expectedSignatureOrigin: "anthropic" as const },
+  ]) {
+    const result = encodeRequest(request, options);
+    assert.deepEqual(result.value, {
+      model: "m",
+      max_tokens: { kind: "number", token: "100", isInteger: true },
+      messages: [{ role: "user", content: "Weather?" }],
+    });
+    assert.deepEqual(
+      result.losses.map(({ path, field, reason }) => ({
+        path,
+        field,
+        reason,
+      })),
+      [
+        {
+          path: "messages[0].content[0].signature",
+          field: "signature",
+          reason: "unmapped-field",
+        },
+      ],
+    );
+  }
+});
