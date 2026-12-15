@@ -20,6 +20,7 @@ import (
 // absorbed without events or further losses, while later emitted IR blocks
 // retain contiguous indexes.
 type StreamDecoder struct {
+	signatures   *ir.SignatureCollector
 	models       modelmap.Table
 	losses       []ir.Loss
 	started      bool
@@ -45,12 +46,17 @@ type StreamDecoder struct {
 	flushed      bool
 }
 
+// SignatureBindings returns a snapshot of bindings for closed IR blocks.
+func (d *StreamDecoder) SignatureBindings() []ir.SignatureBinding {
+	return d.signatures.Bindings()
+}
+
 // NewStreamDecoder returns an event-stream decoder. The variadic Options match
 // the package conversion functions (WithModelMap applies to
 // MessageStart.Model).
 func NewStreamDecoder(opts ...Option) *StreamDecoder {
 	o := newOptions(opts...)
-	return &StreamDecoder{models: o.models, skipped: map[int]bool{}}
+	return &StreamDecoder{signatures: o.signatures.Collector(ir.SignatureOriginAnthropic), models: o.models, skipped: map[int]bool{}}
 }
 
 // Feed pushes one wire event and returns any IR events it completes.
@@ -58,6 +64,14 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder {
 // MessageDelta (from the message_delta event) followed by MessageDone.
 // Events before message_start or after message_stop are structural errors.
 func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
+	events, err := d.feed(ev)
+	if err == nil {
+		d.signatures.Observe(events)
+	}
+	return events, err
+}
+
+func (d *StreamDecoder) feed(ev *StreamEvent) ([]ir.Event, error) {
 	if ev == nil {
 		return nil, fmt.Errorf("anthropic: nil stream event")
 	}
