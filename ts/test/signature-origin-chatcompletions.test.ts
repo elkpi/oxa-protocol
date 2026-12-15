@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { OxaError } from "../src/error.js";
 import {
   bindSignature,
   callFingerprint,
@@ -297,5 +298,49 @@ test("Chat request encoding gates compat tool signatures only when enabled", () 
         );
       }
     }
+  }
+});
+
+test("Chat checked encoding adds the INV-3 call identity check", () => {
+  const call: ToolUseBlock = {
+    type: "tool_use",
+    id: "c",
+    name: "f",
+    input: jsonText("{}"),
+  };
+  const result = { type: "text" as const, text: "r" };
+  const duplicateCall: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "assistant", content: [call, call] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "c", content: [result] },
+          { type: "tool_result", tool_use_id: "c", content: [result] },
+        ],
+      },
+    ],
+  };
+  const callInUser: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "user", content: [call] },
+    ],
+  };
+  for (const request of [duplicateCall, callInUser]) {
+    // Default conversion does not gain the checked-path validation.
+    assert.doesNotThrow(() => encodeRequest(request));
+    assert.throws(
+      () =>
+        encodeRequest(request, {
+          geminiCompatOutput: true,
+          signatureBindings: [],
+        }),
+      (error: unknown) =>
+        error instanceof OxaError && error.code === "invalid-input",
+    );
   }
 });

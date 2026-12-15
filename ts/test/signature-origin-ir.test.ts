@@ -17,6 +17,7 @@ import {
   signatureBindingMatches,
   signatureFingerprint,
   signatureRefBlockPath,
+  validateRequest,
   validateToolPairs,
   type Block,
   type Request,
@@ -249,12 +250,12 @@ test("SignatureGate resolves exact positions, origins and stale bindings", () =>
   }
 });
 
-test("requestSignatureGate validates tool pairing before replay", () => {
+test("only checked replay enforces the INV-3 call identity rules", () => {
   const origin = "generate_content" as const;
   const ref = requestSignatureRef(1, 0);
   const binding = bindSignature(origin, ref, tool);
   assert.ok(binding);
-  const request: Request = {
+  const duplicateCall: Request = {
     model: "m",
     messages: [
       { role: "user", content: [{ type: "text", text: "q" }] },
@@ -268,16 +269,39 @@ test("requestSignatureGate validates tool pairing before replay", () => {
       },
     ],
   };
+  const callInUser: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "q" }] },
+      { role: "user", content: [tool] },
+    ],
+  };
+  for (const request of [duplicateCall, callInUser]) {
+    // Checked replay rejects them before any signature is resolved.
+    assert.throws(
+      () =>
+        requestSignatureGate(request, origin, "gemini", {
+          signatureBindings: [binding],
+        }),
+      /INV-3/,
+    );
+    assert.throws(() => validateToolPairs(request), /INV-3/);
+    // Without signature options default conversion is selected, and its
+    // validation is unchanged: it keeps accepting these shapes.
+    assert.equal(
+      requestSignatureGate(request, origin, "gemini", {}),
+      undefined,
+    );
+    assert.doesNotThrow(() => validateRequest(request));
+  }
   assert.throws(
-    () =>
-      requestSignatureGate(request, origin, "gemini", {
-        signatureBindings: [binding],
-      }),
-    /INV-3/,
+    () => validateToolPairs(callInUser),
+    /tool calls require assistant role/,
   );
-  // The legacy path is not selected when no signature options are present.
-  assert.equal(requestSignatureGate(request, origin, "gemini", {}), undefined);
-  assert.throws(() => validateToolPairs(request), /INV-3/);
+  assert.throws(
+    () => validateToolPairs(duplicateCall),
+    /duplicate or empty call id/,
+  );
 });
 
 test("SignatureCollector publishes closed blocks in IR order with snapshots", () => {
