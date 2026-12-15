@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Go adds explicit response and stream signature bindings, plus checked
+  request encoding for GenerateContent, Chat Completions, Anthropic Messages
+  and Gemini Interactions. A controlled Chat compatibility channel can
+  preserve a signed GenerateContent tool turn. Unverified or mismatched
+  credentials are omitted with a loss per block. Default behavior and IR
+  JSON remain unchanged. See [the Go guide](go/README.md#签名工具回合).
+
 - Strict schema encoding (spec/23) on Chat Completions, Responses, Anthropic
   Messages, Gemini, and Interactions, in Go, TypeScript, Python, Rust, and C++.
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 998 vectors.
+  suite is 1004 vectors.
 
 - Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript,
   Rust, Python, and C++ provide explicit entries that carry a non-document
