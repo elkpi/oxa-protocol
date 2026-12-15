@@ -9,6 +9,7 @@ export {
   encodeRequestStrictSchema,
   encodeResponse,
   encodeResponseWithTerminal,
+  type ChatCompletionsEncodeOptions,
   type NonstreamOptions,
 } from "./nonstream.js";
 export {
