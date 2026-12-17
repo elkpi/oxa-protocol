@@ -420,7 +420,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 153);
+        CHECK(r->executed == 154);
     }
 
     // 3. Responses nonstream
