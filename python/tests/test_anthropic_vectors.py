@@ -106,7 +106,7 @@ class AnthropicVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "anthropic", "nonstream")
-        self.assertEqual(len(vectors), 153, "expected 153 nonstream anthropic vectors")
+        self.assertEqual(len(vectors), 154, "expected 154 nonstream anthropic vectors")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):
