@@ -43,6 +43,7 @@ pub struct StreamDecoder {
     usage: Usage,
     losses: Vec<Loss>,
     loss_seen: Vec<String>,
+    signature_collector: Option<oxa_ir::SignatureCollector>,
 }
 
 impl StreamDecoder {
@@ -63,6 +64,30 @@ impl StreamDecoder {
             usage: Usage::default(),
             losses: Vec::new(),
             loss_seen: Vec::new(),
+            signature_collector: None,
+        }
+    }
+
+    /// Opts this decoder into collecting signature bindings for closed
+    /// blocks (spec/20 §2.6). The native origin is `generate_content`.
+    pub fn with_signature_bindings(mut self) -> Self {
+        self.signature_collector = Some(oxa_ir::SignatureCollector::new(
+            oxa_ir::SignatureOrigin::GenerateContent,
+        ));
+        self
+    }
+
+    /// A caller-owned snapshot of the bindings collected so far. Without
+    /// [`StreamDecoder::with_signature_bindings`] this is always empty.
+    pub fn signature_bindings(&self) -> Vec<oxa_ir::SignatureBinding> {
+        self.signature_collector
+            .as_ref()
+            .map_or_else(Vec::new, oxa_ir::SignatureCollector::bindings)
+    }
+
+    fn observe(&mut self, events: &[Event]) {
+        if let Some(collector) = self.signature_collector.as_mut() {
+            collector.observe(events);
         }
     }
 
@@ -96,13 +121,16 @@ impl StreamDecoder {
                 model: self.model.clone(),
             }];
             events.extend(self.process(chunk)?);
+            self.observe(&events);
             return Ok(events);
         }
         if chunk.response_id != self.id || self.config.map_model(&chunk.model_version) != self.model
         {
             return Err(Error::new("gemini: chunk identity changed"));
         }
-        self.process(chunk)
+        let events = self.process(chunk)?;
+        self.observe(&events);
+        Ok(events)
     }
 
     /// Parses one chunk and feeds it.

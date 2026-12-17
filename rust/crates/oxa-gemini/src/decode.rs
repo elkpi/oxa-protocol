@@ -452,6 +452,34 @@ pub fn decode_response_json(
     Ok((response, losses))
 }
 
+/// [`decode_response`] plus the non-document `generate_content` bindings of
+/// every signed `text`/`thinking`/`tool_use` block at its final IR position
+/// (spec/01 §3.10). The IR response and losses are unchanged.
+pub fn decode_response_with_signature_bindings(
+    wire: &Response,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response(wire, config)?;
+    let bindings =
+        oxa_ir::response_signature_bindings(&response, oxa_ir::SignatureOrigin::GenerateContent);
+    Ok((response, bindings, losses))
+}
+
+/// [`decode_response_json_with_signature_bindings`] parses `raw` first.
+pub fn decode_response_json_with_signature_bindings(
+    raw: &str,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
+    let wire = Response::from_text_retained_candidate(raw)
+        .map_err(|err| Error::new(format!("gemini: response: {err}")))?;
+    let (response, mut losses) = decode_response(&wire, config)?;
+    order_json_losses(raw, &mut losses)?;
+    let bindings =
+        oxa_ir::response_signature_bindings(&response, oxa_ir::SignatureOrigin::GenerateContent);
+    Ok((response, bindings, losses))
+}
+
 fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>) {
     let Some(Value::Array(ratings)) = raw else {
         return;
