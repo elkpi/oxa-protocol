@@ -65,6 +65,9 @@ pub struct StreamDecoder {
     staged_extensions: BTreeMap<String, usize>,
     resolution_queue: Vec<usize>,
     hidden: Vec<bool>,
+    signature_collector: Option<oxa_ir::SignatureCollector>,
+    collect_signature_bindings: bool,
+    expected_signature_origin: Option<oxa_ir::SignatureOrigin>,
     dropped_paths: Vec<String>,
     visible: OnceLock<Vec<Loss>>,
     fresh: Mutex<FreshLosses>,
@@ -169,6 +172,47 @@ impl StreamDecoder {
             dropped_paths: Vec::new(),
             visible: OnceLock::new(),
             fresh: Mutex::new(FreshLosses::default()),
+            signature_collector: None,
+            collect_signature_bindings: false,
+            expected_signature_origin: None,
+        }
+    }
+
+    /// Opts this decoder into collecting signature bindings for closed
+    /// blocks (spec/20 §2.6). The compatibility channel has no native
+    /// origin: bindings appear only with an expected origin too.
+    pub fn with_signature_bindings(mut self) -> Self {
+        self.collect_signature_bindings = true;
+        self
+    }
+
+    /// Declares the protocol context of the compat channel. A declaration
+    /// labels binding provenance; it is not a cryptographic verification.
+    pub fn with_expected_signature_origin(mut self, origin: oxa_ir::SignatureOrigin) -> Self {
+        self.expected_signature_origin = Some(origin);
+        self
+    }
+
+    /// A caller-owned snapshot of the bindings collected so far. Without
+    /// [`StreamDecoder::with_signature_bindings`] plus an expected origin
+    /// this is always empty.
+    pub fn signature_bindings(&self) -> Vec<oxa_ir::SignatureBinding> {
+        self.signature_collector
+            .as_ref()
+            .map_or_else(Vec::new, oxa_ir::SignatureCollector::bindings)
+    }
+
+    fn observe(&mut self, events: &[Event]) {
+        if !self.collect_signature_bindings {
+            return;
+        }
+        if self.signature_collector.is_none()
+            && let Some(origin) = self.expected_signature_origin
+        {
+            self.signature_collector = Some(oxa_ir::SignatureCollector::new(origin));
+        }
+        if let Some(collector) = self.signature_collector.as_mut() {
+            collector.observe(events);
         }
     }
 
@@ -177,6 +221,9 @@ impl StreamDecoder {
         let before = self.losses.len();
         let result = self.feed_chunk(chunk);
         self.finish_tool_extensions(before);
+        if let Ok(events) = &result {
+            self.observe(events);
+        }
         result
     }
 
@@ -533,6 +580,7 @@ impl StreamDecoder {
             usage,
         });
         events.push(Event::MessageDone {});
+        self.observe(&events);
 
         Ok(events)
     }

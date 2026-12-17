@@ -9,7 +9,9 @@
 mod audit;
 mod config;
 mod rawjson;
-pub use rawjson::{decode_request_json, decode_response_json};
+pub use rawjson::{
+    decode_request_json, decode_response_json, decode_response_json_with_signature_bindings,
+};
 mod decode;
 mod encode;
 mod error;
@@ -19,7 +21,7 @@ mod streamout;
 mod types;
 
 pub use config::Config;
-pub use decode::{decode_request, decode_response};
+pub use decode::{decode_request, decode_response, decode_response_with_signature_bindings};
 pub use encode::{
     encode_request, encode_request_json_strict_schema, encode_request_strict_schema,
     encode_response, encode_response_with_terminal,
