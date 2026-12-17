@@ -1,0 +1,161 @@
+//! Chat Completions compat-channel signature bindings: bindings exist only
+//! under an explicit expected origin (spec/01 §3.10, spec/10 N-CC-18, spec/20
+//! §2.6).
+
+use oxa_chatcompletions::{Config, StreamDecoder};
+use oxa_ir::SignatureOrigin;
+
+const RESPONSE_WIRE: &str = r#"{
+  "id": "c",
+  "model": "m",
+  "choices": [{
+    "index": 0,
+    "message": {
+      "role": "assistant",
+      "tool_calls": [{
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "weather", "arguments": "{\"city\":\"Paris\"}"},
+        "extra_content": {"google": {"thought_signature": "SIG_TOOL"}}
+      }]
+    },
+    "finish_reason": "tool_calls"
+  }]
+}"#;
+
+#[test]
+fn decode_bindings_require_a_declaration() {
+    let config = Config::default();
+    // Declared compat channel: the binding marks the declared protocol.
+    let (response, bindings, losses) =
+        oxa_chatcompletions::decode_response_json_with_signature_bindings(
+            RESPONSE_WIRE,
+            &config,
+            Some(SignatureOrigin::GenerateContent),
+        )
+        .expect("declared decode");
+    assert_eq!(losses.len(), 0);
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].origin, SignatureOrigin::GenerateContent);
+    assert_eq!(bindings[0].position, oxa_ir::response_signature_ref(0));
+    assert_eq!(bindings[0].block_type, "tool_use");
+    assert_eq!(bindings[0].call_id, "call_1");
+    assert_eq!(
+        bindings[0].call_fingerprint,
+        oxa_ir::call_fingerprint("weather", "{\"city\":\"Paris\"}")
+    );
+    assert_eq!(
+        bindings[0].signature_fingerprint,
+        oxa_ir::signature_fingerprint("SIG_TOOL")
+    );
+
+    // No declaration: signatures stay in IR but bind to nothing.
+    let undeclared = oxa_chatcompletions::decode_response_json_with_signature_bindings(
+        RESPONSE_WIRE,
+        &config,
+        None,
+    )
+    .expect("undeclared decode");
+    assert_eq!(undeclared.1, Vec::new());
+    assert_eq!(undeclared.0, response, "IR is identical either way");
+
+    // A declaration only labels provenance; any valid origin is honored.
+    let foreign = oxa_chatcompletions::decode_response_json_with_signature_bindings(
+        RESPONSE_WIRE,
+        &config,
+        Some(SignatureOrigin::Interactions),
+    )
+    .expect("foreign decode");
+    assert_eq!(foreign.1.len(), 1);
+    assert_eq!(foreign.1[0].origin, SignatureOrigin::Interactions);
+
+    let rendered = format!("{bindings:?}");
+    assert!(
+        !rendered.contains("SIG_TOOL"),
+        "binding leaked the signature"
+    );
+}
+
+#[test]
+fn typed_decode_entry_binds_under_declaration() {
+    let wire: oxa_chatcompletions::Response = serde_json::from_str(RESPONSE_WIRE).expect("wire");
+    let (_, bindings, _) = oxa_chatcompletions::decode_response_with_signature_bindings(
+        &wire,
+        &Config::default(),
+        Some(SignatureOrigin::GenerateContent),
+    )
+    .expect("decode");
+    assert_eq!(bindings.len(), 1);
+}
+
+#[test]
+fn stream_bindings_publish_at_flush_with_fragments_in_order() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config)
+        .with_signature_bindings()
+        .with_expected_signature_origin(SignatureOrigin::GenerateContent);
+    let first = r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\": \"Pa"}}]}}]}"#;
+    let second = r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ris\"}"}}]}}]}"#;
+    let third = r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]},"finish_reason":"tool_calls"}]}"#;
+
+    decoder.feed_json(first).expect("first");
+    assert!(
+        decoder.signature_bindings().is_empty(),
+        "nothing before the tool block stop"
+    );
+    decoder.feed_json(second).expect("second");
+    assert!(decoder.signature_bindings().is_empty());
+    decoder.feed_json(third).expect("third");
+    assert!(
+        decoder.signature_bindings().is_empty(),
+        "the tool block publishes only at flush"
+    );
+    assert_eq!(decoder.losses().len(), 0);
+
+    let events = decoder.flush().expect("flush");
+    let bindings = decoder.signature_bindings();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].origin, SignatureOrigin::GenerateContent);
+    assert_eq!(
+        bindings[0].call_fingerprint,
+        // The fingerprint covers the complete concatenated argument text,
+        // spaces included, exactly as the decoder replayed it.
+        oxa_ir::call_fingerprint("weather", "{\"city\": \"Paris\"}")
+    );
+    assert_eq!(
+        bindings[0].signature_fingerprint,
+        oxa_ir::signature_fingerprint("SIG_TOOL")
+    );
+    // The replayed events carry the complete input and the stop.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        oxa_ir::Event::ContentBlockStart {
+            block: oxa_ir::Block::ToolUse { .. },
+            ..
+        }
+    )));
+}
+
+#[test]
+fn stream_without_declaration_collects_nothing() {
+    let config = Config::default();
+    let chunks = [
+        r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}"#,
+        r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]},"finish_reason":"tool_calls"}]}"#,
+    ];
+    // Collect enabled but no declaration: no bindings.
+    let mut collect_only = StreamDecoder::new(&config).with_signature_bindings();
+    for chunk in chunks {
+        collect_only.feed_json(chunk).expect("feed");
+    }
+    collect_only.flush().expect("flush");
+    assert_eq!(collect_only.signature_bindings(), Vec::new());
+
+    // Legacy decoder: same empty result, no options needed.
+    let mut legacy = StreamDecoder::new(&config);
+    for chunk in chunks {
+        legacy.feed_json(chunk).expect("feed");
+    }
+    legacy.flush().expect("flush");
+    assert_eq!(legacy.signature_bindings(), Vec::new());
+}

@@ -46,6 +46,21 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
     Ok((value, crate::audit::audit_losses(raw, "request", losses)?))
 }
 
+/// [`decode_response_json`] plus non-document bindings at final response
+/// block positions (spec/01 §3.10). Without a declared `expected` the
+/// signatures stay unbound.
+pub fn decode_response_json_with_signature_bindings(
+    raw: &str,
+    config: &Config,
+    expected: Option<oxa_ir::SignatureOrigin>,
+) -> Result<(IrResponse, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response_json(raw, config)?;
+    let bindings = expected
+        .map(|origin| oxa_ir::response_signature_bindings(&response, origin))
+        .unwrap_or_default();
+    Ok((response, bindings, losses))
+}
+
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;

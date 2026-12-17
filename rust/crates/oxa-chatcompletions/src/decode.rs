@@ -718,6 +718,21 @@ fn non_empty(value: String) -> Option<String> {
 /// losses (vectors/README.md loss conventions); usage.total_tokens is
 /// derived. Unknown finish_reason values map to other plus an unmapped-value
 /// loss (spec/01 §4.1).
+/// [`decode_response`] plus non-document bindings at final response block
+/// positions (spec/01 §3.10). The compatibility channel has no native
+/// origin: without a declared `expected` the signatures stay unbound.
+pub fn decode_response_with_signature_bindings(
+    wire: &Response,
+    config: &Config,
+    expected: Option<oxa_ir::SignatureOrigin>,
+) -> Result<(IrResponse, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response(wire, config)?;
+    let bindings = expected
+        .map(|origin| oxa_ir::response_signature_bindings(&response, origin))
+        .unwrap_or_default();
+    Ok((response, bindings, losses))
+}
+
 pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     if wire.choices.is_empty() {
         return Err(Error::new("chatcompletions: response carries no choices"));
