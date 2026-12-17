@@ -4,6 +4,7 @@
 
 #include "oxa/ir.hpp"
 #include "oxa/openai/chatcompletions.hpp"
+#include "oxa/openai/codex.hpp"
 #include "oxa/systemone/jev.hpp"
 
 int main() {
@@ -102,6 +103,13 @@ int main() {
     if (jev_answers == nullptr || jev_answers->find("q") == nullptr ||
         jev_answers->find("q")->find("noul") == nullptr) {
         std::cerr << "jev response answers missing\n";
+        return 1;
+    }
+
+    const auto codex_report = oxa::openai::codex::inspect_turn(
+        R"({"request_kind":"turn","ui_locale":"fr"})", {.include_ui_locale = true});
+    if (codex_report.status != "parsed" || !codex_report.ui_locale || *codex_report.ui_locale != "fr") {
+        std::cerr << "codex inspection failed\n";
         return 1;
     }
 

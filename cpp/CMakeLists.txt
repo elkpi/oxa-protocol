@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(oxa VERSION 4.0.0 LANGUAGES CXX)
+project(oxa VERSION 4.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ add_library(oxa
   src/modelmap.cpp
   src/sse.cpp
   src/openai/chatcompletions.cpp
+  src/openai/codex.cpp
   src/openai/responses.cpp
   src/anthropic/messages.cpp
   src/systemone/jev.cpp
@@ -83,7 +84,7 @@ install(FILES
 
 enable_testing()
 
-foreach(t test_tool_change test_status test_json test_ir test_modelmap test_sse test_chatcompletions test_anthropic test_responses test_jev test_gemini test_interactions test_vectors test_stream test_stream_corpus test_constants test_rawjson test_native_request test_native_tools test_fidelity_v2411 test_terminal_ir test_terminal_responses test_terminal_interactions test_terminal_chatcompletions test_terminal_anthropic test_terminal_gemini test_terminal_cross)
+foreach(t test_codex test_tool_change test_status test_json test_ir test_modelmap test_sse test_chatcompletions test_anthropic test_responses test_jev test_gemini test_interactions test_vectors test_stream test_stream_corpus test_constants test_rawjson test_native_request test_native_tools test_fidelity_v2411 test_terminal_ir test_terminal_responses test_terminal_interactions test_terminal_chatcompletions test_terminal_anthropic test_terminal_gemini test_terminal_cross)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE oxa oxa_vectest)
   add_test(NAME ${t} COMMAND ${t})

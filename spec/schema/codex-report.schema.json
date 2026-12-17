@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/elkpi/oxa/spec/schema/codex-report.schema.json",
+  "title": "Codex metadata inspection report (spec/23 profile 1)",
+  "type": "object",
+  "required": ["source", "status", "fields"],
+  "additionalProperties": false,
+  "properties": {
+    "source": { "enum": ["request", "turn"] },
+    "status": { "enum": ["absent", "parsed", "malformed", "limit_exceeded"] },
+    "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+    "code": {
+      "enum": [
+        "invalid_json",
+        "duplicate_key",
+        "type_mismatch",
+        "byte_limit",
+        "depth_limit",
+        "key_limit",
+        "field_limit"
+      ]
+    },
+    "ui_locale": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "absent" } } },
+      "then": {
+        "properties": {
+          "source": { "const": "request" },
+          "fields": { "maxItems": 0 }
+        },
+        "not": { "required": ["code"] }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "parsed" } } },
+      "then": { "not": { "required": ["code"] } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "malformed" } } },
+      "then": {
+        "required": ["code"],
+        "properties": {
+          "code": { "enum": ["invalid_json", "duplicate_key", "type_mismatch"] },
+          "fields": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "limit_exceeded" } } },
+      "then": {
+        "required": ["code"],
+        "properties": {
+          "code": { "enum": ["byte_limit", "depth_limit", "key_limit", "field_limit"] },
+          "fields": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["absent", "malformed", "limit_exceeded"] } } },
+      "then": { "not": { "required": ["ui_locale"] } }
+    },
+    {
+      "if": { "required": ["ui_locale"] },
+      "then": {
+        "properties": { "status": { "const": "parsed" } },
+        "allOf": [
+          {
+            "properties": {
+              "fields": {
+                "contains": {
+                  "type": "object",
+                  "required": ["path", "type"],
+                  "properties": {
+                    "path": {
+                      "const": ["client_metadata", "x-codex-turn-metadata", "ui_locale"]
+                    },
+                    "type": { "const": "string" }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": { "properties": { "source": { "const": "turn" } } },
+      "then": {
+        "properties": {
+          "fields": {
+            "items": {
+              "properties": {
+                "path": {
+                  "type": "array",
+                  "prefixItems": [
+                    { "const": "client_metadata" },
+                    { "const": "x-codex-turn-metadata" },
+                    { "type": "string" }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "items": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": { "const": "request" },
+          "fields": {
+            "contains": {
+              "properties": {
+                "path": { "type": "array", "minItems": 3, "maxItems": 3 }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "contains": {
+              "properties": {
+                "path": { "const": ["client_metadata", "x-codex-turn-metadata"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "field": {
+      "type": "object",
+      "required": ["path", "classification", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "oneOf": [
+            {
+              "type": "array",
+              "prefixItems": [{ "const": "client_metadata" }, { "type": "string" }],
+              "minItems": 2,
+              "maxItems": 2,
+              "items": false
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                { "const": "client_metadata" },
+                { "const": "x-codex-turn-metadata" },
+                { "type": "string" }
+              ],
+              "minItems": 3,
+              "maxItems": 3,
+              "items": false
+            }
+          ]
+        },
+        "classification": { "enum": ["declared", "observed", "unknown"] },
+        "type": { "enum": ["string", "boolean", "number", "object", "array", "null"] }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "path": { "type": "array", "minItems": 2, "maxItems": 2 }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": { "const": "string" },
+              "classification": { "enum": ["declared", "unknown"] }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

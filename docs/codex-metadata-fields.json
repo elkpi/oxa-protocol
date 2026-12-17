@@ -1,0 +1,47 @@
+{
+  "profile": 1,
+  "upstream": "https://github.com/openai/codex/blob/9776d3c2ab8e0f822058177ea4db70103e76fcd6/codex-rs/",
+  "sensitivity": "所有值和未知键名均可能敏感。清单仅供比对，不是准入或转发规则。",
+  "groups": [
+    {
+      "path": ["client_metadata"],
+      "classification": "declared",
+      "source": "core/src/responses_metadata.rs#L425-L461",
+      "string": ["x-codex-installation-id", "session_id", "thread_id", "x-codex-window-id", "turn_id", "x-openai-subagent", "x-codex-parent-thread-id", "parent_turn_id", "root_turn_id", "x-codex-turn-metadata"]
+    },
+    {
+      "path": ["client_metadata"],
+      "classification": "declared",
+      "source": "core/src/client.rs#L1627-L1657",
+      "string": ["parent_response_id", "guardian_credits_requested"]
+    },
+    {
+      "path": ["client_metadata"],
+      "classification": "declared",
+      "source": "core/src/client.rs#L1239-L1261,L2651,L3129-L3137",
+      "string": ["ws_request_header_oai_client_session", "ws_request_header_x_openai_internal_codex_responses_lite", "x-codex-turn-state", "x-codex-ws-stream-request-start-ms"]
+    },
+    {
+      "path": ["client_metadata"],
+      "classification": "declared",
+      "source": "codex-api/src/common.rs#L507-L526",
+      "string": ["ws_request_header_traceparent", "ws_request_header_tracestate"]
+    },
+    {
+      "path": ["client_metadata", "x-codex-turn-metadata"],
+      "classification": "declared",
+      "source": "core/src/responses_metadata.rs#L710-L774",
+      "string": ["installation_id", "session_id", "thread_id", "agent_name", "turn_id", "window_id", "context_window_id", "request_kind", "forked_from_thread_id", "parent_thread_id", "parent_turn_id", "root_turn_id", "subagent_kind", "turn_trigger", "sandbox", "sandbox_mode"],
+      "number": ["window_number", "forked_from_ordinal_exclusive", "turn_started_at_unix_ms"],
+      "boolean": ["guardian_recorded_items", "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "history_ingest_requested", "analytics_enabled"],
+      "object": ["workspaces", "tool_namespaces_info", "compaction"],
+      "any": ["history_initialization", "thread_source"]
+    },
+    {
+      "path": ["client_metadata", "x-codex-turn-metadata"],
+      "classification": "observed",
+      "source": "Codex Desktop 0.178.0-alpha.5; responses.nonstream.codex-desktop-request-to-ir",
+      "string": ["ui_locale"]
+    }
+  ]
+}

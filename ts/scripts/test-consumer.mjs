@@ -59,7 +59,8 @@ try {
   writeFileSync(
     path.join(consumerDirectory, "runtime.mjs"),
     `import assert from "node:assert/strict";
-import { packageName, ir, json, sse, stream, chatcompletions, responses, anthropic, jev, interactions } from "@elkpi/oxa";
+import { packageName, ir, json, sse, stream, chatcompletions, codex, responses, anthropic, jev, interactions } from "@elkpi/oxa";
+import * as codexSubpath from "@elkpi/oxa/openai/codex";
 import * as error from "@elkpi/oxa/error";
 import * as loss from "@elkpi/oxa/loss";
 import * as modelmap from "@elkpi/oxa/modelmap";
@@ -77,10 +78,11 @@ assert.equal(packageName, "@elkpi/oxa");
 for (const [rootModule, subpathModule] of [
   [ir, irSubpath], [json, jsonSubpath], [sse, sseSubpath], [stream, streamSubpath],
   [chatcompletions, chatSubpath], [responses, responsesSubpath], [anthropic, anthropicSubpath],
-  [jev, jevSubpath], [interactions, interactionsSubpath],
+  [codex, codexSubpath], [jev, jevSubpath], [interactions, interactionsSubpath],
 ]) {
   assert.deepEqual(Object.keys(rootModule), Object.keys(subpathModule));
 }
+assert.equal(codex.inspectTurn('{"ui_locale":"fr"}').fields[0].classification, "observed");
 assert.equal(typeof error.OxaError, "function");
 assert.deepEqual(Object.keys(loss), []);
 assert.equal(modelmap.mapModel(undefined, "model"), "model");

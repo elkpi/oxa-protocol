@@ -1,6 +1,6 @@
 {
   "name": "@elkpi/oxa",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Pure in-process protocol conversion for OpenAI and Anthropic APIs.",
   "license": "Apache-2.0",
   "repository": {
@@ -47,6 +47,10 @@
       "types": "./dist/openai/chatcompletions/index.d.ts",
       "import": "./dist/openai/chatcompletions/index.js"
     },
+    "./openai/codex": {
+      "types": "./dist/openai/codex/index.d.ts",
+      "import": "./dist/openai/codex/index.js"
+    },
     "./openai/responses": {
       "types": "./dist/openai/responses/index.d.ts",
       "import": "./dist/openai/responses/index.js"
@@ -83,6 +87,7 @@
     "dist/ir",
     "dist/json",
     "dist/openai/chatcompletions",
+    "dist/openai/codex",
     "dist/openai/responses",
     "dist/sse",
     "dist/stream",

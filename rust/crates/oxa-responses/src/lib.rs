@@ -4,6 +4,7 @@
 //! `oxa-ir` and `oxa-modelmap`, never another face crate.
 
 mod audit;
+pub mod codex;
 mod config;
 mod rawjson;
 pub use rawjson::{decode_request_json, decode_response_json, decode_response_json_with_terminal};
