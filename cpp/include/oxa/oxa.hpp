@@ -7,6 +7,7 @@
 #include "oxa/loss.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/openai/chatcompletions.hpp"
+#include "oxa/openai/codex.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/sse.hpp"
 #include "oxa/systemone/jev.hpp"
