@@ -140,4 +140,9 @@ assert interactions_losses == []
 interactions_wire, _ = interactions_encode(interactions_req)
 assert interactions_wire
 
+from oxa.openai.codex import Options as CodexOptions, inspect_turn
+
+codex_report = inspect_turn('{"request_kind":"turn","ui_locale":"fr"}', CodexOptions(include_ui_locale=True))
+assert codex_report.status == "parsed" and codex_report.ui_locale == "fr"
+
 print("python consumer: OK")

@@ -8,6 +8,7 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/google/interactions"
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 	"github.com/elkpi/oxa-protocol/go/v4/openai/chatcompletions"
+	"github.com/elkpi/oxa-protocol/go/v4/openai/codex"
 )
 
 func stringPtr(value string) *string { return &value }
@@ -133,6 +134,12 @@ func main() {
 	interactionsDecoded, interactionsLosses, err := interactions.DecodeRequestJSON(interactionsWire)
 	if err != nil || len(interactionsDecoded.Messages) != 1 {
 		fmt.Fprintf(os.Stderr, "Interactions request round trip failed: %v, losses: %v\n", err, interactionsLosses)
+		os.Exit(1)
+	}
+
+	inspection := codex.InspectTurn([]byte(`{"request_kind":"turn","ui_locale":"fr"}`), codex.Options{IncludeUILocale: true})
+	if inspection.Status != "parsed" || inspection.UILocale == nil || *inspection.UILocale != "fr" {
+		fmt.Fprintf(os.Stderr, "codex inspection failed: %+v\n", inspection)
 		os.Exit(1)
 	}
 
