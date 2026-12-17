@@ -9,10 +9,11 @@ is the contract every implementation (Go first, then TypeScript, Rust, Python,
 and C++) MUST satisfy.
 
 The specification versions itself independently of the implementations.
-Current spec version: **4.0.0**. The IR contract is **0.3.0**.
+Current spec version: **4.1.0**（本分支内未发布；Codex 客户端元数据检查随本版本引入）. The IR contract is **0.3.0**.
 Custom Tools 扩展见 [13](13-custom-tools.md)，专用 Apply Patch 见 [14](14-apply-patch.md)，原生请求配置保真见 [15](15-native-request-options.md)，原生工具声明保真见 [16](16-native-tool-declarations.md)，SystemOne Jev face 映射见 [17](17-systemone-jev.md)，Google Gemini face 映射见 [18](18-mapping-google-gemini.md)，请求侧音频输入见 [19](19-audio-input.md)，Gemini Interactions 映射见 [22](22-mapping-gemini-interactions.md)（非流式与流式均已实现），控制面保真度矩阵见 [21](21-capability-matrix.md)。
 
-The golden suite currently contains **970 vectors**, covering reasoning,
+The golden suite contains **976 vectors** as of the unreleased 4.1.0 tree (970
+shipped in v4.0.0; 6 Codex-metadata vectors land with spec/23), covering reasoning,
 usage granularity, structured-output format mapping, Responses developer
 instructions, Custom Tools, Apply Patch, Native Request Options, Native Tool
 Declarations, the SystemOne Jev face, the Google Gemini face, request-side
@@ -107,6 +108,7 @@ Read the documents in this order:
 | [22](22-mapping-gemini-interactions.md) | Gemini Interactions `steps` 映射：独立 face、非流式与流式核心规则 | ready |
 | [20](20-streaming-semantics.md) | streaming semantics | ready |
 | [21](21-capability-matrix.md) | 控制面保真度矩阵：3×3 定级、流生命周期摘要、loss 稳定性承诺 | ready |
+| [23](23-codex-metadata.md) | Codex 客户端元数据只读检查，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
 | [90](90-glossary.md) | glossary | ready |
 
 Documents marked planned are intentionally not created yet; each arrives with

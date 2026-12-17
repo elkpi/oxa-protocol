@@ -5,6 +5,11 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## 4.1.0 - unreleased
+
+- New optional, conversion-independent Codex client-metadata inspector (spec/23, profile 1): `inspect_request` / `inspect_turn` in all five implementations, a machine-readable field catalog (`docs/codex-metadata-fields.json`), and generated per-language field tables. Reports follow `spec/schema/codex-report.schema.json`; behavior is pinned by `testdata/codex-metadata.json`. Responses conversion, IR, and loss behavior are unchanged: `client_metadata` remains a single `unmapped-field` loss (spec/11 §3).
+- Error priority is pinned: byte-size budget, source encoding validity, depth, and key budgets run before syntax, escape, and duplicate-key checks; a cross-layer `max_fields` budget (default 1,024, adjustable up to the hard cap 1,048,576) reports `field_limit`. A lone surrogate in a string input counts as 3 bytes for the byte budget. The nested turn byte budget is decided on the decoded carrier size before the carrier is decoded. Report strings never share storage with the input, and a request report with nested fields must contain the outer carrier field (schema-enforced); outer members are never `observed`.
+
 ## 4.0.0 - 2026-12-12
 
 - Responses audio input now decodes the nested `{"type":"input_audio","input_audio":{"data","format":"wav"|"mp3"}}` content part alongside the Codex-compatible `audio_url` data URL and `file_id` forms (spec/19 N-AUD-2). The three sources are mutually exclusive; zero or multiple is a structural error, a non-object nested value is a structural error, and an unsupported `format` is a whole-block `unsupported-semantic` loss. Encoding is unchanged by default: inline audio still renders as a data URL. The opt-in `official_audio_output` option renders plain `wav`/`mp3` as the nested object in every audio position. Audio at a position that is not a request audio input is dropped with its loss without validating the payload. IR contract remains 0.3.0.
