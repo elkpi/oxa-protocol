@@ -666,6 +666,32 @@ pub fn encode_request_json(
     request: &Request,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
+    encode_request_json_impl(request, None, config)
+}
+
+/// [`encode_request_json`] under checked signature replay (spec/01 §3.10).
+/// Only signed `thinking` hosts are gated; a rejected signature-only thought
+/// disappears with its loss instead of failing structurally.
+pub fn encode_request_json_with_signatures(
+    request: &Request,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(
+            request,
+            oxa_ir::SignatureOrigin::Interactions,
+            "interactions",
+        )
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_json_impl(request, gate.as_ref(), config)
+}
+
+fn encode_request_json_impl(
+    request: &Request,
+    signature_gate: Option<&oxa_ir::SignatureGate>,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
     // The wire carries a placeholder where a response format schema would be;
     // a verified source text is spliced back below. The schema value's own
     // depth stays the default encoder's business.
@@ -722,6 +748,7 @@ pub fn encode_request_json(
             .unwrap_or(&Vec::new()),
         &mut losses,
         &mut raw_arguments,
+        signature_gate,
     )?;
     if steps.is_empty() {
         return Err(Error::new("interactions: request has no encodable input"));
@@ -1089,6 +1116,7 @@ fn request_steps(
     messages: &[Value],
     losses: &mut Vec<Loss>,
     raw_arguments: &mut Vec<String>,
+    signature_gate: Option<&oxa_ir::SignatureGate>,
 ) -> Result<Vec<Value>, Error> {
     let mut steps = Vec::new();
     for (i, message) in messages.iter().enumerate() {
@@ -1204,7 +1232,39 @@ fn request_steps(
                         steps.push(json!({"type":"user_input","content":content}));
                         content = Vec::new();
                     }
-                    steps.push(thought_step(block, &path)?);
+                    let mut rejected = false;
+                    let mut signature: Option<String> = block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    if let Some(gate) = signature_gate {
+                        let subject = oxa_ir::SignatureSubject {
+                            block_type: "thinking",
+                            signature: block.get("signature").and_then(Value::as_str),
+                            call_id: "",
+                            call_name: "",
+                            call_input: "",
+                        };
+                        let (resolved, gate_loss) = gate.resolve_subject(
+                            oxa_ir::request_signature_ref(i as i64, j as i64),
+                            subject,
+                            &path,
+                        );
+                        if let Some(gate_loss) = gate_loss {
+                            losses.push(gate_loss);
+                            rejected = true;
+                        }
+                        // The override is authoritative: an empty string
+                        // keeps the rejected credential out of the step.
+                        signature = Some(resolved);
+                    }
+                    // A rejected signature-only thought disappears with its
+                    // loss; an unsigned signature-only thought stays a
+                    // structural error (spec/01 §3.10).
+                    let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
+                    if !(rejected && thinking.is_empty()) {
+                        steps.push(thought_step(block, &path, signature.as_deref())?);
+                    }
                 }
                 Some("tool_use") => {
                     if block
@@ -1285,7 +1345,7 @@ fn response_steps(
                     steps.push(json!({"type":"model_output","content":content}));
                     content = Vec::new();
                 }
-                steps.push(thought_step(block, &path)?);
+                steps.push(thought_step(block, &path, None)?);
             }
             Some("tool_use") => {
                 if block
@@ -1320,9 +1380,10 @@ fn response_steps(
     Ok(steps)
 }
 
-fn thought_step(block: &Value, path: &str) -> Result<Value, Error> {
+fn thought_step(block: &Value, path: &str, signature: Option<&str>) -> Result<Value, Error> {
     let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
-    let signature = block.get("signature").and_then(Value::as_str).unwrap_or("");
+    let signature =
+        signature.unwrap_or_else(|| block.get("signature").and_then(Value::as_str).unwrap_or(""));
     if thinking.is_empty() && signature.is_empty() {
         return Err(Error::new(format!("interactions: {path} thought is empty")));
     }
