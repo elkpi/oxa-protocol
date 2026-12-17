@@ -42,6 +42,7 @@ pub struct StreamDecoder {
     usage: Usage,
     stopped: bool,
     flushed: bool,
+    signature_collector: Option<oxa_ir::SignatureCollector>,
 }
 
 impl StreamDecoder {
@@ -57,6 +58,7 @@ impl StreamDecoder {
         let native_losses = self.losses.split_off(before);
         self.losses
             .extend(crate::audit::audit_losses(raw, "event", native_losses)?);
+        self.observe(&events);
         Ok(events)
     }
 
@@ -87,6 +89,30 @@ impl StreamDecoder {
             usage: Usage::default(),
             stopped: false,
             flushed: false,
+            signature_collector: None,
+        }
+    }
+
+    /// Opts this decoder into collecting signature bindings for closed
+    /// blocks (spec/20 §2.6). The native origin is `anthropic`.
+    pub fn with_signature_bindings(mut self) -> Self {
+        self.signature_collector = Some(oxa_ir::SignatureCollector::new(
+            oxa_ir::SignatureOrigin::Anthropic,
+        ));
+        self
+    }
+
+    /// A caller-owned snapshot of the bindings collected so far. Without
+    /// [`StreamDecoder::with_signature_bindings`] this is always empty.
+    pub fn signature_bindings(&self) -> Vec<oxa_ir::SignatureBinding> {
+        self.signature_collector
+            .as_ref()
+            .map_or_else(Vec::new, oxa_ir::SignatureCollector::bindings)
+    }
+
+    fn observe(&mut self, events: &[Event]) {
+        if let Some(collector) = self.signature_collector.as_mut() {
+            collector.observe(events);
         }
     }
 

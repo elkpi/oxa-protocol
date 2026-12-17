@@ -155,6 +155,18 @@ pub fn encode_request_json(req: &IrRequest, config: &Config) -> Result<(String, 
     Ok((text, losses))
 }
 
+/// [`decode_response_json`] plus the non-document `anthropic` bindings of
+/// every signed `thinking` block at its final IR position (spec/01 §3.10).
+pub fn decode_response_json_with_signature_bindings(
+    raw: &str,
+    config: &Config,
+) -> Result<(IrResponse, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response_json(raw, config)?;
+    let bindings =
+        oxa_ir::response_signature_bindings(&response, oxa_ir::SignatureOrigin::Anthropic);
+    Ok((response, bindings, losses))
+}
+
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let root: &RawValue =

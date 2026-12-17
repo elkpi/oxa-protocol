@@ -520,6 +520,16 @@ pub struct SignatureCollector {
     closed: Vec<SignatureBinding>,
 }
 
+impl std::fmt::Debug for SignatureCollector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureCollector")
+            .field("origin", &self.origin.as_str())
+            .field("pending", &self.pending.is_some())
+            .field("closed", &self.closed.len())
+            .finish()
+    }
+}
+
 impl SignatureCollector {
     pub fn new(origin: SignatureOrigin) -> Self {
         SignatureCollector {
