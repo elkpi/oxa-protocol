@@ -50,6 +50,7 @@ const publicDistRoots = [
   "dist/ir/",
   "dist/json/",
   "dist/openai/chatcompletions/",
+  "dist/openai/codex/",
   "dist/openai/responses/",
   "dist/sse/",
   "dist/stream/",
@@ -94,6 +95,10 @@ const expectedExports = {
   "./openai/chatcompletions": [
     "./dist/openai/chatcompletions/index.js",
     "./dist/openai/chatcompletions/index.d.ts",
+  ],
+  "./openai/codex": [
+    "./dist/openai/codex/index.js",
+    "./dist/openai/codex/index.d.ts",
   ],
   "./openai/responses": [
     "./dist/openai/responses/index.js",
