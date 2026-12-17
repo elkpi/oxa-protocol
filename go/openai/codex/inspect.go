@@ -102,9 +102,10 @@ func (o Options) preflight(raw []byte, budget int) string {
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		if quoted {
-			if c == '\\' {
+			switch c {
+			case '\\':
 				i++
-			} else if c == '"' {
+			case '"':
 				quoted = false
 			}
 			continue

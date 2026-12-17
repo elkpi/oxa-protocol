@@ -26,7 +26,11 @@ func compileCodexReportSchema(t *testing.T, root string) *jsonschema.Schema {
 	if err != nil {
 		t.Fatalf("open schema: %v", err)
 	}
-	defer f.Close()
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close schema: %v", err)
+		}
+	})
 	doc, err := jsonschema.UnmarshalJSON(f)
 	if err != nil {
 		t.Fatalf("parse schema: %v", err)
