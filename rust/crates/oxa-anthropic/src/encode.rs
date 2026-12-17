@@ -432,6 +432,39 @@ pub fn encode_request_json_strict_schema(
 }
 
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    encode_request_impl(req, config, None)
+}
+
+/// [`encode_request`] under checked signature replay (spec/01 §3.10). Only
+/// signed `thinking` hosts are gated; text and tool signatures keep their
+/// legacy losses, and originally unsigned thinking keeps its degraded loss.
+pub fn encode_request_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(Request, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(req, oxa_ir::SignatureOrigin::Anthropic, "anthropic")
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_impl(req, config, gate.as_ref())
+}
+
+/// Renders [`encode_request_with_signatures`] as JSON text.
+pub fn encode_request_json_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_with_signatures(req, options, config)?;
+    let out = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    Ok((out, losses))
+}
+
+fn encode_request_impl(
+    req: &IrRequest,
+    config: &Config,
+    signature_gate: Option<&oxa_ir::SignatureGate>,
+) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -726,8 +759,11 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
             oxa_ir::Role::User => ROLE_USER,
             oxa_ir::Role::Assistant => ROLE_ASSISTANT,
         };
-        let (blocks, block_losses) =
-            encode_request_blocks(&message.content, &format!("messages[{index}].content"))?;
+        let (blocks, block_losses) = encode_request_blocks(
+            &message.content,
+            &format!("messages[{index}].content"),
+            signature_gate.map(|gate| (gate, index as i64)),
+        )?;
         losses.extend(block_losses);
         let content = if shorthand {
             let Block::Text { text, .. } = &req.messages[0].content[0] else {
@@ -925,12 +961,16 @@ pub(crate) fn encode_response_citations(
 fn encode_request_blocks(
     blocks: &[Block],
     path: &str,
+    signature_gate: Option<(&oxa_ir::SignatureGate, i64)>,
 ) -> Result<(Vec<BlockWire>, Vec<Loss>), Error> {
     let mut out = Vec::with_capacity(blocks.len());
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
-        let (mut encoded, block_losses, mapped) =
-            encode_request_block(block, &format!("{path}[{index}]"))?;
+        let (mut encoded, block_losses, mapped) = encode_request_block(
+            block,
+            &format!("{path}[{index}]"),
+            signature_gate.map(|(gate, message_index)| (gate, message_index, index as i64)),
+        )?;
         if mapped {
             let native = block.native();
             if let Some(cc) = crate::native::get_block_cache_control(native) {
@@ -968,7 +1008,11 @@ fn part_signature_losses(signature: &Option<String>, path: &str) -> Vec<Loss> {
 }
 
 /// Returns (wire block, losses, mapped).
-fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Loss>, bool), Error> {
+fn encode_request_block(
+    block: &Block,
+    path: &str,
+    signature_gate: Option<(&oxa_ir::SignatureGate, i64, i64)>,
+) -> Result<(BlockWire, Vec<Loss>, bool), Error> {
     match block {
         Block::Text {
             text,
@@ -1019,9 +1063,34 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
         } => {
             // An empty signature is absent (the Go zero-value convention), so
             // Some("") replays as unsigned with the degraded loss.
-            let signature = signature
+            let mut signature = signature
                 .as_deref()
-                .filter(|signature| !signature.is_empty());
+                .filter(|signature| !signature.is_empty())
+                .map(str::to_string);
+            if let Some((gate, message_index, block_index)) = signature_gate {
+                let (resolved, gate_loss) = gate.resolve(
+                    oxa_ir::request_signature_ref(message_index, block_index),
+                    block,
+                    path,
+                );
+                if let Some(gate_loss) = gate_loss {
+                    return Ok((
+                        BlockWire {
+                            kind: BLOCK_TYPE_THINKING.to_string(),
+                            thinking: Some(thinking.clone()),
+                            signature: None,
+                            ..BlockWire::default()
+                        },
+                        vec![gate_loss],
+                        true,
+                    ));
+                }
+                signature = if resolved.is_empty() {
+                    None
+                } else {
+                    Some(resolved)
+                };
+            }
             let losses = if signature.is_none() {
                 vec![loss(
                     path,
@@ -1036,7 +1105,7 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
                 BlockWire {
                     kind: BLOCK_TYPE_THINKING.to_string(),
                     thinking: Some(thinking.clone()),
-                    signature: signature.map(str::to_string),
+                    signature,
                     ..BlockWire::default()
                 },
                 losses,
@@ -1155,7 +1224,7 @@ fn encode_request_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Los
                     let mut losses = Vec::new();
                     for (i, inner) in blocks.iter().enumerate() {
                         let (mut w, l, mapped) =
-                            encode_request_block(inner, &format!("{path}.output[{i}]"))?;
+                            encode_request_block(inner, &format!("{path}.output[{i}]"), None)?;
                         if mapped {
                             if let Some(cc) = crate::native::get_block_cache_control(inner.native())
                             {
