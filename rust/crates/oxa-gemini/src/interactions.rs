@@ -395,6 +395,19 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
 
 /// Explicit decode entry returning the non-document terminal companion
 /// (spec/22 N-IX-13 extension).
+/// [`decode_response_json`] plus the non-document `interactions` bindings of
+/// every signed thought block at its final IR position (spec/01 §3.10). The
+/// IR response and losses are unchanged.
+pub fn decode_response_json_with_signature_bindings(
+    raw: &str,
+    config: &Config,
+) -> Result<(Response, Vec<oxa_ir::SignatureBinding>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response_json(raw, config)?;
+    let bindings =
+        oxa_ir::response_signature_bindings(&response, oxa_ir::SignatureOrigin::Interactions);
+    Ok((response, bindings, losses))
+}
+
 pub fn decode_response_json_with_terminal(
     raw: &str,
     config: &Config,
