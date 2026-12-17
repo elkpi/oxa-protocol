@@ -993,6 +993,7 @@ pub(crate) fn encode_assistant_message(
     blocks: &[Block],
     path: &str,
     gemini_compat_output: bool,
+    signature_gate: Option<(&oxa_ir::SignatureGate, i64)>,
 ) -> (Message, Vec<Loss>) {
     let mut out = Message {
         role: ROLE_ASSISTANT.to_string(),
@@ -1072,20 +1073,37 @@ pub(crate) fn encode_assistant_message(
                 }
             }
             Block::ToolUse { id, name, input, signature, .. } => {
-                let extra_content = signature
-                    .as_ref()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| {
-                        serde_json::json!({ "google": { "thought_signature": s } })
-                    })
-                    .filter(|_| gemini_compat_output);
-                if signature.as_ref().is_some_and(|s| !s.is_empty()) && !gemini_compat_output {
-                    losses.push(loss(
-                        format!("{path}[{index}].signature"),
-                        "signature",
-                        LossReason::UnmappedField,
-                        "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
-                    ));
+                let mut extra_content = None;
+                if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                    if gemini_compat_output {
+                        if let Some((gate, message_index)) = signature_gate {
+                            let (resolved, gate_loss) = gate.resolve(
+                                oxa_ir::request_signature_ref(message_index, index as i64),
+                                block,
+                                &format!("{path}[{index}]"),
+                            );
+                            if let Some(gate_loss) = gate_loss {
+                                losses.push(gate_loss);
+                            } else if !resolved.is_empty() {
+                                extra_content = Some(
+                                    serde_json::json!({ "google": { "thought_signature": resolved } }),
+                                );
+                            }
+                        } else {
+                            extra_content = signature
+                                .as_ref()
+                                .map(|s| {
+                                    serde_json::json!({ "google": { "thought_signature": s } })
+                                });
+                        }
+                    } else {
+                        losses.push(loss(
+                            format!("{path}[{index}].signature"),
+                            "signature",
+                            LossReason::UnmappedField,
+                            "Chat Completions carries no signature field on text content parts or tool_calls; enable gemini_compat_output to render extra_content (N-CC-18)",
+                        ));
+                    }
                 }
                 out.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                     id: id.clone(),

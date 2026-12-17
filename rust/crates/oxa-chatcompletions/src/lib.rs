@@ -23,8 +23,9 @@ mod types;
 pub use config::Config;
 pub use decode::{decode_request, decode_response, decode_response_with_signature_bindings};
 pub use encode::{
-    encode_request, encode_request_json_strict_schema, encode_request_strict_schema,
-    encode_response, encode_response_with_terminal,
+    encode_request, encode_request_json_strict_schema, encode_request_json_with_signatures,
+    encode_request_strict_schema, encode_request_with_signatures, encode_response,
+    encode_response_with_terminal,
 };
 pub use error::Error;
 pub use streamin::StreamDecoder;
