@@ -51,7 +51,7 @@ type Vector struct {
 	ExpectedIR  json.RawMessage `json:"expected_ir"`
 	ExpectedOut json.RawMessage `json:"expected_output"`
 	// ExpectedOmitted declares a conversion that must report losses and
-	// produce no output document (spec/23 refused strict-schema encodes).
+	// produce no output document (spec/24 refused strict-schema encodes).
 	ExpectedOmitted bool     `json:"expected_omitted"`
 	ExpectedLosses  []Loss   `json:"expected_losses"`
 	Tags            []string `json:"tags"`

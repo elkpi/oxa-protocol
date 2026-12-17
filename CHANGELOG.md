@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials are omitted with a loss per block. Default behavior and IR
   JSON remain unchanged. See [the Go guide](go/README.md#签名工具回合).
 
-- Strict schema encoding (spec/23) on Chat Completions, Responses, Anthropic
+- Strict schema encoding (spec/24) on Chat Completions, Responses, Anthropic
   Messages, Gemini, and Interactions, in Go, TypeScript, Python, Rust, and C++.
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable

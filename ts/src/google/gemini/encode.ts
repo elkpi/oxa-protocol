@@ -287,7 +287,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   return encodeRequestWithPlan(req, undefined);
 }
 
-/** encodeRequest with strict schema handling (spec/23 N-SC-2): every schema
+/** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
  * is carried verbatim, rewritten by a documented equivalence, or the request
  * is refused. Each schema selects the host the plan chose for it (N-SC-9). A
  * refusal has no value and only its refusal losses. */
@@ -435,7 +435,7 @@ function encodeRequestWithPlan(
           : parseJson(keyAnnotation.value);
       if (schemaKey !== "parameters" && schemaKey !== "parametersJsonSchema")
         fail(`tools[${i}] invalid function parameters annotation`);
-      // spec/23 N-SC-9: the planned host decides between the two members.
+      // spec/24 N-SC-9: the planned host decides between the two members.
       if (plan !== undefined)
         schemaKey =
           toolHost(plan, i) === SCHEMA_DIALECT_GEMINI_SCHEMA
@@ -577,7 +577,7 @@ function encodeRequestWithPlan(
   if (dialectKinds.length > 1)
     fail("responseSchema and responseJsonSchema are mutually exclusive");
   const dialect = dialectKinds[0]?.kind;
-  // spec/23 N-SC-9: a strict plan names the response schema host outright.
+  // spec/24 N-SC-9: a strict plan names the response schema host outright.
   const responseHost =
     plan === undefined ? undefined : responseFormatHost(plan);
   const format = p?.response_format;

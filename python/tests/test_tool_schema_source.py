@@ -1,6 +1,6 @@
 """Every raw decoder binds a tool schema to its source text, so the strict
 planner judges the tokens that arrived and the encoder writes them back
-(spec/01 §3.7.1, spec/23 N-SC-4, N-SC-13)."""
+(spec/01 §3.7.1, spec/24 N-SC-4, N-SC-13)."""
 
 import json
 import unittest
@@ -99,7 +99,7 @@ class ToolSchemaSourceTest(unittest.TestCase):
 
     def test_unrewritten_tokens_are_written_back(self):
         # The JSON strict entry is the byte-fidelity path; a default entry may
-        # serialize the carrier another way (spec/23 §11, §13).
+        # serialize the carrier another way (spec/24 §11, §13).
         raw = (
             '{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":['
             '{"type":"function","function":{"name":"f","parameters":'
@@ -115,7 +115,7 @@ class ToolSchemaSourceTest(unittest.TestCase):
 
 class JsonStrictEntryTest(unittest.TestCase):
     """The public JSON strict entry keeps every verified schema source byte for
-    byte (spec/23 N-SC-13, §11). A refusal returns no text."""
+    byte (spec/24 N-SC-13, §11). A refusal returns no text."""
 
     def test_chat_completions_keeps_number_tokens(self):
         raw = (
@@ -407,7 +407,7 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
     """A default JSON entry writes a tool schema the way its source face
     released it, whichever target reads the IR; a strict entry writes the
     arrived bytes, or the compact rewrite when the target host differs
-    (spec/23 §13, N-SC-13)."""
+    (spec/24 §13, N-SC-13)."""
 
     def test_default_entries_follow_the_source_face(self):
         for source, expected in DEFAULT_EXPECTED.items():
@@ -443,7 +443,7 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
                     self.assertEqual(_tool_schema_at(text), expected)
 
     def test_default_entries_keep_the_format_source_bytes(self):
-        # The response format is the other schema site of spec/23 §2. A
+        # The response format is the other schema site of spec/24 §2. A
         # default entry writes its source bytes from every source, the IR
         # JSON document included, and to every target.
         targets = {
@@ -466,7 +466,7 @@ class CrossFaceSerializationMatrixTest(unittest.TestCase):
 
 class ReleasedDefaultsTest(unittest.TestCase):
     """The OpenAI sources keep the released numeric-limit errors, and the
-    released IR JSON boundary is explicit (spec/23 §13)."""
+    released IR JSON boundary is explicit (spec/24 §13)."""
 
     def test_openai_sources_keep_the_released_limit_errors(self):
         wires = {

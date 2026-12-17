@@ -45,7 +45,7 @@ class Vector:
     expected_ir: Any | None = None
     expected_output: Any | None = None
     expected_losses: list[Loss] = field(default_factory=list)
-    # spec/23: a conversion that must report losses and produce no document.
+    # spec/24: a conversion that must report losses and produce no document.
     expected_omitted: bool = False
     tags: list[str] = field(default_factory=list)
     spec_version: str = ""

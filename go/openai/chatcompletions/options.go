@@ -19,7 +19,7 @@ type options struct {
 	// standard Chat Completions targets never receive the non-standard field.
 	geminiCompatOutput bool
 	// schemaFallbackName names an anonymous response format. Only the
-	// strict-schema entry point reads it (spec/23 N-SC-17).
+	// strict-schema entry point reads it (spec/24 N-SC-17).
 	schemaFallbackName string
 	// terminalFacts enables the non-document terminal companion on streaming
 	// encoding.
@@ -54,7 +54,7 @@ func WithGeminiCompatOutput() Option {
 }
 
 // WithSchemaFallbackName supplies the name a strict-schema encode writes an
-// anonymous json_schema response format under (spec/23 N-SC-16). The default
+// anonymous json_schema response format under (spec/24 N-SC-16). The default
 // encoders ignore it.
 func WithSchemaFallbackName(name string) Option {
 	return func(o *options) {

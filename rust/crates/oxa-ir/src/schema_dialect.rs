@@ -1,4 +1,4 @@
-//! Strict schema planning (spec/23).
+//! Strict schema planning (spec/24).
 //!
 //! A schema is carried verbatim, rewritten by a documented equivalence, or the
 //! request is refused. Nothing is dropped silently: every unverifiable keyword
@@ -13,7 +13,7 @@ mod tests;
 use crate::loss::{Loss, LossReason};
 use crate::request::{NativeAnnotation, Request, ResponseFormat, Tool, ToolType};
 
-/// The nesting bound of a schema (spec/23 N-SC-12).
+/// The nesting bound of a schema (spec/24 N-SC-12).
 const SCHEMA_MAX_DEPTH: usize = 128;
 
 /// JSON Schema: the OpenAI faces, Anthropic Messages, Interactions, and
@@ -51,7 +51,7 @@ const TYPE_NAMES: [&str; 7] = [
     "string", "number", "integer", "boolean", "array", "object", "null",
 ];
 
-/// The Table G members that may arrive as integer text (spec/23 R4).
+/// The Table G members that may arrive as integer text (spec/24 R4).
 const INTEGER_KEYWORDS: [&str; 6] = [
     "maxItems",
     "minItems",
@@ -61,7 +61,7 @@ const INTEGER_KEYWORDS: [&str; 6] = [
     "maxLength",
 ];
 
-/// One schema carried by a request (spec/23 §2–§3).
+/// One schema carried by a request (spec/24 §2–§3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchemaSite {
     pub path: String,
@@ -70,7 +70,7 @@ pub struct SchemaSite {
 }
 
 /// One strict-schema violation. `pointer` is relative to the schema root and
-/// `detail` names the keyword without quoting a schema value (spec/23 §8).
+/// `detail` names the keyword without quoting a schema value (spec/24 §8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaIssue {
     pub pointer: String,
@@ -78,7 +78,7 @@ pub struct SchemaIssue {
     pub detail: String,
 }
 
-/// The outcome of planning one site (spec/23 §7). Without issues the schema
+/// The outcome of planning one site (spec/24 §7). Without issues the schema
 /// can be written: `host` names the dialect and `schema` is the text. With
 /// issues the site is refused and both are empty.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +99,7 @@ pub fn schema_loss(site_path: &str, issue: &SchemaIssue) -> Loss {
 }
 
 /// The schema sites of a request in loss order: function tools by index, then
-/// the response format (spec/23 §2, §8).
+/// the response format (spec/24 §2, §8).
 pub fn request_schema_sites(req: &Request) -> Result<Vec<SchemaSite>, String> {
     let mut sites = Vec::new();
     if let Some(tools) = &req.tools {
@@ -210,7 +210,7 @@ pub fn validate_schema_fallback_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Prepares one site for a target (spec/23 §7). The error reports a structural
+/// Prepares one site for a target (spec/24 §7). The error reports a structural
 /// error of N-SC-12; violations come back in `issues`.
 pub fn plan_schema(site: &SchemaSite, target: &str) -> Result<SchemaPlan, String> {
     let (mut root, text) = parse_schema_root(&site.schema)?;
@@ -328,7 +328,7 @@ impl StrictRequestPlan {
     }
 }
 
-/// Plans every schema site of a request for a target (spec/23 §7, §12). A
+/// Plans every schema site of a request for a target (spec/24 §7, §12). A
 /// structural error of any site, or a malformed fallback name, is the error.
 pub fn plan_strict_request(
     req: &Request,
@@ -1482,7 +1482,7 @@ fn clone_node(node: &Node) -> Node {
 }
 
 /// Reports whether `text` is a usable type name spelled as the dialect writes
-/// it (spec/23 §5–§6).
+/// it (spec/24 §5–§6).
 fn type_name_spelled(text: &str, dialect: &str) -> bool {
     if dialect == SCHEMA_DIALECT_GEMINI_SCHEMA {
         return text == text.to_ascii_uppercase()
@@ -1498,7 +1498,7 @@ fn integer_text(text: &str) -> bool {
 }
 
 /// Reports whether a number token is an integer that is not negative
-/// (spec/23 §5): no exponent, an all-zero fraction part, and a value that is
+/// (spec/24 §5): no exponent, an all-zero fraction part, and a value that is
 /// not below zero.
 fn number_non_negative(token: &str) -> bool {
     let negative = token.starts_with('-');

@@ -1,4 +1,4 @@
-# 23 — Schema Dialect Compatibility
+# 24 — Schema Dialect Compatibility
 
 Status: ready. Listed under Unreleased in [the spec changelog](CHANGELOG.md);
 the release that ships it records the exact version there. The rules below

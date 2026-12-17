@@ -38,7 +38,7 @@ fn issue(pointer: &str, keyword: &str, detail: &str) -> SchemaIssue {
 }
 
 /// R1: a Gemini OpenAPI-subset type name is written in the JSON Schema
-/// spelling at every depth (spec/23 §6).
+/// spelling at every depth (spec/24 §6).
 #[test]
 fn plan_schema_rewrites_gemini_type_case() {
     let source = r#"{"type":"OBJECT","properties":{"city":{"type":"STRING"},"tags":{"type":"ARRAY","items":{"type":"OBJECT"}}},"required":["city"]}"#;
@@ -53,7 +53,7 @@ fn plan_schema_rewrites_gemini_type_case() {
 }
 
 /// R2, R3, and R4 rewrite the rest of the Gemini dialect; scalar tokens keep
-/// their spelling and the result is compact (spec/23 §6, N-SC-13).
+/// their spelling and the result is compact (spec/24 §6, N-SC-13).
 #[test]
 fn plan_schema_rewrites_gemini_dialect() {
     let source = r#"{

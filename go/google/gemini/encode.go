@@ -16,7 +16,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 }
 
 // EncodeRequestStrictSchema is EncodeRequest with strict schema handling
-// (spec/23 N-SC-2): every schema is carried verbatim, rewritten by a
+// (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
 // documented equivalence, or the request is refused. Each schema selects the
 // host the plan chose for it (N-SC-9). A refusal returns no request and only
 // its refusal losses; err is reserved for structural errors.
@@ -133,7 +133,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 }
 
 // EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
-// handling (spec/23 N-SC-2). A refusal returns no bytes.
+// handling (spec/24 N-SC-2). A refusal returns no bytes.
 func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
 	wire, losses, err := EncodeRequestStrictSchema(req, opts...)
 	if err != nil || wire == nil {
@@ -622,7 +622,7 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 
 // encodeFunctionDeclaration renders one function tool. host, when set, is the
 // dialect a strict-schema plan chose for the tool's schema; it decides
-// whether the schema goes to parameters or parametersJsonSchema (spec/23
+// whether the schema goes to parameters or parametersJsonSchema (spec/24
 // N-SC-9). Empty keeps the default member rule of spec/18 N-GM-22.
 func encodeFunctionDeclaration(tool *ir.Tool, index int, host string) (FunctionDeclaration, []ir.Loss, error) {
 	path := fmt.Sprintf("tools[%d]", index)
@@ -765,7 +765,7 @@ func responseSchemaDialect(req *ir.Request) (string, error) {
 
 // encodeParams renders the sampling parameters. responseHost, when set, is
 // the dialect a strict-schema plan chose for the response format schema
-// (spec/23 N-SC-9); empty keeps the member rule of spec/18 N-GM-29.
+// (spec/24 N-SC-9); empty keeps the member rule of spec/18 N-GM-29.
 func encodeParams(req *ir.Request, responseHost string) (*GenerationConfig, []ir.Loss, error) {
 	p := &req.Params
 	var losses []ir.Loss

@@ -163,7 +163,7 @@ def decode_request(
             func = tool.get("function", {})
             desc = func.get("description")
             # Bind the parameters to their source text so the strict encoder
-            # re-emits the original number tokens (spec/23 N-SC-13).
+            # re-emits the original number tokens (spec/24 N-SC-13).
             input_schema = bind_raw_object(
                 document,
                 ("tools", index, "function", "parameters"),

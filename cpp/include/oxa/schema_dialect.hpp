@@ -1,6 +1,6 @@
 #pragma once
 
-// Strict schema planning (spec/23). A schema is carried verbatim, rewritten by
+// Strict schema planning (spec/24). A schema is carried verbatim, rewritten by
 // a documented equivalence, or the request is refused.
 
 #include <optional>
@@ -51,7 +51,7 @@ struct StrictOptions {
 };
 
 // `request` is the request to encode. A refusal has no request: `losses` then
-// holds the refusals and nothing else (spec/23 N-SC-10).
+// holds the refusals and nothing else (spec/24 N-SC-10).
 struct StrictRequestPlan {
     std::optional<Request> request;
     std::vector<SchemaPlan> sites;
@@ -64,7 +64,7 @@ struct StrictRequestPlan {
     std::string response_format_host() const;
 };
 
-// A strict encode. No value means the request was refused (spec/23 N-SC-2).
+// A strict encode. No value means the request was refused (spec/24 N-SC-2).
 struct StrictWire {
     std::optional<json::Value> value;
     std::vector<Loss> losses;

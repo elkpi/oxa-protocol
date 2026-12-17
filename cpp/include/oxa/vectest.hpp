@@ -62,7 +62,7 @@ public:
     virtual StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire) const = 0;
     virtual StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire) const = 0;
     virtual StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req) const = 0;
-    // Strict-schema request encode (spec/23). The default reports that this
+    // Strict-schema request encode (spec/24). The default reports that this
     // adapter has no strict encoder; the harness must not fall back.
     virtual StatusOr<ir::StrictWire> encode_request_strict(
         const ir::Request& req, std::string_view schema_fallback_name) const {

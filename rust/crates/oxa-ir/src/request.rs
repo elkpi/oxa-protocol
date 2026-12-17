@@ -751,7 +751,7 @@ pub struct Tool {
     pub input_schema: Option<Value>,
     /// Original schema text when it still matches `input_schema`. Not part of
     /// the IR JSON: it exists so an unchanged schema can be written byte for
-    /// byte (spec/23 N-SC-13).
+    /// byte (spec/24 N-SC-13).
     pub input_schema_raw: Option<String>,
     pub strict: Option<bool>,
     pub format: Option<CustomToolFormat>,

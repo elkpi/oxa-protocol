@@ -507,7 +507,7 @@ def _decode_tools(
                 if schema_key is not None:
                     schema = _object(decl[schema_key], f"{path}.{schema_key}")
                     # Bind the schema to its source text so the strict encoder
-                    # re-emits the original number tokens (spec/23 N-SC-13).
+                    # re-emits the original number tokens (spec/24 N-SC-13).
                     schema = bind_raw_object(
                         document,
                         ("tools", i, "functionDeclarations", j, schema_key),

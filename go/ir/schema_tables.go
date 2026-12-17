@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The fixed detail texts of schema issues (spec/23 §8). They name a keyword
+// The fixed detail texts of schema issues (spec/24 §8). They name a keyword
 // and never quote a schema value.
 const (
 	schemaTypeUnspecifiedDetail = "schema type TYPE_UNSPECIFIED is not a usable type"
@@ -32,7 +32,7 @@ var schemaTypeNames = map[string]bool{
 }
 
 // schemaIntegerKeywords are the Table G members that may arrive as integer
-// text (spec/23 R4).
+// text (spec/24 R4).
 var schemaIntegerKeywords = map[string]bool{
 	"maxItems": true, "minItems": true, "minProperties": true, "maxProperties": true,
 	"minLength": true, "maxLength": true,
@@ -61,7 +61,7 @@ const (
 	shapeSchemaArray
 )
 
-// shapeJSONSchema is Table J (spec/23 N-SC-4).
+// shapeJSONSchema is Table J (spec/24 N-SC-4).
 var shapeJSONSchema = map[string]schemaShape{
 	"$id": shapeString, "$schema": shapeString, "$ref": shapeString, "$anchor": shapeString,
 	"$dynamicRef": shapeString, "$dynamicAnchor": shapeString, "$comment": shapeString,
@@ -86,7 +86,7 @@ var shapeJSONSchema = map[string]schemaShape{
 	"deprecated": shapeBoolean, "readOnly": shapeBoolean, "writeOnly": shapeBoolean, "examples": shapeArray,
 }
 
-// shapeGeminiSchema is Table G (spec/23 N-SC-5). A type reaches this table
+// shapeGeminiSchema is Table G (spec/24 N-SC-5). A type reaches this table
 // after R1, so it is the single uppercase name the host documents.
 var shapeGeminiSchema = map[string]schemaShape{
 	"type": shapeTypeUpper, "format": shapeString, "title": shapeString, "description": shapeString,
@@ -97,7 +97,7 @@ var shapeGeminiSchema = map[string]schemaShape{
 	"example": shapeAny, "default": shapeAny, "anyOf": shapeSchemaArray, "propertyOrdering": shapeStringArray,
 }
 
-// shapeGeminiJSONSchema is Table GJ (spec/23 N-SC-6): a fixed keyword list
+// shapeGeminiJSONSchema is Table GJ (spec/24 N-SC-6): a fixed keyword list
 // whose shapes follow Table J, with enum limited to strings and numbers.
 var shapeGeminiJSONSchema = func() map[string]schemaShape {
 	table := make(map[string]schemaShape, 22)
@@ -125,7 +125,7 @@ func shapeTable(dialect string) map[string]schemaShape {
 }
 
 // schemaTypeNameSpelled reports whether text is a usable type name spelled
-// as dialect writes it (spec/23 §5–§6).
+// as dialect writes it (spec/24 §5–§6).
 func schemaTypeNameSpelled(text, dialect string) bool {
 	if dialect == SchemaDialectGeminiSchema {
 		return text == strings.ToUpper(text) && schemaTypeNames[strings.ToLower(text)]
@@ -134,7 +134,7 @@ func schemaTypeNameSpelled(text, dialect string) bool {
 }
 
 // schemaIntegerText reports whether text is the digits of a non-negative
-// integer (spec/23 R4).
+// integer (spec/24 R4).
 func schemaIntegerText(text string) bool {
 	// A JSON integer token: 0 or a digit string without a leading zero.
 	if text == "" || (len(text) > 1 && text[0] == '0') {
@@ -149,7 +149,7 @@ func schemaIntegerText(text string) bool {
 }
 
 // schemaNonNegativeInteger reports whether a number token is an integer that
-// is not negative (spec/23 §5): no exponent, an all-zero fraction part, and
+// is not negative (spec/24 §5): no exponent, an all-zero fraction part, and
 // a value that is not below zero.
 func schemaNonNegativeInteger(token string) bool {
 	negative := strings.HasPrefix(token, "-")

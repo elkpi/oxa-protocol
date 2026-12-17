@@ -69,7 +69,7 @@ def encode_request_strict_schema(
     gemini_compat_output: bool = False,
     schema_fallback_name: str = "",
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/23 N-SC-2).
+    """encode_request with strict schema handling (spec/24 N-SC-2).
 
     A refusal returns no request and only its refusal losses.
     """
@@ -134,7 +134,7 @@ def encode_request(
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """Converts an IR request to a Chat Completions wire request (IR → face).
 
-    strict_schema selects the spec/23 entry point, which may refuse the
+    strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document.
     """
     if strict_schema:

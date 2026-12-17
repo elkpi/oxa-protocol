@@ -460,7 +460,7 @@ func TestVectorSchemaRejectsInputSSEForNonstreamVectors(t *testing.T) {
 	}
 }
 
-// A conversion whose contract is "losses and no output" (spec/23 refused
+// A conversion whose contract is "losses and no output" (spec/24 refused
 // strict-schema encodes) declares expected_omitted instead of expected_output.
 func TestVectorSchemaExpectedOmitted(t *testing.T) {
 	s := testSchemas(t)

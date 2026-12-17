@@ -9,7 +9,7 @@ import (
 )
 
 // Vector tags that route a request vector through the strict-schema entry
-// points (spec/23). A tag prefixed with TagSchemaFallbackName carries the
+// points (spec/24). A tag prefixed with TagSchemaFallbackName carries the
 // caller-supplied fallback name of an anonymous response format.
 const (
 	TagStrictSchema       = "strict-schema"
@@ -17,13 +17,13 @@ const (
 )
 
 // StrictSchemaOptions carries the caller-supplied options of one
-// strict-schema request encode (spec/23 N-SC-15).
+// strict-schema request encode (spec/24 N-SC-15).
 type StrictSchemaOptions struct {
 	SchemaFallbackName string
 }
 
 // StrictRequestEncoder is an optional test-adapter capability: the face's
-// strict-schema request encoder (spec/23 N-SC-2). A refusal returns no output
+// strict-schema request encoder (spec/24 N-SC-2). A refusal returns no output
 // with omitted == true; err is reserved for structural errors.
 type StrictRequestEncoder interface {
 	EncodeRequestIRStrictSchema(req *ir.Request, opts StrictSchemaOptions) (out json.RawMessage, losses []ir.Loss, omitted bool, err error)

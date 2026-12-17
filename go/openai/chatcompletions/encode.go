@@ -347,7 +347,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 }
 
 // EncodeRequestStrictSchema is EncodeRequest with strict schema handling
-// (spec/23 N-SC-2): every schema is carried verbatim, rewritten by a
+// (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
 // documented equivalence, or the request is refused. A refusal returns no
 // request and only its refusal losses; err is reserved for structural errors.
 func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {

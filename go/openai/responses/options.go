@@ -9,7 +9,7 @@ import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 type options struct {
 	models modelmap.Table
 	// schemaFallbackName names an anonymous response format. Only the
-	// strict-schema entry point reads it (spec/23 N-SC-17).
+	// strict-schema entry point reads it (spec/24 N-SC-17).
 	schemaFallbackName string
 	// officialAudioOutput opts request encoding into rendering plain wav/mp3
 	// inline audio as the nested input_audio object (spec/19 N-AUD-2).
@@ -39,7 +39,7 @@ func WithModelMap(t modelmap.Table) Option {
 }
 
 // WithSchemaFallbackName supplies the name a strict-schema encode writes an
-// anonymous json_schema response format under (spec/23 N-SC-16). The default
+// anonymous json_schema response format under (spec/24 N-SC-16). The default
 // encoders ignore it.
 func WithSchemaFallbackName(name string) Option {
 	return func(o *options) {

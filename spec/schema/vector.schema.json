@@ -52,7 +52,7 @@
     "expected_omitted": {
       "type": "boolean",
       "const": true,
-      "description": "When true, the conversion MUST report losses and produce no output document (spec/23 refused strict-schema encodes). Replaces expected_output for from-ir and protocol-to-protocol vectors; forbidden for to-ir vectors."
+      "description": "When true, the conversion MUST report losses and produce no output document (spec/24 refused strict-schema encodes). Replaces expected_output for from-ir and protocol-to-protocol vectors; forbidden for to-ir vectors."
     },
     "expected_losses": {
       "type": "array",

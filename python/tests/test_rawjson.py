@@ -74,7 +74,7 @@ class RawJSONTest(unittest.TestCase):
 
 class RawCarrierModeTest(unittest.TestCase):
     """A raw carrier's serialization mode is a closed set; a typo must fail
-    instead of silently selecting another mode (spec/23 §13)."""
+    instead of silently selecting another mode (spec/24 §13)."""
 
     def test_unknown_default_mode_is_rejected(self):
         from oxa._wire import RawJSONObject

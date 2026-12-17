@@ -838,7 +838,7 @@ function decodeResponseObject(
   };
 }
 
-/** encodeRequest with strict schema handling (spec/23 N-SC-2). Anthropic
+/** encodeRequest with strict schema handling (spec/24 N-SC-2). Anthropic
  * Messages needs no response format name. */
 export function encodeRequestStrictSchema(
   request: Request,

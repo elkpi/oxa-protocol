@@ -116,7 +116,7 @@ def encode_request_strict_schema(
     req: Request,
     table: Table | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/23 N-SC-2).
+    """encode_request with strict schema handling (spec/24 N-SC-2).
 
     Anthropic Messages needs no response format name.
     """
@@ -165,7 +165,7 @@ def encode_request(
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """Converts an IR request to an Anthropic Messages wire request (IR → face).
 
-    strict_schema selects the spec/23 entry point, which may refuse the
+    strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document.
     """
     if strict_schema:
@@ -493,7 +493,7 @@ def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, 
 
     A tool schema keeps the serialization released in v4.0.0 — compact text
     with its tokens — and the strict entry is the one that writes arrived
-    bytes (spec/23 §13, N-SC-13).
+    bytes (spec/24 §13, N-SC-13).
     """
     from oxa._raw_schema import serialize_json_with_schema
 

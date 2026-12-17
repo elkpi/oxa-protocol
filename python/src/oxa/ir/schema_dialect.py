@@ -1,5 +1,5 @@
 """Strict-schema encoding: schema dialects, keyword tables, and the planner
-(spec/23).
+(spec/24).
 
 A schema arrives as a dict that may be a RawJSONObject carrying its source
 text. A rewrite builds a fresh RawJSONObject from the compact serialization of
@@ -118,7 +118,7 @@ def response_schema_dialect(req: Request) -> str:
 
 
 def request_schema_sites(req: Request) -> list[SchemaSite]:
-    """The schema sites of a request in loss order (spec/23 §2, §8)."""
+    """The schema sites of a request in loss order (spec/24 §2, §8)."""
     sites: list[SchemaSite] = []
     for index, tool in enumerate(req.tools or []):
         if tool.type not in ("", "function"):
@@ -163,7 +163,7 @@ def validate_schema_fallback_name(name: str) -> None:
         )
 
 
-# ---- keyword tables (spec/23 §5) ------------------------------------------
+# ---- keyword tables (spec/24 §5) ------------------------------------------
 
 _SHAPE_JSON_SCHEMA: dict[str, str] = {
     "$id": "string", "$schema": "string", "$ref": "string", "$anchor": "string",
@@ -325,7 +325,7 @@ class _Planner:
                     type_state = 2
             elif self.upper:
                 # R1: only an already-lowercase type name is rewritten; anything
-                # else is left for Table G to judge (spec/23 §6).
+                # else is left for Table G to judge (spec/24 §6).
                 scalar = obj["type"]
                 upper_type = scalar
                 if isinstance(scalar, str) and scalar in _TYPE_NAMES:
@@ -599,7 +599,7 @@ def _container_depth(value: Any, depth: int) -> None:
 
 
 def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
-    """Prepares one site for a target (spec/23 §7). Raises ValueError on a
+    """Prepares one site for a target (spec/24 §7). Raises ValueError on a
     structural error of N-SC-12; violations come back in issues."""
     if not isinstance(site.schema, dict):
         raise ValueError("ir: schema must be a JSON object")
@@ -745,7 +745,7 @@ def response_format_host(plan: StrictRequestPlan) -> str:
 
 
 def plan_strict_request(req: Request, target: str, options: StrictOptions) -> StrictRequestPlan:
-    """Plans every schema site of a request (spec/23 §7, §12). Raises
+    """Plans every schema site of a request (spec/24 §7, §12). Raises
     ValueError on a structural error or a malformed fallback name."""
     if options.schema_fallback_name:
         validate_schema_fallback_name(options.schema_fallback_name)

@@ -24,7 +24,7 @@ pub trait Converter {
     fn decode_response_wire(&self, wire: &str) -> Result<(Response, Vec<Loss>), String>;
     fn encode_request_ir(&self, req: &Request) -> Result<(String, Vec<Loss>), String>;
     fn encode_response_ir(&self, resp: &Response) -> Result<(String, Vec<Loss>), String>;
-    /// The face's strict-schema request encoder (spec/23 N-SC-2). `fallback_name`
+    /// The face's strict-schema request encoder (spec/24 N-SC-2). `fallback_name`
     /// is the caller-supplied name of an anonymous response format, or empty.
     /// A refusal is [`StrictEncode::Refused`]: no document, only refusal losses.
     /// The default reports that this adapter has no strict encoder; the harness
@@ -45,7 +45,7 @@ pub trait Converter {
     fn set_vector_tags(&self, _tags: &[String]) {}
 }
 
-/// Outcome of one strict-schema request encode (spec/23 N-SC-2).
+/// Outcome of one strict-schema request encode (spec/24 N-SC-2).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrictEncode {
     /// The request was written. The string is face wire JSON.

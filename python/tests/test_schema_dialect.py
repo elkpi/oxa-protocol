@@ -84,7 +84,7 @@ def _chat_request(parameters: str):
 
 class GeminiTypeCheckTest(unittest.TestCase):
     """Table G judges the `type` member on the host the plan falls back to
-    (spec/23 N-SC-5, N-SC-6, §6)."""
+    (spec/24 N-SC-5, N-SC-6, §6)."""
 
     def test_mixed_case_type_is_refused(self):
         for spelled in ('"String"', '"sTrInG"'):
@@ -131,7 +131,7 @@ class GeminiTypeCheckTest(unittest.TestCase):
 
     def test_type_array_refuses_when_the_openapi_host_is_the_only_option(self):
         # `default` is a Table G keyword only, so the plan falls back to the
-        # OpenAPI host, which takes one type name (spec/23 §6). The two host
+        # OpenAPI host, which takes one type name (spec/24 §6). The two host
         # checks share no violation, so the JSON Schema host's is reported.
         request = _chat_request('{"type":["string"],"default":1}')
         encoded, losses = gemini_strict(request)

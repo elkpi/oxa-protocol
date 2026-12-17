@@ -42,7 +42,7 @@ export interface NonstreamVectorAdapter {
     input: Response,
     options?: Record<string, unknown>,
   ): ConversionResult<JsonObject>;
-  /** spec/23: present on every face except Jev. A refusal has no value. */
+  /** spec/24: present on every face except Jev. A refusal has no value. */
   encodeRequestStrictSchema?(
     input: Request,
     options?: Record<string, unknown>,

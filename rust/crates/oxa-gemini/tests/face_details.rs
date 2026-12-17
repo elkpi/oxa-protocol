@@ -801,7 +801,7 @@ fn default_json_entry_keeps_the_released_tool_schema_bytes() {
     let (request, losses) = oxa_gemini::decode_request_json(&raw, &config()).unwrap();
     assert!(losses.is_empty());
     // Released v4.0.0: the default JSON entry writes the parsed value with
-    // sorted members, not the retained source text (spec/23 §13).
+    // sorted members, not the retained source text (spec/24 §13).
     let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
     assert!(losses.is_empty());
     assert!(
@@ -838,7 +838,7 @@ fn function_declaration_keeps_its_released_fields() {
 fn schema_sources_follow_tools_past_a_native_member() {
     // A native member sits between two function tools. Decode emits the native
     // tool after the declarations of its own wire tool, so the source text of
-    // the second function tool must skip that slot (spec/23 N-SC-13).
+    // the second function tool must skip that slot (spec/24 N-SC-13).
     let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"first","parameters":{ "type":"OBJECT", "title":"first" }}],"googleSearch":{}},{"functionDeclarations":[{"name":"second","parametersJsonSchema":{ "type":"OBJECT", "title":"second" }}]}]}"#;
     let (request, losses) = oxa_gemini::decode_request_json(raw, &Default::default()).unwrap();
     assert!(losses.is_empty(), "{losses:?}");

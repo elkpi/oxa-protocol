@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// schemaValue is one node of the lossless parse of a schema (spec/23
+// schemaValue is one node of the lossless parse of a schema (spec/24
 // N-SC-13): every scalar keeps its token verbatim and every object keeps its
 // member order.
 type schemaValue interface{ isSchemaValue() }
@@ -176,7 +176,7 @@ func parseSchemaValue(dec *json.Decoder, src []byte, depth int) (schemaValue, er
 }
 
 // writeSchemaValue serializes a parsed schema compactly: members in source
-// order and scalar tokens verbatim (spec/23 N-SC-13).
+// order and scalar tokens verbatim (spec/24 N-SC-13).
 func writeSchemaValue(out *bytes.Buffer, value schemaValue) {
 	switch value := value.(type) {
 	case *schemaScalar:

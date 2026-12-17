@@ -18,7 +18,7 @@ use crate::types::{
     TOOL_TYPE_FUNCTION, ToolWire, UsageWire,
 };
 
-/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). A refusal
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). A refusal
 /// returns no request and only its refusal losses; `Err` is reserved for
 /// structural errors. `schema_fallback_name` names an anonymous json_schema
 /// response format when it is non-empty.

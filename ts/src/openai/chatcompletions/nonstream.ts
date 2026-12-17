@@ -72,7 +72,7 @@ export interface NonstreamOptions {
    * targets never receive the non-standard field). */
   readonly geminiCompatOutput?: boolean;
   /** Names an anonymous json_schema response format. Only the strict-schema
-   * entry point reads it (spec/23 N-SC-17). */
+   * entry point reads it (spec/24 N-SC-17). */
   readonly schemaFallbackName?: string;
 }
 
@@ -674,7 +674,7 @@ function getPromptCacheBreakpoint(item: {
   return cache ? { mode: "explicit" } : undefined;
 }
 
-/** encodeRequest with strict schema handling (spec/23 N-SC-2): every schema
+/** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
  * is carried verbatim, rewritten by a documented equivalence, or the request
  * is refused. A refusal has no value and only its refusal losses. */
 export function encodeRequestStrictSchema(

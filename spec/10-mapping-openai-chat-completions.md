@@ -256,7 +256,7 @@ Each rule has a stable ID usable as a vector tag.
   represented: omit the entire response format and record one
   `unsupported-semantic` loss at `params.response_format`, with field `name`.
   Do not synthesize a name. The strict-schema encoder in
-  [23](23-schema-dialect-compatibility.md) may write a caller-supplied fallback
+  [23](24-schema-dialect-compatibility.md) may write a caller-supplied fallback
   name instead of omitting the format, and refuses a schema the target dialect
   cannot carry.
 
