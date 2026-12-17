@@ -126,6 +126,43 @@ fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrReque
 /// System content renders as one leading system message; text content remains
 /// a string while image input renders as content parts.
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    encode_request_impl(req, config, None)
+}
+
+/// [`encode_request`] under checked signature replay (spec/01 §3.10). The
+/// gate participates only where [`Config::gemini_compat_output`] is enabled;
+/// every other host keeps its legacy loss.
+pub fn encode_request_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(Request, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(
+            req,
+            oxa_ir::SignatureOrigin::GenerateContent,
+            "chatcompletions",
+        )
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_impl(req, config, gate.as_ref())
+}
+
+/// Renders [`encode_request_with_signatures`] as JSON text.
+pub fn encode_request_json_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_with_signatures(req, options, config)?;
+    let out = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    Ok((out, losses))
+}
+
+fn encode_request_impl(
+    req: &IrRequest,
+    config: &Config,
+    signature_gate: Option<&oxa_ir::SignatureGate>,
+) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -364,6 +401,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                     &message.content,
                     &format!("messages[{index}].content"),
                     config.gemini_compat_output,
+                    signature_gate.map(|gate| (gate, index as i64)),
                 );
                 out.messages.push(assistant);
                 losses.extend(message_losses);
@@ -598,7 +636,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         .checked_add(resp.usage.output_tokens)
         .ok_or_else(|| Error::new("chatcompletions: derived total_tokens exceeds int64"))?;
     let (message, mut losses) =
-        encode_assistant_message(&resp.content, "content", config.gemini_compat_output);
+        encode_assistant_message(&resp.content, "content", config.gemini_compat_output, None);
     let has_native_call = resp
         .content
         .iter()
