@@ -5,6 +5,9 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true
+# tests/codex.rs 读取仓库级共享语料 testdata/codex-metadata.json；它不是本 crate
+# 的一部分，因此从发布包中排除，避免下载 crate 后编译该测试失败。仓库内 cargo test 仍会运行它。
+exclude = ["tests/codex.rs"]
 
 [dependencies]
 oxa-ir = { workspace = true }

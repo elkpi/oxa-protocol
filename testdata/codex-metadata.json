@@ -1,0 +1,2006 @@
+[
+  {
+    "name": "absent",
+    "source": "request",
+    "raw": "{\"metadata\":{\"client_metadata\":\"not-client\"},\"input\":[1,true,null]}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "absent",
+      "fields": []
+    }
+  },
+  {
+    "name": "empty",
+    "source": "request",
+    "raw": "{\"client_metadata\":{}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": []
+    }
+  },
+  {
+    "name": "header-empty",
+    "source": "turn",
+    "raw": "{}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": []
+    }
+  },
+  {
+    "name": "desktop",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"request_kind\\\":\\\"turn\\\",\\\"turn_id\\\":\\\"turn-1\\\",\\\"ui_locale\\\":\\\"zh-CN\\\"}\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "header",
+    "source": "turn",
+    "raw": "{\"request_kind\":\"turn\",\"turn_id\":\"turn-1\",\"ui_locale\":\"zh-CN\"}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ],
+      "ui_locale": "zh-CN"
+    }
+  },
+  {
+    "name": "empty-locale",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"\"}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ],
+      "ui_locale": ""
+    }
+  },
+  {
+    "name": "layers",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"parent_response_id\":\"do-not-emit\",\"x-codex-turn-metadata\":\"{\\\"parent_response_id\\\":\\\"nested\\\",\\\"ui_locale\\\":\\\"fr\\\",\\\"a.b\\\":{\\\"nested\\\":1}}\",\"ui_locale\":\"not-turn\",\"session_id\":\"id\"}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "parent_response_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "parent_response_id"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "a.b"
+          ],
+          "classification": "unknown",
+          "type": "object"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ui_locale"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "session_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ],
+      "ui_locale": "fr"
+    }
+  },
+  {
+    "name": "order-and-string-opacity",
+    "source": "turn",
+    "raw": "{\"z\":null,\"10\":false,\"2\":[],\"a\":\"{\\\"ui_locale\\\":\\\"secret\\\"}\",\"__proto__\":0,\"constructor\":{},\"ui_locale\":12}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "z"
+          ],
+          "classification": "unknown",
+          "type": "null"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "10"
+          ],
+          "classification": "unknown",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "2"
+          ],
+          "classification": "unknown",
+          "type": "array"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "a"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "__proto__"
+          ],
+          "classification": "unknown",
+          "type": "number"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "constructor"
+          ],
+          "classification": "unknown",
+          "type": "object"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  {
+    "name": "dotted-path",
+    "source": "request",
+    "raw": "{\"client_metadata.x-codex-turn-metadata\":\"{}\",\"client_metadata\":{\"x-codex-turn-metadata.ui_locale\":\"en\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata.ui_locale"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "kind-prewarm",
+    "source": "turn",
+    "raw": "{\"request_kind\":\"prewarm\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "kind-memory",
+    "source": "turn",
+    "raw": "{\"request_kind\":\"memory\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "kind-compaction",
+    "source": "turn",
+    "raw": "{\"request_kind\":\"compaction\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ws-create",
+    "source": "request",
+    "raw": "{\"type\":\"response.create\",\"generate\":false,\"client_metadata\":{\"x-codex-turn-state\":\"secret\",\"ws_request_header_traceparent\":\"secret\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-state"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ws_request_header_traceparent"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "number-token",
+    "source": "turn",
+    "raw": "{\"x\":1e1000}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "x"
+          ],
+          "classification": "unknown",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  {
+    "name": "no-double-decoding",
+    "source": "turn",
+    "raw": "\"{\\\"request_kind\\\":\\\"turn\\\",\\\"turn_id\\\":\\\"turn-1\\\",\\\"ui_locale\\\":\\\"zh-CN\\\"}\"",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "root",
+    "source": "request",
+    "raw": "[]",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "null",
+    "source": "request",
+    "raw": "{\"client_metadata\":null}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "array",
+    "source": "request",
+    "raw": "{\"client_metadata\":[]}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "flat-value",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"extra\":{}}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "object-carrier",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":{\"request_kind\":\"turn\",\"turn_id\":\"turn-1\",\"ui_locale\":\"zh-CN\"}}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "inner-array",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"[]\"}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "bad-after-locale",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"request_kind\\\":\\\"turn\\\",\\\"turn_id\\\":\\\"turn-1\\\",\\\"ui_locale\\\":\\\"zh-CN\\\"}\",\"late\":null}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "wrong-turn_id",
+    "source": "turn",
+    "raw": "{\"turn_id\":null}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "wrong-auto_review_enabled",
+    "source": "turn",
+    "raw": "{\"auto_review_enabled\":\"false\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "wrong-workspaces",
+    "source": "turn",
+    "raw": "{\"workspaces\":[]}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "wrong-window_number",
+    "source": "turn",
+    "raw": "{\"window_number\":true}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "type_mismatch"
+    }
+  },
+  {
+    "name": "empty-input",
+    "source": "turn",
+    "raw": "",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "truncated",
+    "source": "turn",
+    "raw": "{\"x\":",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "trailing",
+    "source": "turn",
+    "raw": "{} {}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "nan",
+    "source": "turn",
+    "raw": "{\"x\":NaN}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "surrogate",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"\\ud800\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "escape",
+    "source": "turn",
+    "raw": "{\"a\":\"\\x\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "broken-inner",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "outer-duplicate",
+    "source": "request",
+    "raw": "{\"client_metadata\":{},\"client_\\u006detadata\":{}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "duplicate_key"
+    }
+  },
+  {
+    "name": "unrelated-duplicate",
+    "source": "request",
+    "raw": "{\"other\":[{\"k\":0,\"k\":1}]}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "duplicate_key"
+    }
+  },
+  {
+    "name": "escaped-duplicate",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"ui_locale\\\":\\\"secret\\\",\\\"ui_\\\\u006cocale\\\":\\\"en\\\"}\"}}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "duplicate_key"
+    }
+  },
+  {
+    "name": "duplicate-object",
+    "source": "turn",
+    "raw": "{\"a\":{\"b\":1,\"b\":2}}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "duplicate_key"
+    }
+  },
+  {
+    "name": "turn-bytes--1",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"中文😀\"}",
+    "options": {
+      "max_turn_bytes": 25
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "byte_limit"
+    }
+  },
+  {
+    "name": "request-bytes--1",
+    "source": "request",
+    "raw": "{\"client_metadata\":{}}",
+    "options": {
+      "max_request_bytes": 21
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "byte_limit"
+    }
+  },
+  {
+    "name": "turn-bytes-0",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"中文😀\"}",
+    "options": {
+      "max_turn_bytes": 26
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "request-bytes-0",
+    "source": "request",
+    "raw": "{\"client_metadata\":{}}",
+    "options": {
+      "max_request_bytes": 22
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": []
+    }
+  },
+  {
+    "name": "turn-bytes-1",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"中文😀\"}",
+    "options": {
+      "max_turn_bytes": 27
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "request-bytes-1",
+    "source": "request",
+    "raw": "{\"client_metadata\":{}}",
+    "options": {
+      "max_request_bytes": 23
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": []
+    }
+  },
+  {
+    "name": "inner-bytes",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{}\"}}",
+    "options": {
+      "max_turn_bytes": 1
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "byte_limit"
+    }
+  },
+  {
+    "name": "depth",
+    "source": "turn",
+    "raw": "{\"x\":[{}]}",
+    "options": {
+      "max_depth": 2
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "request-depth",
+    "source": "request",
+    "raw": "{\"x\":[{}]}",
+    "options": {
+      "max_depth": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "depth-inclusive",
+    "source": "turn",
+    "raw": "{\"x\":[{}]}",
+    "options": {
+      "max_depth": 3
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "x"
+          ],
+          "classification": "unknown",
+          "type": "array"
+        }
+      ]
+    }
+  },
+  {
+    "name": "string-punctuation",
+    "source": "turn",
+    "raw": "{\"x\":\"\\\\\\\"{}[[:::\"}",
+    "options": {
+      "max_depth": 1,
+      "max_keys": 1
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "x"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "key-limit",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x\":\"1\"}}",
+    "options": {
+      "max_keys": 1
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "turn-key-limit",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"request_kind\\\":\\\"turn\\\",\\\"turn_id\\\":\\\"turn-1\\\",\\\"ui_locale\\\":\\\"zh-CN\\\"}\"}}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "key-inclusive",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"request_kind\\\":\\\"turn\\\",\\\"turn_id\\\":\\\"turn-1\\\"}\"}}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "turn-depth-default",
+    "source": "turn",
+    "raw": "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "x"
+          ],
+          "classification": "unknown",
+          "type": "array"
+        }
+      ]
+    }
+  },
+  {
+    "name": "hard-depth",
+    "source": "turn",
+    "raw": "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+    "options": {
+      "max_depth": 200
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "all-flat",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-installation-id\":\"x\",\"session_id\":\"x\",\"thread_id\":\"x\",\"x-codex-window-id\":\"x\",\"turn_id\":\"x\",\"x-openai-subagent\":\"x\",\"x-codex-parent-thread-id\":\"x\",\"parent_turn_id\":\"x\",\"root_turn_id\":\"x\",\"x-codex-turn-metadata\":\"{}\",\"parent_response_id\":\"x\",\"guardian_credits_requested\":\"x\",\"ws_request_header_oai_client_session\":\"x\",\"ws_request_header_x_openai_internal_codex_responses_lite\":\"x\",\"x-codex-turn-state\":\"x\",\"x-codex-ws-stream-request-start-ms\":\"x\",\"ws_request_header_traceparent\":\"x\",\"ws_request_header_tracestate\":\"x\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-installation-id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "session_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "thread_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-window-id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-openai-subagent"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-parent-thread-id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "parent_turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "root_turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "parent_response_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "guardian_credits_requested"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ws_request_header_oai_client_session"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ws_request_header_x_openai_internal_codex_responses_lite"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-state"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-ws-stream-request-start-ms"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ws_request_header_traceparent"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "ws_request_header_tracestate"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "all-turn",
+    "source": "turn",
+    "raw": "{\"installation_id\":\"x\",\"session_id\":\"x\",\"thread_id\":\"x\",\"agent_name\":\"x\",\"turn_id\":\"x\",\"window_id\":\"x\",\"context_window_id\":\"x\",\"request_kind\":\"x\",\"forked_from_thread_id\":\"x\",\"parent_thread_id\":\"x\",\"parent_turn_id\":\"x\",\"root_turn_id\":\"x\",\"subagent_kind\":\"x\",\"turn_trigger\":\"x\",\"sandbox\":\"x\",\"sandbox_mode\":\"x\",\"guardian_recorded_items\":false,\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"history_ingest_requested\":false,\"analytics_enabled\":false,\"window_number\":1,\"forked_from_ordinal_exclusive\":1,\"turn_started_at_unix_ms\":1,\"workspaces\":{},\"tool_namespaces_info\":{},\"compaction\":{},\"history_initialization\":\"sample\",\"thread_source\":\"sample\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "installation_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "session_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "thread_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "agent_name"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "window_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "context_window_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "forked_from_thread_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "parent_thread_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "parent_turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "root_turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "subagent_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_trigger"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "sandbox"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "sandbox_mode"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "guardian_recorded_items"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "auto_review_enabled"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "node_repl_auto_review_required"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "node_repl_disabled"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "history_ingest_requested"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "analytics_enabled"
+          ],
+          "classification": "declared",
+          "type": "boolean"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "window_number"
+          ],
+          "classification": "declared",
+          "type": "number"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "forked_from_ordinal_exclusive"
+          ],
+          "classification": "declared",
+          "type": "number"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_started_at_unix_ms"
+          ],
+          "classification": "declared",
+          "type": "number"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "workspaces"
+          ],
+          "classification": "declared",
+          "type": "object"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "tool_namespaces_info"
+          ],
+          "classification": "declared",
+          "type": "object"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "compaction"
+          ],
+          "classification": "declared",
+          "type": "object"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "history_initialization"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "thread_source"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty-root",
+    "source": "request",
+    "raw": "{}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "absent",
+      "fields": []
+    }
+  },
+  {
+    "name": "trailing-space",
+    "source": "request",
+    "raw": "  {\"client_metadata\": {}}  ",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": []
+    }
+  },
+  {
+    "name": "declared-number-exp",
+    "source": "turn",
+    "raw": "{\"window_number\":1e1000}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "window_number"
+          ],
+          "classification": "declared",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  {
+    "name": "header-no-extract",
+    "source": "turn",
+    "raw": "{\"request_kind\":\"turn\",\"turn_id\":\"turn-1\",\"ui_locale\":\"zh-CN\"}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "docs-example",
+    "source": "request",
+    "raw": "{\"model\":\"example-model\",\"input\":\"hello\",\"metadata\":{\"public\":\"yes\"},\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"request_kind\\\":\\\"turn\\\",\\\"ui_locale\\\":\\\"zh-CN\\\",\\\"new.key\\\":true}\"}}",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "request_kind"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "new.key"
+          ],
+          "classification": "unknown",
+          "type": "boolean"
+        }
+      ]
+    }
+  },
+  {
+    "name": "budget-beats-duplicate",
+    "source": "request",
+    "raw": "{\"a\":1,\"a\":2,\"b\":3,\"c\":4}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "budget-beats-syntax",
+    "source": "request",
+    "raw": "{\"a\":x,\"b\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "field-limit",
+    "source": "turn",
+    "raw": "{\"turn_id\":\"t\",\"sandbox\":\"s\",\"agent_name\":\"a\"}",
+    "options": {
+      "max_fields": 2
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "field_limit"
+    }
+  },
+  {
+    "name": "field-limit-boundary",
+    "source": "turn",
+    "raw": "{\"turn_id\":\"t\",\"sandbox\":\"s\"}",
+    "options": {
+      "max_fields": 2
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "turn_id"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "sandbox"
+          ],
+          "classification": "declared",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "turn-nested-budget-beats-duplicate",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":1,\\\"a\\\":2,\\\"c\\\":3}\"}}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "turn-nested-budget-beats-syntax",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":x,\\\"b\\\":[[0]]}\"}}",
+    "options": {
+      "max_depth": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "unicode-beats-budget",
+    "source": "turn",
+    "raw": "{\"a\":\"\\ud800\",\"b\":0}",
+    "options": {
+      "max_keys": 1
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "nested-unicode-beats-budget",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":\\\"\\\\ud800\\\",\\\"b\\\":0,\\\"c\\\":1}\"}}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "key_limit"
+    }
+  },
+  {
+    "name": "stray-closers-invalid",
+    "source": "request",
+    "raw": "]][0]",
+    "options": {},
+    "expected": {
+      "source": "request",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "leading-close-depth",
+    "source": "request",
+    "raw": "]{\"x\":[]}",
+    "options": {
+      "max_depth": 1
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "depth_limit"
+    }
+  },
+  {
+    "name": "incomplete-key-with-key-budget",
+    "source": "turn",
+    "raw": "{\"a\":1,\"b\":2,\"c\"}",
+    "options": {
+      "max_keys": 2
+    },
+    "expected": {
+      "source": "turn",
+      "status": "malformed",
+      "fields": [],
+      "code": "invalid_json"
+    }
+  },
+  {
+    "name": "byte-budget-beats-unicode-escape",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"\\ud800\"}",
+    "options": {
+      "max_turn_bytes": 5
+    },
+    "expected": {
+      "source": "turn",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "byte_limit"
+    }
+  },
+  {
+    "name": "field-limit-cross-layer-1",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"ui_locale\\\":\\\"fr\\\"}\",\"last\":\"x\"}}",
+    "options": {
+      "include_ui_locale": true,
+      "max_fields": 1
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "field_limit"
+    }
+  },
+  {
+    "name": "field-limit-cross-layer-2",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"ui_locale\\\":\\\"fr\\\"}\",\"last\":\"x\"}}",
+    "options": {
+      "include_ui_locale": true,
+      "max_fields": 2
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "field_limit"
+    }
+  },
+  {
+    "name": "field-limit-cross-layer-3",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"ui_locale\\\":\\\"fr\\\"}\",\"last\":\"x\"}}",
+    "options": {
+      "include_ui_locale": true,
+      "max_fields": 3
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "last"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        }
+      ],
+      "ui_locale": "fr"
+    }
+  },
+  {
+    "name": "carrier-decoded-bytes-inclusive",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":\\\"\\u00e9\\u4e2d\\ud83d\\ude00\\\"}\"}}",
+    "options": {
+      "max_turn_bytes": 17
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "a"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  {
+    "name": "carrier-decoded-bytes",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":\\\"\\u00e9\\u4e2d\\ud83d\\ude00\\\"}\"}}",
+    "options": {
+      "max_turn_bytes": 16
+    },
+    "expected": {
+      "source": "request",
+      "status": "limit_exceeded",
+      "fields": [],
+      "code": "byte_limit"
+    }
+  },
+  {
+    "name": "astral-raw",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"中文😀\",\"k😀\":1}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "k😀"
+          ],
+          "classification": "unknown",
+          "type": "number"
+        }
+      ],
+      "ui_locale": "中文😀"
+    }
+  },
+  {
+    "name": "astral-escaped",
+    "source": "turn",
+    "raw": "{\"ui\\ud83d\\ude00locale\":\"\\ud83d\\ude00\",\"a\\ud83d\\ude00b\":true}",
+    "options": {},
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui😀locale"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "a😀b"
+          ],
+          "classification": "unknown",
+          "type": "boolean"
+        }
+      ]
+    }
+  },
+  {
+    "name": "korean-locale",
+    "source": "turn",
+    "raw": "{\"ui_locale\":\"한\"}",
+    "options": {
+      "include_ui_locale": true
+    },
+    "expected": {
+      "source": "turn",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "ui_locale"
+          ],
+          "classification": "observed",
+          "type": "string"
+        }
+      ],
+      "ui_locale": "한"
+    }
+  },
+  {
+    "name": "carrier-decoded-bytes-non-ascii-sibling",
+    "source": "request",
+    "raw": "{\"client_metadata\":{\"x-codex-turn-metadata\":\"{\\\"a\\\":\\\"\\ud83d\\ude00\\\"}\",\"note\":\"é\"}}",
+    "options": {
+      "max_turn_bytes": 12
+    },
+    "expected": {
+      "source": "request",
+      "status": "parsed",
+      "fields": [
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata"
+          ],
+          "classification": "declared",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "x-codex-turn-metadata",
+            "a"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        },
+        {
+          "path": [
+            "client_metadata",
+            "note"
+          ],
+          "classification": "unknown",
+          "type": "string"
+        }
+      ]
+    }
+  }
+]

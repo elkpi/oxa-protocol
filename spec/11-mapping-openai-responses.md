@@ -71,6 +71,11 @@ The wire objects in scope are:
 
 ## 3. Request Field Mapping (RE → IR / IR → RE)
 
+`client_metadata` 和 `metadata` 不是别名。原始请求中的 `client_metadata`
+仍按 spec/02 §4 整项丢弃并报一条 `unmapped-field`；转换器不得解析其中的
+JSON 字符串、转入 `Request.Native` 或回放到目标协议。需要检查 Codex 客户端
+扩展时，调用方可独立使用 [spec/23](23-codex-metadata.md)，检查结果不影响转换。
+
 | RE field | IR destination | Notes |
 |---|---|---|
 | `model` | `Request.Model` | passed through the model map (spec/03) |

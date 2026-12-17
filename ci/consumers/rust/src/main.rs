@@ -121,6 +121,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     oxa::ir::validate_native_request(&ir_req)?;
 
+    let report = oxa::responses::codex::inspect_turn(
+        "{\"request_kind\":\"turn\",\"ui_locale\":\"fr\"}",
+        &oxa::responses::codex::Options { include_ui_locale: true, ..Default::default() },
+    );
+    assert_eq!(report.status, "parsed");
+    assert_eq!(report.ui_locale.as_deref(), Some("fr"));
+
     println!("rust consumer: OK");
     Ok(())
 }

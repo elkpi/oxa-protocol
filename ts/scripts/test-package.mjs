@@ -50,6 +50,7 @@ const publicDistRoots = [
   "dist/ir/",
   "dist/json/",
   "dist/openai/chatcompletions/",
+  "dist/openai/codex/",
   "dist/openai/responses/",
   "dist/sse/",
   "dist/stream/",
@@ -73,7 +74,7 @@ for (const file of files) {
 const metadata = JSON.parse(
   readFileSync(path.join(packageRoot, "package.json"), "utf8"),
 );
-assert.equal(metadata.version, "4.0.0");
+assert.equal(metadata.version, "4.1.0");
 assert.equal(metadata.type, "module");
 assert.equal(metadata.main, "./dist/index.js");
 assert.equal(metadata.types, "./dist/index.d.ts");
@@ -94,6 +95,10 @@ const expectedExports = {
   "./openai/chatcompletions": [
     "./dist/openai/chatcompletions/index.js",
     "./dist/openai/chatcompletions/index.d.ts",
+  ],
+  "./openai/codex": [
+    "./dist/openai/codex/index.js",
+    "./dist/openai/codex/index.d.ts",
   ],
   "./openai/responses": [
     "./dist/openai/responses/index.js",

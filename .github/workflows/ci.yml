@@ -59,6 +59,8 @@ jobs:
           python-version: "3.12"
       - name: Check constants convergence
         run: python3 scripts/check-constants.py
+      - name: Check generated Codex field tables
+        run: python3 scripts/generate-codex-fields.py --check
 
   test:
     runs-on: ubuntu-latest
