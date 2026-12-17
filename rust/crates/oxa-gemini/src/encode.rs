@@ -87,22 +87,41 @@ fn has_tool_result(blocks: &[Block]) -> bool {
     blocks.iter().any(|b| matches!(b, Block::ToolResult { .. }))
 }
 
-fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<(oxa_ir::Message, Vec<String>)> {
-    let mut out: Vec<(oxa_ir::Message, Vec<String>)> = Vec::with_capacity(messages.len());
+/// One merged message with its original positions (spec/18). `paths` are the
+/// original per-block loss paths; `refs` are the original
+/// `(message index, block index)` positions the signature gate resolves
+/// against — merging must not shift binding positions.
+struct MergedMessage {
+    message: oxa_ir::Message,
+    paths: Vec<String>,
+    refs: Vec<(i64, i64)>,
+}
+
+/// Groups adjacent same-role messages.
+fn merge_same_role(messages: &[oxa_ir::Message]) -> Vec<MergedMessage> {
+    let mut out: Vec<MergedMessage> = Vec::with_capacity(messages.len());
     for (i, message) in messages.iter().enumerate() {
         let paths = (0..message.content.len())
             .map(|j| format!("messages[{i}].content[{j}]"))
             .collect::<Vec<_>>();
-        let merge = out.last().is_some_and(|(last, _)| {
-            last.role == message.role
-                && !(last.role == Role::User && has_tool_result(&last.content))
+        let refs = (0..message.content.len())
+            .map(|j| (i as i64, j as i64))
+            .collect::<Vec<_>>();
+        let merge = out.last().is_some_and(|last| {
+            last.message.role == message.role
+                && !(last.message.role == Role::User && has_tool_result(&last.message.content))
         });
         if merge {
-            let (last, last_paths) = out.last_mut().expect("checked");
-            last.content.extend(message.content.clone());
-            last_paths.extend(paths);
+            let last = out.last_mut().expect("checked");
+            last.message.content.extend(message.content.clone());
+            last.paths.extend(paths);
+            last.refs.extend(refs);
         } else {
-            out.push((message.clone(), paths));
+            out.push(MergedMessage {
+                message: message.clone(),
+                paths,
+                refs,
+            });
         }
     }
     out
@@ -118,287 +137,365 @@ fn raw_object(token: &str, what: &str) -> Result<Box<RawValue>, Error> {
     RawValue::from_string(trimmed.to_string()).map_err(|err| Error::new(err.to_string()))
 }
 
-fn encode_parts(
-    config: &Config,
-    blocks: &[Block],
-    paths: (&str, Option<&[String]>),
-    calls: &[(String, EncodedCall)],
-    saw_call: &mut bool,
+/// Resolves a signature host block through the request gate. Without a
+/// gate the original signature wins; under a gate the returned value is
+/// authoritative — an omitted signature stays omitted.
+fn resolve_gate_signature(
+    gate: Option<&oxa_ir::SignatureGate>,
+    refs: Option<&[(i64, i64)]>,
+    index: usize,
+    block: &Block,
+    loc: &str,
     losses: &mut Vec<Loss>,
+    original: Option<String>,
+) -> Option<String> {
+    let Some(gate) = gate else {
+        return original;
+    };
+    let (message_index, block_index) = refs
+        .and_then(|refs| refs.get(index).copied())
+        .unwrap_or((-1, -1));
+    let (signature, loss) = gate.resolve(
+        oxa_ir::request_signature_ref(message_index, block_index),
+        block,
+        loc,
+    );
+    if let Some(loss) = loss {
+        losses.push(loss);
+    }
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
+/// Shared state for one [`encode_parts`] pass.
+struct PartsEncoder<'a> {
+    config: &'a Config,
+    calls: &'a [(String, EncodedCall)],
+    saw_call: bool,
+    losses: &'a mut Vec<Loss>,
     allow_audio: bool,
-) -> Result<Vec<Part>, Error> {
-    let mut parts = Vec::new();
-    for (i, block) in blocks.iter().enumerate() {
-        let loc = paths.1.map_or_else(
-            || format!("{}[{i}]", paths.0),
-            |original| original[i].clone(),
-        );
-        match block {
-            Block::Text {
-                text,
-                citations,
-                signature,
-                native,
-                ..
-            } => {
-                if blocks.len() > 1
-                    && text.is_empty()
-                    && signature.as_deref().is_none_or(str::is_empty)
-                    && citations.as_ref().is_none_or(|list| list.is_empty())
-                    && native.is_empty()
-                {
-                    continue;
-                }
-                if citations.as_ref().is_some_and(|c| !c.is_empty()) {
-                    losses.push(loss(
-                        &format!("{loc}.citations"),
-                        "citations",
-                        LossReason::UnsupportedSemantic,
-                        "Gemini has no text citations field",
-                    ));
-                }
-                for ann in native {
-                    losses.push(unmapped(&format!("{loc}.native.{}", ann.kind), &ann.kind));
-                }
-                parts.push(Part {
-                    text: Some(text.clone()),
-                    thought_signature: signature.clone(),
-                    ..Part::default()
-                });
-            }
-            Block::Thinking {
-                thinking,
-                signature,
-                ..
-            } => {
-                parts.push(Part {
-                    text: Some(thinking.clone()),
-                    thought: Some(true),
-                    thought_signature: signature.clone(),
-                    ..Part::default()
-                });
-            }
-            Block::Audio { source, .. } => {
-                validate_audio_source(source, &loc)?;
-                if !allow_audio {
-                    losses.push(loss(
+    gate: Option<&'a oxa_ir::SignatureGate>,
+    refs: Option<&'a [(i64, i64)]>,
+}
+
+impl PartsEncoder<'_> {
+    fn encode_parts(
+        &mut self,
+        blocks: &[Block],
+        paths: (&str, Option<&[String]>),
+    ) -> Result<Vec<Part>, Error> {
+        let config = self.config;
+        let calls = self.calls;
+        let gate = self.gate;
+        let refs = self.refs;
+        let allow_audio = self.allow_audio;
+        let saw_call = &mut self.saw_call;
+        let losses = &mut *self.losses;
+        let mut parts = Vec::new();
+        for (i, block) in blocks.iter().enumerate() {
+            let loc = paths.1.map_or_else(
+                || format!("{}[{i}]", paths.0),
+                |original| original[i].clone(),
+            );
+            match block {
+                Block::Text {
+                    text,
+                    citations,
+                    signature,
+                    native,
+                    ..
+                } => {
+                    let signature = resolve_gate_signature(
+                        gate,
+                        refs,
+                        i,
+                        block,
                         &loc,
-                        "type",
-                        LossReason::UnsupportedSemantic,
-                        "audio input has no representation on the target face",
-                    ));
-                } else {
-                    let previous = parts.len();
-                    match source {
-                        oxa_ir::AudioSource::Inline { media_type, data } => parts.push(Part {
+                        losses,
+                        signature.clone(),
+                    );
+                    if blocks.len() > 1
+                        && text.is_empty()
+                        && signature.as_deref().is_none_or(str::is_empty)
+                        && citations.as_ref().is_none_or(|list| list.is_empty())
+                        && native.is_empty()
+                    {
+                        continue;
+                    }
+                    if citations.as_ref().is_some_and(|c| !c.is_empty()) {
+                        losses.push(loss(
+                            &format!("{loc}.citations"),
+                            "citations",
+                            LossReason::UnsupportedSemantic,
+                            "Gemini has no text citations field",
+                        ));
+                    }
+                    for ann in native {
+                        losses.push(unmapped(&format!("{loc}.native.{}", ann.kind), &ann.kind));
+                    }
+                    parts.push(Part {
+                        text: Some(text.clone()),
+                        thought_signature: signature,
+                        ..Part::default()
+                    });
+                }
+                Block::Thinking {
+                    thinking,
+                    signature,
+                    ..
+                } => {
+                    let signature = resolve_gate_signature(
+                        gate,
+                        refs,
+                        i,
+                        block,
+                        &loc,
+                        losses,
+                        signature.clone(),
+                    );
+                    parts.push(Part {
+                        text: Some(thinking.clone()),
+                        thought: Some(true),
+                        thought_signature: signature,
+                        ..Part::default()
+                    });
+                }
+                Block::Audio { source, .. } => {
+                    validate_audio_source(source, &loc)?;
+                    if !allow_audio {
+                        losses.push(loss(
+                            &loc,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            "audio input has no representation on the target face",
+                        ));
+                    } else {
+                        let previous = parts.len();
+                        match source {
+                            oxa_ir::AudioSource::Inline { media_type, data } => parts.push(Part {
+                                inline_data: Some(Blob {
+                                    mime_type: media_type.clone(),
+                                    data: data.clone(),
+                                    extra: Vec::new(),
+                                }),
+                                ..Part::default()
+                            }),
+                            oxa_ir::AudioSource::Reference {
+                                provider,
+                                reference_type,
+                                value,
+                                media_type,
+                            } if provider == "google" && reference_type == "file_uri" => {
+                                parts.push(Part {
+                                    file_data: Some(FileData {
+                                        mime_type: media_type.clone().unwrap_or_default(),
+                                        file_uri: value.clone(),
+                                        extra: Vec::new(),
+                                    }),
+                                    ..Part::default()
+                                });
+                            }
+                            _ => losses.push(loss(
+                                &loc,
+                                "type",
+                                LossReason::UnsupportedSemantic,
+                                "audio input has no representation on the target face",
+                            )),
+                        }
+                        if parts.len() > previous {
+                            losses.extend(oxa_ir::audio_native_omission_losses(
+                                block, &loc, "gemini",
+                            ));
+                        }
+                    }
+                }
+                Block::Image {
+                    media_type,
+                    data,
+                    url,
+                    ..
+                } => {
+                    if let Some(data) = data {
+                        parts.push(Part {
                             inline_data: Some(Blob {
-                                mime_type: media_type.clone(),
+                                mime_type: media_type.clone().unwrap_or_default(),
                                 data: data.clone(),
                                 extra: Vec::new(),
                             }),
                             ..Part::default()
-                        }),
-                        oxa_ir::AudioSource::Reference {
-                            provider,
-                            reference_type,
-                            value,
-                            media_type,
-                        } if provider == "google" && reference_type == "file_uri" => {
+                        });
+                    } else if let Some(url) = url {
+                        if media_type.as_deref().is_none_or(str::is_empty) {
+                            loss_media_type(&loc, losses);
+                        } else {
                             parts.push(Part {
                                 file_data: Some(FileData {
                                     mime_type: media_type.clone().unwrap_or_default(),
-                                    file_uri: value.clone(),
+                                    file_uri: url.clone(),
                                     extra: Vec::new(),
                                 }),
                                 ..Part::default()
                             });
                         }
-                        _ => losses.push(loss(
-                            &loc,
-                            "type",
-                            LossReason::UnsupportedSemantic,
-                            "audio input has no representation on the target face",
-                        )),
-                    }
-                    if parts.len() > previous {
-                        losses.extend(oxa_ir::audio_native_omission_losses(block, &loc, "gemini"));
+                    } else {
+                        return Err(Error::new(format!(
+                            "gemini: {loc} image carries neither data nor url"
+                        )));
                     }
                 }
-            }
-            Block::Image {
-                media_type,
-                data,
-                url,
-                ..
-            } => {
-                if let Some(data) = data {
-                    parts.push(Part {
-                        inline_data: Some(Blob {
-                            mime_type: media_type.clone().unwrap_or_default(),
-                            data: data.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
-                } else if let Some(url) = url {
-                    if media_type.as_deref().is_none_or(str::is_empty) {
-                        loss_media_type(&loc, losses);
-                    } else {
+                Block::Document {
+                    media_type,
+                    data,
+                    url,
+                    file_id,
+                    ..
+                } => {
+                    if file_id.is_some()
+                        || media_type
+                            .as_deref()
+                            .is_some_and(|media| media != "application/pdf")
+                    {
+                        return Err(Error::new(format!(
+                            "gemini: {loc} document must be an inline or URL PDF"
+                        )));
+                    }
+                    if let Some(data) = data {
+                        parts.push(Part {
+                            inline_data: Some(Blob {
+                                mime_type: "application/pdf".into(),
+                                data: data.clone(),
+                                extra: Vec::new(),
+                            }),
+                            ..Part::default()
+                        });
+                    } else if let Some(url) = url {
                         parts.push(Part {
                             file_data: Some(FileData {
-                                mime_type: media_type.clone().unwrap_or_default(),
+                                mime_type: "application/pdf".into(),
                                 file_uri: url.clone(),
                                 extra: Vec::new(),
                             }),
                             ..Part::default()
                         });
+                    } else {
+                        return Err(Error::new(format!(
+                            "gemini: {loc} document carries neither data nor url"
+                        )));
                     }
-                } else {
-                    return Err(Error::new(format!(
-                        "gemini: {loc} image carries neither data nor url"
-                    )));
                 }
-            }
-            Block::Document {
-                media_type,
-                data,
-                url,
-                file_id,
-                ..
-            } => {
-                if file_id.is_some()
-                    || media_type
-                        .as_deref()
-                        .is_some_and(|media| media != "application/pdf")
-                {
-                    return Err(Error::new(format!(
-                        "gemini: {loc} document must be an inline or URL PDF"
-                    )));
-                }
-                if let Some(data) = data {
+                Block::ToolUse {
+                    id,
+                    name,
+                    input,
+                    signature,
+                    ..
+                } => {
+                    if id.is_empty() || name.is_empty() {
+                        return Err(Error::new(format!(
+                            "gemini: {loc} functionCall requires non-empty id and name"
+                        )));
+                    }
+                    if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
+                        losses.push(loss(
+                            &loc,
+                            "signature",
+                            LossReason::Degraded,
+                            "function call history carries no thought signature",
+                        ));
+                    }
+                    *saw_call = true;
+                    let signature = resolve_gate_signature(
+                        gate,
+                        refs,
+                        i,
+                        block,
+                        &loc,
+                        losses,
+                        signature.clone(),
+                    );
+                    let args = raw_object(input, "functionCall args")?;
                     parts.push(Part {
-                        inline_data: Some(Blob {
-                            mime_type: "application/pdf".into(),
-                            data: data.clone(),
+                        function_call: Some(FunctionCall {
+                            id: if config.is_synthetic_id(id) {
+                                String::new()
+                            } else {
+                                id.clone()
+                            },
+                            name: name.clone(),
+                            args: Some(args),
+                            extra: Vec::new(),
+                        }),
+                        thought_signature: signature,
+                        ..Part::default()
+                    });
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    native,
+                    ..
+                } => {
+                    let call = call_of(calls, tool_use_id)?;
+                    let (response, parts_children, native_text) = encode_function_response(
+                        content,
+                        is_error.unwrap_or(false),
+                        native,
+                        &loc,
+                        calls,
+                        losses,
+                    )?;
+                    let _ = native_text;
+                    parts.push(Part {
+                        function_response: Some(FunctionResponse {
+                            id: if call.native {
+                                tool_use_id.clone()
+                            } else {
+                                String::new()
+                            },
+                            name: call.name.clone(),
+                            response: Some(response),
+                            parts: parts_children,
                             extra: Vec::new(),
                         }),
                         ..Part::default()
                     });
-                } else if let Some(url) = url {
-                    parts.push(Part {
-                        file_data: Some(FileData {
-                            mime_type: "application/pdf".into(),
-                            file_uri: url.clone(),
-                            extra: Vec::new(),
-                        }),
-                        ..Part::default()
-                    });
-                } else {
-                    return Err(Error::new(format!(
-                        "gemini: {loc} document carries neither data nor url"
-                    )));
                 }
-            }
-            Block::ToolUse {
-                id,
-                name,
-                input,
-                signature,
-                ..
-            } => {
-                if id.is_empty() || name.is_empty() {
-                    return Err(Error::new(format!(
-                        "gemini: {loc} functionCall requires non-empty id and name"
-                    )));
-                }
-                if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
+                Block::Refusal { refusal, .. } => {
                     losses.push(loss(
                         &loc,
-                        "signature",
+                        "type",
                         LossReason::Degraded,
-                        "function call history carries no thought signature",
+                        "refusal content is rendered as text",
+                    ));
+                    parts.push(Part {
+                        text: Some(refusal.clone()),
+                        ..Part::default()
+                    });
+                }
+                Block::CustomToolUse { .. } | Block::CustomToolResult { .. } => {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "Gemini has no custom tool representation",
                     ));
                 }
-                *saw_call = true;
-                let args = raw_object(input, "functionCall args")?;
-                parts.push(Part {
-                    function_call: Some(FunctionCall {
-                        id: if config.is_synthetic_id(id) {
-                            String::new()
-                        } else {
-                            id.clone()
-                        },
-                        name: name.clone(),
-                        args: Some(args),
-                        extra: Vec::new(),
-                    }),
-                    thought_signature: signature.clone(),
-                    ..Part::default()
-                });
-            }
-            Block::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-                native,
-                ..
-            } => {
-                let call = call_of(calls, tool_use_id)?;
-                let (response, parts_children, native_text) = encode_function_response(
-                    content,
-                    is_error.unwrap_or(false),
-                    native,
-                    &loc,
-                    calls,
-                    losses,
-                )?;
-                let _ = native_text;
-                parts.push(Part {
-                    function_response: Some(FunctionResponse {
-                        id: if call.native {
-                            tool_use_id.clone()
-                        } else {
-                            String::new()
-                        },
-                        name: call.name.clone(),
-                        response: Some(response),
-                        parts: parts_children,
-                        extra: Vec::new(),
-                    }),
-                    ..Part::default()
-                });
-            }
-            Block::Refusal { refusal, .. } => {
-                losses.push(loss(
-                    &loc,
-                    "type",
-                    LossReason::Degraded,
-                    "refusal content is rendered as text",
-                ));
-                parts.push(Part {
-                    text: Some(refusal.clone()),
-                    ..Part::default()
-                });
-            }
-            Block::CustomToolUse { .. } | Block::CustomToolResult { .. } => {
-                losses.push(loss(
-                    &loc,
-                    "type",
-                    LossReason::UnsupportedSemantic,
-                    "Gemini has no custom tool representation",
-                ));
-            }
-            _ => {
-                losses.push(loss(
-                    &loc,
-                    "type",
-                    LossReason::UnsupportedSemantic,
-                    "Gemini has no equivalent for this block",
-                ));
+                _ => {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "Gemini has no equivalent for this block",
+                    ));
+                }
             }
         }
+        Ok(parts)
     }
-    Ok(parts)
 }
 
 fn encode_function_response(
@@ -639,7 +736,33 @@ pub fn encode_request(
     request: &oxa_ir::Request,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
-    encode_request_with_plan(request, config, None)
+    encode_request_with_plan(request, config, None, None)
+}
+
+/// [`encode_request`] under checked signature replay (spec/01 §3.10). Passing
+/// bindings (even empty) or a declared origin gates every supported host at
+/// its exact original position; rejected signatures are omitted with one
+/// `unmapped-field` loss each. Legacy entries are unchanged.
+pub fn encode_request_with_signatures(
+    request: &oxa_ir::Request,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(WireRequest, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(request, oxa_ir::SignatureOrigin::GenerateContent, "gemini")
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_with_plan(request, config, None, gate.as_ref())
+}
+
+/// [`encode_request_with_signatures`] rendered as JSON text.
+pub fn encode_request_json_with_signatures(
+    request: &oxa_ir::Request,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_with_signatures(request, options, config)?;
+    let out = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    Ok((out, losses))
 }
 
 /// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Each schema
@@ -660,7 +783,7 @@ pub fn encode_request_strict_schema(
     let Some(planned) = plan.request.clone() else {
         return Ok((None, plan.losses));
     };
-    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan))?;
+    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan), None)?;
     Ok((Some(wire), losses))
 }
 
@@ -668,6 +791,7 @@ fn encode_request_with_plan(
     request: &oxa_ir::Request,
     config: &Config,
     schema_plan: Option<&oxa_ir::StrictRequestPlan>,
+    gate: Option<&oxa_ir::SignatureGate>,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
@@ -708,8 +832,8 @@ fn encode_request_with_plan(
     }
 
     let calls = index_calls(config, request)?;
-    for (message, paths) in merge_same_role(&request.messages).iter() {
-        let role = if message.role == Role::Assistant {
+    for merged in merge_same_role(&request.messages) {
+        let role = if merged.message.role == Role::Assistant {
             "model"
         } else {
             "user"
@@ -719,16 +843,16 @@ fn encode_request_with_plan(
             parts: Vec::new(),
             extra: Vec::new(),
         };
-        let mut saw_call = false;
-        let parts = encode_parts(
+        let mut encoder = PartsEncoder {
             config,
-            &message.content,
-            ("", Some(paths)),
-            &calls,
-            &mut saw_call,
-            &mut losses,
-            message.role == oxa_ir::Role::User,
-        )?;
+            calls: &calls,
+            saw_call: false,
+            losses: &mut losses,
+            allow_audio: merged.message.role == oxa_ir::Role::User,
+            gate,
+            refs: Some(&merged.refs),
+        };
+        let parts = encoder.encode_parts(&merged.message.content, ("", Some(&merged.paths)))?;
         content.parts.extend(parts);
         out.contents.push(content);
     }
@@ -1255,16 +1379,16 @@ pub fn encode_response(
     let mut losses = Vec::new();
     let mut parts = Vec::new();
     let empty_calls: Vec<(String, EncodedCall)> = Vec::new();
-    let mut saw_call = false;
-    parts.extend(encode_parts(
+    let mut encoder = PartsEncoder {
         config,
-        &response.content,
-        ("content", None),
-        &empty_calls,
-        &mut saw_call,
-        &mut losses,
-        false,
-    )?);
+        calls: &empty_calls,
+        saw_call: false,
+        losses: &mut losses,
+        allow_audio: false,
+        gate: None,
+        refs: None,
+    };
+    parts.extend(encoder.encode_parts(&response.content, ("content", None))?);
     let finish_reason = match response.stop_reason {
         StopReason::EndTurn | StopReason::ToolUse => "STOP",
         StopReason::MaxTokens => "MAX_TOKENS",

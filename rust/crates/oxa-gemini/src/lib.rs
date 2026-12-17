@@ -21,7 +21,8 @@ pub use decode::{
 };
 pub use encode::{
     encode_request, encode_request_json, encode_request_json_strict_schema,
-    encode_request_strict_schema, encode_response, encode_response_json,
+    encode_request_json_with_signatures, encode_request_strict_schema,
+    encode_request_with_signatures, encode_response, encode_response_json,
     encode_response_with_terminal,
 };
 pub use error::Error;
