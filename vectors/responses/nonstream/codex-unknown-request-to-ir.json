@@ -1,0 +1,49 @@
+{
+  "name": "responses.nonstream.codex-unknown-request-to-ir",
+  "description": "未建模属性不做类型校验，按源顺序报损。",
+  "spec_version": "0.2.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "example-model",
+    "input": "hello",
+    "client_metadata": 42,
+    "future": false
+  },
+  "expected_ir": {
+    "specVersion": "0.2.0",
+    "model": "example-model",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "client_metadata",
+      "field": "client_metadata",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "future",
+      "field": "future",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "request",
+    "loss",
+    "codex",
+    "responses"
+  ]
+}

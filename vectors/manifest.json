@@ -8430,6 +8430,72 @@
       "sha256": "b8443091dde26e699dab540a6c3d6e3087f80dbcb2733f95b086f6963b1ec6bd"
     },
     {
+      "name": "responses.nonstream.codex-desktop-request-to-ir",
+      "file": "responses/nonstream/codex-desktop-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "e75f925d7887df965283ad80b5b34be89e687c3e7edb99017f8074fd69a04e36"
+    },
+    {
+      "name": "responses.nonstream.codex-nested-request-to-ir",
+      "file": "responses/nonstream/codex-nested-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "96bcf2de4c11627d717dd9623d78524ac34f4bcf262739587182a676d630a1ce"
+    },
+    {
+      "name": "responses.nonstream.codex-opaque-request-to-ir",
+      "file": "responses/nonstream/codex-opaque-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "065f868d57f9a1c3da2331dd92fe3f4110cf04037524080e0dfb2e1eaa0d5738"
+    },
+    {
+      "name": "responses.nonstream.codex-separate-request-to-ir",
+      "file": "responses/nonstream/codex-separate-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "378d2c2415d939251ec3da03498495c0cc4401ed55ec0216f408a312fdf9fb27"
+    },
+    {
+      "name": "responses.nonstream.codex-turn-request-to-ir",
+      "file": "responses/nonstream/codex-turn-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "8b8bd5aa25113f11d58f8df571eadf3882a0d397b0807514aaaa9634c9b17223"
+    },
+    {
+      "name": "responses.nonstream.codex-unknown-request-to-ir",
+      "file": "responses/nonstream/codex-unknown-request-to-ir.json",
+      "tags": [
+        "request",
+        "loss",
+        "codex",
+        "responses"
+      ],
+      "sha256": "4a69d401b4db1f8fd8899f8be88b64cc8e87d4159801fab932f09b4645597cd7"
+    },
+    {
       "name": "responses.nonstream.compaction-item-request-from-ir",
       "file": "responses/nonstream/compaction-item-request-from-ir.json",
       "tags": [

@@ -1,0 +1,51 @@
+{
+  "name": "responses.nonstream.codex-separate-request-to-ir",
+  "description": "客户端扁平键不混入标准 metadata。",
+  "spec_version": "0.2.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "example-model",
+    "input": "hello",
+    "client_metadata": {
+      "session_id": "private"
+    },
+    "metadata": {
+      "session_id": "public"
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.2.0",
+    "model": "example-model",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "session_id": "public"
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "client_metadata",
+      "field": "client_metadata",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "request",
+    "loss",
+    "codex",
+    "responses"
+  ]
+}
