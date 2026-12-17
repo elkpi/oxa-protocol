@@ -9,11 +9,10 @@ is the contract every implementation (Go first, then TypeScript, Rust, Python,
 and C++) MUST satisfy.
 
 The specification versions itself independently of the implementations.
-Current spec version: **4.1.0**（本分支内未发布；Codex 客户端元数据检查随本版本引入）. The IR contract is **0.3.0**.
+Current spec version: **4.1.0**. The IR contract is **0.3.0**.
 Custom Tools 扩展见 [13](13-custom-tools.md)，专用 Apply Patch 见 [14](14-apply-patch.md)，原生请求配置保真见 [15](15-native-request-options.md)，原生工具声明保真见 [16](16-native-tool-declarations.md)，SystemOne Jev face 映射见 [17](17-systemone-jev.md)，Google Gemini face 映射见 [18](18-mapping-google-gemini.md)，请求侧音频输入见 [19](19-audio-input.md)，Gemini Interactions 映射见 [22](22-mapping-gemini-interactions.md)（非流式与流式均已实现），控制面保真度矩阵见 [21](21-capability-matrix.md)。
 
-The golden suite contains **976 vectors** as of the unreleased 4.1.0 tree (970
-shipped in v4.0.0; 6 Codex-metadata vectors land with spec/23), covering reasoning,
+The golden suite currently contains **976 vectors**, covering reasoning,
 usage granularity, structured-output format mapping, Responses developer
 instructions, Custom Tools, Apply Patch, Native Request Options, Native Tool
 Declarations, the SystemOne Jev face, the Google Gemini face, request-side

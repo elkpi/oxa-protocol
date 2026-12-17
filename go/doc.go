@@ -30,8 +30,7 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v4.0.0 maps the Gemini OpenAI-compatibility tool-call extension
-// extra_content.google.thought_signature to IR tool signatures across all five
-// implementations (spec/10 N-CC-18), with opt-in Gemini-compatible encoding.
-// Every language wave passes the shared 927-vector suite (spec/README).
-const Version = "4.0.0"
+// v4.1.0 adds the optional Codex client-metadata inspector (spec/23) alongside
+// the existing protocol conversion faces. Every language wave passes the shared
+// 976-vector suite (spec/README).
+const Version = "4.1.0"
