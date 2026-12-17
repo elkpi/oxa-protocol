@@ -14,7 +14,7 @@ macro_rules! converter {
     ($name:ident, $face:literal, $provider:ident) => {
         converter!(@new $name, $face, $provider, with_strict);
     };
-    // Jev has no strict entry (spec/23 §1). The trait default refuses a strict
+    // Jev has no strict entry (spec/24 §1). The trait default refuses a strict
     // vector instead of calling the default encoder.
     (plain $name:ident, $face:literal, $provider:ident) => {
         converter!(@new $name, $face, $provider, without_strict);

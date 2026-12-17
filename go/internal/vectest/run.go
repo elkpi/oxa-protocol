@@ -136,7 +136,7 @@ func runFromIR(t *testing.T, conv Converter, v Vector) {
 }
 
 // runStrictFromIR encodes req through the converter's strict-schema entry
-// point (spec/23) and checks the outcome against the vector.
+// point (spec/24) and checks the outcome against the vector.
 func runStrictFromIR(t *testing.T, conv Converter, v Vector, req *ir.Request) {
 	t.Helper()
 	encoder, err := strictSchemaEncoder(conv)

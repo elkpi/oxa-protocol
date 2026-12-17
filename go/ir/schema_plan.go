@@ -3,7 +3,7 @@ package ir
 import "strings"
 
 // schemaPlanner walks one parsed schema against the keyword table of a
-// target host dialect and collects its violations (spec/23 §7).
+// target host dialect and collects its violations (spec/24 §7).
 type schemaPlanner struct {
 	dialect string // the target host dialect: selects the keyword table
 	rewrite bool   // source gemini-schema to json-schema: apply R1–R5
@@ -213,7 +213,7 @@ func (p *schemaPlanner) rewriteType(value schemaValue, at string) schemaValue {
 }
 
 // commonIssues returns the violations two host checks share; when they share
-// none, the preferred host's violations are the ones to fix (spec/23
+// none, the preferred host's violations are the ones to fix (spec/24
 // N-SC-9).
 func commonIssues(preferred, fallback []SchemaIssue) []SchemaIssue {
 	var common []SchemaIssue

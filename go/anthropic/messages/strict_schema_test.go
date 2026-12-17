@@ -37,7 +37,7 @@ func TestStrictSchemaRewritesGeminiSchemas(t *testing.T) {
 	}
 	req := strictSchemaRequest([]ir.Tool{geminiSchemaTool(`{"type":"OBJECT","properties":{"due":{"type":"STRING","nullable":true}}}`)}, format)
 	// spec/18 N-GM-14 remembers the Gemini response schema member on the
-	// request; that annotation is what marks the dialect (spec/23 N-SC-1).
+	// request; that annotation is what marks the dialect (spec/24 N-SC-1).
 	req.Native = []ir.NativeAnnotation{{
 		Source: ir.NativeSourceGoogle, Kind: ir.NativeKindResponseSchema, Value: `"responseSchema"`,
 	}}

@@ -1239,7 +1239,7 @@ class ResponsesUsageTotalsTest(unittest.TestCase):
 
 class ResponsesStrictFlagTest(unittest.TestCase):
     """The strict-schema flags are keyword-only, so a positional call fails
-    instead of silently selecting a different encoder (spec/23 N-SC-2)."""
+    instead of silently selecting a different encoder (spec/24 N-SC-2)."""
 
     def _request(self) -> Request:
         return Request(

@@ -391,7 +391,7 @@ export function decodeTerminalStatus(status: string): Terminal | undefined {
   }
 }
 
-/** encodeRequest with strict schema handling (spec/23 N-SC-2). Interactions
+/** encodeRequest with strict schema handling (spec/24 N-SC-2). Interactions
  * needs no response format name. */
 export function encodeRequestStrictSchema(
   request: Request,

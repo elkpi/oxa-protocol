@@ -11,7 +11,7 @@ import (
 // EncodeRequestJSON preserves the original bytes of the response format and
 // tool-change schemas. A top-level function tool's schema follows
 // json.Marshal's default compaction and HTML escaping. Use
-// EncodeRequestJSONStrictSchema for spec/23 N-SC-13 fidelity on every schema.
+// EncodeRequestJSONStrictSchema for spec/24 N-SC-13 fidelity on every schema.
 func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
 	wire, losses, err := EncodeRequest(req, opts...)
 	if err != nil {
@@ -25,7 +25,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 }
 
 // EncodeRequestStrictSchema is EncodeRequest with strict schema handling
-// (spec/23 N-SC-2): every schema is carried verbatim, rewritten by a
+// (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
 // documented equivalence, or the request is refused. A refusal returns no
 // request and only its refusal losses; err is reserved for structural errors.
 // Anthropic Messages needs no response format name.
@@ -44,7 +44,7 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 }
 
 // EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
-// handling (spec/23 N-SC-2). A refusal returns no bytes.
+// handling (spec/24 N-SC-2). A refusal returns no bytes.
 func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
 	if _, _, err := EncodeRequest(req, opts...); err != nil {
 		return nil, nil, err
@@ -86,7 +86,7 @@ func planStrictSchema(req *ir.Request) (ir.StrictRequestPlan, error) {
 // format keeps its source bytes on both entries (N-SC-13); a function tool's
 // schema keeps its source bytes only under the strict entry, where the plan
 // may have rewritten it. With tools off, the default entry keeps the bytes
-// json.Marshal has always written (spec/23 §13).
+// json.Marshal has always written (spec/24 §13).
 func encodeRequestJSON(wire *Request, source *ir.Request, strictTools bool) ([]byte, error) {
 	data, err := json.Marshal(wire)
 	if err != nil {

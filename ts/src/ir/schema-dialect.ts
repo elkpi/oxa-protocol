@@ -1,5 +1,5 @@
 /** Strict-schema encoding: schema dialects, keyword tables, and the planner
- * (spec/23). Schemas are lossless JSON values; a rewrite builds new nodes and
+ * (spec/24). Schemas are lossless JSON values; a rewrite builds new nodes and
  * never modifies the caller's request. */
 
 import { OxaError } from "../error.js";
@@ -20,7 +20,7 @@ import {
 import type { Loss } from "../loss.js";
 import type { Request, ResponseFormatJsonSchema, Tool } from "./types.js";
 
-/** The schema language of a wire host (spec/23 §2). */
+/** The schema language of a wire host (spec/24 §2). */
 export type SchemaDialect =
   | "json-schema"
   | "gemini-schema"
@@ -45,10 +45,10 @@ export const SCHEMA_TARGET_JSON_SCHEMA: SchemaTarget = "json-schema";
 /** The Gemini face, which chooses a host per schema. */
 export const SCHEMA_TARGET_GEMINI: SchemaTarget = "gemini";
 
-/** Bounds recursion over a schema (spec/23 N-SC-12). */
+/** Bounds recursion over a schema (spec/24 N-SC-12). */
 export const SCHEMA_MAX_DEPTH = 128;
 
-/** One schema carried by a request (spec/23 §2–§3). */
+/** One schema carried by a request (spec/24 §2–§3). */
 export interface SchemaSite {
   readonly path: string;
   readonly schema: JsonObject;
@@ -56,14 +56,14 @@ export interface SchemaSite {
 }
 
 /** One strict-schema violation. `pointer` is relative to the schema root;
- * `detail` names the keyword and never quotes a schema value (spec/23 §8). */
+ * `detail` names the keyword and never quotes a schema value (spec/24 §8). */
 export interface SchemaIssue {
   readonly pointer: string;
   readonly keyword: string;
   readonly detail: string;
 }
 
-/** The outcome of planning one site (spec/23 §7). Without issues `host` names
+/** The outcome of planning one site (spec/24 §7). Without issues `host` names
  * the dialect to write the schema in and `schema` is the value to write; with
  * issues the site is refused and `host` and `schema` are absent. */
 export interface SchemaPlan {
@@ -85,11 +85,11 @@ const REF_SIBLING_DETAIL = `schema keyword "$ref" cannot be combined with siblin
 const DEFS_ROOT_DETAIL = `schema keyword "$defs" is only allowed at the schema root`;
 
 /** The default detail of the loss that refuses an anonymous response format
- * (spec/23 N-SC-16). */
+ * (spec/24 N-SC-16). */
 export const ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL =
   "the target face requires a non-empty response format name";
 
-/** Turns an issue of the site at sitePath into its loss record (spec/23
+/** Turns an issue of the site at sitePath into its loss record (spec/24
  * N-SC-11). */
 export function schemaLoss(sitePath: string, issue: SchemaIssue): Loss {
   return {
@@ -104,7 +104,7 @@ const GOOGLE = "google";
 const KIND_FUNCTION_PARAMETERS = "function_parameters";
 const KIND_RESPONSE_SCHEMA = "response_schema";
 
-/** The dialect a function tool's input schema was written in (spec/23
+/** The dialect a function tool's input schema was written in (spec/24
  * N-SC-1). The annotation value is the JSON text of the source member name. */
 export function toolSchemaDialect(tool: Tool): SchemaDialect {
   for (const annotation of tool.native ?? []) {
@@ -123,7 +123,7 @@ export function toolSchemaDialect(tool: Tool): SchemaDialect {
   return SCHEMA_DIALECT_JSON_SCHEMA;
 }
 
-/** The dialect a response format schema was written in (spec/23 N-SC-1). */
+/** The dialect a response format schema was written in (spec/24 N-SC-1). */
 export function responseSchemaDialect(req: Request): SchemaDialect {
   for (const annotation of req.native ?? [])
     if (
@@ -135,7 +135,7 @@ export function responseSchemaDialect(req: Request): SchemaDialect {
 }
 
 /** Lists the schema sites of a request in loss order: function tools by
- * index, then the response format (spec/23 §2, §8). */
+ * index, then the response format (spec/24 §2, §8). */
 export function requestSchemaSites(req: Request): readonly SchemaSite[] {
   const sites: SchemaSite[] = [];
   (req.tools ?? []).forEach((tool, index) => {
@@ -157,7 +157,7 @@ export function requestSchemaSites(req: Request): readonly SchemaSite[] {
 }
 
 /** Rejects a fallback name the OpenAI faces cannot carry: letters, digits,
- * underscores, and dashes, 1 to 64 of them (spec/23 N-SC-17). */
+ * underscores, and dashes, 1 to 64 of them (spec/24 N-SC-17). */
 export function validateSchemaFallbackName(name: string): void {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(name))
     throw new OxaError(
@@ -191,7 +191,7 @@ const TYPE_NAMES: ReadonlySet<string> = new Set([
   "null",
 ]);
 
-/** The Table G members that may arrive as integer text (spec/23 R4). */
+/** The Table G members that may arrive as integer text (spec/24 R4). */
 const INTEGER_KEYWORDS: ReadonlySet<string> = new Set([
   "maxItems",
   "minItems",
@@ -221,7 +221,7 @@ type Shape =
   | "schemas"
   | "schemaArray";
 
-/** Table J (spec/23 N-SC-4). */
+/** Table J (spec/24 N-SC-4). */
 const SHAPE_JSON_SCHEMA: Readonly<Record<string, Shape>> = {
   $id: "string",
   $schema: "string",
@@ -285,7 +285,7 @@ const SHAPE_JSON_SCHEMA: Readonly<Record<string, Shape>> = {
   examples: "array",
 };
 
-/** Table G (spec/23 N-SC-5): the OpenAPI-subset host. A type reaches this
+/** Table G (spec/24 N-SC-5): the OpenAPI-subset host. A type reaches this
  * table after R1, so it is the single uppercase name the host documents. */
 const SHAPE_GEMINI_SCHEMA: Readonly<Record<string, Shape>> = {
   type: "typeUpper",
@@ -312,7 +312,7 @@ const SHAPE_GEMINI_SCHEMA: Readonly<Record<string, Shape>> = {
   propertyOrdering: "stringArray",
 };
 
-/** Table GJ (spec/23 N-SC-6): a fixed keyword list whose shapes follow
+/** Table GJ (spec/24 N-SC-6): a fixed keyword list whose shapes follow
  * Table J, with enum limited to strings and numbers. */
 const SHAPE_GEMINI_JSON_SCHEMA: Readonly<Record<string, Shape>> = (() => {
   const table: Record<string, Shape> = {};
@@ -354,7 +354,7 @@ function shapeTable(dialect: SchemaDialect): Readonly<Record<string, Shape>> {
   }
 }
 
-/** Whether text is a usable type name spelled as dialect writes it (spec/23
+/** Whether text is a usable type name spelled as dialect writes it (spec/24
  * §5–§6). In the OpenAPI-subset dialect the type is checked after R1, so the
  * uppercase spelling is required. */
 function typeNameSpelled(text: string, dialect: SchemaDialect): boolean {
@@ -367,7 +367,7 @@ function isIntegerText(text: string): boolean {
   return /^(?:0|[1-9][0-9]*)$/.test(text);
 }
 
-/** Whether a number token is an integer that is not negative (spec/23 §5). */
+/** Whether a number token is an integer that is not negative (spec/24 §5). */
 function isNonNegativeInteger(token: string): boolean {
   const negative = token.startsWith("-");
   const digits = negative ? token.slice(1) : token;
@@ -431,7 +431,7 @@ class Planner {
 
   /** Checks one subschema. Members are visited in source order and edits are
    * recorded, not applied, so a rule can look at a sibling wherever it
-   * appears (spec/23 N-SC-8, N-SC-9). */
+   * appears (spec/24 N-SC-8, N-SC-9). */
   walk(object: JsonObject, path: readonly string[], depth: number): void {
     if (depth > SCHEMA_MAX_DEPTH)
       throw new OxaError(
@@ -471,7 +471,7 @@ class Planner {
         } else typeState = 2;
       } else if (this.upper) {
         // R1: only an already-lowercase type name is rewritten; anything else
-        // is left for Table G to judge (spec/23 §6).
+        // is left for Table G to judge (spec/24 §6).
         const scalar = object.type;
         upperType = scalar;
         if (isString(scalar) && TYPE_NAMES.has(scalar)) {
@@ -736,7 +736,7 @@ class Planner {
   }
 
   /** The planned value: the original when no rule changed it, otherwise the
-   * original with the recorded edits applied (spec/23 N-SC-13). */
+   * original with the recorded edits applied (spec/24 N-SC-13). */
   apply(root: JsonObject): JsonObject {
     let node: JsonValue = root;
     for (const edit of this.edits) node = updatePath(node, edit.path, edit);
@@ -818,7 +818,7 @@ function commonIssues(
   return common.length > 0 ? common : preferred;
 }
 
-/** Prepares one site for a target (spec/23 §7). Throws an OxaError on a
+/** Prepares one site for a target (spec/24 §7). Throws an OxaError on a
  * structural error of N-SC-12; violations come back in `issues`. */
 function assertContainerDepth(value: JsonValue, depth: number): void {
   if (!isObject(value) && !Array.isArray(value)) return;
@@ -895,7 +895,7 @@ export function planSchema(site: SchemaSite, target: SchemaTarget): SchemaPlan {
 /** Configures planStrictRequest. */
 export interface StrictOptions {
   /** The target face requires a non-empty response format name: the OpenAI
-   * faces (spec/23 N-SC-16). */
+   * faces (spec/24 N-SC-16). */
   readonly responseFormatNameRequired: boolean;
   /** Names an anonymous response format. */
   readonly schemaFallbackName?: string;
@@ -903,7 +903,7 @@ export interface StrictOptions {
   readonly anonymousNameLossDetail?: string;
 }
 
-/** The strict-schema plan of a whole request (spec/23 N-SC-10). `request` is
+/** The strict-schema plan of a whole request (spec/24 N-SC-10). `request` is
  * the request to encode; `sites` holds, in requestSchemaSites order, the host
  * and value planned for each of its sites. A refused plan has no `request`:
  * `losses` then holds the refusals and nothing else. */
@@ -963,7 +963,7 @@ export function responseFormatHost(plan: StrictRequestPlan): string {
   return plan.responseHost ?? "";
 }
 
-/** Plans every schema site of a request for a target (spec/23 §7, §12). A
+/** Plans every schema site of a request for a target (spec/24 §7, §12). A
  * structural error of any site, or a malformed fallback name, throws. */
 export function planStrictRequest(
   req: Request,

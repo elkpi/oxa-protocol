@@ -10,7 +10,7 @@ import (
 )
 
 // strictFakeTarget is a programmable target adapter with the strict-schema
-// capability (spec/23). Its default encoder deliberately returns a different
+// capability (spec/24). Its default encoder deliberately returns a different
 // document, so a harness that ignored the "strict-schema" tag cannot satisfy
 // a strict vector.
 type strictFakeTarget struct {

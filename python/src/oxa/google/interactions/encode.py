@@ -43,7 +43,7 @@ def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
     """A tool schema keeps the serialization released in v4.0.0 — compact
-    text with its tokens; the strict entry writes arrived bytes (spec/23
+    text with its tokens; the strict entry writes arrived bytes (spec/24
     §13, N-SC-13)."""
     wire, losses = encode_request(req, table)
     return _dump_wire(wire), losses
@@ -57,7 +57,7 @@ def encode_response_json(resp: Response, table: Table | None = None) -> tuple[st
 def encode_request_strict_schema(
     req: Request, table: Table | None = None
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/23 N-SC-2).
+    """encode_request with strict schema handling (spec/24 N-SC-2).
 
     Interactions needs no response format name.
     """
@@ -86,7 +86,7 @@ def encode_request_json_strict_schema(
 def encode_request(
     req: Request, table: Table | None = None, strict_schema: bool = False
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """strict_schema selects the spec/23 entry point, which may refuse the
+    """strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document."""
     if strict_schema:
         return encode_request_strict_schema(req, table)

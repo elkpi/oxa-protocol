@@ -337,7 +337,7 @@ def _encode_tools(
     tools: list[Tool], losses: list[Any], hosts: dict[int, str] | None = None
 ) -> list[dict[str, Any]]:
     """hosts, when set, names the strict-schema host of each function tool
-    (spec/23 N-SC-9) and decides between parameters and parametersJsonSchema."""
+    (spec/24 N-SC-9) and decides between parameters and parametersJsonSchema."""
     out: list[dict[str, Any]] = []
     for i, tool in enumerate(tools):
         path = f"tools[{i}]"
@@ -366,7 +366,7 @@ def _encode_tools(
                         _fail(f"{path} invalid function parameters annotation")
                     schema_key = parsed
                     break
-            # spec/23 N-SC-9: the planned host wins over the source annotation.
+            # spec/24 N-SC-9: the planned host wins over the source annotation.
             if hosts is not None and i in hosts:
                 schema_key = (
                     "parameters" if hosts[i] == "gemini-schema" else "parametersJsonSchema"
@@ -458,7 +458,7 @@ def _encode_params(
     generation: dict[str, Any] = {}
     schema_value: Any = None
     dialect = _response_schema_dialect(req)
-    # spec/23 N-SC-9: a strict plan names the response schema host outright.
+    # spec/24 N-SC-9: a strict plan names the response schema host outright.
     response_host = response_format_host if response_format_host is not None else ""
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
@@ -616,7 +616,7 @@ def _encode_params(
 def encode_request_strict_schema(
     req: Request, table: Table | None = None
 ) -> tuple[dict[str, Any] | None, list[Any]]:
-    """encode_request with strict schema handling (spec/23 N-SC-2).
+    """encode_request with strict schema handling (spec/24 N-SC-2).
 
     Each schema selects the host the plan chose for it (N-SC-9). A refusal
     returns no request and only its refusal losses.
@@ -660,7 +660,7 @@ def encode_request(
 ) -> tuple[dict[str, Any] | None, list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face).
 
-    strict_schema selects the spec/23 entry point, which may refuse the
+    strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document.
     """
     if strict_schema:
@@ -771,7 +771,7 @@ def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, 
 
     A tool schema keeps the serialization released in v4.0.0 — the parsed
     value — and the strict entry is the one that writes arrived bytes
-    (spec/23 §13, N-SC-13).
+    (spec/24 §13, N-SC-13).
     """
     wire, losses = encode_request(req, table)
     return _dump_wire(wire), losses

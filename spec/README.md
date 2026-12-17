@@ -86,7 +86,7 @@ Read the documents in this order:
 5. 10–12, 17–19, 22 — per-face mapping documents and request audio rules
 6. [20 — streaming semantics](20-streaming-semantics.md)
 7. [21 — control-plane fidelity matrix](21-capability-matrix.md)
-8. [23 — schema dialect compatibility](23-schema-dialect-compatibility.md)
+8. [24 — schema dialect compatibility](24-schema-dialect-compatibility.md)
 9. [90 — glossary](90-glossary.md)
 
 | Document | Scope | Status |
@@ -109,7 +109,7 @@ Read the documents in this order:
 | [20](20-streaming-semantics.md) | streaming semantics | ready |
 | [21](21-capability-matrix.md) | 控制面保真度矩阵：3×3 定级、流生命周期摘要、loss 稳定性承诺 | ready |
 | [23](23-codex-metadata.md) | Codex 客户端元数据只读检查，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
-| [23](23-schema-dialect-compatibility.md) | schema 方言兼容：严格 schema 编码入口、关键字表、等价改写与拒绝规则 | ready |
+| [24](24-schema-dialect-compatibility.md) | schema 方言兼容：严格 schema 编码入口、关键字表、等价改写与拒绝规则 | ready |
 | [90](90-glossary.md) | glossary | ready |
 
 Documents marked planned are intentionally not created yet; each arrives with

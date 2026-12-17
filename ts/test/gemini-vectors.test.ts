@@ -72,7 +72,7 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
       | ReturnType<typeof decodeResponse>;
     let encoded: { value: JsonObject | null; losses: readonly Loss[] };
     // N-CC-18: a chatcompletions target honors gemini-compat-encode.
-    // spec/23: a strict-schema vector runs the target's strict encoder and
+    // spec/24: a strict-schema vector runs the target's strict encoder and
     // carries the caller's fallback name.
     const fallback = tags
       .find((tag) => tag.startsWith("schema-fallback-name:"))

@@ -67,7 +67,7 @@ Gemini's `parameters` / `responseSchema` and standard JSON Schema variants can
 use different dialects. The default encoders carry schemas without translating
 dialects, so a schema accepted by one provider can be rejected by another even
 if conversion reported no loss. The strict-schema entry point
-(`EncodeRequestStrictSchema` and its equivalents, spec/23) either rewrites a
+(`EncodeRequestStrictSchema` and its equivalents, spec/24) either rewrites a
 schema by a documented equivalence, carries it on the Gemini host that accepts
 it, or refuses the request with one loss per unverifiable keyword. It does not
 invent a response-format name; pass a fallback name when the OpenAI face

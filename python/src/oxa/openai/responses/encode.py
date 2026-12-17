@@ -270,7 +270,7 @@ def encode_request_strict_schema(
     *,
     official_audio_output: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/23 N-SC-2)."""
+    """encode_request with strict schema handling (spec/24 N-SC-2)."""
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
     encode_request(req, table, official_audio_output=official_audio_output)

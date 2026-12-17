@@ -1,6 +1,6 @@
 # Schema 方言兼容：事实核对记录
 
-检索日期：2026-12-08。本文只记录实现 `spec/23` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/23-schema-dialect-compatibility.md`，设计见 `docs/superpowers/specs/2026-12-08-v3.8.0-protocol-fidelity-design.md`。
+检索日期：2026-12-08。本文只记录实现 `spec/24` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/24-schema-dialect-compatibility.md`，设计见 `docs/superpowers/specs/2026-12-08-v3.8.0-protocol-fidelity-design.md`。
 
 ## 1. 结论
 

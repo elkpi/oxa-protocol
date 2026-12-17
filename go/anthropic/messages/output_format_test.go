@@ -39,7 +39,7 @@ func TestOutputFormatSchemaRawBytes(t *testing.T) {
 	}
 }
 
-// One request, both entries (spec/23 §13, N-SC-13): the default JSON entry
+// One request, both entries (spec/24 §13, N-SC-13): the default JSON entry
 // keeps its v4.0.0 bytes — the tool schema compact by json.Marshal's default
 // compaction and HTML escaping, the response format at its source bytes — and
 // the strict entry writes both

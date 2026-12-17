@@ -129,7 +129,7 @@ class RawJSONObject(dict):
     carrier, matching what the face released: "verbatim" (its source text),
     "compact" (the whitespace-free form with the source tokens), or "value"
     (the parsed value). A strict entry overrides it and writes "verbatim"
-    (spec/23 N-SC-13).
+    (spec/24 N-SC-13).
     """
 
     def __init__(
@@ -154,8 +154,8 @@ def dump_json(value: Any, *, verbatim: bool = False) -> str:
     _RawObject) is re-validated against its value, so an IR edit invalidates
     the retained text instead of emitting a stale value. Each carrier is
     written in its own `default_mode`, the serialization its face released
-    (spec/23 §13); `verbatim` forces its source text instead, which the
-    strict entries use (spec/23 N-SC-13). A plain dict or an unrelated dict
+    (spec/24 §13); `verbatim` forces its source text instead, which the
+    strict entries use (spec/24 N-SC-13). A plain dict or an unrelated dict
     subclass is serialized as an ordinary value.
     """
     replacements: list[tuple[tuple, str]] = []
@@ -230,14 +230,14 @@ def bind_raw_object(
     default_mode: CarrierMode = "verbatim",
 ) -> Any:
     """Wraps `value` in a RawJSONObject built from its source text at `path`,
-    so a re-encode emits the source tokens (spec/01 §3.7.1, spec/23 N-SC-13).
+    so a re-encode emits the source tokens (spec/01 §3.7.1, spec/24 N-SC-13).
 
     The caller's `value` is authoritative for the schema language: when the
     source text no longer describes it, the disagreement is a structural error
     (spec/01 §3.7.1), never a silent fall back to the stale text. The source is
     kept verbatim, whitespace included, so an unrewritten schema is written
-    exactly as it arrived (spec/23 N-SC-13); `default_mode` records the
-    serialization a default JSON entry writes for it (spec/23 §13). A schema
+    exactly as it arrived (spec/24 N-SC-13); `default_mode` records the
+    serialization a default JSON entry writes for it (spec/24 §13). A schema
     with no sliced source, or
     a non-object value, is returned as it is: a value built in memory has no
     token spelling to keep.

@@ -16,7 +16,7 @@ func planOrFail(t *testing.T, site SchemaSite, target string) SchemaPlan {
 }
 
 // R1: a Gemini OpenAPI-subset type name is written in the JSON Schema
-// spelling at every depth (spec/23 §6).
+// spelling at every depth (spec/24 §6).
 func TestPlanSchemaRewritesGeminiTypeCase(t *testing.T) {
 	source := []byte(`{"type":"OBJECT","properties":{"city":{"type":"STRING"},"tags":{"type":"ARRAY","items":{"type":"OBJECT"}}},"required":["city"]}`)
 	original := append([]byte(nil), source...)
@@ -38,7 +38,7 @@ func TestPlanSchemaRewritesGeminiTypeCase(t *testing.T) {
 }
 
 // R2, R3, and R4 rewrite the rest of the Gemini dialect; scalar tokens keep
-// their spelling and the result is compact (spec/23 §6, N-SC-13).
+// their spelling and the result is compact (spec/24 §6, N-SC-13).
 func TestPlanSchemaRewritesGeminiDialect(t *testing.T) {
 	source := []byte(`{
       "type": "OBJECT",
@@ -100,7 +100,7 @@ func TestPlanSchemaKeepsTextWhenNoRuleApplies(t *testing.T) {
 }
 
 // Table J does not repair an uppercase type: it is evidence of a Gemini
-// dialect schema that lost its annotation (spec/23 N-SC-4).
+// dialect schema that lost its annotation (spec/24 N-SC-4).
 func TestPlanSchemaRefusesUppercaseTypeFromJSONSchemaSource(t *testing.T) {
 	issues := planIssues(t, SchemaSite{
 		Path:   "params.response_format.schema",
@@ -114,7 +114,7 @@ func TestPlanSchemaRefusesUppercaseTypeFromJSONSchemaSource(t *testing.T) {
 }
 
 // Gemini-only keywords and an unspecified type are refused, one loss each,
-// in pre-order document order (spec/23 N-SC-11).
+// in pre-order document order (spec/24 N-SC-11).
 func TestPlanSchemaRefusesUnverifiableGeminiKeywords(t *testing.T) {
 	source := []byte(`{"type":"OBJECT","properties":{"due":{"type":"STRING","propertyOrdering":["due"]},"note":{"type":"STRING","example":"x"},"size":{"type":"INTEGER","format":"int32"},"flag":{"type":"TYPE_UNSPECIFIED"},"odd":{"type":"STRING","x-vendor":1}},"example":{"a":1},"propertyOrdering":["due","note","size","flag","odd"]}`)
 	issues := planIssues(t, SchemaSite{Path: "tools[1].input_schema", Schema: source, Source: SchemaDialectGeminiSchema}, SchemaTargetJSONSchema)
@@ -270,7 +270,7 @@ func TestPlanSchemaPrefersGeminiJSONSchemaHost(t *testing.T) {
 }
 
 // A JSON Schema source outside that host's list falls back to the OpenAPI
-// host, where only the type spelling changes (spec/23 R1, N-SC-9).
+// host, where only the type spelling changes (spec/24 R1, N-SC-9).
 func TestPlanSchemaFallsBackToGeminiSchemaHost(t *testing.T) {
 	source := []byte(`{"type":"object","properties":{"q":{"type":"string","minLength":1,"default":"x"},"n":{"type":"integer","minimum":0.50}},"minProperties":1,"required":["q"]}`)
 	plan := planOrFail(t, SchemaSite{Schema: source, Source: SchemaDialectJSONSchema}, SchemaTargetGemini)
@@ -282,7 +282,7 @@ func TestPlanSchemaFallsBackToGeminiSchemaHost(t *testing.T) {
 
 // An uppercase type in a json-schema source is never rewritten, but the
 // OpenAPI host documents that spelling, so the Gemini face carries the schema
-// to that host verbatim (spec/23 N-SC-9). A json-schema target refuses it.
+// to that host verbatim (spec/24 N-SC-9). A json-schema target refuses it.
 func TestPlanSchemaGeminiTargetKeepsUppercaseTypeOnOpenAPIHost(t *testing.T) {
 	source := []byte(`{"type":"STRING"}`)
 	plan := planOrFail(t, SchemaSite{Schema: source, Source: SchemaDialectJSONSchema}, SchemaTargetGemini)

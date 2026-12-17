@@ -348,7 +348,7 @@ fn tool_change_op_wire(op: ToolChangeOp) -> &'static str {
     }
 }
 
-/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). Anthropic
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Anthropic
 /// Messages needs no response format name. A refusal returns no request and
 /// only its refusal losses.
 pub fn encode_request_strict_schema(

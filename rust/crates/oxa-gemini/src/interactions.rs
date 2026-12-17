@@ -611,7 +611,7 @@ pub(crate) fn decode_terminal_status(status: &str) -> Option<Terminal> {
     })
 }
 
-/// [`encode_request_json`] with strict schema handling (spec/23 N-SC-2).
+/// [`encode_request_json`] with strict schema handling (spec/24 N-SC-2).
 /// Interactions needs no response format name. A refusal returns no document.
 /// Tool parameters keep their verified source bytes (N-SC-13); the response
 /// format schema already splices through the default JSON encode.

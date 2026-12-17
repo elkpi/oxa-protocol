@@ -405,7 +405,7 @@ test("planSchema keeps an uppercase type on the OpenAPI host without repairing i
   );
   assert.equal(kept.host, GEMINI);
   assert.equal(kept.schema, upper);
-  // R1 only rewrites an already-lowercase type name (spec/23 §6). A mixed-case
+  // R1 only rewrites an already-lowercase type name (spec/24 §6). A mixed-case
   // spelling is not a documented type name of either host and must be refused,
   // never repaired by inferring the dialect from its text.
   for (const spelled of [
@@ -442,7 +442,7 @@ test("a type array reaches the OpenAPI host only when the JSON Schema host refus
   assert.equal(accepted.host, GEMINI_JSON_SCHEMA);
   // `default` is a Table G keyword only, so the plan falls back to the OpenAPI
   // host, which takes one type name. The hosts share no violation, so the JSON
-  // Schema host's is reported (spec/23 N-SC-9 step 4).
+  // Schema host's is reported (spec/24 N-SC-9 step 4).
   const refused = plan(
     JSON_SCHEMA,
     `{"type":["string"],"default":1}`,

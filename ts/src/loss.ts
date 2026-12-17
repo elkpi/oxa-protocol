@@ -20,7 +20,7 @@ export interface ConversionResult<T> {
   readonly losses: readonly Loss[];
 }
 
-/** Strict-schema conversion output (spec/23 N-SC-2): a refused conversion
+/** Strict-schema conversion output (spec/24 N-SC-2): a refused conversion
  * has no value and carries only its refusal losses. */
 export interface StrictConversionResult<T> {
   readonly value: T | null;

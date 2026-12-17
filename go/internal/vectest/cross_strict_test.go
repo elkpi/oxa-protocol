@@ -12,7 +12,7 @@ import (
 )
 
 // The cross adapters implement StrictRequestEncoder with the face's
-// strict-schema entry point (spec/23). The Jev face has none: a strict vector
+// strict-schema entry point (spec/24). The Jev face has none: a strict vector
 // cannot target it.
 
 // strictEncode adapts a JSON entry point: no bytes and no error is a refusal.

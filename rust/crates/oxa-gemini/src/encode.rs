@@ -642,7 +642,7 @@ pub fn encode_request(
     encode_request_with_plan(request, config, None)
 }
 
-/// [`encode_request`] with strict schema handling (spec/23 N-SC-2). Each schema
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Each schema
 /// is written to the host the plan chose (N-SC-9). A refusal returns no request
 /// and only its refusal losses. Gemini needs no response format name.
 pub fn encode_request_strict_schema(
@@ -773,7 +773,7 @@ fn encode_request_with_plan(
                 };
                 // Source bytes stay on the IR and are spliced by the JSON strict
                 // entry. The declaration itself keeps the released field set, so
-                // its serialization is the parsed value (spec/23 §13).
+                // its serialization is the parsed value (spec/24 §13).
                 if schema_key == "parameters" {
                     declaration.parameters = Some(schema.clone());
                 } else {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// Schema dialects and targets of strict-schema encoding (spec/23 §2).
+// Schema dialects and targets of strict-schema encoding (spec/24 §2).
 const (
 	// SchemaDialectJSONSchema is JSON Schema: the OpenAI faces, Anthropic
 	// Messages, Interactions, and Gemini's *JsonSchema members.
@@ -25,11 +25,11 @@ const (
 	SchemaTargetGemini = "gemini"
 )
 
-// schemaMaxDepth bounds recursion over a schema (spec/23 N-SC-12).
+// schemaMaxDepth bounds recursion over a schema (spec/24 N-SC-12).
 const schemaMaxDepth = 128
 
 // SchemaSite is one schema carried by a request: its root-relative IR path,
-// its text, and the dialect the text was written in (spec/23 §2–§3).
+// its text, and the dialect the text was written in (spec/24 §2–§3).
 type SchemaSite struct {
 	Path   string
 	Schema json.RawMessage
@@ -38,14 +38,14 @@ type SchemaSite struct {
 
 // SchemaIssue is one strict-schema violation. Pointer is relative to the
 // schema root; Detail names the keyword and never quotes a schema value
-// (spec/23 §8).
+// (spec/24 §8).
 type SchemaIssue struct {
 	Pointer string
 	Keyword string
 	Detail  string
 }
 
-// SchemaPlan is the outcome of planning one site (spec/23 §7). Without
+// SchemaPlan is the outcome of planning one site (spec/24 §7). Without
 // issues the schema can be written: Host names the dialect to write it in
 // and Schema is the text. With issues the site is refused: Schema is nil and
 // Host is empty.
@@ -56,13 +56,13 @@ type SchemaPlan struct {
 }
 
 // SchemaLoss turns an issue of the site at sitePath into its loss record
-// (spec/23 N-SC-11).
+// (spec/24 N-SC-11).
 func SchemaLoss(sitePath string, issue SchemaIssue) Loss {
 	return Loss{Path: sitePath + issue.Pointer, Field: issue.Keyword, Reason: LossUnsupportedSemantic, Detail: issue.Detail}
 }
 
 // RequestSchemaSites lists the schema sites of a request in loss order:
-// function tools by index, then the response format (spec/23 §2, §8).
+// function tools by index, then the response format (spec/24 §2, §8).
 func RequestSchemaSites(req *Request) []SchemaSite {
 	if req == nil {
 		return nil
@@ -90,7 +90,7 @@ func RequestSchemaSites(req *Request) []SchemaSite {
 }
 
 // ToolSchemaDialect reports the dialect a function tool's input schema was
-// written in (spec/23 N-SC-1).
+// written in (spec/24 N-SC-1).
 func ToolSchemaDialect(tool *Tool) string {
 	for _, ann := range tool.Native {
 		if ann.Source != NativeSourceGoogle || ann.Kind != NativeKindFunctionParameters {
@@ -105,7 +105,7 @@ func ToolSchemaDialect(tool *Tool) string {
 }
 
 // ResponseSchemaDialect reports the dialect a response format schema was
-// written in (spec/23 N-SC-1).
+// written in (spec/24 N-SC-1).
 func ResponseSchemaDialect(req *Request) string {
 	for _, ann := range req.Native {
 		if ann.Source == NativeSourceGoogle && ann.Kind == NativeKindResponseSchema {
@@ -116,7 +116,7 @@ func ResponseSchemaDialect(req *Request) string {
 }
 
 // ValidateSchemaFallbackName rejects a fallback name the OpenAI faces cannot
-// carry: letters, digits, underscores, and dashes, 1 to 64 of them (spec/23
+// carry: letters, digits, underscores, and dashes, 1 to 64 of them (spec/24
 // N-SC-17).
 func ValidateSchemaFallbackName(name string) error {
 	if name == "" || len(name) > 64 {
@@ -133,7 +133,7 @@ func ValidateSchemaFallbackName(name string) error {
 	return nil
 }
 
-// PlanSchema prepares one site for a target (spec/23 §7). The error reports
+// PlanSchema prepares one site for a target (spec/24 §7). The error reports
 // a structural error of N-SC-12; violations come back in Issues.
 func PlanSchema(site SchemaSite, target string) (SchemaPlan, error) {
 	root, text, err := parseSchemaRoot(site.Schema)
@@ -176,7 +176,7 @@ func PlanSchema(site SchemaSite, target string) (SchemaPlan, error) {
 // StrictOptions configures PlanStrictRequest.
 type StrictOptions struct {
 	// ResponseFormatNameRequired reports that the target face requires a
-	// non-empty response format name: the OpenAI faces (spec/23 N-SC-16).
+	// non-empty response format name: the OpenAI faces (spec/24 N-SC-16).
 	ResponseFormatNameRequired bool
 	// SchemaFallbackName names an anonymous response format.
 	SchemaFallbackName string
@@ -187,10 +187,10 @@ type StrictOptions struct {
 }
 
 // AnonymousResponseFormatLossDetail is the default detail of the loss that
-// refuses an anonymous response format (spec/23 N-SC-16).
+// refuses an anonymous response format (spec/24 N-SC-16).
 const AnonymousResponseFormatLossDetail = "the target face requires a non-empty response format name"
 
-// StrictRequestPlan is the strict-schema plan of a whole request (spec/23
+// StrictRequestPlan is the strict-schema plan of a whole request (spec/24
 // N-SC-10). Request is the request to encode; Sites holds, in
 // RequestSchemaSites order, the host and text planned for each of its sites.
 // A refused plan has no Request: Losses then holds the refusals and nothing
@@ -205,7 +205,7 @@ type StrictRequestPlan struct {
 }
 
 // PlanStrictRequest plans every schema site of a request for a target
-// (spec/23 §7, §12). A structural error of any site, or a malformed fallback
+// (spec/24 §7, §12). A structural error of any site, or a malformed fallback
 // name, is returned as the error.
 func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictRequestPlan, error) {
 	if opts.SchemaFallbackName != "" {

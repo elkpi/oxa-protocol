@@ -377,7 +377,7 @@ def decode_request(
 
     # Bind each function tool's input_schema to its source text so the raw
     # serializer re-emits the original spelling and whitespace (spec/12 §3,
-    # INV-1, spec/23 N-SC-13).
+    # INV-1, spec/24 N-SC-13).
     document = raw_text if isinstance(raw_text, RawDocument) else None
     if document is not None and req.tools:
         tools = []

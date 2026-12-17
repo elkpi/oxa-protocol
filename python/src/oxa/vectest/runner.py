@@ -26,7 +26,7 @@ from oxa.vectest.load import Vector
 
 
 def _strict_kwargs(vector: Vector) -> dict[str, Any]:
-    """The strict-schema options a vector's tags carry (spec/23 N-SC-16)."""
+    """The strict-schema options a vector's tags carry (spec/24 N-SC-16)."""
     for tag in vector.tags:
         if tag.startswith("schema-fallback-name:"):
             return {"schema_fallback_name": tag[len("schema-fallback-name:"):]}
@@ -99,7 +99,7 @@ def run_nonstream_vector(
         if vector.is_request():
             ir_req = load_request(vector.input)
             if "strict-schema" in vector.tags:
-                # spec/23: the face's strict-schema entry point. A refusal
+                # spec/24: the face's strict-schema entry point. A refusal
                 # returns no document, which only expected_omitted allows.
                 actual_wire, losses = encode_request(
                     ir_req, table, strict_schema=True, **_strict_kwargs(vector), **options
@@ -142,7 +142,7 @@ def run_cross_vector(
     if vector.is_request():
         ir_req, dec_losses = source_decode_request(vector.input, vector.input_raw, table)
         if "strict-schema" in vector.tags:
-            # spec/23: the target's strict-schema entry point.
+            # spec/24: the target's strict-schema entry point.
             actual_wire, enc_losses = target_encode_request(
                 ir_req, table, strict_schema=True, **_strict_kwargs(vector), **target_kwargs
             )

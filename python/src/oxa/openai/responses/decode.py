@@ -1039,7 +1039,7 @@ def decode_responses_tool_item(
 
         desc = tool.get("description")
         # Bind the parameters to their source text so the strict encoder
-        # re-emits the original number tokens (spec/23 N-SC-13).
+        # re-emits the original number tokens (spec/24 N-SC-13).
         input_schema = bind_raw_object(
             document,
             f"{path}.parameters",
