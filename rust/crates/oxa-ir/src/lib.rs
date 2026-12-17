@@ -16,6 +16,7 @@ mod raw_schema;
 mod request;
 mod response;
 mod schema_dialect;
+mod signature;
 mod terminal;
 mod tool_change;
 pub use tool_change::validate_tool_availability;
@@ -65,6 +66,12 @@ pub use schema_dialect::{
     StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
     response_schema_dialect, schema_loss, schema_source_matches_value, tool_schema_dialect,
     validate_schema_fallback_name, verify_schema_source,
+};
+pub use signature::{
+    SignatureBinding, SignatureCollector, SignatureGate, SignatureOptions, SignatureOrigin,
+    SignatureRef, SignatureSubject, bind_signature, block_signature, call_fingerprint,
+    request_signature_ref, response_signature_bindings, response_signature_ref,
+    signature_fingerprint, signature_subject, validate_tool_pairs,
 };
 pub use terminal::{
     Terminal, TerminalCategory, ToolCallPresence, classify_tool_calls, terminal_not_encodable_loss,
