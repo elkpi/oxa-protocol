@@ -210,6 +210,12 @@ fn signed_gemini_tool_loop_survives_the_chat_compat_stream() {
     let legacy = oxa_gemini::decode_response_json(&data.gemini_response, &GeminiConfig::default())
         .expect("legacy");
     assert_eq!(legacy.0, response);
+    // Bindings are in-memory companion data: the IR document must not
+    // mention them (spec/01 §3.10).
+    let ir_json = serde_json::to_string(&oxa_ir::to_json(&response).expect("ir")).expect("render");
+    for field in ["bindings", "signatureFingerprint", "callFingerprint"] {
+        assert!(!ir_json.contains(field), "IR leaked {field}");
+    }
     let tool = match &response.content[0] {
         Block::ToolUse { .. } => response.content[0].clone(),
         other => panic!("expected tool_use, got {other:?}"),
