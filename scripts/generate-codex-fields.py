@@ -174,7 +174,6 @@ def render_cpp(profile: int, flat: list[str], turn: dict[str, str], observed: li
         f"// {head}\n#pragma once\n\n"
         "#include <array>\n#include <string_view>\n#include <utility>\n\n"
         "namespace oxa::openai::codex::fields {\n\n"
-        f"inline constexpr std::string_view kCarrier = {quote(CARRIER)};\n\n"
         f"inline constexpr std::array<std::string_view, {len(flat)}> kFlat = {{\n"
         + "".join(f"    {quote(name)},\n" for name in flat)
         + "};\n\n"

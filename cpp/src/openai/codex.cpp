@@ -17,8 +17,6 @@
 
 namespace oxa::openai::codex {
 
-static_assert(CARRIER == fields::kCarrier);
-
 namespace {
 
 constexpr std::string_view kDeclared = "declared";
@@ -376,7 +374,7 @@ std::string_view collect_turn(std::string_view text, const Options& o, Report* r
             *classified.kind != m.kind)
             return kType;
         if (const auto perr = push_field(*report, o,
-                                         {{"client_metadata", std::string(fields::kCarrier), m.key},
+                                         {{"client_metadata", std::string(CARRIER), m.key},
                                           std::string(classified.classification), std::string(m.kind)});
             !perr.empty()) return perr;
         if (m.key == "ui_locale" && o.include_ui_locale && m.kind == "string") {
@@ -424,7 +422,7 @@ Report inspect(std::string_view raw, bool turn, const Options& o) {
                 report, o,
                 {{"client_metadata", m.key}, std::string(classify_flat_key(m.key).classification), "string"});
             !perr.empty()) return failure(source, perr);
-        if (m.key == fields::kCarrier) {
+        if (m.key == CARRIER) {
             // 内层字节预算先于载体解码（spec/23）：超限时不构造解码副本。
             if (m.size > limit(o.max_turn_bytes, 1 << 20)) return failure(source, kBytes);
             std::string turn_text;
