@@ -115,9 +115,9 @@ Gemini 流式只接受 `text`、`thinking` 与普通 `tool_use` 块；custom 或
 - **⁶ safetySettings**：`unsupported-semantic | native[i] | safety_settings`（L26）。
 - **⁷ topK/thinking kinds**：`topK` 到 AN 为 P，到 CC/RE 为 U（`unmapped-field`，L29）；`thinking_budget` 为 D/U（L19/L20），`thinking_include_thoughts` 为 U（`unmapped-field`，L28），`thinking_level` 已投影为 P。
 
-### 显式签名来源检查（Go 参考实现）
+### 显式签名来源检查（Go 参考实现；TypeScript 与 Rust 已对齐）
 
-以上各格仍描述默认路径。显式响应解码和流式收集提供块级来源，调用方将绑定移动到请求位置。仅下表列出的目标宿主支持受控回放（spec/01 §3.10）。
+以上各格仍描述默认路径。显式响应解码和流式收集提供块级来源，调用方将绑定移动到请求位置。仅下表列出的目标宿主支持受控回放（spec/01 §3.10）。解码批次是事务性的：批次中途失败不提交缓冲状态，失败批次里记录的签名既不进入 IR 事件，也不发布绑定（spec/20 §2.6）。
 
 | 来源 | 目标请求 | 已验证子集 |
 |---|---|---|
