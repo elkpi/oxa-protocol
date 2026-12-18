@@ -317,7 +317,7 @@ fn signed_gemini_tool_loop_survives_the_chat_compat_stream() {
                 _ => {}
             }
         }
-        let call = streamed_call.expect("{mode}: missing tool block");
+        let call = streamed_call.unwrap_or_else(|| panic!("{mode}: missing tool block"));
         assert_eq!(parts, data.fragments, "{mode}: fragment order");
         let Block::ToolUse {
             name,
@@ -472,7 +472,7 @@ fn signed_gemini_tool_loop_survives_the_chat_compat_stream() {
             &options,
             &GeminiConfig::default(),
         )
-        .expect("{mode}: encode");
+        .unwrap_or_else(|error| panic!("{mode}: encode failed: {error}"));
         let value: serde_json::Value = serde_json::from_str(&raw).expect("json");
         match mode {
             "declared" | "saved" => {
