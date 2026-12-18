@@ -450,16 +450,6 @@ pub fn encode_request_with_signatures(
 }
 
 /// Renders [`encode_request_with_signatures`] as JSON text.
-pub fn encode_request_json_with_signatures(
-    req: &IrRequest,
-    options: &oxa_ir::SignatureOptions,
-    config: &Config,
-) -> Result<(String, Vec<Loss>), Error> {
-    let (wire, losses) = encode_request_with_signatures(req, options, config)?;
-    let out = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
-    Ok((out, losses))
-}
-
 fn encode_request_impl(
     req: &IrRequest,
     config: &Config,

@@ -46,6 +46,46 @@ fn declared_same_origin_replays_the_signature() {
 }
 
 #[test]
+fn checked_json_entry_preserves_schema_source_and_rejects_stale_raw() {
+    let schema = r#"{ "type" : "object", "properties" : { "n" : {"type":"string"} } }"#;
+    let mut raw = String::from(
+        r#"{"specVersion":"0.3.0","model":"m","params":{"max_tokens":64,"response_format":{"type":"json_schema","name":"named","schema":"#,
+    );
+    raw.push_str(schema);
+    raw.push_str(
+        r#"}},"messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"check","signature":"ANTH_SIG"}]}]}"#,
+    );
+    let request = oxa_ir::request_from_json(&raw).expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::Anthropic),
+    };
+    // The exact source bytes survive the checked entry (spec/01 §3.7.1).
+    let (wire, _) =
+        oxa_anthropic::encode_request_json_with_signatures(&request, &options, &Config::default())
+            .expect("encode");
+    assert!(wire.contains(schema), "schema source lost: {wire}");
+    let (legacy, _) = encode_request_json(&request, &Config::default()).expect("legacy");
+    assert_eq!(wire, legacy, "checked entry diverged from the legacy bytes");
+
+    // A schema value edited after decode must fail the sidecar check, not
+    // launder stale source text.
+    let mut edited = request.clone();
+    let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) = edited
+        .params
+        .as_mut()
+        .and_then(|params| params.response_format.as_mut())
+    else {
+        panic!("missing response format");
+    };
+    schema.insert("title".to_string(), serde_json::Value::String("new".into()));
+    let error =
+        oxa_anthropic::encode_request_json_with_signatures(&edited, &options, &Config::default())
+            .expect_err("stale sidecar must be a structural error");
+    assert!(error.to_string().contains("does not match"), "{error}");
+}
+
+#[test]
 fn foreign_declaration_replaces_the_unsigned_warning() {
     let request = oxa_ir::request_from_json(&request_raw()).expect("request");
     let options = SignatureOptions {
