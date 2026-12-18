@@ -507,17 +507,16 @@ function turnMembers(
   const scanned = scanObject(text, b.max_depth, b.max_keys, remaining);
   if (scanned.truncated) throw new Failure("field_limit");
   for (const m of scanned.members) {
-    const expected = TURN_TYPES.get(m.key);
-    if (expected && expected !== "any" && expected !== m.kind)
+    const classified = classifyTurnKey(m.key);
+    if (
+      classified.classification === "declared" &&
+      classified.kind !== "any" &&
+      classified.kind !== m.kind
+    )
       throw new Failure("type_mismatch");
-    const classification = expected
-      ? "declared"
-      : OBSERVED_TURN.has(m.key)
-        ? "observed"
-        : "unknown";
     pushField(report, b, {
       path: [...metaPath, m.key],
-      classification,
+      classification: classified.classification,
       type: m.kind,
     });
     if (m.key === "ui_locale" && b.include_ui_locale && m.kind === "string")
@@ -566,7 +565,7 @@ function inspect(
       if (m.kind !== "string") throw new Failure("type_mismatch");
       pushField(report, b, {
         path: ["client_metadata", m.key],
-        classification: FLAT.has(m.key) ? "declared" : "unknown",
+        classification: classifyFlatKey(m.key).classification,
         type: "string",
       });
       if (m.key === CARRIER) {
