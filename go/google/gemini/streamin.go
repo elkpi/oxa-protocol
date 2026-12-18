@@ -55,6 +55,63 @@ func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
 	return events, err
 }
 
+// geminiSnapshot holds the mutable decoder state one chunk may change
+// (spec/20 §2.6: a failed feed commits nothing).
+type geminiSnapshot struct {
+	id, model            string
+	started, done        bool
+	nextIndex, openIndex int
+	openKind             string
+	sawDelta             bool
+	bufferedCalls        []bufferedCall
+	skippedCalls         map[string]bool
+	usedCallIDs          map[string]bool
+	usage                ir.Usage
+	lossesLen            int
+	lossSeen             map[string]bool
+}
+
+func (d *StreamDecoder) snapshot() geminiSnapshot {
+	buffered := make([]bufferedCall, len(d.bufferedCalls))
+	copy(buffered, d.bufferedCalls)
+	return geminiSnapshot{
+		id: d.id, model: d.model,
+		started: d.started, done: d.done,
+		nextIndex: d.nextIndex, openIndex: d.openIndex,
+		openKind: d.openKind, sawDelta: d.sawDelta,
+		bufferedCalls: buffered,
+		skippedCalls:  cloneStringSet(d.skippedCalls),
+		usedCallIDs:   cloneStringSet(d.usedCallIDs),
+		usage:         d.usage,
+		lossesLen:     len(d.losses),
+		lossSeen:      cloneStringSet(d.lossSeen),
+	}
+}
+
+func cloneStringSet(source map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
+}
+
+func (d *StreamDecoder) restore(s geminiSnapshot) {
+	d.id, d.model = s.id, s.model
+	d.started, d.done = s.started, s.done
+	d.nextIndex, d.openIndex = s.nextIndex, s.openIndex
+	d.openKind, d.sawDelta = s.openKind, s.sawDelta
+	d.bufferedCalls = s.bufferedCalls
+	d.skippedCalls = s.skippedCalls
+	d.usedCallIDs = s.usedCallIDs
+	d.usage = s.usage
+	d.losses = d.losses[:s.lossesLen]
+	d.lossSeen = s.lossSeen
+}
+
+// feed pushes one chunk. A chunk whose processing fails commits nothing:
+// buffered calls, identities, and losses roll back so the caller can
+// correct and retry (spec/20 §2.6).
 func (d *StreamDecoder) feed(chunk *Response) ([]ir.Event, error) {
 	if d.done {
 		return nil, fmt.Errorf("gemini: chunk after message_done")
@@ -63,17 +120,28 @@ func (d *StreamDecoder) feed(chunk *Response) ([]ir.Event, error) {
 		return nil, fmt.Errorf("gemini: chunk after Flush")
 	}
 	if !d.started {
+		s := d.snapshot()
 		d.started = true
 		d.id = chunk.ResponseID
 		d.model = d.o.models.Map(chunk.ModelVersion)
 		events := []ir.Event{ir.MessageStart{ID: d.id, Model: d.model}}
 		rest, err := d.process(chunk)
-		return append(events, rest...), err
+		if err != nil {
+			d.restore(s)
+			return nil, err
+		}
+		return append(events, rest...), nil
 	}
 	if chunk.ResponseID != d.id || d.o.models.Map(chunk.ModelVersion) != d.model {
 		return nil, fmt.Errorf("gemini: chunk identity changed")
 	}
-	return d.process(chunk)
+	s := d.snapshot()
+	events, err := d.process(chunk)
+	if err != nil {
+		d.restore(s)
+		return nil, err
+	}
+	return events, nil
 }
 
 // FeedJSON parses a chunk and pushes it.
