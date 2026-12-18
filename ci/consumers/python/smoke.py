@@ -140,9 +140,21 @@ assert interactions_losses == []
 interactions_wire, _ = interactions_encode(interactions_req)
 assert interactions_wire
 
-from oxa.openai.codex import Options as CodexOptions, inspect_turn
+from oxa.openai.codex import (
+    CARRIER as CodexCarrier,
+    Options as CodexOptions,
+    catalog as codex_catalog,
+    classify_flat_key as codex_classify_flat_key,
+    classify_turn_key as codex_classify_turn_key,
+    inspect_turn,
+)
 
 codex_report = inspect_turn('{"request_kind":"turn","ui_locale":"fr"}', CodexOptions(include_ui_locale=True))
 assert codex_report.status == "parsed" and codex_report.ui_locale == "fr"
+assert len(codex_catalog().declared_turn) == 30
+codex_turn = codex_classify_turn_key("workspaces")
+assert codex_turn.classification == "declared" and codex_turn.kind == "object" and codex_turn.listed
+codex_flat = codex_classify_flat_key(CodexCarrier)
+assert codex_flat.classification == "declared" and codex_flat.listed
 
 print("python consumer: OK")

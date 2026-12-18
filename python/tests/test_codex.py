@@ -8,7 +8,19 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
-from oxa.openai.codex import Options, inspect_request, inspect_turn
+from oxa.openai.codex import (
+    CARRIER,
+    FieldCatalog,
+    FlatClassification,
+    Options,
+    TurnClassification,
+    TurnField,
+    catalog,
+    classify_flat_key,
+    classify_turn_key,
+    inspect_request,
+    inspect_turn,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "testdata/codex-metadata.json").read_text("utf-8"))
@@ -179,6 +191,131 @@ class CodexMetadataTest(unittest.TestCase):
                     inspect_turn("{}", Options(**bad))
 
 
+class CodexCatalogTest(unittest.TestCase):
+    def _expected(self) -> FieldCatalog:
+        manifest = json.loads((ROOT / "docs/codex-metadata-fields.json").read_text("utf-8"))
+        expected = _catalog_expectation(manifest)
+        flat = tuple(
+            sorted(
+                path[1]
+                for path, (classification, _) in expected.items()
+                if len(path) == 2 and classification == "declared"
+            )
+        )
+        turn: list[TurnField] = [
+            TurnField(path[2], kind)
+            for path, (c, kind) in expected.items()
+            if len(path) == 3 and c == "declared"
+        ]
+        turn.sort(key=lambda field: field.key)
+        observed = tuple(sorted(path[2] for path, (c, _) in expected.items() if c == "observed"))
+        return FieldCatalog(flat, tuple(turn), observed)
+
+    def test_catalog_matches_manifest(self) -> None:
+        self.assertEqual(catalog(), self._expected())
+
+    def test_catalog_is_sorted_and_unique(self) -> None:
+        fields = catalog()
+        kinds = set(_catalog_kinds())
+
+        def check(name: str, keys: tuple[str, ...]) -> None:
+            for previous, current in zip(keys, keys[1:], strict=False):
+                self.assertLess(previous, current, f"{name}: {current} after {previous}")
+
+        check("declared_flat", fields.declared_flat)
+        for field in fields.declared_turn:
+            self.assertIn(field.kind, kinds, field.key)
+            self.assertIsInstance(field, TurnField)
+        check("declared_turn", tuple(field.key for field in fields.declared_turn))
+        check("observed_turn", fields.observed_turn)
+
+    @staticmethod
+    def _inspect_turn_field(key: str, value: str) -> Any:
+        report = inspect_turn(f"{{{json.dumps(key)}:{value}}}")
+        assert report.code is None, key
+        assert len(report.fields) == 1, key
+        return report.fields[0]
+
+    @staticmethod
+    def _inspect_flat_field(key: str, value: str) -> Any:
+        report = inspect_request(f'{{"client_metadata":{{{json.dumps(key)}:{value}}}}}')
+        assert report.code is None, key
+        assert report.fields, key
+        return report.fields[0]
+
+    def test_classifications_agree_with_inspector(self) -> None:
+        probes = {
+            "string": '"probe"',
+            "number": "1",
+            "boolean": "true",
+            "object": "{}",
+            "array": "[]",
+            "null": "null",
+            "any": '"probe"',
+        }
+        fields = catalog()
+        for field in fields.declared_turn:
+            self.assertEqual(
+                classify_turn_key(field.key),
+                TurnClassification("declared", field.kind, True),
+            )
+            inspected = self._inspect_turn_field(field.key, probes[field.kind])
+            self.assertEqual(inspected.classification, "declared")
+            if field.kind != "any":
+                self.assertEqual(inspected.type, field.kind)
+        for key in fields.observed_turn:
+            self.assertEqual(classify_turn_key(key), TurnClassification("observed", None, True))
+            self.assertEqual(self._inspect_turn_field(key, '"probe"').classification, "observed")
+        for key in fields.declared_flat:
+            self.assertEqual(classify_flat_key(key), FlatClassification("declared", True))
+            value = '"{}"' if key == CARRIER else '"probe"'
+            self.assertEqual(self._inspect_flat_field(key, value).classification, "declared")
+        for key in (
+            "parent_response_id",
+            CARRIER,
+            "UI_locale",
+            "ui_locale.",
+            "a.b",
+            "",
+        ):
+            self.assertEqual(classify_turn_key(key), TurnClassification("unknown", None, False))
+            self.assertEqual(self._inspect_turn_field(key, '"probe"').classification, "unknown")
+        for key in (
+            "ui_locale",
+            "request_kind",
+            "workspaces",
+            "UI_locale",
+            "a.b",
+            "",
+        ):
+            self.assertEqual(classify_flat_key(key), FlatClassification("unknown", False))
+            self.assertEqual(self._inspect_flat_field(key, '"probe"').classification, "unknown")
+
+    def test_classifiers_do_not_read_or_type_match_payloads(self) -> None:
+        self.assertEqual(
+            classify_turn_key("workspaces"), TurnClassification("declared", "object", True)
+        )
+        self.assertEqual(inspect_turn('{"workspaces":"wrong"}').code, "type_mismatch")
+        self.assertEqual(classify_flat_key(CARRIER), FlatClassification("declared", True))
+        self.assertEqual(
+            inspect_request('{"client_metadata":{"x-codex-turn-metadata":42}}').code,
+            "type_mismatch",
+        )
+
+    def test_carrier_constant_and_layers(self) -> None:
+        self.assertEqual(CARRIER, "x-codex-turn-metadata")
+        report = inspect_request(
+            '{"client_metadata":{"x-codex-turn-metadata":"{\\"request_kind\\":\\"turn\\"}"}}'
+        )
+        self.assertIsNone(report.code)
+        self.assertEqual(
+            report.fields[1].path,
+            ("client_metadata", CARRIER, "request_kind"),
+        )
+        self.assertEqual(classify_flat_key(CARRIER), FlatClassification("declared", True))
+        self.assertEqual(classify_turn_key(CARRIER), TurnClassification("unknown", None, False))
+
+
 class CodexIndependenceTest(unittest.TestCase):
     # 通用向量比较器按无序集合核对 Loss；这里直接锁定 client_metadata 向量的源顺序（spec/02 §3）。
     def test_conversion_vectors_keep_loss_order(self) -> None:
@@ -246,7 +383,6 @@ class CodexGeneratedFieldsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-
     # derive() 承诺按键排序；Rust 与 C++ 的公开清单直接返回静态表，无法在包装层再排。
     def test_observed_keys_are_sorted(self) -> None:
         inner = ["client_metadata", "x-codex-turn-metadata"]
@@ -278,7 +414,6 @@ class CodexGeneratedFieldsTest(unittest.TestCase):
             go_table = (root / "go" / "openai/codex/fields_generated.go").read_text("utf-8")
         self.assertIn('OBSERVED_TURN = frozenset({"alpha", "zeta"})', python_table)
         self.assertLess(go_table.index('"alpha"'), go_table.index('"zeta"'))
-
 
 
 def _run_generator(catalog: dict[str, object]) -> "subprocess.CompletedProcess[str]":
