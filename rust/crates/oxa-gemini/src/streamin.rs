@@ -19,11 +19,31 @@ fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     }
 }
 
+#[derive(Clone)]
 struct BufferedCall {
     id: String,
     name: String,
     input: String,
     signature: String,
+}
+
+/// The mutable decoder state one chunk may change (spec/20 §2.6: a failed
+/// feed commits nothing, so its buffered calls, identities, open-block
+/// position, terminal flag, and losses are all restored).
+struct Snapshot {
+    id: String,
+    model: String,
+    started: bool,
+    done: bool,
+    next_index: i64,
+    open_index: i64,
+    open_kind: &'static str,
+    buffered_calls: Vec<BufferedCall>,
+    skipped_calls: std::collections::HashSet<String>,
+    used_call_ids: std::collections::HashSet<String>,
+    usage: Usage,
+    losses_len: usize,
+    loss_seen: Vec<String>,
 }
 
 /// Incrementally converts Gemini response chunks into ordered IR events.
@@ -104,7 +124,43 @@ impl StreamDecoder {
         self.add(loss(path, field, reason, detail));
     }
 
-    /// Pushes one parsed chunk.
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            id: self.id.clone(),
+            model: self.model.clone(),
+            started: self.started,
+            done: self.done,
+            next_index: self.next_index,
+            open_index: self.open_index,
+            open_kind: self.open_kind,
+            buffered_calls: self.buffered_calls.clone(),
+            skipped_calls: self.skipped_calls.clone(),
+            used_call_ids: self.used_call_ids.clone(),
+            usage: self.usage,
+            losses_len: self.losses.len(),
+            loss_seen: self.loss_seen.clone(),
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.id = snapshot.id;
+        self.model = snapshot.model;
+        self.started = snapshot.started;
+        self.done = snapshot.done;
+        self.next_index = snapshot.next_index;
+        self.open_index = snapshot.open_index;
+        self.open_kind = snapshot.open_kind;
+        self.buffered_calls = snapshot.buffered_calls;
+        self.skipped_calls = snapshot.skipped_calls;
+        self.used_call_ids = snapshot.used_call_ids;
+        self.usage = snapshot.usage;
+        self.losses.truncate(snapshot.losses_len);
+        self.loss_seen = snapshot.loss_seen;
+    }
+
+    /// Pushes one parsed chunk. A chunk whose processing fails commits
+    /// nothing: buffered calls, identities, and losses roll back so the
+    /// caller can correct and retry (spec/20 §2.6).
     pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
         if self.done {
             return Err(Error::new("gemini: chunk after message_done"));
@@ -113,6 +169,7 @@ impl StreamDecoder {
             return Err(Error::new("gemini: chunk after flush"));
         }
         if !self.started {
+            let snapshot = self.snapshot();
             self.started = true;
             self.id = chunk.response_id.clone();
             self.model = self.config.map_model(&chunk.model_version);
@@ -120,17 +177,33 @@ impl StreamDecoder {
                 id: self.id.clone(),
                 model: self.model.clone(),
             }];
-            events.extend(self.process(chunk)?);
-            self.observe(&events);
-            return Ok(events);
+            match self.process(chunk) {
+                Ok(processed) => {
+                    events.extend(processed);
+                    self.observe(&events);
+                    return Ok(events);
+                }
+                Err(error) => {
+                    self.restore(snapshot);
+                    return Err(error);
+                }
+            }
         }
         if chunk.response_id != self.id || self.config.map_model(&chunk.model_version) != self.model
         {
             return Err(Error::new("gemini: chunk identity changed"));
         }
-        let events = self.process(chunk)?;
-        self.observe(&events);
-        Ok(events)
+        let snapshot = self.snapshot();
+        match self.process(chunk) {
+            Ok(events) => {
+                self.observe(&events);
+                Ok(events)
+            }
+            Err(error) => {
+                self.restore(snapshot);
+                Err(error)
+            }
+        }
     }
 
     /// Parses one chunk and feeds it.
