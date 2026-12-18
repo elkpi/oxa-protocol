@@ -106,6 +106,44 @@ interface ToolCall {
   dirty?: boolean;
 }
 
+/** One buffered call record as it was before the current chunk. */
+interface ToolCallSnapshot {
+  readonly ref: ToolCall;
+  readonly data: {
+    id: string | undefined;
+    name: string;
+    type?: "function" | "custom";
+    fragments: string[];
+    skipped: boolean;
+    signature?: string;
+    extensions?: ToolExtensionOccurrence[];
+    dirty?: boolean;
+  };
+}
+
+/** The mutable decoder state one chunk may change (spec/20 §2.6). */
+interface ChatSnapshot {
+  readonly lossesLength: number;
+  readonly started: boolean;
+  readonly role: string;
+  readonly id: string;
+  readonly nativeModel: string;
+  readonly finishSeen: boolean;
+  readonly stopReason: StopReason;
+  readonly usage: Usage;
+  readonly textOpen: boolean;
+  readonly textIndex: number;
+  readonly thinkingOpen: boolean;
+  readonly thinkingIndex: number;
+  readonly nextIrIndex: number;
+  readonly toolCalls: readonly ToolCallSnapshot[];
+  readonly stagedExtensionKeys: readonly Loss[];
+  readonly resolutionQueue: readonly ToolCall[];
+  readonly hidden: readonly Loss[];
+  readonly droppedPathsLength: number;
+  readonly visibleRevision: number;
+}
+
 function toolExtensionLoss(path: string): Loss {
   return { path, field: "extra_content", reason: "unmapped-field" };
 }
@@ -147,6 +185,7 @@ export class ChatCompletionsStreamDecoder {
 
   Feed(chunk: ChatCompletionsChunk): readonly Event[] {
     const before = this.#losses.length;
+    const snapshot = this.#takeSnapshot();
     try {
       const events = this.#feed(chunk);
       const added = this.#losses.slice(before);
@@ -169,9 +208,117 @@ export class ChatCompletionsStreamDecoder {
       for (const loss of produced) this.#losses.push(loss);
       this.#signatures?.observe(events);
       return events;
+    } catch (error) {
+      // A failed chunk commits nothing (spec/20 §2.6): buffered call
+      // records, terminal state, and losses roll back so the caller can
+      // correct and retry.
+      this.#rollback(snapshot);
+      throw error;
     } finally {
       this.#finishToolExtensions(before);
     }
+  }
+
+  #takeSnapshot(): ChatSnapshot {
+    return {
+      lossesLength: this.#losses.length,
+      started: this.#started,
+      role: this.#role,
+      id: this.#id,
+      nativeModel: this.#nativeModel,
+      finishSeen: this.#finishSeen,
+      stopReason: this.#stopReason,
+      usage: this.#usage,
+      textOpen: this.#textOpen,
+      textIndex: this.#textIndex,
+      thinkingOpen: this.#thinkingOpen,
+      thinkingIndex: this.#thinkingIndex,
+      nextIrIndex: this.#nextIrIndex,
+      toolCalls: this.#toolCalls.map((call) => ({
+        ref: call,
+        data: {
+          id: call.id,
+          name: call.name,
+          ...(call.type === undefined ? {} : { type: call.type }),
+          fragments: [...call.fragments],
+          skipped: call.skipped,
+          ...(call.signature === undefined
+            ? {}
+            : { signature: call.signature }),
+          ...(call.extensions === undefined
+            ? {}
+            : {
+                extensions: call.extensions.map((entry) => ({ ...entry })),
+              }),
+          ...(call.dirty === undefined ? {} : { dirty: call.dirty }),
+        },
+      })),
+      stagedExtensionKeys: [...this.#stagedExtensions.keys()],
+      resolutionQueue: [...this.#resolutionQueue],
+      hidden: [...this.#hidden],
+      droppedPathsLength: this.#droppedPaths.length,
+      visibleRevision: this.#visibleRevision,
+    };
+  }
+
+  #rollback(snapshot: ChatSnapshot): void {
+    this.#losses.length = snapshot.lossesLength;
+    this.#started = snapshot.started;
+    this.#role = snapshot.role;
+    this.#id = snapshot.id;
+    this.#nativeModel = snapshot.nativeModel;
+    this.#finishSeen = snapshot.finishSeen;
+    this.#stopReason = snapshot.stopReason;
+    this.#usage = snapshot.usage;
+    this.#textOpen = snapshot.textOpen;
+    this.#textIndex = snapshot.textIndex;
+    this.#thinkingOpen = snapshot.thinkingOpen;
+    this.#thinkingIndex = snapshot.thinkingIndex;
+    this.#nextIrIndex = snapshot.nextIrIndex;
+    this.#toolCalls.length = snapshot.toolCalls.length;
+    for (const [index, record] of snapshot.toolCalls.entries()) {
+      const live = this.#toolCalls[index];
+      if (live === undefined || live !== record.ref) {
+        // The slot was created inside this chunk: reuse the live record so
+        // any map keys pointing at it stay valid, then restore its fields.
+        const record0 = record.ref;
+        Object.assign(record0, record.data);
+        this.#toolCalls[index] = record0;
+      } else {
+        live.id = record.data.id;
+        live.name = record.data.name;
+        if (record.data.type !== undefined) live.type = record.data.type;
+        else delete live.type;
+        live.fragments.length = record.data.fragments.length;
+        for (const [position, fragment] of record.data.fragments.entries())
+          live.fragments[position] = fragment;
+        live.skipped = record.data.skipped;
+        if (record.data.signature !== undefined)
+          live.signature = record.data.signature;
+        else delete live.signature;
+        if (record.data.extensions !== undefined)
+          live.extensions = record.data.extensions;
+        else delete live.extensions;
+        if (record.data.dirty !== undefined) live.dirty = record.data.dirty;
+        else delete live.dirty;
+      }
+    }
+    for (const key of this.#stagedExtensions.keys())
+      if (!snapshot.stagedExtensionKeys.includes(key))
+        this.#stagedExtensions.delete(key);
+    for (const entry of snapshot.resolutionQueue)
+      this.#resolutionQueue.add(entry);
+    for (const entry of [...this.#resolutionQueue])
+      if (!snapshot.resolutionQueue.includes(entry))
+        this.#resolutionQueue.delete(entry);
+    for (const entry of snapshot.hidden) this.#hidden.add(entry);
+    for (const entry of [...this.#hidden])
+      if (!snapshot.hidden.includes(entry)) this.#hidden.delete(entry);
+    this.#droppedPaths.length = snapshot.droppedPathsLength;
+    // Cached visible-loss views predate the rollback; recompute on demand.
+    this.#visible = null;
+    this.#snapshot = null;
+    this.#visibleRevision = snapshot.visibleRevision;
   }
 
   feedJSON(raw: string): readonly Event[] {

@@ -344,3 +344,73 @@ test("Chat checked encoding adds the INV-3 call identity check", () => {
     );
   }
 });
+
+test("a failed chunk commits nothing and can be retried", () => {
+  const decoder = new ChatCompletionsStreamDecoder({
+    signatureBindings: true,
+    expectedSignatureOrigin: "generate_content",
+  });
+  decoder.feedJSON(
+    '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}',
+  );
+  assert.throws(
+    () =>
+      decoder.feedJSON(
+        '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"T"}}},{"index":0,"id":"other"}]}}]}',
+      ),
+    /conflicting IDs/,
+  );
+  decoder.feedJSON(
+    '{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+  );
+  const events = decoder.Flush();
+  for (const event of events) {
+    if (
+      event.type === "content_block_start" &&
+      event.block.type === "tool_use"
+    ) {
+      assert.equal(
+        event.block.signature,
+        undefined,
+        "failed batch replayed a signed call",
+      );
+    }
+  }
+  assert.equal(decoder.SignatureBindings().length, 0);
+  assert.equal(decoder.Losses().length, 0);
+});
+
+test("a duplicate finish_reason chunk commits nothing", () => {
+  const decoder = new ChatCompletionsStreamDecoder({
+    signatureBindings: true,
+    expectedSignatureOrigin: "generate_content",
+  });
+  decoder.feedJSON(
+    '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}',
+  );
+  decoder.feedJSON(
+    '{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+  );
+  assert.throws(
+    () =>
+      decoder.feedJSON(
+        '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"T"}}}]}}]}',
+      ),
+    /duplicate finish_reason/,
+  );
+  const events = decoder.Flush();
+  for (const event of events) {
+    if (
+      event.type === "content_block_start" &&
+      event.block.type === "tool_use"
+    ) {
+      assert.equal(
+        event.block.signature,
+        undefined,
+        "failed batch replayed a signed call",
+      );
+    }
+  }
+  assert.equal(decoder.SignatureBindings().length, 0);
+  assert.equal(decoder.Losses().length, 0);
+});
