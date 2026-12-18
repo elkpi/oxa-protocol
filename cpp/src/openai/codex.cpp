@@ -5,6 +5,7 @@
 #include "codex_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -15,8 +16,14 @@
 #include <vector>
 
 namespace oxa::openai::codex {
+
+const std::string_view CARRIER = fields::kCarrier;
+
 namespace {
 
+constexpr std::string_view kDeclared = "declared";
+constexpr std::string_view kObserved = "observed";
+constexpr std::string_view kUnknown = "unknown";
 constexpr std::string_view kInvalid = "invalid_json";
 constexpr std::string_view kDuplicate = "duplicate_key";
 constexpr std::string_view kType = "type_mismatch";
@@ -28,6 +35,18 @@ constexpr std::string_view kBytes = "byte_limit";
 bool flat_known(std::string_view key) {
     return std::find(std::begin(fields::kFlat), std::end(fields::kFlat), key) != std::end(fields::kFlat);
 }
+
+template <std::size_t N>
+constexpr std::array<TurnField, N> make_turn_fields(
+    const std::array<std::pair<std::string_view, std::string_view>, N>& source) {
+    std::array<TurnField, N> result{};
+    for (std::size_t i = 0; i < N; ++i) {
+        result[i] = TurnField{source[i].first, source[i].second};
+    }
+    return result;
+}
+
+constexpr auto kTurnFields = make_turn_fields(fields::kTurn);
 
 std::string_view turn_type(std::string_view key) {
     for (const auto& [name, kind] : fields::kTurn) {
@@ -425,6 +444,26 @@ Report inspect_request(std::string_view raw, const Options& options) {
 
 Report inspect_turn(std::string_view raw, const Options& options) {
     return inspect(raw, true, options);
+}
+
+FieldCatalog catalog() {
+    return FieldCatalog{
+        std::span<const std::string_view>(fields::kFlat),
+        std::span<const TurnField>(kTurnFields),
+        std::span<const std::string_view>(fields::kObservedTurn),
+    };
+}
+
+TurnClassification classify_turn_key(std::string_view key) {
+    const auto kind = turn_type(key);
+    if (!kind.empty()) return {kDeclared, kind, true};
+    if (observed_turn(key)) return {kObserved, std::nullopt, true};
+    return {kUnknown, std::nullopt, false};
+}
+
+FlatClassification classify_flat_key(std::string_view key) {
+    if (flat_known(key)) return {kDeclared, true};
+    return {kUnknown, false};
 }
 
 }  // namespace oxa::openai::codex
