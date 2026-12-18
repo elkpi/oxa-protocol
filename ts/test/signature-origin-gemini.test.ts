@@ -407,3 +407,63 @@ test("a rejected signature-only empty text block disappears after merging", () =
   );
   assert.equal(JSON.stringify(rejected.value).includes("probe-token"), false);
 });
+
+test("two id-less native calls in one history keep their turn pairing", () => {
+  // Two id-less GenerateContent turns synthesize the same gemini_call_0_0 id.
+  // The synthesized id is positional within one turn, so a later function
+  // response cannot address the second call by id: the request must be a
+  // structural error, not a silent rename to the second call's name.
+  const history: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "gemini_call_0_0",
+            name: "weather",
+            input: jsonText("{}"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "gemini_call_0_0",
+            content: [{ type: "text", text: "18 C" }],
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "gemini_call_0_0",
+            name: "clock",
+            input: jsonText("{}"),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "gemini_call_0_0",
+            content: [{ type: "text", text: "10:00" }],
+          },
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () => encodeRequest(history, {}),
+    /duplicate tool-use id/,
+    "duplicate synthesized ids across turns must be structural",
+  );
+});
