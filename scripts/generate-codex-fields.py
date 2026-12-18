@@ -194,6 +194,17 @@ def render_cpp(profile: int, flat: list[str], turn: dict[str, str], observed: li
     )
 
 
+def render_cpp_carrier(profile: int) -> str:
+    head = generated_header(profile)
+    return (
+        f"// {head}\n#pragma once\n\n"
+        "#include <string_view>\n\n"
+        "namespace oxa::openai::codex {\n\n"
+        f"inline constexpr std::string_view CARRIER = {quote(CARRIER)};\n\n"
+        "}  // namespace oxa::openai::codex\n"
+    )
+
+
 def targets(root: pathlib.Path) -> dict[pathlib.Path, str]:
     profile, flat, turn, observed = derive(load_catalog(root / CATALOG))
     return {
@@ -206,6 +217,7 @@ def targets(root: pathlib.Path) -> dict[pathlib.Path, str]:
             profile, flat, turn, observed
         ),
         root / "cpp/src/openai/codex_fields.hpp": render_cpp(profile, flat, turn, observed),
+        root / "cpp/include/oxa/openai/codex_carrier.hpp": render_cpp_carrier(profile),
     }
 
 
