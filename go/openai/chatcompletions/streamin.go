@@ -109,14 +109,120 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder {
 	return &StreamDecoder{signatures: o.signatures.Collector(""), models: o.models}
 }
 
+// chatRecordSnapshot restores one buffered tool record in place, so the
+// pointer identity the staged-extension maps rely on survives a rollback.
+type chatRecordSnapshot struct {
+	record        *streamToolCall
+	id, name      string
+	fragmentsLen  int
+	skipped       bool
+	isCustom      bool
+	bound         bool
+	signature     string
+	extensionsLen int
+	dirty         bool
+}
+
+// chatSnapshot holds the mutable decoder state one chunk may change
+// (spec/20 §2.6: a failed feed commits nothing).
+type chatSnapshot struct {
+	lossesLen        int
+	started          bool
+	role             string
+	thinkingOpen     bool
+	thinkingIndex    int
+	textOpen         bool
+	textIndex        int
+	nextIRIndex      int
+	id, model        string
+	finishSeen       bool
+	stop             ir.StopReason
+	usage            *ir.Usage
+	records          []chatRecordSnapshot
+	stagedExtensions map[string]*streamToolCall
+	resolutionQueue  []*streamToolCall
+	hidden           []bool
+	droppedCallPaths []string
+}
+
+func (d *StreamDecoder) snapshot() chatSnapshot {
+	records := make([]chatRecordSnapshot, len(d.toolCalls))
+	for i, record := range d.toolCalls {
+		records[i] = chatRecordSnapshot{
+			record:        record,
+			id:            record.id,
+			name:          record.name,
+			fragmentsLen:  len(record.fragments),
+			skipped:       record.skipped,
+			isCustom:      record.isCustom,
+			bound:         record.bound,
+			signature:     record.signature,
+			extensionsLen: len(record.extensions),
+			dirty:         record.dirty,
+		}
+	}
+	staged := make(map[string]*streamToolCall, len(d.stagedExtensions))
+	for key, value := range d.stagedExtensions {
+		staged[key] = value
+	}
+	queue := make([]*streamToolCall, len(d.resolutionQueue))
+	copy(queue, d.resolutionQueue)
+	hidden := make([]bool, len(d.hidden))
+	copy(hidden, d.hidden)
+	paths := make([]string, len(d.droppedCallPaths))
+	copy(paths, d.droppedCallPaths)
+	return chatSnapshot{
+		lossesLen: len(d.losses), started: d.started, role: d.role,
+		thinkingOpen: d.thinkingOpen, thinkingIndex: d.thinkingIndex,
+		textOpen: d.textOpen, textIndex: d.textIndex, nextIRIndex: d.nextIRIndex,
+		id: d.id, model: d.model, finishSeen: d.finishSeen, stop: d.stop,
+		usage: d.usage, records: records, stagedExtensions: staged,
+		resolutionQueue: queue, hidden: hidden, droppedCallPaths: paths,
+	}
+}
+
+func (d *StreamDecoder) restore(s chatSnapshot) {
+	for _, snap := range s.records {
+		record := snap.record
+		record.id, record.name = snap.id, snap.name
+		record.fragments = record.fragments[:snap.fragmentsLen]
+		record.skipped, record.isCustom, record.bound = snap.skipped, snap.isCustom, snap.bound
+		record.signature = snap.signature
+		record.extensions = record.extensions[:snap.extensionsLen]
+		record.dirty = snap.dirty
+	}
+	d.toolCalls = d.toolCalls[:len(s.records)]
+	d.stagedExtensions = s.stagedExtensions
+	d.resolutionQueue = s.resolutionQueue
+	d.hidden = s.hidden
+	d.droppedCallPaths = s.droppedCallPaths
+	d.losses = d.losses[:s.lossesLen]
+	d.started, d.role = s.started, s.role
+	d.thinkingOpen, d.thinkingIndex = s.thinkingOpen, s.thinkingIndex
+	d.textOpen, d.textIndex = s.textOpen, s.textIndex
+	d.nextIRIndex = s.nextIRIndex
+	d.id, d.model = s.id, s.model
+	d.finishSeen, d.stop, d.usage = s.finishSeen, s.stop, s.usage
+	// The visible-loss cache predates the rollback; recompute on demand.
+	d.visible, d.visibleValid = nil, false
+}
+
 // Feed pushes one wire chunk and returns any IR events it completes. Only
 // choices[0] participates; additional choices are ignored (envelope). Text is
 // emitted live, while function tool calls are retained until Flush so each
-// ToolUseBlock carries its complete opaque input.
+// ToolUseBlock carries its complete opaque input. A chunk whose processing
+// fails commits nothing: buffered call records, terminal state, and losses
+// roll back so the caller can correct and retry (spec/20 §2.6).
 func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 	before := len(d.losses)
-	defer d.finishToolExtensions(before)
-	return d.feed(chunk)
+	s := d.snapshot()
+	events, err := d.feed(chunk)
+	d.finishToolExtensions(before)
+	if err != nil {
+		d.restore(s)
+		return nil, err
+	}
+	return events, nil
 }
 
 func (d *StreamDecoder) feed(chunk *Chunk) ([]ir.Event, error) {
