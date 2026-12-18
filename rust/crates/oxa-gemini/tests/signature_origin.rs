@@ -174,3 +174,88 @@ fn legacy_stream_decoder_collects_nothing() {
     decoder.feed_json(chunk).expect("feed");
     assert_eq!(decoder.signature_bindings(), Vec::new());
 }
+
+#[test]
+fn failed_batch_publishes_no_binding_and_no_replay() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config).with_signature_bindings();
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}"#,
+        )
+        .expect("first");
+    let error = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"weather","args":{}},"thoughtSignature":"SIG_TOOL"},{"functionCall":{"id":"call_1","name":"weather","args":{}}}]}}]}"#,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("duplicate"), "{error}");
+    let before = decoder.signature_bindings().len();
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}"#,
+        )
+        .expect("terminal");
+    decoder.flush().expect("flush");
+    // The call buffered by the failed batch must not replay, and nothing
+    // from it may publish a binding (spec/20 §2.6).
+    let signed = events.iter().any(|event| {
+        matches!(
+            event,
+            oxa_ir::Event::ContentBlockStart {
+                block: oxa_ir::Block::ToolUse {
+                    signature: Some(_),
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(!signed, "failed batch replayed a signed call");
+    assert_eq!(before, 0);
+    assert_eq!(decoder.signature_bindings().len(), 0);
+    assert_eq!(decoder.losses().len(), 0);
+}
+
+#[test]
+fn failed_batch_can_be_retried() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config).with_signature_bindings();
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}"#,
+        )
+        .expect("first");
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"weather","args":{}},"thoughtSignature":"SIG_TOOL"},{"functionCall":{"id":"call_1","name":"weather","args":{}}}]}}]}"#,
+        )
+        .unwrap_err();
+    // The corrected batch replays exactly one signed call.
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"weather","args":{}},"thoughtSignature":"SIG_TOOL"}]}}]}"#,
+        )
+        .expect("retry");
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}"#,
+        )
+        .expect("terminal");
+    decoder.flush().expect("flush");
+    let signed = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                oxa_ir::Event::ContentBlockStart {
+                    block: oxa_ir::Block::ToolUse { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(signed, 1, "exactly one replayed call");
+    assert_eq!(decoder.signature_bindings().len(), 1);
+    assert_eq!(decoder.losses().len(), 0);
+}
