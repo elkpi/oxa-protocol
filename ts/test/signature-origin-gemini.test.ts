@@ -377,3 +377,33 @@ test("a failed chunk commits nothing and can be retried", () => {
   assert.equal(retried.SignatureBindings().length, 1);
   assert.equal(retried.Losses().length, 0);
 });
+
+test("a rejected signature-only empty text block disappears after merging", () => {
+  // Two adjacent assistant turns merge; the empty text block with a
+  // signature-only credential is the sole block of its ORIGINAL message, so
+  // after a rejection it must disappear rather than render {"text":""}
+  // (spec/18 N-GM-26/27, spec/01 §3.10).
+  const history: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q" }] },
+      { role: "assistant", content: [{ type: "text", text: "A" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "", signature: "probe-token" }],
+      },
+    ],
+  };
+  const legacy = encodeRequest(history, {});
+  const legacyContents = legacy.value.contents as JsonObject[];
+  assert.equal((legacyContents[1]!.parts as unknown[]).length, 2);
+  const rejected = encodeRequest(history, { signatureBindings: [] });
+  assert.equal(rejected.losses.length, 1);
+  const rejectedContents = rejected.value.contents as JsonObject[];
+  assert.equal(
+    (rejectedContents[1]!.parts as unknown[]).length,
+    1,
+    "the rejected signature-only block must vanish",
+  );
+  assert.equal(JSON.stringify(rejected.value).includes("probe-token"), false);
+});

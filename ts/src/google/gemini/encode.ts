@@ -85,6 +85,7 @@ function encodeParts(
   allowAudio = false,
   gate?: SignatureGate,
   messageIndex?: number,
+  sourceMessageLength?: number,
 ): JsonObject[] {
   const parts: JsonObject[] = [];
   let sawCall = false;
@@ -108,9 +109,12 @@ function encodeParts(
           ? undefined
           : resolved.signature;
     switch (block.type) {
-      case "text":
+      case "text": {
+        // `blocks` is one pre-merge message; the sole-block rule reads the
+        // size of the group the block merges into (spec/18 N-GM-26).
+        const soleBlock = (sourceMessageLength ?? blocks.length) === 1;
         if (
-          blocks.length > 1 &&
+          !soleBlock &&
           block.text === "" &&
           signature === undefined &&
           !block.citations?.length &&
@@ -129,6 +133,7 @@ function encodeParts(
           ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
+      }
       case "thinking":
         parts.push({
           text: block.thinking,
@@ -356,6 +361,30 @@ function encodeRequestWithPlan(
         });
   const contents: { role: string; parts: JsonObject[]; hasResults: boolean }[] =
     [];
+  // Parts are encoded per message (so paths and gate refs stay original),
+  // but messages merge afterwards. Mirror the merge groups here so the
+  // N-GM-26 sole-block rule reads the size of the group a block lands in
+  // (spec/18 N-GM-20/N-GM-26/27).
+  const groups: { role: string; indexes: number[]; hasResults: boolean }[] = [];
+  req.messages.forEach((message, i) => {
+    const role = message.role === "assistant" ? "model" : "user";
+    const hasResults = message.content.some((b) => b.type === "tool_result");
+    const last = groups.at(-1);
+    if (last !== undefined && last.role === role && !last.hasResults) {
+      last.indexes.push(i);
+      last.hasResults = hasResults;
+    } else {
+      groups.push({ role, indexes: [i], hasResults });
+    }
+  });
+  const mergedTotalFor: number[] = [];
+  for (const group of groups) {
+    const total = group.indexes.reduce(
+      (sum, index) => sum + req.messages[index]!.content.length,
+      0,
+    );
+    for (const index of group.indexes) mergedTotalFor[index] = total;
+  }
   req.messages.forEach((message, i) => {
     const role = message.role === "assistant" ? "model" : "user";
     const parts = encodeParts(
@@ -366,6 +395,7 @@ function encodeRequestWithPlan(
       message.role !== "assistant",
       gate,
       i,
+      mergedTotalFor[i],
     );
     const last = contents.at(-1);
     if (last !== undefined && last.role === role && !last.hasResults) {
