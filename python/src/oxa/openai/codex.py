@@ -524,14 +524,13 @@ def _turn(raw: str | bytes, options: Options, fields: list[Field]) -> str | None
         raise _InspectionError("field_limit")
     locale = None
     for name, kind, start, end in members:
-        expected = _TURN.get(name)
-        if expected not in (None, "any", kind):
+        classified = classify_turn_key(name)
+        if classified.classification == "declared" and classified.kind not in (None, "any", kind):
             raise _InspectionError("type_mismatch")
-        classification = (
-            "declared" if expected else "observed" if name in _OBSERVED_TURN else "unknown"
-        )
         _push_field(
-            fields, options, Field(("client_metadata", _CARRIER, name), classification, kind)
+            fields,
+            options,
+            Field(("client_metadata", _CARRIER, name), classified.classification, kind),
         )
         if name == "ui_locale" and options.include_ui_locale is True and kind == "string":
             locale = _decode_string_literal(text[start:end])
@@ -565,7 +564,7 @@ def _inspect(raw: str | bytes, options: Options, source: str) -> Report:
             for name, kind, start, end in members:
                 if kind != "string":
                     raise _InspectionError("type_mismatch")
-                classification = "declared" if name in _FLAT else "unknown"
+                classification = classify_flat_key(name).classification
                 _push_field(
                     fields, options, Field(("client_metadata", name), classification, "string")
                 )
