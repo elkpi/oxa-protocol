@@ -1,5 +1,5 @@
 use crate::types::*;
-use crate::{Config, Error, Response, decode_request, decode_response};
+use crate::{Config, Error, Request, Response, decode_request, decode_response};
 use oxa_ir::{Loss, Request as IrRequest, Response as IrResponse};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -138,6 +138,28 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
 /// 编码请求并保留响应 schema 的原始文本。
 pub fn encode_request_json(req: &IrRequest, config: &Config) -> Result<(String, Vec<Loss>), Error> {
     let (wire, losses) = crate::encode_request(req, config)?;
+    render_request_json(req, wire, losses)
+}
+
+/// [`encode_request_json`] under checked signature replay (spec/01 §3.10).
+/// The schema source text and the sidecar mismatch check behave exactly as
+/// the legacy entry (spec/01 §3.7.1).
+pub fn encode_request_json_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    let (wire, losses) = crate::encode::encode_request_with_signatures(req, options, config)?;
+    render_request_json(req, wire, losses)
+}
+
+/// Serializes the wire request and splices a verified response-format schema
+/// source back in (spec/01 §3.7.1).
+fn render_request_json(
+    req: &IrRequest,
+    wire: Request,
+    losses: Vec<Loss>,
+) -> Result<(String, Vec<Loss>), Error> {
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     if let Some(oxa_ir::ResponseFormat::JsonSchema {
         schema, schema_raw, ..
