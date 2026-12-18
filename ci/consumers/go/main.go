@@ -143,5 +143,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	catalog := codex.Catalog()
+	classification, kind, listed := codex.ClassifyTurnKey("workspaces")
+	flatClassification, flatListed := codex.ClassifyFlatKey(codex.Carrier)
+	if classification != "declared" || kind != "object" || !listed || len(catalog.DeclaredTurn) == 0 ||
+		flatClassification != "declared" || !flatListed || codex.Carrier != "x-codex-turn-metadata" {
+		fmt.Fprintf(os.Stderr, "codex catalog failed: %q, %q, %v, %q, %v\n", classification, kind, listed, flatClassification, flatListed)
+		os.Exit(1)
+	}
+
 	fmt.Println("go consumer: OK")
 }
