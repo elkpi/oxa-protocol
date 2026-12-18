@@ -3,6 +3,7 @@ package gemini
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -64,5 +65,86 @@ func TestGeminiStreamSignatureBindings(t *testing.T) {
 		if d.SignatureBindings()[0].Origin != ir.SignatureOriginGenerateContent {
 			t.Error("accessor exposed internal storage")
 		}
+	}
+}
+
+func TestGeminiFailedBatchCommitsNothing(t *testing.T) {
+	d := NewStreamDecoder(WithSignatureBindings())
+	feed := func(raw string) ([]ir.Event, error) {
+		events, err := d.FeedJSON([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		return events, nil
+	}
+	if _, err := feed(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := feed(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}`)
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatal("expected duplicate id error:", err)
+	}
+	if before := len(d.SignatureBindings()); before != 0 {
+		t.Fatal("binding published on failed batch")
+	}
+	events, err := feed(`{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if start, ok := event.(ir.ContentBlockStart); ok {
+			if tool, ok := start.Block.(ir.ToolUseBlock); ok && tool.Signature != "" {
+				t.Fatal("failed batch replayed a signed call")
+			}
+		}
+	}
+	if bs := d.SignatureBindings(); len(bs) != 0 {
+		t.Fatal("binding published after rollback")
+	}
+	if len(d.Losses()) != 0 {
+		t.Fatal("failed batch committed losses")
+	}
+}
+
+func TestGeminiFailedBatchCanBeRetried(t *testing.T) {
+	d := NewStreamDecoder(WithSignatureBindings())
+	if _, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}`)); err == nil {
+		t.Fatal("expected duplicate id error")
+	}
+	if _, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"}]}}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	events, err := d.FeedJSON([]byte(`{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, event := range events {
+		if start, ok := event.(ir.ContentBlockStart); ok {
+			if tool, ok := start.Block.(ir.ToolUseBlock); ok {
+				calls++
+				if tool.Signature != "T" {
+					t.Fatal("retried call lost its signature")
+				}
+			}
+		}
+	}
+	if calls != 1 {
+		t.Fatal("expected exactly one replayed call, got", calls)
+	}
+	if bs := d.SignatureBindings(); len(bs) != 1 {
+		t.Fatal("expected one binding after retry")
+	}
+	if len(d.Losses()) != 0 {
+		t.Fatal("unexpected losses")
 	}
 }
