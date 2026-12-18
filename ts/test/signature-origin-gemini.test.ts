@@ -28,6 +28,11 @@ import {
 } from "../src/google/gemini/index.js";
 
 type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
+type Event = Parameters<
+  InstanceType<typeof GeminiStreamDecoder>["Feed"]
+>[0] extends never
+  ? never
+  : ReturnType<InstanceType<typeof GeminiStreamDecoder>["Feed"]>[number];
 
 function object(value: unknown): JsonObject {
   assert.ok(value !== null && typeof value === "object");
@@ -294,4 +299,81 @@ test("Gemini request encoding gates at original positions after merging", () => 
   assert.equal(parts.length, 2);
   assert.equal(parts[0]!.thoughtSignature, undefined);
   assert.equal(parts[1]!.thoughtSignature, "THINK");
+});
+
+test("a failed chunk commits nothing and can be retried", () => {
+  const decoder = new GeminiStreamDecoder({ signatureBindings: true });
+  decoder.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}',
+  );
+  assert.throws(
+    () =>
+      decoder.feedJSON(
+        '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}',
+      ),
+    /duplicate function call id/,
+  );
+  assert.equal(decoder.SignatureBindings().length, 0);
+  assert.equal(decoder.Losses().length, 0);
+  // The terminal chunk must not replay the failed batch's buffered call.
+  const events = decoder.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}',
+  );
+  decoder.Flush();
+  for (const event of events) {
+    if (
+      event.type === "content_block_start" &&
+      event.block.type === "tool_use"
+    ) {
+      assert.equal(
+        event.block.type,
+        "tool_use",
+        "unreachable: the filter above checked",
+      );
+      assert.equal(
+        event.block.signature,
+        undefined,
+        "failed batch replayed a signed call",
+      );
+    }
+  }
+  assert.equal(decoder.SignatureBindings().length, 0);
+  assert.equal(decoder.Losses().length, 0);
+
+  // The corrected chunk commits cleanly.
+  const retried = new GeminiStreamDecoder({ signatureBindings: true });
+  retried.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x"}]}}]}',
+  );
+  assert.throws(
+    () =>
+      retried.feedJSON(
+        '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}',
+      ),
+    /duplicate function call id/,
+  );
+  retried.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"}]}}]}',
+  );
+  const batch = retried.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}',
+  );
+  retried.Flush();
+  const calls = batch.filter(
+    (event): event is Extract<Event, { type: "content_block_start" }> =>
+      event.type === "content_block_start" && event.block.type === "tool_use",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0]!.block.type,
+    "tool_use",
+    "unreachable: the filter above checked",
+  );
+  assert.equal(
+    calls[0]!.block.signature,
+    "T",
+    "retried call lost its signature",
+  );
+  assert.equal(retried.SignatureBindings().length, 1);
+  assert.equal(retried.Losses().length, 0);
 });

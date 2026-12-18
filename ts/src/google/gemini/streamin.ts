@@ -40,16 +40,34 @@ export interface GeminiStreamDecoderOptions extends GeminiOptions {
   readonly signatureBindings?: boolean;
 }
 
+/** The mutable decoder state one chunk may change (spec/20 §2.6). */
+interface GeminiSnapshot {
+  readonly buffered: readonly ToolUseBlock[];
+  readonly skippedCalls: ReadonlySet<string>;
+  readonly usedCallIds: ReadonlySet<string>;
+  readonly lossSeen: ReadonlySet<string>;
+  readonly lossesLength: number;
+  readonly callsSize: number;
+  readonly nextIndex: number;
+  readonly openIndex: number;
+  readonly openKind: "text" | "thinking" | undefined;
+  readonly started: boolean;
+  readonly terminal: boolean;
+  readonly id: string;
+  readonly model: string;
+  readonly usage: Usage;
+}
+
 /** Incrementally decode Gemini chunks into ordered IR events. */
 export class GeminiStreamDecoder {
   readonly #options: GeminiOptions;
   readonly #signatures: SignatureCollector | undefined;
   readonly #calls = new CallRegistry();
   readonly #buffered: ToolUseBlock[] = [];
-  readonly #skippedCalls = new Set<string>();
-  readonly #usedCallIds = new Set<string>();
+  #skippedCalls = new Set<string>();
+  #usedCallIds = new Set<string>();
   readonly #losses: Loss[] = [];
-  readonly #lossSeen = new Set<string>();
+  #lossSeen = new Set<string>();
   #add(...losses: readonly Loss[]): void {
     for (const loss of losses) {
       const key = `${loss.path.replace(/\[\d+\]/g, "[]")}|${loss.field}|${loss.reason}`;
@@ -84,9 +102,54 @@ export class GeminiStreamDecoder {
     return this.Feed(object(parseJson(raw), "stream chunk"));
   }
   Feed(chunk: JsonObject): readonly Event[] {
-    const events = this.#feed(chunk);
+    const snapshot = this.#snapshot();
+    let events: readonly Event[];
+    try {
+      events = this.#feed(chunk);
+    } catch (error) {
+      // A failed feed commits nothing (spec/20 §2.6): buffered calls,
+      // identities, and losses roll back so the caller can retry.
+      this.#restore(snapshot);
+      throw error;
+    }
     this.#signatures?.observe(events);
     return events;
+  }
+  #snapshot(): GeminiSnapshot {
+    return {
+      buffered: [...this.#buffered],
+      skippedCalls: new Set(this.#skippedCalls),
+      usedCallIds: new Set(this.#usedCallIds),
+      lossSeen: new Set(this.#lossSeen),
+      lossesLength: this.#losses.length,
+      callsSize: this.#calls.size,
+      nextIndex: this.#nextIndex,
+      openIndex: this.#openIndex,
+      openKind: this.#openKind,
+      started: this.#started,
+      terminal: this.#terminal,
+      id: this.#id,
+      model: this.#model,
+      usage: this.#usage,
+    };
+  }
+  #restore(snapshot: GeminiSnapshot): void {
+    this.#buffered.length = snapshot.buffered.length;
+    for (const [index, block] of snapshot.buffered.entries())
+      this.#buffered[index] = block;
+    this.#skippedCalls = new Set(snapshot.skippedCalls);
+    this.#usedCallIds = new Set(snapshot.usedCallIds);
+    this.#lossSeen = new Set(snapshot.lossSeen);
+    this.#losses.length = snapshot.lossesLength;
+    this.#calls.truncate(snapshot.callsSize);
+    this.#nextIndex = snapshot.nextIndex;
+    this.#openIndex = snapshot.openIndex;
+    this.#openKind = snapshot.openKind;
+    this.#started = snapshot.started;
+    this.#terminal = snapshot.terminal;
+    this.#id = snapshot.id;
+    this.#model = snapshot.model;
+    this.#usage = snapshot.usage;
   }
   #feed(chunk: JsonObject): readonly Event[] {
     if (this.#terminal || this.#flushed)
