@@ -504,11 +504,14 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
 	before := len(d.losses)
-	defer d.finishToolExtensions(before)
+	s := d.snapshot()
 	events, err := d.feed(&chunk)
 	if err != nil {
+		d.finishToolExtensions(before)
+		d.restore(s)
 		return nil, err
 	}
+	defer d.finishToolExtensions(before)
 	dropped, overrides := d.streamToolAudit(d.losses[before:], &chunk)
 	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "", dropped, overrides)
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
