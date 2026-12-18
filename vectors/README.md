@@ -38,8 +38,10 @@ case in `testdata/signature-origin/request-cases.json`, keyed by vector
 name. Reuse the vector input and options, add the indicated origin (null
 means explicitly empty bindings), and check the second output and ordered
 losses including details. The separate `gemini-chat-tool-loop.json` fixture
-drives the public stream and next-request APIs. These companion cases use
-in-memory bindings and do not add a persistence format to IR JSON.
+drives the public stream and next-request APIs, including negative modes
+(stale binding, changed token or id, wrong result pairing, duplicate call)
+that must fail structurally or omit the credential. These companion cases
+use in-memory bindings and do not add a persistence format to IR JSON.
 
 ## Comparison rules (normative)
 
