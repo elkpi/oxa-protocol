@@ -12,6 +12,21 @@ pub const CARRIER: &str = CARRIER_KEY;
 
 type Checked<T> = Result<T, &'static str>;
 
+const fn turn_fields<const N: usize>(entries: [(&'static str, &'static str); N]) -> [TurnField; N] {
+    let mut fields = [TurnField { key: "", kind: "" }; N];
+    let mut index = 0;
+    while index < N {
+        fields[index] = TurnField {
+            key: entries[index].0,
+            kind: entries[index].1,
+        };
+        index += 1;
+    }
+    fields
+}
+
+const TURN_FIELDS: [TurnField; TURN.len()] = turn_fields(TURN);
+
 /// 内层已声明键及其声明类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnField {
@@ -46,7 +61,7 @@ pub struct FlatClassification {
 pub fn catalog() -> FieldCatalog {
     FieldCatalog {
         declared_flat: FLAT,
-        declared_turn: TURN,
+        declared_turn: &TURN_FIELDS,
         observed_turn: OBSERVED_TURN,
     }
 }
@@ -335,8 +350,8 @@ fn remaining_fields(o: &Options, report: &Report) -> usize {
 
 fn turn_type(key: &str) -> Option<&'static str> {
     TURN.iter()
-        .find(|field| field.key == key)
-        .map(|field| field.kind)
+        .find(|(name, _)| *name == key)
+        .map(|(_, kind)| *kind)
 }
 
 /// spec/23：include_ui_locale 只提取 ui_locale。observed 集合只用于分类，

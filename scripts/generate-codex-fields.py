@@ -144,11 +144,8 @@ def render_rust(profile: int, flat: list[str], turn: dict[str, str], observed: l
         f"pub(crate) const CARRIER_KEY: &str = {quote(CARRIER)};\n\n"
         "pub(crate) const FLAT: &[&str] = &[\n"
         + "".join(f"    {quote(name)},\n" for name in flat)
-        + "];\n\npub(crate) const TURN: &[TurnField] = &[\n"
-        + "".join(
-            f"    TurnField {{ key: {quote(name)}, kind: {quote(kind)} }},\n"
-            for name, kind in turn.items()
-        )
+        + f"];\n\npub(crate) const TURN: [(&str, &str); {len(turn)}] = [\n"
+        + "".join(f"    ({quote(name)}, {quote(kind)}),\n" for name, kind in turn.items())
         + "];\n\npub(crate) const OBSERVED_TURN: &[&str] = &["
         + ", ".join(quote(name) for name in observed)
         + "];\n"
