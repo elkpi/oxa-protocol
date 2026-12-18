@@ -221,4 +221,5 @@ Expected: 14 个包 `ok`；976 vectors, OK；manifest OK；其余退出码 0。
 
 - Go 评审通过后，TypeScript、Rust、Python、C++ 按设计文档“各语言接口”完成实现，测试与 clean consumer 同步补齐。
 - 评审修复：Rust 生成表改为 `pub(crate) const CARRIER_KEY`，由 `codex.rs` 包装公开 `CARRIER`；C++ `CARRIER` 改为 `inline constexpr` 并由生成头 `oxa/openai/codex_carrier.hpp` 提供；五语言检查器改为复用公开分类入口（此前 Task 5 所述 `inspect.go 零差异` 相应调整）；测试和 consumer 去掉固定条目数并补齐 JSON 键转义与 import 格式。
+- 后续修复：C++ 删除私有 `kCarrier`，检查器直接使用公开生成头中的 `CARRIER`；Rust `TURN_FIELDS` 改为 `static`；Python consumer 改为局部 `noqa: E402`。
 - 对齐阶段的提交按语言拆分，后续评审修复单独提交。

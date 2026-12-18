@@ -182,7 +182,7 @@ auto flat = codex::classify_flat_key(codex::CARRIER);
 更新时先固定新的生产端提交，分别比对扁平映射、turn 结构体及 WebSocket 附加键；逐项记录新增、删除、类型、证据或位置变化。这份清单是键名的唯一定义来源：五门语言的检查器不手写键名，公开的只读清单也一样，都只读取生成的字段表。
 
 1. 更新 [spec/23](../spec/23-codex-metadata.md)、清单与[共享检查语料](../testdata/codex-metadata.json)。
-2. 运行 `python3 scripts/generate-codex-fields.py`，重新生成 Go、TypeScript、Rust、Python、C++ 的字段表（均带 `DO NOT EDIT` 头注释，不要手改）。
+2. 运行 `python3 scripts/generate-codex-fields.py`，重新生成 Go、TypeScript、Rust、Python、C++ 的字段表，以及 C++ 公开载体头 `cpp/include/oxa/openai/codex_carrier.hpp`（均带 `DO NOT EDIT` 头注释，不要手改）。
 3. `make check-codex-fields`（已并入 `make lint` 与 CI）只比对不写入：清单改动后忘记重新生成、有人手改生成文件，或清单在同一层出现重复键，都会失败。
 4. 在[变更记录](../CHANGELOG.md)中逐项列出公开清单新增、删除、重新分类或改类型的键。锁定清单的下游测试会因这些变化变红，发布说明是他们收到的唯一预警。
 

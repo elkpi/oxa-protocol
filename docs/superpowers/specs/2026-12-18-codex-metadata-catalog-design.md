@@ -41,7 +41,7 @@
 
 公开入口如何产生：
 
-1. **手写包装层（采用）**：生成表保持私有，新增薄层按值返回其内容。公开命名与生成表的形状解耦，生成器不动，差异面最小。
+1. **手写包装层（采用）**：生成表保持私有，新增薄层按值返回其内容；C++ 的公开载体常量由单独生成头 `oxa/openai/codex_carrier.hpp` 提供。公开命名与生成表的形状解耦，生成器只做排序与输出格式的必要调整。
 2. **生成器直接产出公开接口**：五份生成文件和生成器都要改，公开接口的演化被绑在生成器上。
 3. **把生成标识符改名导出**：公开的会是 Go 的匿名结构体切片、Python 的可变字典、TypeScript 运行时可改的 `Set`，不满足只读要求。
 
@@ -137,7 +137,7 @@ func ClassifyFlatKey(key string) (classification string, listed bool)
 - **不公开 profile 编号**：漂移测试应锁定键集合与类型本身；profile 会因证据来源变化而变动，与行为无关。
 - **不承诺 JSON 形状**：Go 结构体不加 `json` tag 的契约，避免五语言多一份需要永远兼容的序列化约定。
 - **公开契约在进入对齐前定稿**：TypeScript、Rust、Python、C++ 的字段名、返回结构和“声明类型缺席”的表示统一写在“各语言接口”，避免各语言各自命名。TypeScript 的 `TurnClassification.kind` 用 `undefined`，Rust/Python/C++ 用 `Option`/`None`/`std::optional`，Go 用空字符串。
-- **生成器做一处修正**：`derive()` 的文档写明“按键排序”，但观测键实际保持清单顺序。Rust 与 C++ 返回静态切片，无法在包装层排序，所以在生成器里改。当前清单只有一个观测键，五份生成文件的内容不变。
+- **生成器调整**：`derive()` 的文档写明“按键排序”，观测键实际也改为排序；Rust 与 C++ 返回静态只读数据，Rust 生成表以 tuple 数组输出并由 `codex.rs` 转为 `TurnField`，C++ 另生成公开载体头 `codex_carrier.hpp`。当前清单只有一个观测键，清单内容不变，生成文件形状随实现需要调整。
 - **README 只做一句提示**：详细说明放在 `docs/codex-metadata.md`；README 只补一句公开字段清单入口，避免扩大与 main 的冲突面。
 
 ## 风险与后续
