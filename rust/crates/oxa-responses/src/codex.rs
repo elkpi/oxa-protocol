@@ -25,7 +25,7 @@ const fn turn_fields<const N: usize>(entries: [(&'static str, &'static str); N])
     fields
 }
 
-const TURN_FIELDS: [TurnField; TURN.len()] = turn_fields(TURN);
+static TURN_FIELDS: [TurnField; TURN.len()] = turn_fields(TURN);
 
 /// 内层已声明键及其声明类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
