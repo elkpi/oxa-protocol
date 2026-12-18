@@ -22,4 +22,5 @@ oxa-sse = { workspace = true }
 
 [dev-dependencies]
 oxa-vectest = { path = "../oxa-vectest" }
+serde = { workspace = true }
 serde_json = { workspace = true }

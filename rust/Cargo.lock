@@ -27,6 +27,7 @@ dependencies = [
  "oxa-responses",
  "oxa-sse",
  "oxa-vectest",
+ "serde",
  "serde_json",
 ]
 
