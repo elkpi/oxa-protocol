@@ -48,7 +48,7 @@ export interface Options {
 }
 export interface Field {
   path: string[];
-  classification: "declared" | "observed" | "unknown";
+  classification: Classification;
   type: FieldKind;
 }
 type Kind = FieldKind;
