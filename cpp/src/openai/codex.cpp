@@ -17,7 +17,7 @@
 
 namespace oxa::openai::codex {
 
-const std::string_view CARRIER = fields::kCarrier;
+static_assert(CARRIER == fields::kCarrier);
 
 namespace {
 
@@ -371,12 +371,13 @@ std::string_view collect_turn(std::string_view text, const Options& o, Report* r
     if (!err.empty()) return err;
     if (scanner.truncated()) return kFields;
     for (const auto& m : members) {
-        const auto expected = turn_type(m.key);
-        if (!expected.empty() && expected != "any" && expected != m.kind) return kType;
-        const char* classification = !expected.empty() ? "declared" : observed_turn(m.key) ? "observed" : "unknown";
+        const auto classified = classify_turn_key(m.key);
+        if (classified.classification == "declared" && classified.kind && *classified.kind != "any" &&
+            *classified.kind != m.kind)
+            return kType;
         if (const auto perr = push_field(*report, o,
-                                         {{"client_metadata", std::string(fields::kCarrier), m.key}, classification,
-                                          std::string(m.kind)});
+                                         {{"client_metadata", std::string(fields::kCarrier), m.key},
+                                          std::string(classified.classification), std::string(m.kind)});
             !perr.empty()) return perr;
         if (m.key == "ui_locale" && o.include_ui_locale && m.kind == "string") {
             std::string value;
@@ -419,9 +420,9 @@ Report inspect(std::string_view raw, bool turn, const Options& o) {
     if (meta_scanner.truncated()) return failure(source, kFields);
     for (const auto& m : members) {
         if (m.kind != "string") return failure(source, kType);
-        if (const auto perr = push_field(report, o,
-                                         {{"client_metadata", m.key},
-                                          flat_known(m.key) ? "declared" : "unknown", "string"});
+        if (const auto perr = push_field(
+                report, o,
+                {{"client_metadata", m.key}, std::string(classify_flat_key(m.key).classification), "string"});
             !perr.empty()) return failure(source, perr);
         if (m.key == fields::kCarrier) {
             // 内层字节预算先于载体解码（spec/23）：超限时不构造解码副本。

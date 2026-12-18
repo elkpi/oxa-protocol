@@ -10,7 +10,8 @@
 namespace oxa::openai::codex {
 
 // 内层 turn 元数据的载体键，值为 "x-codex-turn-metadata"（spec/23）。
-extern const std::string_view CARRIER;
+// 与生成表的 kCarrier 一致性由 codex.cpp 的 static_assert 锁定。
+inline constexpr std::string_view CARRIER = "x-codex-turn-metadata";
 
 // spec/23：max_fields 可调高到硬上限，其余非零值只能收紧本地资源预算。
 struct Options {
