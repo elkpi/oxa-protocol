@@ -247,6 +247,40 @@ class CodexGeneratedFieldsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+    # derive() 承诺按键排序；Rust 与 C++ 的公开清单直接返回静态表，无法在包装层再排。
+    def test_observed_keys_are_sorted(self) -> None:
+        inner = ["client_metadata", "x-codex-turn-metadata"]
+        observed: dict[str, object] = {
+            "path": inner,
+            "classification": "observed",
+            "source": "test",
+            "string": ["zeta", "alpha"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "codex-metadata-fields.json").write_text(
+                json.dumps(_catalog([observed])), encoding="utf-8"
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "generate-codex-fields.py"),
+                    "--root",
+                    tmp,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            python_table = (root / "python" / "src/oxa/openai/_codex_fields.py").read_text("utf-8")
+            go_table = (root / "go" / "openai/codex/fields_generated.go").read_text("utf-8")
+        self.assertIn('OBSERVED_TURN = frozenset({"alpha", "zeta"})', python_table)
+        self.assertLess(go_table.index('"alpha"'), go_table.index('"zeta"'))
+
+
+
 def _run_generator(catalog: dict[str, object]) -> "subprocess.CompletedProcess[str]":
     return _run_generator_raw(json.dumps(catalog))
 

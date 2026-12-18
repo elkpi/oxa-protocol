@@ -91,7 +91,7 @@ def derive(catalog: object) -> tuple[int, list[str], dict[str, str], list[str]]:
     if any(kind != "string" for kind in outer.values()):
         raise CatalogError("client_metadata members must be strings")
     turn = {name: kind for name, kind in inner.items() if kind != "observed"}
-    observed = [name for name, kind in inner.items() if kind == "observed"]
+    observed = sorted(name for name, kind in inner.items() if kind == "observed")
     return profile, sorted(flat), {name: turn[name] for name in sorted(turn)}, observed
 
 
