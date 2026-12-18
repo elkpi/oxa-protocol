@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from oxa.openai.chatcompletions import StreamDecoder, decode_request
 
 request, losses = decode_request(
@@ -143,19 +144,21 @@ assert interactions_losses == []
 interactions_wire, _ = interactions_encode(interactions_req)
 assert interactions_wire
 
-from oxa.openai.codex import CARRIER as CodexCarrier
+from oxa.openai.codex import CARRIER as CODEX_CARRIER
 from oxa.openai.codex import Options as CodexOptions
 from oxa.openai.codex import catalog as codex_catalog
 from oxa.openai.codex import classify_flat_key as codex_classify_flat_key
 from oxa.openai.codex import classify_turn_key as codex_classify_turn_key
 from oxa.openai.codex import inspect_turn
 
-codex_report = inspect_turn('{"request_kind":"turn","ui_locale":"fr"}', CodexOptions(include_ui_locale=True))
+codex_report = inspect_turn(
+    '{"request_kind":"turn","ui_locale":"fr"}', CodexOptions(include_ui_locale=True)
+)
 assert codex_report.status == "parsed" and codex_report.ui_locale == "fr"
 assert len(codex_catalog().declared_turn) > 0
 codex_turn = codex_classify_turn_key("workspaces")
 assert codex_turn.classification == "declared" and codex_turn.kind == "object" and codex_turn.listed
-codex_flat = codex_classify_flat_key(CodexCarrier)
+codex_flat = codex_classify_flat_key(CODEX_CARRIER)
 assert codex_flat.classification == "declared" and codex_flat.listed
 
 print("python consumer: OK")
