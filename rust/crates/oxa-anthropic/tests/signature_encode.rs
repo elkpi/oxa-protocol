@@ -250,3 +250,27 @@ fn text_and_tool_signatures_keep_their_legacy_losses() {
         );
     }
 }
+
+#[test]
+fn strict_schema_composes_with_the_signature_gate() {
+    let request = oxa_ir::request_from_json(&request_raw()).expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::GenerateContent),
+    };
+    let (wire, losses) = oxa_anthropic::encode_request_json_strict_schema_with_signatures(
+        &request,
+        &options,
+        &Config::default(),
+        "",
+    )
+    .expect("encode");
+    let wire = wire.expect("strict refusal");
+    let value: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    assert!(thinking_block(&value).get("signature").is_none());
+    assert_eq!(losses.len(), 1);
+    assert_eq!(
+        losses[0].detail,
+        "signature origin \"generate_content\" is not accepted by target \"anthropic\""
+    );
+}

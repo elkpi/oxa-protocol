@@ -375,3 +375,47 @@ fn duplicate_call_ids_stay_structural_errors() {
             .expect_err("duplicate ids are structural");
     assert!(error.to_string().contains("duplicate"), "{error}");
 }
+
+#[test]
+fn strict_schema_composes_with_the_signature_gate() {
+    let request = decode_request();
+    for (name, options, allowed) in [
+        (
+            "declared",
+            SignatureOptions {
+                bindings: None,
+                expected_origin: Some(SignatureOrigin::GenerateContent),
+            },
+            true,
+        ),
+        (
+            "unverified",
+            SignatureOptions {
+                bindings: Some(Vec::new()),
+                expected_origin: None,
+            },
+            false,
+        ),
+    ] {
+        let (wire, losses) = oxa_gemini::encode_request_json_strict_schema_with_signatures(
+            &request,
+            &options,
+            &Config::default(),
+            "",
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let wire = wire.expect("{name}: strict refusal");
+        let rendered = serde_json::to_string(&wire).expect("render");
+        assert_eq!(
+            rendered.contains("SIG_CALL"),
+            allowed,
+            "{name}: wrong signature disposition"
+        );
+        assert_eq!(rendered.contains("thoughtSignature"), allowed, "{name}");
+        if allowed {
+            assert_eq!(losses.len(), 0, "{name}");
+        } else {
+            assert_eq!(losses.len(), 4, "{name}");
+        }
+    }
+}

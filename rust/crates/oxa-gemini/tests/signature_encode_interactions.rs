@@ -168,3 +168,26 @@ fn exact_binding_replays_and_stale_bindings_do_not() {
         "signature binding does not match this block"
     );
 }
+
+#[test]
+fn strict_schema_composes_with_the_signature_gate() {
+    let request = oxa_ir::request_from_json(&request_raw()).expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::GenerateContent),
+    };
+    let (wire, losses) =
+        oxa_gemini::interactions::encode_request_json_strict_schema_with_signatures(
+            &request,
+            &options,
+            &Config::default(),
+        )
+        .expect("encode");
+    let wire = wire.expect("strict refusal");
+    assert!(!wire.contains("IX_SIG"), "foreign signature survived");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(
+        losses[0].detail,
+        "signature origin \"generate_content\" is not accepted by target \"interactions\""
+    );
+}

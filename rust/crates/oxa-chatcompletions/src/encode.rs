@@ -52,6 +52,13 @@ pub fn encode_request_json_strict_schema(
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
     let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let text = splice_chat_schema_text(&planned, text)?;
+    Ok((Some(text), losses))
+}
+
+/// Writes each planned tool schema's and the response format's verified
+/// source text back into the rendered document (N-SC-13).
+fn splice_chat_schema_text(planned: &IrRequest, text: String) -> Result<String, Error> {
     let mut splices = Vec::new();
     let name_steps = [
         oxa_ir::WirePath::key("function"),
@@ -93,6 +100,49 @@ pub fn encode_request_json_strict_schema(
         )
         .map_err(|error| Error::new(error.to_string()))?;
     }
+    Ok(text)
+}
+
+/// [`encode_request_strict_schema`] under checked signature replay
+/// (spec/01 §3.10). The gate participates on both the N-SC-12 structural
+/// probe and the planned encode; schema handling is unchanged.
+pub fn encode_request_strict_schema_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(
+            req,
+            oxa_ir::SignatureOrigin::GenerateContent,
+            "chatcompletions",
+        )
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_impl(req, config, gate.as_ref())?;
+    let plan = plan_strict(req, schema_fallback_name)?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_impl(&planned, config, gate.as_ref())?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_json_strict_schema`] under checked signature replay.
+pub fn encode_request_json_strict_schema_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) =
+        encode_request_strict_schema_with_signatures(req, options, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let text = splice_chat_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
 
@@ -147,7 +197,9 @@ pub fn encode_request_with_signatures(
     encode_request_impl(req, config, gate.as_ref())
 }
 
-/// Renders [`encode_request_with_signatures`] as JSON text.
+/// Renders [`encode_request_with_signatures`] as JSON text. The response
+/// format schema keeps its verified source bytes and sidecar check, exactly
+/// like the strict JSON entry (spec/01 §3.7.1).
 pub fn encode_request_json_with_signatures(
     req: &IrRequest,
     options: &oxa_ir::SignatureOptions,
@@ -155,6 +207,27 @@ pub fn encode_request_json_with_signatures(
 ) -> Result<(String, Vec<Loss>), Error> {
     let (wire, losses) = encode_request_with_signatures(req, options, config)?;
     let out = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+    if let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = req
+        .params
+        .as_ref()
+        .and_then(|params| params.response_format.as_ref())
+        && wire.response_format.is_some()
+    {
+        let out = oxa_ir::insert_schema_raw_wire(
+            out,
+            &[
+                oxa_ir::WirePath::key("response_format"),
+                oxa_ir::WirePath::key("json_schema"),
+                oxa_ir::WirePath::key("schema"),
+            ],
+            &serde_json::Value::Object(schema.clone()),
+            schema_raw.as_deref(),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+        return Ok((out, losses));
+    }
     Ok((out, losses))
 }
 

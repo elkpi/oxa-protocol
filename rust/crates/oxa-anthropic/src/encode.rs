@@ -384,15 +384,26 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let planned = strict_planned_request(req)?;
+    let text = splice_anthropic_schema_text(&planned, text)?;
+    Ok((Some(text), losses))
+}
+
+/// The planned request the JSON entries splice verified schema text against.
+fn strict_planned_request(req: &IrRequest) -> Result<IrRequest, Error> {
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
         &oxa_ir::StrictOptions::default(),
     )
     .map_err(|err| Error::new(format!("anthropic: {err}")))?;
-    let planned = plan
-        .request
-        .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
+    plan.request
+        .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))
+}
+
+/// Writes each planned tool schema's and the response format's verified
+/// source text back into the rendered document (N-SC-13).
+fn splice_anthropic_schema_text(planned: &IrRequest, text: String) -> Result<String, Error> {
     let mut splices = Vec::new();
     let name_steps = [oxa_ir::WirePath::key("name")];
     let schema_steps = [oxa_ir::WirePath::key("input_schema")];
@@ -428,6 +439,50 @@ pub fn encode_request_json_strict_schema(
         )
         .map_err(|error| Error::new(error.to_string()))?;
     }
+    Ok(text)
+}
+
+/// [`encode_request_strict_schema`] under checked signature replay
+/// (spec/01 §3.10). The gate participates on both the N-SC-12 structural
+/// probe and the planned encode; schema handling is unchanged.
+pub fn encode_request_strict_schema_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(req, oxa_ir::SignatureOrigin::Anthropic, "anthropic")
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_impl(req, config, gate.as_ref())?;
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_impl(&planned, config, gate.as_ref())?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_json_strict_schema`] under checked signature replay.
+pub fn encode_request_json_strict_schema_with_signatures(
+    req: &IrRequest,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) =
+        encode_request_strict_schema_with_signatures(req, options, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let planned = strict_planned_request(req)?;
+    let text = splice_anthropic_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
 

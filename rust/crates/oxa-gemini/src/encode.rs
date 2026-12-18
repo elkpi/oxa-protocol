@@ -1508,6 +1508,54 @@ pub fn encode_request_json_strict_schema(
     }
 }
 
+/// [`encode_request_strict_schema`] under checked signature replay
+/// (spec/01 §3.10). The gate participates on both the N-SC-12 structural
+/// probe and the planned encode; schema handling is unchanged.
+pub fn encode_request_strict_schema_with_signatures(
+    request: &oxa_ir::Request,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    let gate = options
+        .request_gate(request, oxa_ir::SignatureOrigin::GenerateContent, "gemini")
+        .map_err(|err| Error::new(err.to_string()))?;
+    encode_request_with_plan(request, config, None, gate.as_ref())?;
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_GEMINI,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+    let Some(planned) = plan.request.clone() else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan), gate.as_ref())?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_json_strict_schema`] under checked signature replay.
+pub fn encode_request_json_strict_schema_with_signatures(
+    request: &oxa_ir::Request,
+    options: &oxa_ir::SignatureOptions,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    match encode_request_strict_schema_with_signatures(
+        request,
+        options,
+        config,
+        schema_fallback_name,
+    )? {
+        (None, losses) => Ok((None, losses)),
+        (Some(wire), losses) => {
+            let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+            let raw = splice_tool_schema_text(request, raw)?;
+            Ok((Some(raw), losses))
+        }
+    }
+}
+
 /// Writes each planned tool schema's verified source text back into the
 /// rendered document (N-SC-13). The plan also fixes which member —
 /// `parameters` or `parametersJsonSchema` — the splice targets.

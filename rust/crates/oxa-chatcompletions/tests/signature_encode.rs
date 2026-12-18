@@ -176,3 +176,59 @@ fn gate_stays_off_without_compat_output() {
     let legacy = legacy_json(&request, &Config::default());
     assert_eq!(legacy, value);
 }
+
+#[test]
+fn checked_json_entry_preserves_schema_source_and_rejects_stale_raw() {
+    let schema = r#"{ "type" : "object", "properties" : { "n" : {"type":"string"} } }"#;
+    let mut raw = String::from(
+        r#"{"specVersion":"0.3.0","model":"m","params":{"max_tokens":64,"response_format":{"type":"json_schema","name":"named","schema":"#,
+    );
+    raw.push_str(schema);
+    raw.push_str(
+        r#"}},"messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"weather","input":"{}","signature":"SIG_CALL"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":[{"type":"text","text":"ok"}]}]}]}"#,
+    );
+    let request = oxa_ir::request_from_json(&raw).expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::GenerateContent),
+    };
+    let config = Config::default().with_gemini_compat_output();
+    let (wire, _) =
+        oxa_chatcompletions::encode_request_json_with_signatures(&request, &options, &config)
+            .expect("encode");
+    assert!(wire.contains(schema), "schema source lost: {wire}");
+    let mut edited = request.clone();
+    let Some(oxa_ir::ResponseFormat::JsonSchema { schema, .. }) = edited
+        .params
+        .as_mut()
+        .and_then(|params| params.response_format.as_mut())
+    else {
+        panic!("missing response format");
+    };
+    schema.insert("title".to_string(), serde_json::Value::String("new".into()));
+    let error =
+        oxa_chatcompletions::encode_request_json_with_signatures(&edited, &options, &config)
+            .expect_err("stale sidecar must be a structural error");
+    assert!(error.to_string().contains("does not match"), "{error}");
+}
+
+#[test]
+fn strict_schema_composes_with_the_signature_gate() {
+    let request = oxa_ir::request_from_json(&request_raw()).expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::Anthropic),
+    };
+    let config = Config::default().with_gemini_compat_output();
+    let (wire, losses) = oxa_chatcompletions::encode_request_json_strict_schema_with_signatures(
+        &request, &options, &config, "",
+    )
+    .expect("encode");
+    let wire = wire.expect("strict refusal");
+    assert!(!wire.contains("SIG_CALL"), "foreign signature survived");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(
+        losses[0].detail,
+        "signature origin \"anthropic\" is not accepted by target \"chatcompletions\""
+    );
+}
