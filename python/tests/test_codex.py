@@ -229,18 +229,16 @@ class CodexCatalogTest(unittest.TestCase):
         check("declared_turn", tuple(field.key for field in fields.declared_turn))
         check("observed_turn", fields.observed_turn)
 
-    @staticmethod
-    def _inspect_turn_field(key: str, value: str) -> Any:
+    def _inspect_turn_field(self, key: str, value: str) -> Any:
         report = inspect_turn(f"{{{json.dumps(key)}:{value}}}")
-        assert report.code is None, key
-        assert len(report.fields) == 1, key
+        self.assertIsNone(report.code, key)
+        self.assertEqual(len(report.fields), 1, key)
         return report.fields[0]
 
-    @staticmethod
-    def _inspect_flat_field(key: str, value: str) -> Any:
+    def _inspect_flat_field(self, key: str, value: str) -> Any:
         report = inspect_request(f'{{"client_metadata":{{{json.dumps(key)}:{value}}}}}')
-        assert report.code is None, key
-        assert report.fields, key
+        self.assertIsNone(report.code, key)
+        self.assertTrue(report.fields, key)
         return report.fields[0]
 
     def test_classifications_agree_with_inspector(self) -> None:

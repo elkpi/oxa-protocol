@@ -107,7 +107,11 @@ func TestCatalogIsSortedAndUnique(t *testing.T) {
 func TestClassifyKeysAgreeWithInspector(t *testing.T) {
 	turnField := func(key, value string) codex.Field {
 		t.Helper()
-		report := codex.InspectTurn([]byte(`{"`+key+`":`+value+`}`), codex.Options{})
+		keyJSON, err := json.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := codex.InspectTurn([]byte(`{`+string(keyJSON)+`:`+value+`}`), codex.Options{})
 		if report.Code != "" || len(report.Fields) != 1 {
 			t.Fatalf("InspectTurn(%q) = %+v", key, report)
 		}
@@ -115,7 +119,11 @@ func TestClassifyKeysAgreeWithInspector(t *testing.T) {
 	}
 	flatField := func(key, value string) codex.Field {
 		t.Helper()
-		report := codex.InspectRequest([]byte(`{"client_metadata":{"`+key+`":`+value+`}}`), codex.Options{})
+		keyJSON, err := json.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := codex.InspectRequest([]byte(`{"client_metadata":{`+string(keyJSON)+`:`+value+`}}`), codex.Options{})
 		if report.Code != "" || len(report.Fields) == 0 {
 			t.Fatalf("InspectRequest(%q) = %+v", key, report)
 		}

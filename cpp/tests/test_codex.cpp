@@ -43,8 +43,18 @@ static std::string_view probe_kind(std::string_view kind) {
     return {};
 }
 
+static std::string quote_json(std::string_view text) {
+    std::string out = "\"";
+    for (const char c : text) {
+        if (c == '"' || c == '\\') out.push_back('\\');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
 static codex::Field inspect_turn_field(std::string_view key, std::string_view value) {
-    const std::string raw = "{\"" + std::string(key) + "\":" + std::string(value) + "}";
+    const std::string raw = "{" + quote_json(key) + ":" + std::string(value) + "}";
     const auto report = codex::inspect_turn(raw);
     CHECK_MSG(report.code.empty(), std::string(key));
     CHECK_MSG(report.fields.size() == 1, std::string(key));
@@ -52,7 +62,7 @@ static codex::Field inspect_turn_field(std::string_view key, std::string_view va
 }
 
 static codex::Field inspect_flat_field(std::string_view key, std::string_view value) {
-    const std::string raw = "{\"client_metadata\":{\"" + std::string(key) + "\":" +
+    const std::string raw = "{\"client_metadata\":{" + quote_json(key) + ":" +
                             std::string(value) + "}}";
     const auto report = codex::inspect_request(raw);
     CHECK_MSG(report.code.empty(), std::string(key));
