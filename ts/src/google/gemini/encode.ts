@@ -354,11 +354,16 @@ function encodeRequestWithPlan(
   const calls = new Map<string, Call>();
   for (const message of req.messages)
     for (const block of message.content)
-      if (block.type === "tool_use")
+      if (block.type === "tool_use") {
+        // A synthetic id is positional within one turn, so the same key can
+        // never address calls from two different turns (spec/18 N-GM-8).
+        if (calls.has(block.id))
+          fail(`duplicate tool-use id ${JSON.stringify(block.id)}`);
         calls.set(block.id, {
           name: block.name,
           native: !block.id.startsWith("gemini_call_"),
         });
+      }
   const contents: { role: string; parts: JsonObject[]; hasResults: boolean }[] =
     [];
   // Parts are encoded per message (so paths and gate refs stay original),
