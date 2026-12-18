@@ -20,6 +20,16 @@ export class CallRegistry {
     });
   }
 
+  /** Entries recorded so far; a failed stream batch truncates back. */
+  get size(): number {
+    return this.#calls.length;
+  }
+
+  /** Drops entries recorded after `size` (spec/20 §2.6 failed-batch rollback). */
+  truncate(size: number): void {
+    this.#calls.length = size;
+  }
+
   resolve(id: string | undefined, name: string): string {
     if (id !== undefined && id !== "") {
       const call = this.#calls.find(
