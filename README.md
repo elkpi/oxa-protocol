@@ -13,8 +13,8 @@ ship in all five implementations; see [spec/18](spec/18-mapping-google-gemini.md
 [spec/19](spec/19-audio-input.md), and
 [spec/22](spec/22-mapping-gemini-interactions.md).
 
-**Codex metadata inspector:** 五语言提供可选的 [Codex 客户端元数据检查器](docs/codex-metadata.md)，
-可按完整路径区分内置字段、实测扩展和未知键；不改变 Responses 解码、报损或转发行为。
+**Codex metadata inspector and field catalog:** 五语言提供可选的 [Codex 客户端元数据检查器](docs/codex-metadata.md)，
+可按完整路径区分内置字段、实测扩展和未知键，并提供只读的公开字段清单与按键分类入口；不改变 Responses 解码、报损或转发行为。
 
 ## What is oxa?
 

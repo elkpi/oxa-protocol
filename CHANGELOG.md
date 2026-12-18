@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Go `openai/codex`, TypeScript `@elkpi/oxa/openai/codex`, Rust
+  `oxa_responses::codex`, Python `oxa.openai.codex`, and C++
+  `oxa/openai/codex.hpp` expose the built-in Codex field catalog as a
+  read-only surface (spec/23): Go `Carrier`, `Catalog()`, `ClassifyTurnKey`,
+  and `ClassifyFlatKey`; TypeScript `CARRIER`, `catalog()`,
+  `classifyTurnKey`, and `classifyFlatKey`; Rust `CARRIER`, `catalog()`,
+  `classify_turn_key`, and `classify_flat_key`; Python `CARRIER`,
+  `catalog()`, `classify_turn_key`, and `classify_flat_key`; C++ `CARRIER`,
+  `catalog()`, `classify_turn_key`, and `classify_flat_key`. The catalog
+  gives a value copy or read-only view of the declared flat keys, the
+  declared turn keys with their kinds, and the observed turn keys. An
+  admission layer can pin the full catalog in a drift test instead of
+  probing `InspectTurn`. `InspectRequest`, `InspectTurn`, and the `Report`
+  JSON shape are unchanged. From this release on, any catalog membership,
+  classification, or kind change is listed key by key in these notes.
+
 ## [v4.1.0] - 2026-12-17
 
 ### Added

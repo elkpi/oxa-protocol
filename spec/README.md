@@ -107,7 +107,7 @@ Read the documents in this order:
 | [22](22-mapping-gemini-interactions.md) | Gemini Interactions `steps` 映射：独立 face、非流式与流式核心规则 | ready |
 | [20](20-streaming-semantics.md) | streaming semantics | ready |
 | [21](21-capability-matrix.md) | 控制面保真度矩阵：3×3 定级、流生命周期摘要、loss 稳定性承诺 | ready |
-| [23](23-codex-metadata.md) | Codex 客户端元数据只读检查，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
+| [23](23-codex-metadata.md) | Codex 客户端元数据只读检查与公开字段清单，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
 | [90](90-glossary.md) | glossary | ready |
 
 Documents marked planned are intentionally not created yet; each arrives with
