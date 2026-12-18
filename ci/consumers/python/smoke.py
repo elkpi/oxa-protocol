@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 from oxa.openai.chatcompletions import StreamDecoder, decode_request
 
 request, losses = decode_request(
@@ -94,10 +93,10 @@ events.extend(
 events.extend(decoder.flush())
 assert events
 
-from oxa.ir import Message as IrMessage
-from oxa.ir import Request as IrRequest
-from oxa.ir import TextBlock as IrTextBlock
-from oxa.ir.native import (
+from oxa.ir import Message as IrMessage  # noqa: E402
+from oxa.ir import Request as IrRequest  # noqa: E402
+from oxa.ir import TextBlock as IrTextBlock  # noqa: E402
+from oxa.ir.native import (  # noqa: E402
     NATIVE_KIND_THINKING_MODE,
     NATIVE_SOURCE_ANTHROPIC,
     NativeAnnotation,
@@ -117,7 +116,7 @@ ir_req = IrRequest(
 )
 validate_native_request(ir_req)
 
-from oxa.jev import (
+from oxa.jev import (  # noqa: E402
     decode_request_json,
     decode_response_json,
     encode_request,
@@ -136,20 +135,20 @@ jev_resp, _ = decode_response_json(
 jev_resp_wire, _ = encode_response(jev_resp)
 assert jev_resp_wire["answers"]["q"]["noul"] == 1
 
-from oxa.google.interactions import decode_request as interactions_decode
-from oxa.google.interactions import encode_request_json as interactions_encode
+from oxa.google.interactions import decode_request as interactions_decode  # noqa: E402
+from oxa.google.interactions import encode_request_json as interactions_encode  # noqa: E402
 
 interactions_req, interactions_losses = interactions_decode({"model": "m", "input": "hello"})
 assert interactions_losses == []
 interactions_wire, _ = interactions_encode(interactions_req)
 assert interactions_wire
 
-from oxa.openai.codex import CARRIER as CODEX_CARRIER
-from oxa.openai.codex import Options as CodexOptions
-from oxa.openai.codex import catalog as codex_catalog
-from oxa.openai.codex import classify_flat_key as codex_classify_flat_key
-from oxa.openai.codex import classify_turn_key as codex_classify_turn_key
-from oxa.openai.codex import inspect_turn
+from oxa.openai.codex import CARRIER as CODEX_CARRIER  # noqa: E402
+from oxa.openai.codex import Options as CodexOptions  # noqa: E402
+from oxa.openai.codex import catalog as codex_catalog  # noqa: E402
+from oxa.openai.codex import classify_flat_key as codex_classify_flat_key  # noqa: E402
+from oxa.openai.codex import classify_turn_key as codex_classify_turn_key  # noqa: E402
+from oxa.openai.codex import inspect_turn  # noqa: E402
 
 codex_report = inspect_turn(
     '{"request_kind":"turn","ui_locale":"fr"}', CodexOptions(include_ui_locale=True)
