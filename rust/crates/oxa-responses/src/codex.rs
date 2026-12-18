@@ -7,6 +7,9 @@ use std::fmt;
 // 键名来自 codex_fields.rs（scripts/generate-codex-fields.py），不在此手写。
 include!("codex_fields.rs");
 
+/// 内层 turn 元数据的载体键，值为 "x-codex-turn-metadata"（spec/23）。
+pub const CARRIER: &str = CARRIER_KEY;
+
 type Checked<T> = Result<T, &'static str>;
 
 /// 内层已声明键及其声明类型。
@@ -366,18 +369,20 @@ fn turn(raw: &str, o: &Options, report: &mut Report) -> Checked<()> {
             b't' | b'f' => "boolean",
             _ => "number",
         };
-        let classification = match turn_type(&key) {
-            Some(ty) if ty != "any" && ty != kind => return Err("type_mismatch"),
-            Some(_) => "declared",
-            None if OBSERVED_TURN.contains(&key.as_str()) => "observed",
-            None => "unknown",
-        };
+        let classified = classify_turn_key(&key);
+        if classified.classification == "declared"
+            && let Some(expected) = classified.kind
+            && expected != "any"
+            && expected != kind
+        {
+            return Err("type_mismatch");
+        }
         push_field(
             report,
             o,
             Field {
                 path: vec!["client_metadata".into(), CARRIER.into(), key.clone()],
-                classification,
+                classification: classified.classification,
                 kind,
             },
         )?;
@@ -406,11 +411,7 @@ fn request(raw: &str, o: &Options, report: &mut Report) -> Checked<()> {
         if !value.get().starts_with('"') {
             return Err("type_mismatch");
         }
-        let classification = if FLAT.contains(&key.as_str()) {
-            "declared"
-        } else {
-            "unknown"
-        };
+        let classification = classify_flat_key(&key).classification;
         let nested = key == CARRIER;
         push_field(
             report,

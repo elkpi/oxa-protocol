@@ -141,7 +141,7 @@ def render_rust(profile: int, flat: list[str], turn: dict[str, str], observed: l
     head = generated_header(profile)
     return (
         f"// {head}\n\n"
-        f"pub const CARRIER: &str = {quote(CARRIER)};\n\n"
+        f"pub(crate) const CARRIER_KEY: &str = {quote(CARRIER)};\n\n"
         "pub(crate) const FLAT: &[&str] = &[\n"
         + "".join(f"    {quote(name)},\n" for name in flat)
         + "];\n\npub(crate) const TURN: &[TurnField] = &[\n"
