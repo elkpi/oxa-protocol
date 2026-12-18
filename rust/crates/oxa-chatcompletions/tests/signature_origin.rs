@@ -159,3 +159,94 @@ fn stream_without_declaration_collects_nothing() {
     legacy.flush().expect("flush");
     assert_eq!(legacy.signature_bindings(), Vec::new());
 }
+
+#[test]
+fn failed_batch_replay_stays_unsigned() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config)
+        .with_signature_bindings()
+        .with_expected_signature_origin(oxa_ir::SignatureOrigin::GenerateContent);
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}"#,
+        )
+        .expect("first");
+    // The chunk both records a signature and conflicts on the ID: the whole
+    // batch must commit nothing (spec/20 §2.6).
+    let error = decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}},{"index":0,"id":"different"}]}}]}"#,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("conflicting"), "{error}");
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+        )
+        .expect("finish");
+    let events = decoder.flush().expect("flush");
+    let signature = events.iter().find_map(|event| match event {
+        oxa_ir::Event::ContentBlockStart {
+            block: oxa_ir::Block::ToolUse { signature, .. },
+            ..
+        } => Some(signature.clone()),
+        _ => None,
+    });
+    assert_eq!(signature, Some(None), "the replayed call stays unsigned");
+    assert_eq!(decoder.signature_bindings(), Vec::new());
+    assert_eq!(decoder.losses().len(), 0);
+}
+
+#[test]
+fn duplicate_finish_reason_rolls_back_and_retries() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config)
+        .with_signature_bindings()
+        .with_expected_signature_origin(oxa_ir::SignatureOrigin::GenerateContent);
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}"#,
+        )
+        .expect("first");
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]}"#,
+        )
+        .expect("finish");
+    // The signature arrives with a duplicate finish_reason: nothing commits.
+    let error = decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]}}]}"#,
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate finish_reason"),
+        "{error}"
+    );
+    // The retried signature chunk commits cleanly; the committed finish from
+    // the earlier chunk still stands, so no second finish is fed.
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]}}]}"#,
+        )
+        .expect("retry");
+    let events = decoder.flush().expect("flush");
+    let signed = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                oxa_ir::Event::ContentBlockStart {
+                    block: oxa_ir::Block::ToolUse {
+                        signature: Some(_),
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(signed, 1, "exactly one signed replay after the retry");
+    assert_eq!(decoder.signature_bindings().len(), 1);
+    assert_eq!(decoder.losses().len(), 0);
+}

@@ -14,7 +14,7 @@ use crate::types::{
     Chunk, INVALID_STREAM_TOOL_TYPE, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, ToolCallDelta,
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct StreamToolCall {
     index: usize,
     id: String,
@@ -29,6 +29,7 @@ struct StreamToolCall {
 
 /// One staged extension anchored by index into `losses`. Indices stay valid
 /// because resolution hides entries instead of moving them (spec/02 §4).
+#[derive(Clone)]
 struct ToolExtensionOccurrence {
     marker: usize,
     children: Vec<usize>,
@@ -79,6 +80,30 @@ struct FreshLosses {
     items: Vec<(usize, Loss)>,
 }
 
+/// The mutable decoder state one chunk may change (spec/20 §2.6: a failed
+/// feed commits nothing, so buffered call records, terminal state, and
+/// losses all roll back).
+struct Snapshot {
+    losses_len: usize,
+    started: bool,
+    role: String,
+    text_open: bool,
+    text_index: i64,
+    thinking_open: bool,
+    thinking_index: i64,
+    next_ir_index: i64,
+    id: String,
+    model: String,
+    finish_seen: bool,
+    stop: Option<StopReason>,
+    usage: Option<Usage>,
+    tool_calls: Vec<StreamToolCall>,
+    staged_extensions: BTreeMap<String, usize>,
+    resolution_queue: Vec<usize>,
+    hidden: Vec<bool>,
+    dropped_paths: Vec<String>,
+}
+
 impl StreamDecoder {
     pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
         let root: &serde_json::value::RawValue =
@@ -94,11 +119,13 @@ impl StreamDecoder {
             })?;
         let event: Chunk =
             serde_json::from_str(&cleaned).map_err(|error| Error::new(error.to_string()))?;
+        let snapshot = self.snapshot();
         let before = self.losses.len();
         let events = match self.feed_chunk(&event) {
             Ok(events) => events,
             Err(error) => {
                 self.finish_tool_extensions(before);
+                self.restore(snapshot);
                 return Err(error);
             }
         };
@@ -138,10 +165,12 @@ impl StreamDecoder {
             Ok(losses) => {
                 self.losses.extend(losses);
                 self.finish_tool_extensions(before);
+                self.observe(&events);
                 Ok(events)
             }
             Err(error) => {
-                self.staged_extensions.clear();
+                self.finish_tool_extensions(before);
+                self.restore(snapshot);
                 Err(error)
             }
         }
@@ -216,15 +245,73 @@ impl StreamDecoder {
         }
     }
 
-    /// Pushes one wire chunk and returns any IR events it completes.
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            losses_len: self.losses.len(),
+            started: self.started,
+            role: self.role.clone(),
+            text_open: self.text_open,
+            text_index: self.text_index,
+            thinking_open: self.thinking_open,
+            thinking_index: self.thinking_index,
+            next_ir_index: self.next_ir_index,
+            id: self.id.clone(),
+            model: self.model.clone(),
+            finish_seen: self.finish_seen,
+            stop: self.stop,
+            usage: self.usage,
+            tool_calls: self.tool_calls.clone(),
+            staged_extensions: self.staged_extensions.clone(),
+            resolution_queue: self.resolution_queue.clone(),
+            hidden: self.hidden.clone(),
+            dropped_paths: self.dropped_paths.clone(),
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.losses.truncate(snapshot.losses_len);
+        self.started = snapshot.started;
+        self.role = snapshot.role;
+        self.text_open = snapshot.text_open;
+        self.text_index = snapshot.text_index;
+        self.thinking_open = snapshot.thinking_open;
+        self.thinking_index = snapshot.thinking_index;
+        self.next_ir_index = snapshot.next_ir_index;
+        self.id = snapshot.id;
+        self.model = snapshot.model;
+        self.finish_seen = snapshot.finish_seen;
+        self.stop = snapshot.stop;
+        self.usage = snapshot.usage;
+        self.tool_calls = snapshot.tool_calls;
+        self.staged_extensions = snapshot.staged_extensions;
+        self.resolution_queue = snapshot.resolution_queue;
+        self.hidden = snapshot.hidden;
+        self.dropped_paths = snapshot.dropped_paths;
+        // Incremental loss readers must not observe rolled-back entries.
+        let keep = snapshot.losses_len;
+        let mut fresh = self.fresh.lock().expect("fresh losses lock");
+        fresh.seen.retain(|index| *index < keep);
+        fresh.items.retain(|(index, _)| *index < keep);
+    }
+
+    /// Pushes one wire chunk and returns any IR events it completes. A chunk
+    /// whose processing fails commits nothing: buffered call records,
+    /// terminal state, and losses roll back so the caller can correct and
+    /// retry (spec/20 §2.6).
     pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+        let snapshot = self.snapshot();
         let before = self.losses.len();
         let result = self.feed_chunk(chunk);
         self.finish_tool_extensions(before);
-        if let Ok(events) = &result {
-            self.observe(events);
-        }
-        result
+        let events = match result {
+            Ok(events) => events,
+            Err(error) => {
+                self.restore(snapshot);
+                return Err(error);
+            }
+        };
+        self.observe(&events);
+        Ok(events)
     }
 
     fn feed_chunk(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
