@@ -112,6 +112,43 @@ fn stream_collector_publishes_after_signature_delta_and_stop() {
 }
 
 #[test]
+fn typed_feed_and_raw_feed_json_produce_identical_bindings() {
+    let config = Config::default();
+    let frames = [
+        r#"{"type":"message_start","message":{"id":"r","model":"m","usage":{"input_tokens":1,"output_tokens":0}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"ANTH_SIG"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        r#"{"type":"message_stop"}"#,
+    ];
+    let run = |typed: bool| {
+        let mut decoder = StreamDecoder::new(&config).with_signature_bindings();
+        let mut events = Vec::new();
+        for raw in frames {
+            let batch = if typed {
+                let event: oxa_anthropic::StreamEvent = serde_json::from_str(raw).expect("event");
+                decoder.feed(&event).expect("typed feed")
+            } else {
+                decoder.feed_json(raw).expect("raw feed")
+            };
+            events.extend(batch);
+        }
+        decoder.flush().expect("flush");
+        (decoder.signature_bindings(), events.len())
+    };
+    let (typed_bindings, typed_events) = run(true);
+    let (raw_bindings, raw_events) = run(false);
+    assert_eq!(typed_events, raw_events);
+    assert_eq!(typed_bindings, raw_bindings);
+    assert_eq!(typed_bindings.len(), 1);
+    assert_eq!(
+        typed_bindings[0].signature_fingerprint,
+        oxa_ir::signature_fingerprint("ANTH_SIG")
+    );
+}
+
+#[test]
 fn legacy_stream_decoder_collects_nothing() {
     let config = Config::default();
     let mut decoder = StreamDecoder::new(&config);
