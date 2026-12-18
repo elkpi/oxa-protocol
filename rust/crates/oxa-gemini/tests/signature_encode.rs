@@ -419,3 +419,75 @@ fn strict_schema_composes_with_the_signature_gate() {
         }
     }
 }
+
+#[test]
+fn gate_resolves_original_positions_after_merge() {
+    // Port of Go's TestGeminiSignatureOriginalPositions: adjacent assistant
+    // messages merge, but binding positions stay the original IR coordinates.
+    let request = oxa_ir::request_from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[
+          {"role":"user","content":[{"type":"text","text":"Q"}]},
+          {"role":"assistant","content":[{"type":"text","text":"A","signature":"TEXT"}]},
+          {"role":"assistant","content":[{"type":"thinking","thinking":"B","signature":"THINK"}]}
+        ]}"#,
+    )
+    .expect("request");
+    let thinking = request.messages[2].content[0].clone();
+    let binding = oxa_ir::bind_signature(
+        SignatureOrigin::GenerateContent,
+        oxa_ir::request_signature_ref(2, 0),
+        &thinking,
+    )
+    .expect("bind");
+    let options = SignatureOptions {
+        bindings: Some(vec![binding]),
+        expected_origin: None,
+    };
+    let (wire, losses) =
+        oxa_gemini::encode_request_json_with_signatures(&request, &options, &Config::default())
+            .expect("encode");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].path, "messages[1].content[0].signature");
+    let value: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    let contents = value["contents"].as_array().expect("contents");
+    assert_eq!(contents.len(), 2, "adjacent assistant turns merged");
+    let parts = contents[1]["parts"].as_array().expect("parts");
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].get("thoughtSignature").is_none());
+    assert_eq!(parts[1]["thoughtSignature"], "THINK");
+}
+
+#[test]
+fn gate_keeps_the_unsigned_first_call_warning() {
+    // N-GM-27: L17 still applies to a first call that was unsigned in IR,
+    // even under checked replay.
+    let request = oxa_ir::request_from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[
+          {"role":"user","content":[{"type":"text","text":"Q"}]},
+          {"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"weather","input":"{}"}]},
+          {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":[{"type":"text","text":"18 C"}]}]}
+        ]}"#,
+    )
+    .expect("request");
+    let options = SignatureOptions {
+        bindings: None,
+        expected_origin: Some(SignatureOrigin::GenerateContent),
+    };
+    let (wire, losses) =
+        oxa_gemini::encode_request_json_with_signatures(&request, &options, &Config::default())
+            .expect("encode");
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].reason, oxa_ir::LossReason::Degraded);
+    assert_eq!(losses[0].path, "messages[1].content[0]");
+    assert!(
+        losses[0].detail.contains("carries no thought signature"),
+        "{}",
+        losses[0].detail
+    );
+    let value: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    assert!(
+        value["contents"][1]["parts"][0]
+            .get("thoughtSignature")
+            .is_none()
+    );
+}
