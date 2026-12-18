@@ -58,7 +58,6 @@ impl StreamDecoder {
         let native_losses = self.losses.split_off(before);
         self.losses
             .extend(crate::audit::audit_losses(raw, "event", native_losses)?);
-        self.observe(&events);
         Ok(events)
     }
 
@@ -117,7 +116,15 @@ impl StreamDecoder {
     }
 
     /// Pushes one wire stream event and returns any completed IR events.
+    /// Successful batches feed the signature binding collector (spec/20
+    /// §2.6), so typed and raw entries behave identically.
     pub fn feed(&mut self, ev: &StreamEvent) -> Result<Vec<Event>, Error> {
+        let events = self.feed_inner(ev)?;
+        self.observe(&events);
+        Ok(events)
+    }
+
+    fn feed_inner(&mut self, ev: &StreamEvent) -> Result<Vec<Event>, Error> {
         if self.flushed {
             return Err(Error::new("anthropic: event fed after stream flush"));
         }
