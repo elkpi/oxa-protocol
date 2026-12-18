@@ -9,6 +9,83 @@ include!("codex_fields.rs");
 
 type Checked<T> = Result<T, &'static str>;
 
+/// 内层已声明键及其声明类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnField {
+    pub key: &'static str,
+    pub kind: &'static str,
+}
+
+/// 本次发布内置的 Codex 字段清单（spec/23）；三个集合按键名升序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldCatalog {
+    pub declared_flat: &'static [&'static str],
+    pub declared_turn: &'static [TurnField],
+    pub observed_turn: &'static [&'static str],
+}
+
+/// 内层键的分类结果；kind 只在 declared 时存在。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnClassification {
+    pub classification: &'static str,
+    pub kind: Option<&'static str>,
+    pub listed: bool,
+}
+
+/// 外层键的分类结果；外层没有 observed 分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlatClassification {
+    pub classification: &'static str,
+    pub listed: bool,
+}
+
+/// 返回本次发布内置的字段清单；返回静态只读视图。
+pub fn catalog() -> FieldCatalog {
+    FieldCatalog {
+        declared_flat: FLAT,
+        declared_turn: TURN,
+        observed_turn: OBSERVED_TURN,
+    }
+}
+
+/// 按清单对内层 turn 键分类；不读取载荷，不做类型匹配，键名区分大小写。
+pub fn classify_turn_key(key: &str) -> TurnClassification {
+    if let Some(kind) = turn_type(key) {
+        return TurnClassification {
+            classification: "declared",
+            kind: Some(kind),
+            listed: true,
+        };
+    }
+    if OBSERVED_TURN.contains(&key) {
+        return TurnClassification {
+            classification: "observed",
+            kind: None,
+            listed: true,
+        };
+    }
+    TurnClassification {
+        classification: "unknown",
+        kind: None,
+        listed: false,
+    }
+}
+
+/// 按清单对外层 client_metadata 键分类；外层没有观测分类。
+pub fn classify_flat_key(key: &str) -> FlatClassification {
+    if FLAT.contains(&key) {
+        FlatClassification {
+            classification: "declared",
+            listed: true,
+        }
+    } else {
+        FlatClassification {
+            classification: "unknown",
+            listed: false,
+        }
+    }
+}
+
 /// 零使用默认上限；max_fields 可调高到硬上限，其余只能收紧。
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -255,8 +332,8 @@ fn remaining_fields(o: &Options, report: &Report) -> usize {
 
 fn turn_type(key: &str) -> Option<&'static str> {
     TURN.iter()
-        .find(|(name, _)| *name == key)
-        .map(|(_, kind)| *kind)
+        .find(|field| field.key == key)
+        .map(|field| field.kind)
 }
 
 /// spec/23：include_ui_locale 只提取 ui_locale。observed 集合只用于分类，

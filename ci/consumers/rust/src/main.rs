@@ -128,6 +128,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(report.status, "parsed");
     assert_eq!(report.ui_locale.as_deref(), Some("fr"));
 
+    let catalog = oxa::responses::codex::catalog();
+    assert_eq!(catalog.declared_turn.len(), 30);
+    let classified = oxa::responses::codex::classify_turn_key("workspaces");
+    assert_eq!(classified.classification, "declared");
+    assert_eq!(classified.kind, Some("object"));
+    assert!(classified.listed);
+    let flat = oxa::responses::codex::classify_flat_key(oxa::responses::codex::CARRIER);
+    assert_eq!(flat.classification, "declared");
+    assert!(flat.listed);
+
     println!("rust consumer: OK");
     Ok(())
 }
