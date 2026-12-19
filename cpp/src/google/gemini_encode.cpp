@@ -150,19 +150,21 @@ StatusOr<std::vector<json::Value>> encode_parts(
         const std::string loc = original_paths ? (*original_paths)[i] : path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
         const auto gated_signature =
-            [&](const std::optional<std::string>& original) -> std::optional<std::string> {
-            if (signature_gate == nullptr || !signature_gate->active) return original;
-            const ir::SignatureRef ref =
-                signature_refs != nullptr && i < signature_refs->size()
-                    ? (*signature_refs)[i]
-                    : ir::request_signature_ref(-1, -1);
-            const auto resolved = signature_gate->resolve(ref, block, loc);
+            [&](const std::optional<std::string>& original)
+            -> StatusOr<std::optional<std::string>> {
+            if (signature_gate == nullptr || !signature_gate->active) {
+                return std::optional<std::string>(original);
+            }
+            if (signature_refs == nullptr || i >= signature_refs->size()) {
+                return oxa::invalid_argument("gemini: missing original signature position");
+            }
+            const auto resolved = signature_gate->resolve((*signature_refs)[i], block, loc);
             if (resolved.loss.has_value()) losses->push_back(*resolved.loss);
-            if (resolved.signature.empty()) return std::nullopt;
-            return resolved.signature;
+            if (resolved.signature.empty()) return std::optional<std::string>{};
+            return std::optional<std::string>(resolved.signature);
         };
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
-            const std::optional<std::string> signature = gated_signature(text->signature);
+            OXA_ASSIGN_OR_RETURN(const auto signature, gated_signature(text->signature));
             if (blocks.size() > 1 && text->text.empty() && !signature.has_value() &&
                 (!text->citations.has_value() || text->citations->empty()) && text->native.empty()) continue;
             if (text->citations.has_value() && !text->citations->empty()) {
@@ -180,7 +182,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             parts.push_back(std::move(part));
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&block)) {
-            const std::optional<std::string> signature = gated_signature(thinking->signature);
+            OXA_ASSIGN_OR_RETURN(const auto signature, gated_signature(thinking->signature));
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(thinking->thinking));
             part.set("thought", json::Value::boolean(true));
@@ -274,7 +276,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
                                             "function call history carries no thought signature"));
             }
             *saw_call = true;
-            const std::optional<std::string> signature = gated_signature(call->signature);
+            OXA_ASSIGN_OR_RETURN(const auto signature, gated_signature(call->signature));
             OXA_ASSIGN_OR_RETURN(auto args, parse_object_text(call->input, "functionCall args"));
             (void)args;
             json::Value function_call = json::Value::object();
@@ -623,11 +625,17 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
 }  // namespace
 
 StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& req, const Options& opts,
-                                                           const ir::StrictRequestPlan* schema_plan) {
+                                                           const ir::StrictRequestPlan* schema_plan,
+                                                           const ir::SignatureGate* prepared_gate) {
     std::vector<ir::Loss> losses;
-    OXA_ASSIGN_OR_RETURN(auto signature_gate,
-                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
-                                                    "gemini", opts.signatures));
+    ir::SignatureGate signature_gate;
+    if (prepared_gate != nullptr) {
+        signature_gate = *prepared_gate;
+    } else {
+        OXA_ASSIGN_OR_RETURN(signature_gate,
+                             ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                        "gemini", opts.signatures));
+    }
     OXA_ASSIGN_OR_RETURN(auto calls, index_calls(req, opts));
     json::Value contents = json::Value::array();
     const auto merged = merge_same_role(req.messages);
@@ -729,18 +737,22 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
 }
 
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const Options& opts) {
-    return encode_request_with_plan(req, opts, nullptr);
+    return encode_request_with_plan(req, opts, nullptr, nullptr);
 }
 
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
                                                      std::string_view) {
-    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                    "gemini", opts.signatures));
+    auto probe = encode_request_with_plan(req, opts, nullptr, &signature_gate);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetGemini, {}));
     if (!plan.request) {
         if (!probe.ok()) return probe.status();
         return ir::StrictWire{std::nullopt, std::move(plan.losses)};
     }
-    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request_with_plan(*plan.request, opts, &plan));
+    OXA_ASSIGN_OR_RETURN(auto encoded,
+                         encode_request_with_plan(*plan.request, opts, &plan, &signature_gate));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }
 

@@ -264,7 +264,10 @@ StatusOr<SignatureGate> request_signature_gate(const Request& request, std::stri
 
 SignatureCollector::SignatureCollector(std::string origin) : origin_(std::move(origin)) {}
 
+std::vector<SignatureBinding> SignatureCollector::bindings() const { return closed_; }
+
 void SignatureCollector::observe(const std::vector<Event>& events) {
+    if (!is_signature_origin(origin_)) return;
     for (const auto& event : events) {
         if (const auto* start = std::get_if<ContentBlockStart>(&event)) {
             pending_ = signature_record(origin_, response_signature_ref(start->index), start->block);

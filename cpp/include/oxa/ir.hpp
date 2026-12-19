@@ -814,10 +814,12 @@ StatusOr<SignatureGate> request_signature_gate(const Request& request, std::stri
 // content_block_stop only (spec/20 §2.6).
 class SignatureCollector {
 public:
+    // An unrecognized origin collects nothing.
     explicit SignatureCollector(std::string origin);
 
     void observe(const std::vector<Event>& events);
-    const std::vector<SignatureBinding>& bindings() const noexcept { return closed_; }
+    // A caller-owned snapshot of the bindings closed so far (spec/20 §2.6).
+    std::vector<SignatureBinding> bindings() const;
 
 private:
     std::string origin_;

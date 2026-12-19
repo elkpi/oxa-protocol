@@ -390,10 +390,12 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                                        : "";
             ir::ThinkingBlock block{std::move(thinking), std::nullopt};
             if (const auto* signature = item.find("signature")) {
-                if (!signature->is_string()) {
-                    return invalid_argument("anthropic: " + block_path + ".signature must be a string");
+                if (!signature->is_null()) {
+                    if (!signature->is_string()) {
+                        return invalid_argument("anthropic: " + block_path + ".signature must be a string");
+                    }
+                    block.signature = signature->as_string();
                 }
-                block.signature = signature->as_string();
             }
             blocks.push_back(std::move(block));
         } else if (kind == "image") {
@@ -1189,14 +1191,19 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
     return decode_request(v, opts);
 }
 
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
-                                                 const Options& opts) {
+static StatusOr<Conversion<json::Value>> encode_request_with_gate(
+    const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
     OXA_RETURN_IF_ERROR(ir::validate_native_request(req));
-    OXA_ASSIGN_OR_RETURN(auto signature_gate,
-                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
-                                                    "anthropic", opts.signatures));
+    ir::SignatureGate signature_gate;
+    if (prepared_gate != nullptr) {
+        signature_gate = *prepared_gate;
+    } else {
+        OXA_ASSIGN_OR_RETURN(signature_gate,
+                             ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
+                                                        "anthropic", opts.signatures));
+    }
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_ant_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -1991,15 +1998,24 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
+                                                 const Options& opts) {
+    return encode_request_with_gate(req, opts, nullptr);
+}
+
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
                                                      std::string_view) {
-    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
+                                                    "anthropic", opts.signatures));
+    auto probe = encode_request_with_gate(req, opts, &signature_gate);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, {}));
     if (!plan.request) {
         if (!probe.ok()) return probe.status();
         return ir::StrictWire{std::nullopt, std::move(plan.losses)};
     }
-    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    OXA_ASSIGN_OR_RETURN(auto encoded,
+                         encode_request_with_gate(*plan.request, opts, &signature_gate));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }
 
@@ -2444,12 +2460,14 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         if (btype == BLOCK_TYPE_THINKING) {
             std::optional<std::string> signature;
             if (const auto* sig = cb->find("signature")) {
-                if (!sig->is_string()) {
-                    return invalid_argument(
-                        "anthropic: content_block_start[" + std::to_string(idx) +
-                        "].content_block.signature must be a string");
+                if (!sig->is_null()) {
+                    if (!sig->is_string()) {
+                        return invalid_argument(
+                            "anthropic: content_block_start[" + std::to_string(idx) +
+                            "].content_block.signature must be a string");
+                    }
+                    signature = sig->as_string();
                 }
-                signature = sig->as_string();
             }
             next_index_++;
             block_open_ = true;

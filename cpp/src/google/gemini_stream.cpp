@@ -287,8 +287,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 feed_added_used_ids_.push_back(call_id);
                 std::string signature;
                 if (const json::Value* value = member(part, "thoughtSignature")) {
-                    if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
-                    signature = value->as_string();
+                    if (!value->is_null()) {
+                        if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
+                        signature = value->as_string();
+                    }
                 }
                 buffered_.push_back(BufferedCall{call_id, name, input, signature});
                 continue;
@@ -316,8 +318,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
             }
             std::string signature;
             if (const json::Value* value = member(part, "thoughtSignature")) {
-                if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
-                signature = value->as_string();
+                if (!value->is_null()) {
+                    if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
+                    signature = value->as_string();
+                }
             }
             if (text.empty() && signature.empty()) continue;
             const std::string kind = thought ? "thinking" : "text";

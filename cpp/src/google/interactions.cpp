@@ -136,8 +136,10 @@ StatusOr<ir::Block> thought_block(const json::Value& step, const std::string& pa
     }
     std::optional<std::string> signature;
     if (const json::Value* raw = step.get("signature")) {
-        if (!raw->is_string()) return invalid("interactions: " + path + " signature must be a string");
-        signature = raw->as_string();
+        if (!raw->is_null()) {
+            if (!raw->is_string()) return invalid("interactions: " + path + " signature must be a string");
+            signature = raw->as_string();
+        }
     }
     if (thinking.empty() && !signature.has_value()) return invalid("interactions: " + path + " thought requires summary text or a signature");
     audit_unknown(step, {"type", "summary", "signature"}, path, losses);
@@ -606,10 +608,16 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
         std::move(conversion.losses)};
 }
 
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
-    OXA_ASSIGN_OR_RETURN(auto signature_gate,
-                         ir::request_signature_gate(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
-                                                    "interactions", opts.signatures));
+static StatusOr<Conversion<json::Value>> encode_request_with_gate(
+    const ir::Request& request, const Options& opts, const ir::SignatureGate* prepared_gate) {
+    ir::SignatureGate signature_gate;
+    if (prepared_gate != nullptr) {
+        signature_gate = *prepared_gate;
+    } else {
+        OXA_ASSIGN_OR_RETURN(signature_gate,
+                             ir::request_signature_gate(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
+                                                        "interactions", opts.signatures));
+    }
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
@@ -787,15 +795,23 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
+    return encode_request_with_gate(request, opts, nullptr);
+}
+
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request, const Options& opts,
                                                      std::string_view) {
-    auto probe = encode_request(request, opts);
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
+                                                    "interactions", opts.signatures));
+    auto probe = encode_request_with_gate(request, opts, &signature_gate);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(request, ir::kSchemaTargetJsonSchema, {}));
     if (!plan.request) {
         if (!probe.ok()) return probe.status();
         return ir::StrictWire{std::nullopt, std::move(plan.losses)};
     }
-    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    OXA_ASSIGN_OR_RETURN(auto encoded,
+                         encode_request_with_gate(*plan.request, opts, &signature_gate));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }
 
