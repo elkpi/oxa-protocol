@@ -48,6 +48,8 @@ class GeminiStreamError(ValueError):
 
 @dataclass(slots=True)
 class _GeminiSnapshot:
+    """Lengths of the append-only feed state; keys added to the ordered sets
+    during this chunk are recorded on the decoder and removed on rollback."""
     id: str
     model: str
     started: bool
@@ -55,12 +57,9 @@ class _GeminiSnapshot:
     next_index: int
     open_index: int
     open_kind: str
-    buffered: list[tuple[str, str, str, str]]
-    skipped_calls: set[str]
-    used_call_ids: set[str]
+    buffered_len: int
+    losses_len: int
     usage: Usage
-    losses: list[Loss]
-    loss_seen: set[str]
 
 
 class StreamDecoder:
@@ -84,6 +83,9 @@ class StreamDecoder:
         self._usage = Usage()
         self._losses: list[Loss] = []
         self._loss_seen: set[str] = set()
+        self._feed_added_skipped_calls: list[str] = []
+        self._feed_added_used_call_ids: list[str] = []
+        self._feed_added_loss_seen: list[str] = []
         self._signature_collector = (
             SignatureCollector(SIGNATURE_ORIGIN_GENERATE_CONTENT)
             if signature_bindings
@@ -111,13 +113,15 @@ class StreamDecoder:
             next_index=self._next_index,
             open_index=self._open_index,
             open_kind=self._open_kind,
-            buffered=list(self._buffered),
-            skipped_calls=set(self._skipped_calls),
-            used_call_ids=set(self._used_call_ids),
+            buffered_len=len(self._buffered),
+            losses_len=len(self._losses),
             usage=self._usage,
-            losses=list(self._losses),
-            loss_seen=set(self._loss_seen),
         )
+
+    def _reset_feed_additions(self) -> None:
+        self._feed_added_skipped_calls = []
+        self._feed_added_used_call_ids = []
+        self._feed_added_loss_seen = []
 
     def _restore(self, snapshot: _GeminiSnapshot) -> None:
         self._id = snapshot.id
@@ -127,23 +131,26 @@ class StreamDecoder:
         self._next_index = snapshot.next_index
         self._open_index = snapshot.open_index
         self._open_kind = snapshot.open_kind
-        self._buffered = snapshot.buffered
-        self._skipped_calls = snapshot.skipped_calls
-        self._used_call_ids = snapshot.used_call_ids
+        del self._buffered[snapshot.buffered_len:]
+        del self._losses[snapshot.losses_len:]
+        self._skipped_calls.difference_update(self._feed_added_skipped_calls)
+        self._used_call_ids.difference_update(self._feed_added_used_call_ids)
+        self._loss_seen.difference_update(self._feed_added_loss_seen)
+        self._reset_feed_additions()
         self._usage = snapshot.usage
-        self._losses = snapshot.losses
-        self._loss_seen = snapshot.loss_seen
 
     def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
         """Pushes one parsed chunk. A failed chunk commits nothing so the
         caller can correct and retry (spec/20 §2.6)."""
         document = RawDocument(raw_text) if raw_text else None
         snapshot = self._snapshot()
+        self._reset_feed_additions()
         try:
             events = self._feed(chunk, document)
         except Exception:
             self._restore(snapshot)
             raise
+        self._reset_feed_additions()
         if self._signature_collector is not None:
             self._signature_collector.observe(events)
         return events
@@ -257,6 +264,7 @@ class StreamDecoder:
         if key in self._loss_seen:
             return
         self._loss_seen.add(key)
+        self._feed_added_loss_seen.append(key)
         self._losses.append(loss)
 
     def _part(
@@ -275,6 +283,7 @@ class StreamDecoder:
             if key in self._skipped_calls or extra & {"partialArgs", "willContinue"}:
                 if key not in self._skipped_calls:
                     self._skipped_calls.add(key)
+                    self._feed_added_skipped_calls.append(key)
                     self._losses.append(
                         Loss(
                             path=path,
@@ -313,6 +322,7 @@ class StreamDecoder:
             if call_id in self._used_call_ids:
                 raise GeminiStreamError("gemini: duplicate function call id")
             self._used_call_ids.add(call_id)
+            self._feed_added_used_call_ids.append(call_id)
             signature = part.get("thoughtSignature")
             self._buffered.append(
                 (
