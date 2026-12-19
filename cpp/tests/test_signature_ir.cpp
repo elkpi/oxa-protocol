@@ -209,8 +209,9 @@ void gate_tests() {
     CHECK(stale.loss->detail == "signature binding does not match this block");
 
     // Declaration applies to unbound positions only.
-    auto declared = make_signature_gate(SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini", {},
-                                        SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    auto declared = make_signature_gate(
+        SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini", {},
+        std::optional<std::string>(std::string(SIGNATURE_ORIGIN_GENERATE_CONTENT)));
     CHECK(declared.ok());
     auto declared_res =
         declared->resolve(request_signature_ref(1, 0), signed_call, "messages[1].content[0]");
@@ -218,9 +219,9 @@ void gate_tests() {
     CHECK(!declared_res.loss.has_value());
 
     // A stale binding cannot fall back to the declaration.
-    auto mixed = make_signature_gate(SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini",
-                                     std::vector<SignatureBinding>{*binding},
-                                     SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    auto mixed = make_signature_gate(
+        SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini", std::vector<SignatureBinding>{*binding},
+        std::optional<std::string>(std::string(SIGNATURE_ORIGIN_GENERATE_CONTENT)));
     CHECK(mixed.ok());
     auto mixed_res = mixed->resolve(request_signature_ref(1, 0), Block{edited},
                                     "messages[1].content[0]");
