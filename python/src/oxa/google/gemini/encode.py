@@ -271,7 +271,7 @@ def _encode_parts(
         elif isinstance(block, ToolUseBlock):
             if not block.id or not block.name:
                 _fail(f"gemini: {loc} functionCall requires non-empty id and name")
-            if not saw_call[0] and block.signature is None:
+            if not saw_call[0] and not block.signature:
                 losses.append(
                     _loss(
                         loc,
