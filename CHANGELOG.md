@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gemini rejects empty function-call ids and names; C++/Rust audit unknown
   Interactions response members; Chat and Gemini derived token totals and
   Responses unknown-status losses are structural-error aligned.
+- JSON `null` in a signature host field (Anthropic thinking `signature`,
+  Gemini part `thoughtSignature`, Interactions thought `signature`) is treated
+  as absent on decode in TypeScript and C++, matching the Go reference; any
+  other non-string value remains a structural error.
 
 ### Changed
 
