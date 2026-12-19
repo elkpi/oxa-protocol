@@ -75,21 +75,21 @@ class _StreamToolCallSnapshot:
     skipped: bool
     tool_type: str
     signature: str
+    # Stored by reference: a failed chunk never mutates extensions (only the
+    # post-success finish does), so the original list is the exact snapshot.
     extensions: list[_ToolExtensionOccurrence]
     dirty: bool
 
 
 @dataclass(slots=True)
 class _ChatSnapshot:
-    losses: list[Loss]
+    """Feed-path state only: the finish step and its hidden/fresh bookkeeping
+    run after a successful feed, so they can never need rolling back."""
+    losses_len: int
     skipped_tool_positions: list[str]
     tool_call_shapes: dict[tuple[str | int, ...], str]
     staged_extensions: dict[str, _StreamToolCall]
-    resolution_queue: list[_StreamToolCall]
-    hidden: set[int]
-    hidden_refs: dict[int, Loss]
-    fresh: list[tuple[int, Loss]]
-    fresh_seen: set[int]
+    resolution_queue_len: int
     dropped_paths: list[str]
     started: bool
     role: str
@@ -103,7 +103,7 @@ class _ChatSnapshot:
     finish_seen: bool
     stop: str | None
     usage: Usage | None
-    tool_calls: list[tuple[_StreamToolCall, _StreamToolCallSnapshot]]
+    tool_calls_len: int
 
 
 class StreamDecoder:
@@ -136,6 +136,8 @@ class StreamDecoder:
         "_usage",
         "_flushed",
         "_tool_calls",
+        "_feed_record_snapshots",
+        "_feed_record_saved",
         "_collect_signature_bindings",
         "_expected_signature_origin",
         "_signature_collector",
@@ -164,6 +166,10 @@ class StreamDecoder:
         self._usage: Usage | None = None
         self._flushed = False
         self._tool_calls: list[_StreamToolCall] = []
+        # Lazy per-record snapshots for the chunk being fed; a record is
+        # captured the first time this feed touches it.
+        self._feed_record_snapshots: list[tuple[_StreamToolCall, _StreamToolCallSnapshot]] = []
+        self._feed_record_saved: set[int] = set()
         self._skipped_tool_positions: list[str] = []
         self._tool_call_shapes: dict[tuple[str | int, ...], str] = {}
         self._staged_extensions: dict[str, _StreamToolCall] = {}
@@ -196,16 +202,14 @@ class StreamDecoder:
             self._signature_collector.observe(events)
 
     def _begin_feed(self) -> _ChatSnapshot:
+        self._feed_record_snapshots = []
+        self._feed_record_saved = set()
         return _ChatSnapshot(
-            losses=list(self._losses),
+            losses_len=len(self._losses),
             skipped_tool_positions=list(self._skipped_tool_positions),
             tool_call_shapes=dict(self._tool_call_shapes),
             staged_extensions=dict(self._staged_extensions),
-            resolution_queue=list(self._resolution_queue),
-            hidden=set(self._hidden),
-            hidden_refs=dict(self._hidden_refs),
-            fresh=list(self._fresh),
-            fresh_seen=set(self._fresh_seen),
+            resolution_queue_len=len(self._resolution_queue),
             dropped_paths=list(self._dropped_paths),
             started=self._started,
             role=self._role,
@@ -219,35 +223,16 @@ class StreamDecoder:
             finish_seen=self._finish_seen,
             stop=self._stop,
             usage=self._usage,
-            tool_calls=[
-                (
-                    record,
-                    _StreamToolCallSnapshot(
-                        id=record.id,
-                        name=record.name,
-                        fragments_len=len(record.fragments),
-                        skipped=record.skipped,
-                        tool_type=record.tool_type,
-                        signature=record.signature,
-                        extensions=list(record.extensions),
-                        dirty=record.dirty,
-                    ),
-                )
-                for record in self._tool_calls
-            ],
+            tool_calls_len=len(self._tool_calls),
         )
 
     def _restore_feed(self, snapshot: _ChatSnapshot | None) -> None:
         assert snapshot is not None
-        self._losses = list(snapshot.losses)
+        del self._losses[snapshot.losses_len:]
         self._skipped_tool_positions = list(snapshot.skipped_tool_positions)
         self._tool_call_shapes = dict(snapshot.tool_call_shapes)
         self._staged_extensions = dict(snapshot.staged_extensions)
-        self._resolution_queue = list(snapshot.resolution_queue)
-        self._hidden = set(snapshot.hidden)
-        self._hidden_refs = dict(snapshot.hidden_refs)
-        self._fresh = list(snapshot.fresh)
-        self._fresh_seen = set(snapshot.fresh_seen)
+        del self._resolution_queue[snapshot.resolution_queue_len:]
         self._dropped_paths = list(snapshot.dropped_paths)
         self._started = snapshot.started
         self._role = snapshot.role
@@ -261,16 +246,20 @@ class StreamDecoder:
         self._finish_seen = snapshot.finish_seen
         self._stop = snapshot.stop
         self._usage = snapshot.usage
-        self._tool_calls = [record for record, _ in snapshot.tool_calls]
-        for record, saved in snapshot.tool_calls:
+        del self._tool_calls[snapshot.tool_calls_len:]
+        # Restore only the records this feed touched, in place, so the object
+        # identity the staged-extension map relies on survives the rollback.
+        for record, saved in self._feed_record_snapshots:
             record.id = saved.id
             record.name = saved.name
             del record.fragments[saved.fragments_len:]
             record.skipped = saved.skipped
             record.tool_type = saved.tool_type
             record.signature = saved.signature
-            record.extensions = list(saved.extensions)
+            record.extensions = saved.extensions
             record.dirty = saved.dirty
+        self._feed_record_snapshots = []
+        self._feed_record_saved = set()
         self._visible = None
 
     def _observe_feed(self, events: list[Event]) -> None:
@@ -521,6 +510,23 @@ class StreamDecoder:
                 self._tool_calls.append(_StreamToolCall(index=idx))
 
             record = self._tool_calls[idx]
+            if id(record) not in self._feed_record_saved:
+                self._feed_record_saved.add(id(record))
+                self._feed_record_snapshots.append(
+                    (
+                        record,
+                        _StreamToolCallSnapshot(
+                            id=record.id,
+                            name=record.name,
+                            fragments_len=len(record.fragments),
+                            skipped=record.skipped,
+                            tool_type=record.tool_type,
+                            signature=record.signature,
+                            extensions=record.extensions,
+                            dirty=record.dirty,
+                        ),
+                    )
+                )
             was_bound = bool(record.tool_type)
             call_id = call.get("id")
             if call_id is not None and not isinstance(call_id, str):
