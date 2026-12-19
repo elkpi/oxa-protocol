@@ -112,15 +112,17 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder {
 // chatRecordSnapshot restores one buffered tool record in place, so the
 // pointer identity the staged-extension maps rely on survives a rollback.
 type chatRecordSnapshot struct {
-	record        *streamToolCall
-	id, name      string
-	fragmentsLen  int
-	skipped       bool
-	isCustom      bool
-	bound         bool
-	signature     string
-	extensionsLen int
-	dirty         bool
+	record       *streamToolCall
+	id, name     string
+	fragmentsLen int
+	skipped      bool
+	isCustom     bool
+	bound        bool
+	signature    string
+	// extensions keeps the original slice: a failed chunk never calls
+	// finishToolExtensions, so this is the exact prefix to restore.
+	extensions []toolExtensionOccurrence
+	dirty      bool
 }
 
 // chatSnapshot holds the mutable decoder state one chunk may change
@@ -149,16 +151,16 @@ func (d *StreamDecoder) snapshot() chatSnapshot {
 	records := make([]chatRecordSnapshot, len(d.toolCalls))
 	for i, record := range d.toolCalls {
 		records[i] = chatRecordSnapshot{
-			record:        record,
-			id:            record.id,
-			name:          record.name,
-			fragmentsLen:  len(record.fragments),
-			skipped:       record.skipped,
-			isCustom:      record.isCustom,
-			bound:         record.bound,
-			signature:     record.signature,
-			extensionsLen: len(record.extensions),
-			dirty:         record.dirty,
+			record:       record,
+			id:           record.id,
+			name:         record.name,
+			fragmentsLen: len(record.fragments),
+			skipped:      record.skipped,
+			isCustom:     record.isCustom,
+			bound:        record.bound,
+			signature:    record.signature,
+			extensions:   record.extensions,
+			dirty:        record.dirty,
 		}
 	}
 	staged := make(map[string]*streamToolCall, len(d.stagedExtensions))
@@ -188,7 +190,7 @@ func (d *StreamDecoder) restore(s chatSnapshot) {
 		record.fragments = record.fragments[:snap.fragmentsLen]
 		record.skipped, record.isCustom, record.bound = snap.skipped, snap.isCustom, snap.bound
 		record.signature = snap.signature
-		record.extensions = record.extensions[:snap.extensionsLen]
+		record.extensions = snap.extensions
 		record.dirty = snap.dirty
 	}
 	d.toolCalls = d.toolCalls[:len(s.records)]
@@ -217,11 +219,11 @@ func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 	before := len(d.losses)
 	s := d.snapshot()
 	events, err := d.feed(chunk)
-	d.finishToolExtensions(before)
 	if err != nil {
 		d.restore(s)
 		return nil, err
 	}
+	d.finishToolExtensions(before)
 	return events, nil
 }
 

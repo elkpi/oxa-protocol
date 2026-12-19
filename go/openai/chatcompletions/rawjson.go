@@ -507,7 +507,6 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	s := d.snapshot()
 	events, err := d.feed(&chunk)
 	if err != nil {
-		d.finishToolExtensions(before)
 		d.restore(s)
 		return nil, err
 	}

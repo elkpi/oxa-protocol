@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -163,5 +164,62 @@ func TestChatDuplicateFinishCommitsNothing(t *testing.T) {
 	}
 	if len(d.Losses()) != 0 {
 		t.Fatal("failed batch committed losses")
+	}
+}
+
+func TestChatStagedExtensionRollbackDoesNotPanic(t *testing.T) {
+	declare := `{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","extra_content":{"google":{"thought_signature":"T"}}}]}}]}`
+	for _, typed := range []bool{false, true} {
+		d := NewStreamDecoder(WithSignatureBindings(), WithExpectedSignatureOrigin(ir.SignatureOriginGenerateContent))
+		feed := func(raw string) error {
+			if typed {
+				var chunk Chunk
+				if err := json.Unmarshal([]byte(raw), &chunk); err != nil {
+					return err
+				}
+				_, err := d.Feed(&chunk)
+				return err
+			}
+			_, err := d.FeedJSON([]byte(raw))
+			return err
+		}
+		if err := feed(declare); err != nil {
+			t.Fatalf("typed=%v declare: %v", typed, err)
+		}
+		// The slot binds in the same chunk that fails: restore must not
+		// touch extensions finishToolExtensions would have cleared.
+		for _, raw := range []string{
+			`{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}},{"index":0,"id":"other"}]}}]}`,
+			`{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}},{"index":5,"id":"x"}]}}]}`,
+		} {
+			if err := feed(raw); err == nil {
+				t.Fatalf("typed=%v expected an error", typed)
+			}
+		}
+		// After rollback the slot is still unbound; a clean retry commits.
+		if err := feed(`{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}}]}}]}`); err != nil {
+			t.Fatalf("typed=%v retry: %v", typed, err)
+		}
+		if err := feed(`{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`); err != nil {
+			t.Fatalf("typed=%v finish: %v", typed, err)
+		}
+		events, err := d.Flush()
+		if err != nil {
+			t.Fatalf("typed=%v flush: %v", typed, err)
+		}
+		signed := 0
+		for _, event := range events {
+			if start, ok := event.(ir.ContentBlockStart); ok {
+				if tool, ok := start.Block.(ir.ToolUseBlock); ok && tool.Signature == "T" {
+					signed++
+				}
+			}
+		}
+		if signed != 1 {
+			t.Fatalf("typed=%v signed calls = %d, want 1", typed, signed)
+		}
+		if len(d.SignatureBindings()) != 1 {
+			t.Fatalf("typed=%v bindings = %d, want 1", typed, len(d.SignatureBindings()))
+		}
 	}
 }
