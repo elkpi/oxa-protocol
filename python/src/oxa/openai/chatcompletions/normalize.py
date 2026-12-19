@@ -35,6 +35,7 @@ from oxa.ir import (
     AudioSource,
     ImageBlock,
     Loss,
+    SignatureGate,
     SystemBlock,
     TextBlock,
     ThinkingBlock,
@@ -48,6 +49,7 @@ from oxa.ir import (
     CompactionItemBlock,
     ServerToolUseBlock,
     WebSearchToolResultBlock,
+    request_signature_ref,
 )
 from oxa.ir import (
     Message as IrMessage,
@@ -726,7 +728,12 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
 
 
 def encode_assistant_message(
-    blocks: list[Block], path: str, gemini_compat_output: bool = False
+    blocks: list[Block],
+    path: str,
+    gemini_compat_output: bool = False,
+    *,
+    signature_gate: SignatureGate | None = None,
+    message_index: int = -1,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """N-CC-9 renders assistant text and tool_use blocks."""
     out: dict[str, Any] = {"role": ROLE_ASSISTANT}
@@ -814,7 +821,22 @@ def encode_assistant_message(
             call: dict[str, Any] = {"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}}
             if block.signature:
                 if gemini_compat_output:
-                    call["extra_content"] = {"google": {"thought_signature": block.signature}}
+                    if signature_gate is not None:
+                        resolved, gate_loss = signature_gate.resolve(
+                            request_signature_ref(message_index, index),
+                            block,
+                            f"{path}[{index}]",
+                        )
+                        if gate_loss is not None:
+                            losses.append(gate_loss)
+                        elif resolved:
+                            call["extra_content"] = {
+                                "google": {"thought_signature": resolved}
+                            }
+                    else:
+                        call["extra_content"] = {
+                            "google": {"thought_signature": block.signature}
+                        }
                 else:
                     losses.append(
                         loss(

@@ -23,12 +23,16 @@ from oxa.ir import (
     MessageDone,
     MessageStart,
     OutputTokensDetails,
+    SignatureBinding,
+    SignatureCollector,
+    SignatureOrigin,
     TextBlock,
     TextDelta,
     ThinkingBlock,
     ThinkingDelta,
     ToolUseBlock,
     Usage,
+    is_signature_origin,
 )
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import TOOL_TYPE_FUNCTION
@@ -93,9 +97,18 @@ class StreamDecoder:
         "_usage",
         "_flushed",
         "_tool_calls",
+        "_collect_signature_bindings",
+        "_expected_signature_origin",
+        "_signature_collector",
     )
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(
+        self,
+        table: Table | None = None,
+        *,
+        signature_bindings: bool = False,
+        expected_signature_origin: SignatureOrigin | None = None,
+    ) -> None:
         self._table = table
         self._losses: list[Loss] = []
         self._started = False
@@ -124,6 +137,27 @@ class StreamDecoder:
         self._fresh: list[tuple[int, Loss]] = []
         self._fresh_seen: set[int] = set()
         self._dropped_paths: list[str] = []
+        self._collect_signature_bindings = signature_bindings
+        self._expected_signature_origin = expected_signature_origin
+        self._signature_collector: SignatureCollector | None = None
+
+    def signature_bindings(self) -> list[SignatureBinding]:
+        if self._signature_collector is None:
+            return []
+        return self._signature_collector.bindings()
+
+    def _observe(self, events: list[Event]) -> None:
+        if not self._collect_signature_bindings:
+            return
+        if self._signature_collector is None:
+            origin = self._expected_signature_origin
+            if origin is not None and is_signature_origin(origin):
+                self._signature_collector = SignatureCollector(origin)
+        if self._signature_collector is not None:
+            self._signature_collector.observe(events)
+
+    def _observe_feed(self, events: list[Event]) -> None:
+        self._observe(events)
 
     def _push_fresh(self, index: int, item: Loss) -> None:
         if index in self._fresh_seen:
@@ -545,4 +579,5 @@ class StreamDecoder:
             )
         )
         events.append(MessageDone())
+        self._observe(events)
         return events

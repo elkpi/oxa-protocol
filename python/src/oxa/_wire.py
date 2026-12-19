@@ -493,6 +493,9 @@ def audit_feed(face: str):
                 if is_skipped:
                     audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
                 self._losses[before:] = _merge(self._losses[before:], audited, positions)
+                observe_feed = getattr(self, "_observe_feed", None)
+                if observe_feed is not None:
+                    observe_feed(events)
                 return events
             finally:
                 finish_extensions = getattr(self, "_finish_tool_extensions", None)

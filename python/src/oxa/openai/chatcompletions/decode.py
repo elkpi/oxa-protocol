@@ -38,6 +38,8 @@ from oxa.ir import (
     ResponseFormatJsonObject,
     ResponseFormatJsonSchema,
     ResponseFormatText,
+    SignatureBinding,
+    SignatureOrigin,
     SystemBlock,
     TextBlock,
     ThinkingBlock,
@@ -46,6 +48,8 @@ from oxa.ir import (
     ToolChoice,
     TOOL_CHOICE_AUTO,
     Usage,
+    is_signature_origin,
+    response_signature_bindings,
 )
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -624,3 +628,38 @@ def decode_request_json(raw_text: str, table: Table | None = None) -> tuple[Requ
 def decode_response_json(raw_text: str, table: Table | None = None) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_response(document.data, document, table)
+
+
+def _declared_bindings(
+    response: Response, expected_signature_origin: SignatureOrigin | None
+) -> list[SignatureBinding]:
+    if not is_signature_origin(expected_signature_origin):
+        return []
+    assert expected_signature_origin is not None
+    return response_signature_bindings(response, expected_signature_origin)
+
+
+def decode_response_with_signature_bindings(
+    wire: dict[str, Any],
+    raw_text: str = "",
+    table: Table | None = None,
+    *,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response`` plus bindings when the compatibility channel's
+    origin is explicitly declared (spec/10 N-CC-18)."""
+    response, losses = decode_response(wire, raw_text, table)
+    bindings = _declared_bindings(response, expected_signature_origin)
+    return response, bindings, losses
+
+
+def decode_response_json_with_signature_bindings(
+    raw_text: str,
+    table: Table | None = None,
+    *,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response_json`` plus declared compatibility signature bindings."""
+    response, losses = decode_response_json(raw_text, table)
+    bindings = _declared_bindings(response, expected_signature_origin)
+    return response, bindings, losses
