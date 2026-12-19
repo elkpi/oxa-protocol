@@ -81,8 +81,58 @@ class AnthropicSignatureDecodeTest(unittest.TestCase):
         _, bindings, _ = decode_response_json_with_signature_bindings(unsigned)
         self.assertEqual(bindings, [])
 
+    def test_non_string_wire_signature_is_a_structural_error(self) -> None:
+        for signature in (5, True, {"a": 1}):
+            wire = (
+                '{"id":"r","model":"m","content":[{"type":"thinking","thinking":"Check",'
+                f'"signature":{json.dumps(signature)}}},'
+                '{"type":"text","text":"Warm"}],'
+                '"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}'
+            )
+            with self.subTest(signature=signature):
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    decode_response_json(wire)
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    decode_response_json_with_signature_bindings(wire)
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    decode_response_with_signature_bindings(json.loads(wire))
+
 
 class AnthropicSignatureStreamTest(unittest.TestCase):
+    def test_non_string_stream_signature_is_a_structural_error(self) -> None:
+        head = (
+            '{"type":"message_start","message":{"id":"r","model":"m",'
+            '"content":[],"usage":{"input_tokens":1,"output_tokens":0}}}'
+        )
+        for enabled in (True, False):
+            with self.subTest(collector=enabled):
+                decoder = StreamDecoder(signature_bindings=enabled)
+                decoder.feed_json(head)
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    decoder.feed_json(
+                        '{"type":"content_block_start","index":0,'
+                        '"content_block":{"type":"thinking","thinking":"","signature":5}}'
+                    )
+                # The slot was never consumed: a valid start still binds.
+                decoder.feed_json(
+                    '{"type":"content_block_start","index":0,'
+                    '"content_block":{"type":"thinking","thinking":""}}'
+                )
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    decoder.feed_json(
+                        '{"type":"content_block_delta","index":0,'
+                        '"delta":{"type":"signature_delta","signature":{"a":1}}}'
+                    )
+                decoder.feed_json(
+                    '{"type":"content_block_delta","index":0,'
+                    '"delta":{"type":"signature_delta","signature":"ANTH_SIG"}}'
+                )
+                decoder.feed_json('{"type":"content_block_stop","index":0}')
+                bindings = decoder.signature_bindings()
+                if enabled:
+                    self.assertEqual(len(bindings), 1)
+                else:
+                    self.assertEqual(bindings, [])
     def test_stream_collector_publishes_after_signature_delta_and_stop(self) -> None:
         frames = [
             '{"type":"message_start","message":{"id":"r","model":"m",'
