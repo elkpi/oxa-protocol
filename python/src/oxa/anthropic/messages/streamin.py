@@ -224,6 +224,11 @@ class StreamDecoder:
                 return []
 
             if b_kind == BLOCK_TYPE_THINKING:
+                start_signature = block.get("signature")
+                if start_signature is not None and not isinstance(start_signature, str):
+                    raise ValueError(
+                        f"anthropic: content_block_start[{index}].content_block.signature must be a string"
+                    )
                 self._next_index += 1
                 self._block_open = True
                 self._open_tool = False
@@ -338,11 +343,14 @@ class StreamDecoder:
                 if d_kind == DELTA_TYPE_SIGNATURE_DELTA:
                     if self._thinking_signature_seen:
                         raise ValueError("anthropic: duplicate signature_delta")
+                    delta_signature = delta.get("signature", "")
+                    if not isinstance(delta_signature, str):
+                        raise ValueError("anthropic: signature_delta signature must be a string")
                     self._thinking_signature_seen = True
                     return [
                         ContentBlockDelta(
                             index=self._open_ir_index,
-                            delta=SignatureDelta(signature=delta.get("signature", "")),
+                            delta=SignatureDelta(signature=delta_signature),
                         )
                     ]
                 raise ValueError(f"anthropic: delta {d_kind!r} on thinking block")

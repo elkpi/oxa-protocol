@@ -369,9 +369,12 @@ def decode_block(
         block = RedactedThinkingBlock(data=data_val)
 
     elif kind == BLOCK_TYPE_THINKING:
+        signature_val = wire.get("signature")
+        if signature_val is not None and not isinstance(signature_val, str):
+            raise ValueError(f"anthropic: {path}.signature must be a string")
         block = ThinkingBlock(
             thinking=wire.get("thinking", ""),
-            signature=wire.get("signature"),
+            signature=signature_val,
         )
 
     elif kind == BLOCK_TYPE_IMAGE:
