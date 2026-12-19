@@ -11,6 +11,7 @@ from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
+    SIGNATURE_ORIGIN_GENERATE_CONTENT,
     STOP_END_TURN,
     STOP_MAX_TOKENS,
     STOP_OTHER,
@@ -25,6 +26,8 @@ from oxa.ir import (
     MessageDelta,
     MessageDone,
     MessageStart,
+    SignatureBinding,
+    SignatureCollector,
     SignatureDelta,
     TextBlock,
     TextDelta,
@@ -45,7 +48,9 @@ class GeminiStreamError(ValueError):
 class StreamDecoder:
     """Incrementally converts Gemini response chunks into ordered IR events."""
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(
+        self, table: Table | None = None, *, signature_bindings: bool = False
+    ) -> None:
         self._table = table
         self._id = ""
         self._model = ""
@@ -61,9 +66,19 @@ class StreamDecoder:
         self._usage = Usage()
         self._losses: list[Loss] = []
         self._loss_seen: set[str] = set()
+        self._signature_collector = (
+            SignatureCollector(SIGNATURE_ORIGIN_GENERATE_CONTENT)
+            if signature_bindings
+            else None
+        )
 
     def losses(self) -> list[Loss]:
         return list(self._losses)
+
+    def signature_bindings(self) -> list[SignatureBinding]:
+        if self._signature_collector is None:
+            return []
+        return self._signature_collector.bindings()
 
     def feed_json(self, raw_text: str) -> list[Event]:
         document = RawDocument(raw_text)
@@ -71,6 +86,14 @@ class StreamDecoder:
 
     def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
         document = RawDocument(raw_text) if raw_text else None
+        events = self._feed(chunk, document)
+        if self._signature_collector is not None:
+            self._signature_collector.observe(events)
+        return events
+
+    def _feed(
+        self, chunk: dict[str, Any], document: RawDocument | None
+    ) -> list[Event]:
         if self._done:
             raise GeminiStreamError("gemini: chunk after message_done")
         if self._flushed:
