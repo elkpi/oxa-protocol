@@ -370,6 +370,34 @@ class GeminiSignatureEncodeTest(unittest.TestCase):
         self.assertIn("carries no thought signature", losses[0].detail)
         self.assertNotIn("thoughtSignature", out["contents"][1]["parts"][0])
 
+    def test_empty_string_first_call_signature_reports_the_degraded_loss(self) -> None:
+        # An empty signature is not a signature (spec/schema: minLength 1);
+        # the first tool call reports the same degraded loss as a missing one,
+        # on the default path and under a gate. The default path keeps writing
+        # the verbatim empty string; a gate omission drops the field entirely.
+        for options, expect_written in (
+            ({}, True),
+            ({"expected_signature_origin": SIGNATURE_ORIGIN_GENERATE_CONTENT}, False),
+        ):
+            with self.subTest(options=options):
+                request = _request([_tool(signature="")])
+                out, losses = encode_request(request, **options)
+                self.assertIsNotNone(out)
+                assert out is not None
+                self.assertEqual(len(losses), 1)
+                self.assertEqual(losses[0].path, "messages[1].content[0]")
+                self.assertEqual(losses[0].reason, "degraded")
+                self.assertIn("carries no thought signature", losses[0].detail)
+                part = out["contents"][1]["parts"][0]
+                if expect_written:
+                    self.assertEqual(part["thoughtSignature"], "")
+                else:
+                    self.assertNotIn("thoughtSignature", part)
+        # A later call with an empty signature keeps the loss-free mapping.
+        request = _request([_tool(), _tool(id_="call_2", signature="")])
+        _out, losses = encode_request(request)
+        self.assertEqual(losses, [])
+
     def test_duplicate_call_ids_and_synthetic_ids_are_structural(self) -> None:
         request = _request([_tool(), _tool()])
         with self.assertRaisesRegex(ValueError, "duplicate"):
