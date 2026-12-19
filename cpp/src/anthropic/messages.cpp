@@ -2441,6 +2441,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         if (btype == BLOCK_TYPE_THINKING) {
+            std::optional<std::string> signature;
+            if (const auto* sig = cb->find("signature")) {
+                if (!sig->is_string()) {
+                    return invalid_argument(
+                        "anthropic: content_block_start[" + std::to_string(idx) +
+                        "].content_block.signature must be a string");
+                }
+                signature = sig->as_string();
+            }
             block_open_ = true;
             open_tool_ = false;
             open_thinking_ = true;
@@ -2451,15 +2460,6 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             std::string thinking;
             if (const auto* text = cb->find("thinking"); text && text->is_string()) {
                 thinking = text->as_string();
-            }
-            std::optional<std::string> signature;
-            if (const auto* sig = cb->find("signature")) {
-                if (!sig->is_string()) {
-                    return invalid_argument(
-                        "anthropic: content_block_start[" + std::to_string(idx) +
-                        "].content_block.signature must be a string");
-                }
-                signature = sig->as_string();
             }
             events.push_back(ir::ContentBlockStart{
                 open_ir_index_, ir::ThinkingBlock{std::move(thinking), std::move(signature)}});

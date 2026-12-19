@@ -180,15 +180,19 @@ void gate_tests() {
     CHECK(!unsigned_block.loss.has_value());
 
     // Foreign origin.
-    auto foreign = make_signature_gate(SIGNATURE_ORIGIN_INTERACTIONS, "gemini",
-                                       std::vector<SignatureBinding>{*binding}, std::nullopt);
+    auto foreign_binding = bind_signature(SIGNATURE_ORIGIN_INTERACTIONS,
+                                          request_signature_ref(1, 0), signed_call);
+    CHECK(foreign_binding.has_value());
+    auto foreign = make_signature_gate(
+        SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini",
+        std::vector<SignatureBinding>{*foreign_binding}, std::nullopt);
     CHECK(foreign.ok());
     auto rejected =
         foreign->resolve(request_signature_ref(1, 0), signed_call, "messages[1].content[0]");
     CHECK(rejected.signature.empty());
     CHECK(rejected.loss.has_value());
     CHECK(rejected.loss->detail ==
-          "signature origin \"generate_content\" is not accepted by target \"gemini\"");
+          "signature origin \"interactions\" is not accepted by target \"gemini\"");
 
     // An unknown origin token renders as "unknown".
     auto invalid = make_signature_gate(SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini", {},
