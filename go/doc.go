@@ -30,7 +30,8 @@
 package oxa
 
 // Version is the current release version of the oxa Go reference implementation.
-// v4.1.0 adds the optional Codex client-metadata inspector (spec/23) alongside
-// the existing protocol conversion faces. Every language wave passes the shared
-// 976-vector suite (spec/README).
-const Version = "4.1.0"
+// v4.1.1 adds the read-only Codex field catalog and key classifiers (spec/23)
+// alongside the Codex client-metadata inspector and the existing protocol
+// conversion faces. Every language wave passes the shared 976-vector suite
+// (spec/README).
+const Version = "4.1.1"
