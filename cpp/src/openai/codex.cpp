@@ -5,6 +5,7 @@
 #include "codex_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -15,8 +16,12 @@
 #include <vector>
 
 namespace oxa::openai::codex {
+
 namespace {
 
+constexpr std::string_view kDeclared = "declared";
+constexpr std::string_view kObserved = "observed";
+constexpr std::string_view kUnknown = "unknown";
 constexpr std::string_view kInvalid = "invalid_json";
 constexpr std::string_view kDuplicate = "duplicate_key";
 constexpr std::string_view kType = "type_mismatch";
@@ -28,6 +33,18 @@ constexpr std::string_view kBytes = "byte_limit";
 bool flat_known(std::string_view key) {
     return std::find(std::begin(fields::kFlat), std::end(fields::kFlat), key) != std::end(fields::kFlat);
 }
+
+template <std::size_t N>
+constexpr std::array<TurnField, N> make_turn_fields(
+    const std::array<std::pair<std::string_view, std::string_view>, N>& source) {
+    std::array<TurnField, N> result{};
+    for (std::size_t i = 0; i < N; ++i) {
+        result[i] = TurnField{source[i].first, source[i].second};
+    }
+    return result;
+}
+
+constexpr auto kTurnFields = make_turn_fields(fields::kTurn);
 
 std::string_view turn_type(std::string_view key) {
     for (const auto& [name, kind] : fields::kTurn) {
@@ -352,12 +369,13 @@ std::string_view collect_turn(std::string_view text, const Options& o, Report* r
     if (!err.empty()) return err;
     if (scanner.truncated()) return kFields;
     for (const auto& m : members) {
-        const auto expected = turn_type(m.key);
-        if (!expected.empty() && expected != "any" && expected != m.kind) return kType;
-        const char* classification = !expected.empty() ? "declared" : observed_turn(m.key) ? "observed" : "unknown";
+        const auto classified = classify_turn_key(m.key);
+        if (classified.classification == "declared" && classified.kind && *classified.kind != "any" &&
+            *classified.kind != m.kind)
+            return kType;
         if (const auto perr = push_field(*report, o,
-                                         {{"client_metadata", std::string(fields::kCarrier), m.key}, classification,
-                                          std::string(m.kind)});
+                                         {{"client_metadata", std::string(CARRIER), m.key},
+                                          std::string(classified.classification), std::string(m.kind)});
             !perr.empty()) return perr;
         if (m.key == "ui_locale" && o.include_ui_locale && m.kind == "string") {
             std::string value;
@@ -400,11 +418,11 @@ Report inspect(std::string_view raw, bool turn, const Options& o) {
     if (meta_scanner.truncated()) return failure(source, kFields);
     for (const auto& m : members) {
         if (m.kind != "string") return failure(source, kType);
-        if (const auto perr = push_field(report, o,
-                                         {{"client_metadata", m.key},
-                                          flat_known(m.key) ? "declared" : "unknown", "string"});
+        if (const auto perr = push_field(
+                report, o,
+                {{"client_metadata", m.key}, std::string(classify_flat_key(m.key).classification), "string"});
             !perr.empty()) return failure(source, perr);
-        if (m.key == fields::kCarrier) {
+        if (m.key == CARRIER) {
             // 内层字节预算先于载体解码（spec/23）：超限时不构造解码副本。
             if (m.size > limit(o.max_turn_bytes, 1 << 20)) return failure(source, kBytes);
             std::string turn_text;
@@ -425,6 +443,26 @@ Report inspect_request(std::string_view raw, const Options& options) {
 
 Report inspect_turn(std::string_view raw, const Options& options) {
     return inspect(raw, true, options);
+}
+
+FieldCatalog catalog() {
+    return FieldCatalog{
+        std::span<const std::string_view>(fields::kFlat),
+        std::span<const TurnField>(kTurnFields),
+        std::span<const std::string_view>(fields::kObservedTurn),
+    };
+}
+
+TurnClassification classify_turn_key(std::string_view key) {
+    const auto kind = turn_type(key);
+    if (!kind.empty()) return {kDeclared, kind, true};
+    if (observed_turn(key)) return {kObserved, std::nullopt, true};
+    return {kUnknown, std::nullopt, false};
+}
+
+FlatClassification classify_flat_key(std::string_view key) {
+    if (flat_known(key)) return {kDeclared, true};
+    return {kUnknown, false};
 }
 
 }  // namespace oxa::openai::codex

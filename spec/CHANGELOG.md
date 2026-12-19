@@ -14,6 +14,10 @@ precedence between spec, vectors, and schemas is defined in
 - Responses tool-container encoding (spec/11 N-R-15): every ordinary or custom tool renders exactly once. Grouping compares whole container path entries, grouped children render in encounter order, two containers that share a name but differ in `type` or `description` stay distinct, and a child name keeps the segment the container chain removes (falling back to its last dotted segment).
 - Vector format: a vector may declare `expected_omitted: true` for a conversion that must return losses and no output document; the tag `strict-schema` routes a request through the target's strict-schema encoder. The shared suite is 1004 vectors.
 
+## 4.1.1 - 2026-12-19
+
+- Spec/23 publishes a read-only Codex field catalog in all five implementations: the carrier key, declared flat and turn keys with declared kinds, and observed turn keys, plus payload-free key classifiers. Collections are sorted, value/read-only, match the inspector's classification, and membership/classification/kind changes are release-visible. Inspection reports, Responses conversion, IR, and loss behavior are unchanged.
+
 ## 4.1.0 - 2026-12-17
 
 - New optional, conversion-independent Codex client-metadata inspector (spec/23, profile 1): `inspect_request` / `inspect_turn` in all five implementations, a machine-readable field catalog (`docs/codex-metadata-fields.json`), and generated per-language field tables. Reports follow `spec/schema/codex-report.schema.json`; behavior is pinned by `testdata/codex-metadata.json`. Responses conversion, IR, and loss behavior are unchanged: `client_metadata` remains a single `unmapped-field` loss (spec/11 §3).

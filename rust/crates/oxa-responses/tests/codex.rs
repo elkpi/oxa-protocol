@@ -1,4 +1,7 @@
-use oxa_responses::codex::{Options, inspect_request, inspect_turn};
+use oxa_responses::codex::{
+    CARRIER, Field, FlatClassification, Options, TurnClassification, catalog, classify_flat_key,
+    classify_turn_key, inspect_request, inspect_turn,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -178,4 +181,275 @@ fn inspection_stays_independent_of_conversion() {
         oxa_responses::encode_request(&request, &oxa_responses::Config::default()).unwrap();
     let text = serde_json::to_string(&wire).unwrap();
     assert!(!text.contains("PRIVATE") && !text.contains("session_id") && text.contains("1.00"));
+}
+
+fn probe(kind: &str) -> &'static str {
+    match kind {
+        "string" | "any" => "\"probe\"",
+        "number" => "1",
+        "boolean" => "true",
+        "object" => "{}",
+        "array" => "[]",
+        "null" => "null",
+        _ => panic!("unexpected kind {kind}"),
+    }
+}
+
+fn inspect_turn_field(key: &str, value: &str) -> Field {
+    let raw = format!(
+        "{{{key_json}:{value}}}",
+        key_json = serde_json::to_string(key).unwrap()
+    );
+    let report = inspect_turn(&raw, &Options::default());
+    assert_eq!(report.code, None, "{key}");
+    assert_eq!(report.fields.len(), 1, "{key}");
+    report.fields.into_iter().next().unwrap()
+}
+
+fn inspect_request_field(key: &str, value: &str) -> Field {
+    let raw = format!(
+        "{{\"client_metadata\":{{{key_json}:{value}}}}}",
+        key_json = serde_json::to_string(key).unwrap()
+    );
+    let report = inspect_request(&raw, &Options::default());
+    assert_eq!(report.code, None, "{key}");
+    assert!(!report.fields.is_empty(), "{key}");
+    report.fields.into_iter().next().unwrap()
+}
+
+#[test]
+fn catalog_matches_manifest() {
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../../../docs/codex-metadata-fields.json")).unwrap();
+    let mut flat = Vec::new();
+    let mut turn = Vec::new();
+    let mut observed = Vec::new();
+    for group in manifest["groups"].as_array().unwrap() {
+        let path = group["path"].as_array().unwrap();
+        let classification = group["classification"].as_str().unwrap();
+        for (kind, bucket) in group.as_object().unwrap() {
+            if matches!(kind.as_str(), "path" | "classification" | "source") {
+                continue;
+            }
+            for name in bucket.as_array().unwrap() {
+                let name = name.as_str().unwrap().to_string();
+                if classification == "observed" {
+                    observed.push(name);
+                } else if path.len() == 1 {
+                    flat.push(name);
+                } else {
+                    turn.push((name, kind.clone()));
+                }
+            }
+        }
+    }
+    flat.sort();
+    turn.sort();
+    observed.sort();
+    let actual = catalog();
+    assert_eq!(
+        actual
+            .declared_flat
+            .iter()
+            .map(|key| key.to_string())
+            .collect::<Vec<_>>(),
+        flat
+    );
+    assert_eq!(
+        actual
+            .declared_turn
+            .iter()
+            .map(|field| (field.key.to_string(), field.kind.to_string()))
+            .collect::<Vec<_>>(),
+        turn
+    );
+    assert_eq!(
+        actual
+            .observed_turn
+            .iter()
+            .map(|key| key.to_string())
+            .collect::<Vec<_>>(),
+        observed
+    );
+}
+
+#[test]
+fn catalog_is_sorted_and_unique() {
+    fn check(name: &str, keys: Vec<&str>) {
+        for pair in keys.windows(2) {
+            assert!(pair[0] < pair[1], "{name}: {} after {}", pair[1], pair[0]);
+        }
+    }
+    let c = catalog();
+    check("declared_flat", c.declared_flat.to_vec());
+    check(
+        "declared_turn",
+        c.declared_turn.iter().map(|field| field.key).collect(),
+    );
+    for field in c.declared_turn {
+        assert!(
+            matches!(
+                field.kind,
+                "string" | "number" | "boolean" | "object" | "array" | "null" | "any"
+            ),
+            "{}: {}",
+            field.key,
+            field.kind
+        );
+    }
+    check("observed_turn", c.observed_turn.to_vec());
+}
+
+#[test]
+fn catalog_classifications_agree_with_inspector() {
+    let c = catalog();
+    for field in c.declared_turn {
+        assert_eq!(
+            classify_turn_key(field.key),
+            TurnClassification {
+                classification: "declared",
+                kind: Some(field.kind),
+                listed: true,
+            }
+        );
+        let inspected = inspect_turn_field(field.key, probe(field.kind));
+        assert_eq!(inspected.classification, "declared");
+        if field.kind != "any" {
+            assert_eq!(inspected.kind, field.kind);
+        }
+    }
+    for &key in c.observed_turn {
+        assert_eq!(
+            classify_turn_key(key),
+            TurnClassification {
+                classification: "observed",
+                kind: None,
+                listed: true,
+            }
+        );
+        assert_eq!(
+            inspect_turn_field(key, "\"probe\"").classification,
+            "observed"
+        );
+    }
+    for &key in c.declared_flat {
+        assert_eq!(
+            classify_flat_key(key),
+            FlatClassification {
+                classification: "declared",
+                listed: true,
+            }
+        );
+        let value = if key == CARRIER {
+            "\"{}\""
+        } else {
+            "\"probe\""
+        };
+        assert_eq!(inspect_request_field(key, value).classification, "declared");
+    }
+    for key in [
+        "parent_response_id",
+        CARRIER,
+        "UI_locale",
+        "ui_locale.",
+        "a.b",
+        "",
+    ] {
+        assert_eq!(
+            classify_turn_key(key),
+            TurnClassification {
+                classification: "unknown",
+                kind: None,
+                listed: false,
+            }
+        );
+        assert_eq!(
+            inspect_turn_field(key, "\"probe\"").classification,
+            "unknown"
+        );
+    }
+    for key in [
+        "ui_locale",
+        "request_kind",
+        "workspaces",
+        "UI_locale",
+        "a.b",
+        "",
+    ] {
+        assert_eq!(
+            classify_flat_key(key),
+            FlatClassification {
+                classification: "unknown",
+                listed: false,
+            }
+        );
+        assert_eq!(
+            inspect_request_field(key, "\"probe\"").classification,
+            "unknown"
+        );
+    }
+}
+
+#[test]
+fn classifiers_do_not_read_or_type_match_payloads() {
+    assert_eq!(
+        classify_turn_key("workspaces"),
+        TurnClassification {
+            classification: "declared",
+            kind: Some("object"),
+            listed: true,
+        }
+    );
+    assert_eq!(
+        inspect_turn("{\"workspaces\":\"wrong\"}", &Options::default()).code,
+        Some("type_mismatch")
+    );
+    assert_eq!(
+        classify_flat_key(CARRIER),
+        FlatClassification {
+            classification: "declared",
+            listed: true,
+        }
+    );
+    assert_eq!(
+        inspect_request(
+            "{\"client_metadata\":{\"x-codex-turn-metadata\":42}}",
+            &Options::default()
+        )
+        .code,
+        Some("type_mismatch")
+    );
+}
+
+#[test]
+fn carrier_constant_and_layers() {
+    assert_eq!(CARRIER, "x-codex-turn-metadata");
+    let report = inspect_request(
+        r#"{"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}"}}"#,
+        &Options::default(),
+    );
+    assert_eq!(report.code, None);
+    assert_eq!(
+        report.fields[1].path,
+        [
+            "client_metadata".to_string(),
+            CARRIER.to_string(),
+            "request_kind".to_string(),
+        ]
+    );
+    assert_eq!(
+        classify_flat_key(CARRIER),
+        FlatClassification {
+            classification: "declared",
+            listed: true,
+        }
+    );
+    assert_eq!(
+        classify_turn_key(CARRIER),
+        TurnClassification {
+            classification: "unknown",
+            kind: None,
+            listed: false,
+        }
+    );
 }

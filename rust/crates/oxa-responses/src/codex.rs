@@ -7,7 +7,102 @@ use std::fmt;
 // 键名来自 codex_fields.rs（scripts/generate-codex-fields.py），不在此手写。
 include!("codex_fields.rs");
 
+/// 内层 turn 元数据的载体键，值为 "x-codex-turn-metadata"（spec/23）。
+pub const CARRIER: &str = CARRIER_KEY;
+
 type Checked<T> = Result<T, &'static str>;
+
+const fn turn_fields<const N: usize>(entries: [(&'static str, &'static str); N]) -> [TurnField; N] {
+    let mut fields = [TurnField { key: "", kind: "" }; N];
+    let mut index = 0;
+    while index < N {
+        fields[index] = TurnField {
+            key: entries[index].0,
+            kind: entries[index].1,
+        };
+        index += 1;
+    }
+    fields
+}
+
+static TURN_FIELDS: [TurnField; TURN.len()] = turn_fields(TURN);
+
+/// 内层已声明键及其声明类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnField {
+    pub key: &'static str,
+    pub kind: &'static str,
+}
+
+/// 本次发布内置的 Codex 字段清单（spec/23）；三个集合按键名升序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldCatalog {
+    pub declared_flat: &'static [&'static str],
+    pub declared_turn: &'static [TurnField],
+    pub observed_turn: &'static [&'static str],
+}
+
+/// 内层键的分类结果；kind 只在 declared 时存在。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnClassification {
+    pub classification: &'static str,
+    pub kind: Option<&'static str>,
+    pub listed: bool,
+}
+
+/// 外层键的分类结果；外层没有 observed 分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlatClassification {
+    pub classification: &'static str,
+    pub listed: bool,
+}
+
+/// 返回本次发布内置的字段清单；返回静态只读视图。
+pub fn catalog() -> FieldCatalog {
+    FieldCatalog {
+        declared_flat: FLAT,
+        declared_turn: &TURN_FIELDS,
+        observed_turn: OBSERVED_TURN,
+    }
+}
+
+/// 按清单对内层 turn 键分类；不读取载荷，不做类型匹配，键名区分大小写。
+pub fn classify_turn_key(key: &str) -> TurnClassification {
+    if let Some(kind) = turn_type(key) {
+        return TurnClassification {
+            classification: "declared",
+            kind: Some(kind),
+            listed: true,
+        };
+    }
+    if OBSERVED_TURN.contains(&key) {
+        return TurnClassification {
+            classification: "observed",
+            kind: None,
+            listed: true,
+        };
+    }
+    TurnClassification {
+        classification: "unknown",
+        kind: None,
+        listed: false,
+    }
+}
+
+/// 按清单对外层 client_metadata 键分类；外层没有观测分类。
+pub fn classify_flat_key(key: &str) -> FlatClassification {
+    if FLAT.contains(&key) {
+        FlatClassification {
+            classification: "declared",
+            listed: true,
+        }
+    } else {
+        FlatClassification {
+            classification: "unknown",
+            listed: false,
+        }
+    }
+}
 
 /// 零使用默认上限；max_fields 可调高到硬上限，其余只能收紧。
 #[derive(Default, Deserialize)]
@@ -289,18 +384,20 @@ fn turn(raw: &str, o: &Options, report: &mut Report) -> Checked<()> {
             b't' | b'f' => "boolean",
             _ => "number",
         };
-        let classification = match turn_type(&key) {
-            Some(ty) if ty != "any" && ty != kind => return Err("type_mismatch"),
-            Some(_) => "declared",
-            None if OBSERVED_TURN.contains(&key.as_str()) => "observed",
-            None => "unknown",
-        };
+        let classified = classify_turn_key(&key);
+        if classified.classification == "declared"
+            && let Some(expected) = classified.kind
+            && expected != "any"
+            && expected != kind
+        {
+            return Err("type_mismatch");
+        }
         push_field(
             report,
             o,
             Field {
                 path: vec!["client_metadata".into(), CARRIER.into(), key.clone()],
-                classification,
+                classification: classified.classification,
                 kind,
             },
         )?;
@@ -329,11 +426,7 @@ fn request(raw: &str, o: &Options, report: &mut Report) -> Checked<()> {
         if !value.get().starts_with('"') {
             return Err("type_mismatch");
         }
-        let classification = if FLAT.contains(&key.as_str()) {
-            "declared"
-        } else {
-            "unknown"
-        };
+        let classification = classify_flat_key(&key).classification;
         let nested = key == CARRIER;
         push_field(
             report,

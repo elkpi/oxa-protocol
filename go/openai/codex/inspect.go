@@ -503,16 +503,13 @@ func (r *Report) turnMembers(raw []byte, o Options) string {
 		return "field_limit"
 	}
 	for _, m := range members {
-		f := Field{Type: m.kind, Classification: "unknown"}
+		f := Field{Type: m.kind}
 		f.Path = []string{"client_metadata", carrier, m.key}
-		if expected, ok := generatedTurnMap[m.key]; ok {
-			if expected != "any" && expected != f.Type {
-				return "type_mismatch"
-			}
-			f.Classification = "declared"
-		} else if generatedObservedSet[m.key] {
-			f.Classification = "observed"
+		classification, expected, _ := ClassifyTurnKey(m.key)
+		if classification == "declared" && expected != "any" && expected != f.Type {
+			return "type_mismatch"
 		}
+		f.Classification = classification
 		r.push(f, fieldLimit(o.MaxFields))
 		// 提取与分类相互独立：ui_locale 将来升级为 declared 仍可显式提取（spec/23）。
 		if isUILocale(m.key) && o.IncludeUILocale && f.Type == "string" {
@@ -563,11 +560,9 @@ func (r *Report) inspect(raw []byte, turn bool, o Options) (code string) {
 		if m.kind != "string" {
 			return "type_mismatch"
 		}
-		f := Field{Type: "string", Classification: "unknown"}
+		classification, _ := ClassifyFlatKey(m.key)
+		f := Field{Type: "string", Classification: classification}
 		f.Path = []string{"client_metadata", m.key}
-		if generatedFlatSet[m.key] {
-			f.Classification = "declared"
-		}
 		r.push(f, fieldLimit(o.MaxFields))
 		if m.key == carrier {
 			// 内层字节预算先于载体解码（spec/23）：超限时不构造解码副本。

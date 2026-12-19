@@ -113,6 +113,17 @@ int main() {
         return 1;
     }
 
+    const auto codex_catalog = oxa::openai::codex::catalog();
+    const auto codex_turn = oxa::openai::codex::classify_turn_key("workspaces");
+    const auto codex_flat = oxa::openai::codex::classify_flat_key(oxa::openai::codex::CARRIER);
+    if (codex_catalog.declared_turn.empty() || codex_turn.classification != "declared" ||
+        !codex_turn.kind || *codex_turn.kind != "object" || !codex_turn.listed ||
+        codex_flat.classification != "declared" || !codex_flat.listed ||
+        oxa::openai::codex::CARRIER != "x-codex-turn-metadata") {
+        std::cerr << "codex catalog failed\n";
+        return 1;
+    }
+
     std::cout << "cpp consumer: OK\n";
     return 0;
 }
