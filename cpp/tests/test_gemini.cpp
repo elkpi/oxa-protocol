@@ -291,6 +291,15 @@ void strict_edited_schema_keeps_untouched_numbers() {
     CHECK(text.find("\"maximum\":1.500") != std::string::npos);
 }
 
+void duplicate_synthetic_call_ids_across_turns_are_rejected() {
+    auto parsed = json::parse(
+        R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Q"}]},{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"weather","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"A"}]}]},{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"clock","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"B"}]}]}]})");
+    CHECK_MSG(parsed.ok(), parsed.status().to_string());
+    auto request = ir::load_request(*parsed);
+    CHECK_MSG(request.ok(), request.status().to_string());
+    CHECK(!google::gemini::encode_request(*request).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -298,6 +307,7 @@ int main() {
     invalid_tool_answer_turns_are_rejected();
     cross_turn_response_is_rejected();
     duplicate_call_ids_are_rejected();
+    duplicate_synthetic_call_ids_across_turns_are_rejected();
     function_response_preserves_compact_source();
     encode_rejects_invalid_audio();
     audio_validation_tests();
