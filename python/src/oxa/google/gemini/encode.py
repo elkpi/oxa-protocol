@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from oxa._wire import RawJSONObject
@@ -25,8 +26,14 @@ from oxa.ir import (
     Message,
     RefusalBlock,
     Request,
+    SIGNATURE_ORIGIN_GENERATE_CONTENT,
     Response,
     ResponseFormatJsonSchema,
+    SignatureBinding,
+    SignatureGate,
+    SignatureOptions,
+    SignatureOrigin,
+    SignatureRef,
     TextBlock,
     ThinkingBlock,
     Tool,
@@ -38,6 +45,7 @@ from oxa.ir import (
     validate_terminal,
     validate_usage,
     validate_audio_source_value,
+    request_signature_ref,
 )
 from oxa.ir.native import audio_native_omission_losses, validate_native_request
 from oxa.modelmap import Table
@@ -106,6 +114,31 @@ def _validate_audio_source(source: Any, loc: str) -> None:
         _fail(f"{loc}: {error}")
 
 
+def _gate_signature(
+    gate: SignatureGate | None,
+    refs: Sequence[SignatureRef | None] | None,
+    index: int,
+    block: TextBlock | ThinkingBlock | ToolUseBlock,
+    loc: str,
+    losses: list[Any],
+) -> str | None:
+    """Resolves a signature host through the request gate.
+
+    Without a gate the original signature wins; under a gate the returned
+    value is authoritative — an omitted signature stays omitted.
+    """
+    if gate is None:
+        return block.signature
+    ref = request_signature_ref(-1, -1)
+    candidate = refs[index] if refs is not None and index < len(refs) else None
+    if candidate is not None:
+        ref = candidate
+    resolved, gate_loss = gate.resolve(ref, block, loc)
+    if gate_loss is not None:
+        losses.append(gate_loss)
+    return resolved if resolved else None
+
+
 def _encode_parts(
     blocks: list[Block],
     path: str,
@@ -114,15 +147,20 @@ def _encode_parts(
     losses: list[Any],
     allow_audio: bool = False,
     original_paths: list[str] | None = None,
+    signature_gate: SignatureGate | None = None,
+    signature_refs: Sequence[SignatureRef | None] | None = None,
 ) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for i, block in enumerate(blocks):
         loc = original_paths[i] if original_paths is not None else f"{path}[{i}]"
         if isinstance(block, TextBlock):
+            signature = _gate_signature(
+                signature_gate, signature_refs, i, block, loc, losses
+            )
             if (
                 len(blocks) > 1
                 and block.text == ""
-                and not block.signature
+                and not signature
                 and not block.citations
                 and not block.native
             ):
@@ -139,13 +177,16 @@ def _encode_parts(
             for ann in block.native:
                 losses.append(_unmapped(f"{loc}.native.{ann.kind}", ann.kind))
             part: dict[str, Any] = {"text": block.text}
-            if block.signature is not None:
-                part["thoughtSignature"] = block.signature
+            if signature is not None:
+                part["thoughtSignature"] = signature
             parts.append(part)
         elif isinstance(block, ThinkingBlock):
+            signature = _gate_signature(
+                signature_gate, signature_refs, i, block, loc, losses
+            )
             part = {"text": block.thinking, "thought": True}
-            if block.signature is not None:
-                part["thoughtSignature"] = block.signature
+            if signature is not None:
+                part["thoughtSignature"] = signature
             parts.append(part)
         elif isinstance(block, AudioBlock):
             _validate_audio_source(block.source, loc)
@@ -240,13 +281,16 @@ def _encode_parts(
                     )
                 )
             saw_call[0] = True
+            signature = _gate_signature(
+                signature_gate, signature_refs, i, block, loc, losses
+            )
             args = _parse_object(block.input, f"{loc} functionCall args")
             call: dict[str, Any] = {"name": block.name, "args": _RawObject(args, block.input)}
             if not block.id.startswith(DEFAULT_TOOL_ID_PREFIX):
                 call["id"] = block.id
             part = {"functionCall": call}
-            if block.signature is not None:
-                part["thoughtSignature"] = block.signature
+            if signature is not None:
+                part["thoughtSignature"] = signature
             parts.append(part)
         elif isinstance(block, ToolResultBlock):
             call = calls.get(block.tool_use_id)
@@ -301,20 +345,23 @@ def _has_tool_result(blocks: list[Block]) -> bool:
     return any(isinstance(block, ToolResultBlock) for block in blocks)
 
 
-def _merge_same_role(messages: list[Message]) -> list[tuple[Message, list[str]]]:
-    out: list[tuple[Message, list[str]]] = []
+def _merge_same_role(
+    messages: list[Message],
+) -> list[tuple[Message, list[str], list[SignatureRef]]]:
+    out: list[tuple[Message, list[str], list[SignatureRef]]] = []
     for i, message in enumerate(messages):
         paths = [f"messages[{i}].content[{j}]" for j in range(len(message.content))]
+        refs = [request_signature_ref(i, j) for j in range(len(message.content))]
         if (
             out
             and out[-1][0].role == message.role
             and not (out[-1][0].role == "user" and _has_tool_result(out[-1][0].content))
         ):
-            previous, previous_paths = out[-1]
+            previous, previous_paths, previous_refs = out[-1]
             merged = Message(role=previous.role, content=[*previous.content, *message.content])
-            out[-1] = (merged, [*previous_paths, *paths])
+            out[-1] = (merged, [*previous_paths, *paths], [*previous_refs, *refs])
         else:
-            out.append((message, paths))
+            out.append((message, paths, refs))
     return out
 
 
@@ -613,8 +660,31 @@ def _encode_params(
     return generation or None
 
 
+def _build_signature_gate(
+    req: Request,
+    signature_bindings: Sequence[SignatureBinding] | None,
+    expected_signature_origin: SignatureOrigin | None,
+) -> SignatureGate | None:
+    options = SignatureOptions(
+        bindings=None if signature_bindings is None else tuple(signature_bindings),
+        expected_origin=expected_signature_origin,
+    )
+    if not options.enabled:
+        return None
+    try:
+        return options.request_gate(
+            req, SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini"
+        )
+    except ValueError as error:
+        raise GeminiEncodeError(str(error)) from error
+
+
 def encode_request_strict_schema(
-    req: Request, table: Table | None = None
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Any]]:
     """encode_request with strict schema handling (spec/24 N-SC-2).
 
@@ -629,7 +699,10 @@ def encode_request_strict_schema(
         tool_host,
     )
 
-    encode_request(req, table)
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    _encode_request(req, table, None, None, gate)
     plan = plan_strict_request(req, SCHEMA_TARGET_GEMINI, StrictOptions(
         response_format_name_required=False,
     ))
@@ -640,23 +713,39 @@ def encode_request_strict_schema(
         for index in range(len(plan.request.tools or []))
         if tool_host(plan, index)
     }
-    return _encode_request(plan.request, table, hosts, response_format_host(plan))
+    return _encode_request(
+        plan.request, table, hosts, response_format_host(plan), gate
+    )
 
 
 def encode_request_json_strict_schema(
-    req: Request, table: Table | None = None
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[str | None, list[Any]]:
     """[`encode_request_strict_schema`] rendered to JSON text. Each schema is
     written on the host the plan chose, and every verified schema source keeps
     its bytes on the document (N-SC-13)."""
-    wire, losses = encode_request_strict_schema(req, table)
+    wire, losses = encode_request_strict_schema(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     if wire is None:
         return None, losses
     return _dump_wire(wire, verbatim=True), losses
 
 
 def encode_request(
-    req: Request, table: Table | None = None, strict_schema: bool = False
+    req: Request,
+    table: Table | None = None,
+    strict_schema: bool = False,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face).
 
@@ -664,8 +753,16 @@ def encode_request(
     request and return no document.
     """
     if strict_schema:
-        return encode_request_strict_schema(req, table)
-    return _encode_request(req, table, None, None)
+        return encode_request_strict_schema(
+            req,
+            table,
+            signature_bindings=signature_bindings,
+            expected_signature_origin=expected_signature_origin,
+        )
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    return _encode_request(req, table, None, None, gate)
 
 
 def _encode_request(
@@ -673,6 +770,7 @@ def _encode_request(
     table: Table | None,
     tool_hosts: dict[int, str] | None,
     response_host: str | None,
+    signature_gate: SignatureGate | None = None,
 ) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
     try:
@@ -682,7 +780,7 @@ def _encode_request(
     losses: list[Any] = []
     calls = _index_calls(req)
     contents: list[dict[str, Any]] = []
-    for message, paths in _merge_same_role(req.messages):
+    for message, paths, refs in _merge_same_role(req.messages):
         role = "model" if message.role == "assistant" else "user"
         parts = _encode_parts(
             message.content,
@@ -692,6 +790,8 @@ def _encode_request(
             losses,
             message.role != "assistant",
             paths,
+            signature_gate,
+            refs,
         )
         contents.append({"role": role, "parts": parts})
 
@@ -766,14 +866,25 @@ def _encode_request(
     return out, losses
 
 
-def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Any]]:
+def encode_request_json(
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[str, list[Any]]:
     """Render a request as JSON while preserving opaque payload text.
 
     A tool schema keeps the serialization released in v4.0.0 — the parsed
     value — and the strict entry is the one that writes arrived bytes
     (spec/24 §13, N-SC-13).
     """
-    wire, losses = encode_request(req, table)
+    wire, losses = encode_request(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     return _dump_wire(wire), losses
 
 

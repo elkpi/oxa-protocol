@@ -29,6 +29,8 @@ from oxa.ir import (
     Params,
     Request,
     Response,
+    SIGNATURE_ORIGIN_GENERATE_CONTENT,
+    SignatureBinding,
     SystemBlock,
     TextBlock,
     ThinkingBlock,
@@ -37,6 +39,7 @@ from oxa.ir import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    response_signature_bindings,
 )
 from oxa.modelmap import Table
 
@@ -1164,3 +1167,21 @@ def decode_response_json(
     response, losses = decode_response(document.data, document.text, table)
     _order_json_losses(document, losses)
     return response, losses
+
+
+def decode_response_with_signature_bindings(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response`` plus the native GenerateContent signature bindings."""
+    response, losses = decode_response(wire, raw_text, table)
+    bindings = response_signature_bindings(response, SIGNATURE_ORIGIN_GENERATE_CONTENT)
+    return response, bindings, losses
+
+
+def decode_response_json_with_signature_bindings(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response_json`` plus the native GenerateContent signature bindings."""
+    response, losses = decode_response_json(raw_text, table)
+    bindings = response_signature_bindings(response, SIGNATURE_ORIGIN_GENERATE_CONTENT)
+    return response, bindings, losses
