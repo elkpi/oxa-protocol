@@ -181,7 +181,8 @@ def bind_signature(
     """Records the caller-asserted protocol for a signed block.
 
     Returns ``None`` for invalid positions, unknown origins, unknown hosts,
-    and unsigned blocks.
+    and unsigned blocks. A non-string signature on a supported host is a
+    structural error and raises ``ValueError``.
     """
     if (
         not is_signature_origin(origin)
