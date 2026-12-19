@@ -411,6 +411,23 @@ void collector_tests() {
     delta_collector.observe({ContentBlockStart{2, Block{TextBlock{"plain"}}}});
     delta_collector.observe({ContentBlockStop{2}});
     CHECK(delta_collector.bindings().size() == 1);
+
+    // bindings() returns an independent snapshot.
+    SignatureCollector snap_collector{std::string(SIGNATURE_ORIGIN_GENERATE_CONTENT)};
+    snap_collector.observe({ContentBlockStart{0, Block{tool_use("c", "f", "{}", "T")}},
+                            ContentBlockStop{0}});
+    const auto snapshot = snap_collector.bindings();
+    CHECK(snapshot.size() == 1);
+    snap_collector.observe({ContentBlockStart{1, Block{tool_use("d", "g", "{}", "U")}},
+                            ContentBlockStop{1}});
+    CHECK(snapshot.size() == 1);
+    CHECK(snap_collector.bindings().size() == 2);
+
+    // An unrecognized origin collects nothing.
+    SignatureCollector invalid_collector{std::string("google")};
+    invalid_collector.observe({ContentBlockStart{0, Block{tool_use("c", "f", "{}", "T")}},
+                               ContentBlockStop{0}});
+    CHECK(invalid_collector.bindings().empty());
 }
 
 }  // namespace
