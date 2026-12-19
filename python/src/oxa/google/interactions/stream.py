@@ -293,10 +293,12 @@ class StreamDecoder:
         index = event.get("index")
         if isinstance(index, bool) or not isinstance(index, int) or index < 0:
             raise InteractionsStreamError("interactions: step.start requires a non-negative index")
-        self._native_index = index
-        self._sig_seen = False
         step = _object(event.get("step"), "step")
         kind = _string(step.get("type"), "step.type")
+        # Commit state only after the event fully validates: a failed step.start
+        # leaves the decoder untouched, so the caller can correct and retry.
+        self._native_index = index
+        self._sig_seen = False
         if kind == "model_output":
             self._open = "text"
             return [ContentBlockStart(index=self._next, block=TextBlock(text=""))]

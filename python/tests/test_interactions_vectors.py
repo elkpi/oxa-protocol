@@ -310,6 +310,16 @@ class InteractionsVectorsTest(unittest.TestCase):
         with self.assertRaises(interactions.InteractionsStreamError):
             enc.apply(MessageDelta(stop_reason="end_turn", usage=Usage()))
 
+    def test_failed_step_start_commits_no_state(self) -> None:
+        decoder = StreamDecoder()
+        decoder.feed({"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}})
+        with self.assertRaises(interactions.InteractionsStreamError):
+            decoder.feed({"event_type": "step.start", "index": 0, "step": 5})
+        self.assertIsNone(decoder._native_index)
+        # A valid start still works after the failed one.
+        decoder.feed({"event_type": "step.start", "index": 0, "step": {"type": "model_output"}})
+        self.assertEqual(decoder._native_index, 0)
+
     def test_stream_decoder_rejects_signature_ordering(self) -> None:
         created = {"event_type": "interaction.created", "interaction": {"id": "r", "model": "m"}}
         stop = {"event_type": "step.stop", "index": 0}
