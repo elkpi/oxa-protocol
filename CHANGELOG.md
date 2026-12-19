@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 1004 vectors.
+  suite is 1012 vectors.
 
 - Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript,
   Rust, Python, and C++ provide explicit entries that carry a non-document
