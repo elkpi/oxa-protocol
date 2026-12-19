@@ -110,9 +110,11 @@ Gemini 写解析值；Anthropic、Interactions 与 IR 文档写紧凑的原始 t
 
 ## 签名工具回合
 
-使用 `decode_response_json_with_signature_bindings(...)` 同时取得响应和来源
-绑定。流式解码在 `StreamDecoder(..., signature_bindings=True)` 上开启，消费
-`feed` / `feed_json` 和 `flush` 后读取 `signature_bindings()`。快照只包含已
+四个面都提供 `decode_response_with_signature_bindings(...)` 同时取得响应和来源
+绑定，Gemini、Anthropic 与 Chat Completions 另有接收 JSON 文本的
+`decode_response_json_with_signature_bindings(...)`。流式解码在
+`StreamDecoder(..., signature_bindings=True)` 上开启，消费 `feed`（有
+`feed_json` 的面也可用）和 `flush` 后读取 `signature_bindings()`。快照只包含已
 关闭的块。绑定属于调用方，IR JSON 不保存它。
 
 例如，将 GenerateContent 响应的所有块按原序追加到 `req.messages`，再追加调用
