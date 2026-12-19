@@ -70,8 +70,8 @@ pub use schema_dialect::{
 pub use signature::{
     SignatureBinding, SignatureCollector, SignatureGate, SignatureOptions, SignatureOrigin,
     SignatureRef, SignatureSubject, bind_signature, block_signature, call_fingerprint,
-    request_signature_ref, response_signature_bindings, response_signature_ref,
-    signature_fingerprint, signature_subject, validate_tool_pairs,
+    encode_strict_request_with_signatures, request_signature_ref, response_signature_bindings,
+    response_signature_ref, signature_fingerprint, signature_subject, validate_tool_pairs,
 };
 pub use terminal::{
     Terminal, TerminalCategory, ToolCallPresence, classify_tool_calls, terminal_not_encodable_loss,

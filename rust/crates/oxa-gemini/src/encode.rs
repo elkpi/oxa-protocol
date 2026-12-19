@@ -1517,21 +1517,23 @@ pub fn encode_request_strict_schema_with_signatures(
     config: &Config,
     _schema_fallback_name: &str,
 ) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
-    let gate = options
-        .request_gate(request, oxa_ir::SignatureOrigin::GenerateContent, "gemini")
-        .map_err(|err| Error::new(err.to_string()))?;
-    encode_request_with_plan(request, config, None, gate.as_ref())?;
-    let plan = oxa_ir::plan_strict_request(
+    oxa_ir::encode_strict_request_with_signatures(
         request,
-        oxa_ir::SCHEMA_TARGET_GEMINI,
-        &oxa_ir::StrictOptions::default(),
+        options,
+        oxa_ir::SignatureOrigin::GenerateContent,
+        "gemini",
+        |planned| {
+            oxa_ir::plan_strict_request(
+                planned,
+                oxa_ir::SCHEMA_TARGET_GEMINI,
+                &oxa_ir::StrictOptions::default(),
+            )
+            .map_err(|err| Error::new(format!("gemini: {err}")))
+        },
+        |gate| encode_request_with_plan(request, config, None, gate).map(|_| ()),
+        |planned, plan, gate| encode_request_with_plan(planned, config, Some(plan), gate),
+        |err| Error::new(err.to_string()),
     )
-    .map_err(|err| Error::new(format!("gemini: {err}")))?;
-    let Some(planned) = plan.request.clone() else {
-        return Ok((None, plan.losses));
-    };
-    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan), gate.as_ref())?;
-    Ok((Some(wire), losses))
 }
 
 /// [`encode_request_json_strict_schema`] under checked signature replay.

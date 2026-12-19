@@ -10,6 +10,7 @@ use crate::event::{Delta, Event};
 use crate::loss::{Loss, LossReason};
 use crate::request::{Block, Request};
 use crate::response::Response;
+use crate::schema_dialect::StrictRequestPlan;
 
 /// The replay protocol a signature credential belongs to (spec/01 §3.10).
 /// The set is closed; unknown tokens cannot be represented, so a diagnostic
@@ -258,6 +259,41 @@ impl SignatureOptions {
             self.expected_origin,
         )?))
     }
+}
+
+/// Runs the shared strict-schema pipeline for a checked request: gate
+/// construction, the face's structural probe (spec/24 N-SC-12), strict
+/// planning, the refusal early-return, and the planned encode. Each face
+/// supplies only its own plan, probe, and encode steps (spec/01 §3.10).
+///
+/// The probe's value is discarded so a structural error outranks a schema
+/// refusal; a refused plan returns `(None, refusal_losses)` and no document.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_strict_request_with_signatures<W, E>(
+    request: &Request,
+    options: &SignatureOptions,
+    target: SignatureOrigin,
+    target_name: &str,
+    plan: impl FnOnce(&Request) -> Result<StrictRequestPlan, E>,
+    probe: impl FnOnce(Option<&SignatureGate>) -> Result<(), E>,
+    encode: impl FnOnce(
+        &Request,
+        &StrictRequestPlan,
+        Option<&SignatureGate>,
+    ) -> Result<(W, Vec<Loss>), E>,
+    map_gate_error: impl FnOnce(Error) -> E,
+) -> Result<(Option<W>, Vec<Loss>), E> {
+    let gate = options
+        .request_gate(request, target, target_name)
+        .map_err(map_gate_error)?;
+    probe(gate.as_ref())?;
+    let plan = plan(request)?;
+    if plan.request.is_none() {
+        return Ok((None, plan.losses));
+    }
+    let planned = plan.request.as_ref().expect("checked above");
+    let (value, losses) = encode(planned, &plan, gate.as_ref())?;
+    Ok((Some(value), losses))
 }
 
 /// Validates INV-3/4 tool pairing before checked replay (spec/01 §3.10).

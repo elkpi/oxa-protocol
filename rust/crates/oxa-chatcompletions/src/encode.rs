@@ -112,20 +112,16 @@ pub fn encode_request_strict_schema_with_signatures(
     config: &Config,
     schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
-    let gate = options
-        .request_gate(
-            req,
-            oxa_ir::SignatureOrigin::GenerateContent,
-            "chatcompletions",
-        )
-        .map_err(|err| Error::new(err.to_string()))?;
-    encode_request_impl(req, config, gate.as_ref())?;
-    let plan = plan_strict(req, schema_fallback_name)?;
-    let Some(planned) = plan.request else {
-        return Ok((None, plan.losses));
-    };
-    let (wire, losses) = encode_request_impl(&planned, config, gate.as_ref())?;
-    Ok((Some(wire), losses))
+    oxa_ir::encode_strict_request_with_signatures(
+        req,
+        options,
+        oxa_ir::SignatureOrigin::GenerateContent,
+        "chatcompletions",
+        |planned| plan_strict(planned, schema_fallback_name),
+        |gate| encode_request_impl(req, config, gate).map(|_| ()),
+        |planned, _plan, gate| encode_request_impl(planned, config, gate),
+        |err| Error::new(err.to_string()),
+    )
 }
 
 /// [`encode_request_json_strict_schema`] under checked signature replay.
