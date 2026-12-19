@@ -140,7 +140,7 @@ interface ChatSnapshot {
   readonly stagedExtensionKeys: readonly Loss[];
   readonly resolutionQueue: readonly ToolCall[];
   readonly hidden: readonly Loss[];
-  readonly droppedPathsLength: number;
+  readonly droppedPaths: readonly string[];
   readonly visibleRevision: number;
 }
 
@@ -253,7 +253,7 @@ export class ChatCompletionsStreamDecoder {
       stagedExtensionKeys: [...this.#stagedExtensions.keys()],
       resolutionQueue: [...this.#resolutionQueue],
       hidden: [...this.#hidden],
-      droppedPathsLength: this.#droppedPaths.length,
+      droppedPaths: [...this.#droppedPaths],
       visibleRevision: this.#visibleRevision,
     };
   }
@@ -303,7 +303,7 @@ export class ChatCompletionsStreamDecoder {
     for (const entry of snapshot.hidden) this.#hidden.add(entry);
     for (const entry of [...this.#hidden])
       if (!snapshot.hidden.includes(entry)) this.#hidden.delete(entry);
-    this.#droppedPaths.length = snapshot.droppedPathsLength;
+    this.#droppedPaths = [...snapshot.droppedPaths];
     // Cached visible-loss views and one-shot snapshots predate the rollback;
     // reset both revision guards so the next Losses() call rebuilds instead
     // of returning the cleared snapshot.
