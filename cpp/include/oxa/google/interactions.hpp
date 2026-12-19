@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "oxa/json.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/status.hpp"
@@ -15,12 +16,28 @@ namespace oxa::google::interactions {
 // (spec/03 §2), applied on both directions.
 struct Options {
     modelmap::Table model_map;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion; ignored by non-streaming entries.
+    bool terminal_facts = false;
 };
 
 StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts = {});
+// Explicit decode entry with the native Interaction status as a non-document
+// terminal companion (spec/22 N-IX-13 Extended terminal entries).
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts = {});
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts = {});
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request,
+                                                      const Options& opts = {},
+                                                      std::string_view schema_fallback_name = {});
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts = {});
+// Explicit encode entry with a non-document terminal companion; refusal has
+// no Interactions equivalent and is refused with one response.status loss
+// (spec/22 N-IX-13 Extended terminal entries).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& response, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/22 §6).
 class StreamDecoder {
@@ -30,6 +47,7 @@ public:
     StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    const std::optional<ir::Terminal>& terminal() const noexcept { return terminal_; }
 
 private:
     StatusOr<std::vector<ir::Event>> feed_event(const json::Value& event, const std::string& kind);
@@ -55,6 +73,7 @@ private:
     int calls_ = 0;
     bool signature_seen_ = false;
     std::vector<ir::Loss> losses_;
+    std::optional<ir::Terminal> terminal_;
     Options opts_;
 };
 
@@ -81,6 +100,7 @@ private:
     bool started_ = false;
     bool finished_ = false;
     bool done_ = false;
+    bool call_blocks_seen_ = false;
     Options opts_;
 };
 

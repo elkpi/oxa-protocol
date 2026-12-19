@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-gemini-strict-schema-openapi-carrier",
+  "description": "A JSON Schema source outside the Gemini JSON Schema host's list falls back to the OpenAPI-subset host, where only the type spelling is rewritten; constraint keywords, the default, and number spellings survive (spec/23 R1, N-SC-9).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "chatcompletions"},
+  "target": {"protocol": "gemini"},
+  "input": {"model":"gemini-3-pro","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"shorten","parameters":{"type":"object","properties":{"q":{"type":"string","minLength":1,"default":"x"},"n":{"type":"integer","minimum":0.50}},"minProperties":1,"required":["q"]}}}],"response_format":{"type":"json_schema","json_schema":{"name":"reply","schema":{"type":"object","properties":{"a":{"type":"boolean"},"b":{"type":"number","maximum":3}},"required":["a"],"default":{"a":true}}}}},
+  "expected_output": {"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"shorten","parameters":{"type":"OBJECT","properties":{"q":{"type":"STRING","minLength":1,"default":"x"},"n":{"type":"INTEGER","minimum":0.50}},"minProperties":1,"required":["q"]}}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"a":{"type":"BOOLEAN"},"b":{"type":"NUMBER","maximum":3}},"required":["a"],"default":{"a":true}}}},
+  "expected_losses": [{"path": "params.response_format.name", "field": "name", "reason": "unmapped-field"}],
+  "tags": ["cross", "request", "tools", "response_format", "strict-schema", "n-sc-9"],
+  "provenance": {"doc_url": "https://aistudio.google.com/api-reference/caching", "retrieved": "2026-12-08"}
+}

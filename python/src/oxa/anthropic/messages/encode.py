@@ -83,6 +83,11 @@ from oxa.ir import (
     CompactionItemBlock,
     ServerToolUseBlock,
     WebSearchToolResultBlock,
+    Terminal,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -107,11 +112,64 @@ def _parse_definition_number(text: str) -> int | float:
     return float(text)
 
 
+def encode_request_strict_schema(
+    req: Request,
+    table: Table | None = None,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/24 N-SC-2).
+
+    Anthropic Messages needs no response format name.
+    """
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    encode_request(req, table)
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    return encode_request(plan.request, table)
+
+
+def encode_request_json_strict_schema(
+    req: Request,
+    table: Table | None = None,
+) -> tuple[str | None, list[Loss]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Every verified
+    schema source keeps its bytes on the document (N-SC-13)."""
+    from oxa._raw_schema import serialize_json_with_schema
+    from oxa._wire import dump_json
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    wire, losses = encode_request_strict_schema(req, table)
+    if wire is None:
+        return None, losses
+    # The plan rewrites schemas and carries the rewritten text as schema_raw;
+    # read the format off the planned request so the splice never writes back
+    # a source the plan replaced.
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    fmt = plan.request.params.response_format if plan.request and plan.request.params else None
+    if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
+        return serialize_json_with_schema(
+            wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw, verbatim=True
+        ), losses
+    return dump_json(wire, verbatim=True), losses
+
+
 def encode_request(
     req: Request,
     table: Table | None = None,
-) -> tuple[dict[str, Any], list[Loss]]:
-    """Converts an IR request to an Anthropic Messages wire request (IR → face)."""
+    strict_schema: bool = False,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """Converts an IR request to an Anthropic Messages wire request (IR → face).
+
+    strict_schema selects the spec/24 entry point, which may refuse the
+    request and return no document.
+    """
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     validate_native_request(req)
@@ -431,7 +489,12 @@ def encode_request(
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
-    """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。"""
+    """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。
+
+    A tool schema keeps the serialization released in v4.0.0 — compact text
+    with its tokens — and the strict entry is the one that writes arrived
+    bytes (spec/24 §13, N-SC-13).
+    """
     from oxa._raw_schema import serialize_json_with_schema
 
     from oxa._wire import dump_json
@@ -709,12 +772,11 @@ def input_from_ir_string(input_str: str, path: str) -> dict[str, Any]:
     trimmed = input_str.strip()
     if not (trimmed.startswith("{") and trimmed.endswith("}")):
         raise ValueError(f"anthropic: {path}.input must be a JSON object")
+    from oxa._wire import RawJSONObject
+
     try:
-        data = json.loads(trimmed)
-        if not isinstance(data, dict):
-            raise ValueError(f"anthropic: {path}.input must be a JSON object")
-        return data
-    except json.JSONDecodeError as exc:
+        return RawJSONObject(trimmed, f"{path}.input")
+    except ValueError as exc:
         raise ValueError(f"anthropic: {path}.input is not valid JSON") from exc
 
 
@@ -1231,3 +1293,28 @@ def encode_stop_reason(stop: str, seq: str | None) -> tuple[str, str | None]:
     if stop == STOP_REFUSAL:
         return STOP_REASON_REFUSAL, None
     raise ValueError(f"anthropic: stop reason {stop!r} has no Anthropic equivalent")
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/12, spec/22).
+
+    Anthropic Messages represents only ``completed``, ``requires_action``, and
+    ``refusal`` here; other categories are refused with one loss.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    validate_usage(resp.usage)
+    category = terminal.category
+    if category in ("completed", "refusal"):
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise ValueError(
+                "anthropic: requires_action terminal has no tool call block"
+            )
+        if not presence.function_like:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    return None, [terminal_not_encodable_loss(terminal)]

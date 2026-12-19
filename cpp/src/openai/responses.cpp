@@ -728,6 +728,46 @@ std::pair<std::optional<ir::ToolChoice>, std::vector<ir::Loss>> decode_tool_choi
                             "Responses tool_choice has no IR equivalent")}};
 }
 
+// Terminal-related members are typed by the protocol: a known member with
+// the wrong shape is a structural error, not an unrecognized value (spec/02
+// §4). A null member remains absent.
+Status validate_response_terminal_types(const json::Value& wire,
+                                        std::string_view prefix) {
+    const std::string root(prefix);
+    if (const auto* status = wire.find("status");
+        status != nullptr && !status->is_null() && !status->is_string()) {
+        return invalid_argument("responses: " + root + "status must be a string");
+    }
+    if (const auto* error = wire.find("error"); error != nullptr && !error->is_null()) {
+        if (!error->is_object()) {
+            return invalid_argument("responses: " + root + "error must be an object");
+        }
+        if (const auto* code = error->find("code");
+            code != nullptr && !code->is_null() && !code->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "error.code must be a string");
+        }
+        if (const auto* message = error->find("message");
+            message != nullptr && !message->is_null() && !message->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "error.message must be a string");
+        }
+    }
+    if (const auto* details = wire.find("incomplete_details");
+        details != nullptr && !details->is_null()) {
+        if (!details->is_object()) {
+            return invalid_argument("responses: " + root +
+                                    "incomplete_details must be an object");
+        }
+        if (const auto* reason = details->find("reason");
+            reason != nullptr && !reason->is_null() && !reason->is_string()) {
+            return invalid_argument("responses: " + root +
+                                    "incomplete_details.reason must be a string");
+        }
+    }
+    return ok_status();
+}
+
 std::pair<std::string, std::vector<ir::Loss>> decode_status(
     const json::Value& wire, bool has_tool_use, std::string_view prefix = "") {
     const std::string root(prefix);
@@ -770,7 +810,56 @@ std::pair<std::string, std::vector<ir::Loss>> decode_status(
             "failed Responses response carries no error object"));
         return {std::string(ir::STOP_OTHER), losses};
     }
+    losses.push_back(make_resp_loss(
+        root + "status", "status", ir::LOSS_UNMAPPED_VALUE,
+        "Responses status \"" + st + "\" has no IR equivalent"));
     return {std::string(ir::STOP_OTHER), losses};
+}
+
+// The companion is derived from the same validated response as the IR
+// projection (spec/11 Extended terminal entries).
+std::optional<ir::Terminal> derive_terminal(const json::Value& wire,
+                                            std::string_view stop) {
+    std::optional<std::string> status;
+    if (const auto* sv = wire.find("status"); sv != nullptr && sv->is_string()) {
+        status = sv->as_string();
+    }
+    if (stop == ir::STOP_REFUSAL) {
+        return ir::Terminal{std::string(ir::TERMINAL_REFUSAL), std::string("refusal")};
+    }
+    if (stop == ir::STOP_TOOL_USE) {
+        return ir::Terminal{std::string(ir::TERMINAL_REQUIRES_ACTION), status};
+    }
+    if (stop == ir::STOP_MAX_TOKENS) {
+        return ir::Terminal{std::string(ir::TERMINAL_INCOMPLETE),
+                            std::string("max_output_tokens")};
+    }
+    if (stop == ir::STOP_END_TURN || stop == ir::STOP_STOP_SEQUENCE) {
+        return ir::Terminal{std::string(ir::TERMINAL_COMPLETED), status};
+    }
+    if (stop != ir::STOP_OTHER) return std::nullopt;
+
+    if (const auto* err = wire.find("error"); err != nullptr && err->is_object()) {
+        return ir::Terminal{std::string(ir::TERMINAL_FAILED), std::string("failed")};
+    }
+    if (status.has_value() && *status == "failed") {
+        return ir::Terminal{std::string(ir::TERMINAL_FAILED), std::string("failed")};
+    }
+    if (status.has_value() && *status == "incomplete") {
+        std::optional<std::string> native;
+        if (const auto* details = wire.find("incomplete_details");
+            details != nullptr && details->is_object()) {
+            if (const auto* reason = details->find("reason");
+                reason != nullptr && reason->is_string()) {
+                if (reason->as_string() == "max_output_tokens" ||
+                    reason->as_string() == "content_filter") {
+                    native = reason->as_string();
+                }
+            }
+        }
+        return ir::Terminal{std::string(ir::TERMINAL_INCOMPLETE), std::move(native)};
+    }
+    return std::nullopt;
 }
 
 std::vector<ir::Block> decode_reasoning_summary(
@@ -1935,69 +2024,79 @@ inline std::optional<std::vector<ContainerEntry>> parse_container_path(const ir:
     return std::nullopt;
 }
 
+static bool same_container_entry(const ContainerEntry& a, const ContainerEntry& b) {
+    return a.type == b.type && a.name == b.name && a.description == b.description;
+}
+
+static std::string container_prefix(const std::vector<ContainerEntry>& path_stack, std::size_t depth) {
+    std::string prefix;
+    for (std::size_t idx = 0; idx <= depth && idx < path_stack.size(); ++idx) {
+        prefix += path_stack[idx].name;
+        prefix += '.';
+    }
+    return prefix;
+}
+
+static json::Value container_child(const ir::Tool& sub, const std::string& prefix) {
+    std::string stripped_name;
+    if (sub.name.starts_with(prefix)) {
+        stripped_name = sub.name.substr(prefix.size());
+    } else {
+        auto last_dot = sub.name.rfind('.');
+        stripped_name = last_dot != std::string::npos ? sub.name.substr(last_dot + 1) : sub.name;
+    }
+    bool has_defer = false;
+    for (const auto& ann : sub.native) {
+        if (ann.kind == "defer_loading" && ann.value == "true") has_defer = true;
+    }
+    if (sub.type == "custom") {
+        json::Value ct = json::Value::object();
+        ct.set("type", json::Value::string("custom"));
+        ct.set("name", json::Value::string(stripped_name));
+        if (sub.has_description && !sub.description.empty()) ct.set("description", json::Value::string(sub.description));
+        if (sub.format.has_value()) ct.set("format", *sub.format);
+        if (has_defer) ct.set("defer_loading", json::Value::boolean(true));
+        return ct;
+    }
+    json::Value ft = json::Value::object();
+    ft.set("type", json::Value::string("function"));
+    ft.set("name", json::Value::string(stripped_name));
+    if (sub.has_description && !sub.description.empty()) ft.set("description", json::Value::string(sub.description));
+    ft.set("parameters", sub.input_schema.is_null() ? json::Value::object() : sub.input_schema);
+    if (sub.strict.has_value()) ft.set("strict", json::Value::boolean(*sub.strict));
+    if (has_defer) ft.set("defer_loading", json::Value::boolean(true));
+    return ft;
+}
+
+// Grouping compares whole path entries, never the name alone: a tool whose
+// path ends at `depth` renders as a direct child of that container, and tools
+// sharing the next entry recurse into a nested container built from their
+// full path. Every tool renders exactly once, in encounter order (N-R-15).
 static json::Value build_nested_container(
     const std::vector<ContainerEntry>& path_stack,
-    std::size_t path_offset,
+    std::size_t depth,
     const std::vector<ir::Tool>& tools,
     std::size_t start,
     std::size_t count) {
-    const auto& curr = path_stack[path_offset];
-    if (path_offset + 1 == path_stack.size()) {
-        json::Value child_tools = json::Value::array();
-        for (std::size_t idx = 0; idx < count; ++idx) {
-            const auto& sub = tools[start + idx];
-            auto last_dot = sub.name.rfind('.');
-            std::string stripped_name = last_dot != std::string::npos ? sub.name.substr(last_dot + 1) : sub.name;
-            bool has_defer = false;
-            for (const auto& ann : sub.native) {
-                if (ann.kind == "defer_loading" && ann.value == "true") has_defer = true;
-            }
-            if (sub.type == "custom") {
-                json::Value ct = json::Value::object();
-                ct.set("type", json::Value::string("custom"));
-                ct.set("name", json::Value::string(stripped_name));
-                if (sub.has_description && !sub.description.empty()) ct.set("description", json::Value::string(sub.description));
-                if (sub.format.has_value()) ct.set("format", *sub.format);
-                if (has_defer) ct.set("defer_loading", json::Value::boolean(true));
-                child_tools.push_back(std::move(ct));
-            } else {
-                json::Value ft = json::Value::object();
-                ft.set("type", json::Value::string("function"));
-                ft.set("name", json::Value::string(stripped_name));
-                if (sub.has_description && !sub.description.empty()) ft.set("description", json::Value::string(sub.description));
-                ft.set("parameters", sub.input_schema.is_null() ? json::Value::object() : sub.input_schema);
-                if (sub.strict.has_value()) ft.set("strict", json::Value::boolean(*sub.strict));
-                if (has_defer) ft.set("defer_loading", json::Value::boolean(true));
-                child_tools.push_back(std::move(ft));
-            }
-        }
-        json::Value obj = json::Value::object();
-        obj.set("type", json::Value::string(curr.type));
-        obj.set("name", json::Value::string(curr.name));
-        if (curr.description.has_value()) {
-            obj.set("description", json::Value::string(*curr.description));
-        }
-        obj.set("tools", std::move(child_tools));
-        return obj;
-    }
-
-    // Multi-level
+    const auto& curr = path_stack[depth];
+    const std::string prefix = container_prefix(path_stack, depth);
     json::Value child_tools = json::Value::array();
     std::size_t k = 0;
     while (k < count) {
         auto sub_path = parse_container_path(tools[start + k]);
-        if (!sub_path.has_value() || sub_path->size() <= path_offset + 1) {
+        if (!sub_path.has_value() || sub_path->size() <= depth + 1) {
+            child_tools.push_back(container_child(tools[start + k], prefix));
             k++;
             continue;
         }
-        std::string next_name = (*sub_path)[path_offset + 1].name;
+        const ContainerEntry& next_entry = (*sub_path)[depth + 1];
         std::size_t m = k;
         while (m < count) {
             auto p = parse_container_path(tools[start + m]);
-            if (!p.has_value() || p->size() <= path_offset + 1 || (*p)[path_offset + 1].name != next_name) break;
+            if (!p.has_value() || p->size() <= depth + 1 || !same_container_entry((*p)[depth + 1], next_entry)) break;
             m++;
         }
-        child_tools.push_back(build_nested_container(path_stack, path_offset + 1, tools, start + k, m - k));
+        child_tools.push_back(build_nested_container(*sub_path, depth + 1, tools, start + k, m - k));
         k = m;
     }
     json::Value obj = json::Value::object();
@@ -2046,13 +2145,13 @@ static json::Value encode_responses_grouped_tools(
         auto container_path = parse_container_path(tool);
         auto dot_idx = tool.name.find('.');
         if (container_path.has_value() && !container_path->empty()) {
-            std::string top_name = (*container_path)[0].name;
+            const ContainerEntry& root = (*container_path)[0];
             std::size_t j = i;
             while (j < tools.size()) {
                 const auto& next_tool = tools[j];
                 if (next_tool.type == "native" || next_tool.type == "apply_patch") break;
                 auto next_path = parse_container_path(next_tool);
-                if (!next_path.has_value() || next_path->empty() || (*next_path)[0].name != top_name) break;
+                if (!next_path.has_value() || next_path->empty() || !same_container_entry((*next_path)[0], root)) break;
                 j++;
             }
             out.push_back(build_nested_container(*container_path, 0, tools, i, j - i));
@@ -2912,6 +3011,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::Value& wire,
                                                   const Options& opts) {
     if (!wire.is_object()) return invalid_argument("responses: response must be an object");
+    OXA_RETURN_IF_ERROR(validate_response_terminal_types(wire, ""));
     std::vector<ir::Loss> losses;
     ir::Response resp;
 
@@ -3143,6 +3243,22 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     return Conversion<ir::Response>{std::move(resp), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view schema_fallback_name) {
+    ir::StrictOptions strict;
+    strict.response_format_name_required = true;
+    strict.schema_fallback_name = std::string(schema_fallback_name);
+    strict.anonymous_name_loss_detail = "Responses requires a non-empty schema name";
+    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts) {
     auto result = decode_response_unchecked(wire, opts);
     if (!result.ok()) return result;
@@ -3154,6 +3270,45 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts) {
     OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
     return decode_response(v, opts);
+}
+
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    // A refusal signal takes priority over the envelope status when choosing
+    // both the companion and the returned stop reason (spec/11). A default
+    // entry keeps its old projection; the explicit entry must return a
+    // companion whose category agrees with the response stop reason.
+    std::string terminal_stop = conversion.value.stop_reason;
+    const auto* err = wire.find("error");
+    const bool has_error_object = err != nullptr && err->is_object();
+    const bool has_refusal =
+        std::any_of(conversion.value.content.begin(), conversion.value.content.end(),
+                    [](const ir::Block& block) {
+                        return std::holds_alternative<ir::RefusalBlock>(block);
+                    });
+    const std::string status =
+        [&wire]() {
+            const auto* status_value = wire.find("status");
+            return status_value != nullptr && status_value->is_string()
+                       ? status_value->as_string()
+                       : std::string();
+        }();
+    const bool recognized_status =
+        status == "completed" || status == "incomplete" || status == "failed";
+    if (!has_error_object && has_refusal && recognized_status) {
+        conversion.value.stop_reason = std::string(ir::STOP_REFUSAL);
+        terminal_stop = conversion.value.stop_reason;
+    }
+    return ir::TerminalConversion<ir::Response>{
+        std::move(conversion.value), derive_terminal(wire, terminal_stop),
+        std::move(conversion.losses)};
+}
+
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
+    return decode_response_with_terminal(v, opts);
 }
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
@@ -3423,6 +3578,73 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+
+    const auto finish = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        if (!ir::classify_tool_calls(resp.content).any) {
+            return invalid_argument(
+                "responses: requires_action terminal has no tool call block");
+        }
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_INCOMPLETE) {
+        const bool recognized =
+            terminal.native.has_value() &&
+            (*terminal.native == "max_output_tokens" ||
+             *terminal.native == "content_filter");
+        if (!recognized) return refuse();
+        ir::Response planned = resp;
+        planned.stop_reason = std::string(ir::STOP_END_TURN);
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(planned, opts));
+        encoded.value.set("status", json::Value::string("incomplete"));
+        json::Value details = json::Value::object();
+        details.set("reason", json::Value::string(*terminal.native));
+        encoded.value.set("incomplete_details", std::move(details));
+        return finish(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_FAILED) {
+        ir::Response planned = resp;
+        planned.stop_reason = std::string(ir::STOP_END_TURN);
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(planned, opts));
+        encoded.value.set("status", json::Value::string("failed"));
+        // A refusal part would otherwise decode back as refusal (the decoder
+        // gives refusal content priority when no error object is present); the
+        // error object keeps the failed terminal stable across a round-trip.
+        const bool has_refusal =
+            std::any_of(resp.content.begin(), resp.content.end(),
+                        [](const ir::Block& block) {
+                            return std::holds_alternative<ir::RefusalBlock>(block);
+                        });
+        if (has_refusal) {
+            json::Value error = json::Value::object();
+            error.set("code", json::Value::string("server_error"));
+            error.set("message", json::Value::string(""));
+            encoded.value.set("error", std::move(error));
+        }
+        return finish(std::move(encoded));
+    }
+    // cancelled and budget_exceeded have no Responses equivalent.
+    return refuse();
 }
 
 // ---- StreamDecoder --------------------------------------------------------
@@ -3822,6 +4044,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         std::string ptype;
         if (const auto* pt = part->find("type"); pt && pt->is_string()) ptype = pt->as_string();
         if (ptype != "output_text") {
+            if (opts_.terminal_facts && ptype == "refusal") refusal_seen_ = true;
             skipped_part_ = true;
             open_skipped_member_ = "content";
             // The part is carried as the event's `part` member and, on the
@@ -4272,6 +4495,23 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         const auto* resp = chunk.find("response");
         if (!resp || !resp->is_object()) return invalid_argument("responses: " + type + " without response");
+        OXA_RETURN_IF_ERROR(validate_response_terminal_types(*resp, "response."));
+
+        if (opts_.terminal_facts) {
+            const auto* status_value = resp->find("status");
+            if (status_value != nullptr && status_value->is_string() &&
+                !status_value->as_string().empty()) {
+                const std::string& status = status_value->as_string();
+                const bool valid =
+                    (type == "response.completed" && status == "completed") ||
+                    (type == "response.incomplete" && status == "incomplete") ||
+                    (type == "response.failed" && status == "failed");
+                if (!valid) {
+                    return invalid_argument("responses: " + type + " with status \"" +
+                                            status + "\"");
+                }
+            }
+        }
 
         if (const auto* out_arr = resp->find("output"); out_arr && out_arr->is_array()) {
             for (const auto& it : out_arr->as_array()) {
@@ -4331,7 +4571,33 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        bool snapshot_refusal = false;
+        if (opts_.terminal_facts) {
+            if (const auto* out_arr = resp->find("output"); out_arr && out_arr->is_array()) {
+                for (const auto& it : out_arr->as_array()) {
+                    const auto* it_type = it.find("type");
+                    if (!it_type || !it_type->is_string() ||
+                        it_type->as_string() != "message") {
+                        continue;
+                    }
+                    const auto* content = it.find("content");
+                    if (!content || !content->is_array()) continue;
+                    for (const auto& part : content->as_array()) {
+                        const auto* pt = part.find("type");
+                        if (pt && pt->is_string() && pt->as_string() == "refusal") {
+                            snapshot_refusal = true;
+                        }
+                    }
+                }
+            }
+        }
         auto [stop_reason, s_losses] = decode_status(*resp, tool_use_seen_, "response.");
+        if (opts_.terminal_facts && (refusal_seen_ || snapshot_refusal)) {
+            const auto* err = resp->find("error");
+            if (!(err != nullptr && err->is_object())) {
+                stop_reason = std::string(ir::STOP_REFUSAL);
+            }
+        }
 
         ir::Usage usage;
         if (const auto* uv = resp->find("usage"); uv && !uv->is_null()) {
@@ -4356,9 +4622,14 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        std::optional<ir::Terminal> terminal;
+        if (opts_.terminal_facts) {
+            terminal = derive_terminal(*resp, stop_reason);
+        }
         losses_.insert(losses_.end(), s_losses.begin(), s_losses.end());
         terminated_ = true;
-        events.push_back(ir::MessageDelta{stop_reason, std::nullopt, usage});
+        terminal_ = terminal;
+        events.push_back(ir::MessageDelta{stop_reason, std::nullopt, usage, std::move(terminal)});
         events.push_back(ir::MessageDone{});
         return events;
     }
@@ -5016,7 +5287,35 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     return std::make_pair(std::vector<json::Value>{std::move(event)}, std::vector<ir::Loss>{});
 }
 
-StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(const ir::MessageDelta& delta) {
+StatusOr<std::pair<std::optional<json::Value>, std::vector<ir::Loss>>> StreamEncoder::terminal(const ir::MessageDelta& delta) {
+    const ir::Terminal* companion = nullptr;
+    if (opts_.terminal_facts && delta.terminal.has_value()) {
+        OXA_RETURN_IF_ERROR(ir::validate_usage(delta.usage));
+        OXA_RETURN_IF_ERROR(ir::validate_terminal(*delta.terminal, delta.stop_reason));
+        companion = &*delta.terminal;
+        if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+            if (tool_calls_ == 0) {
+                return invalid_argument(
+                    "responses: requires_action terminal has no retained call");
+            }
+        } else if (companion->category == ir::TERMINAL_CANCELLED ||
+                   companion->category == ir::TERMINAL_BUDGET_EXCEEDED) {
+            return std::make_pair(
+                std::optional<json::Value>{std::nullopt},
+                std::vector<ir::Loss>{ir::terminal_not_encodable_loss(*companion)});
+        } else if (companion->category == ir::TERMINAL_INCOMPLETE) {
+            const bool recognized =
+                companion->native.has_value() &&
+                (*companion->native == "max_output_tokens" ||
+                 *companion->native == "content_filter");
+            if (!recognized) {
+                return std::make_pair(
+                    std::optional<json::Value>{std::nullopt},
+                    std::vector<ir::Loss>{ir::terminal_not_encodable_loss(*companion)});
+            }
+        }
+    }
+
     json::Value resp = json::Value::object();
     resp.set("id", json::Value::string(id_));
     resp.set("object", json::Value::string("response"));
@@ -5056,6 +5355,24 @@ StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(
     std::vector<ir::Loss> losses;
     json::Value event = json::Value::object();
 
+    if (companion != nullptr && companion->category == ir::TERMINAL_INCOMPLETE) {
+        resp.set("status", json::Value::string("incomplete"));
+        json::Value inc = json::Value::object();
+        inc.set("reason", json::Value::string(*companion->native));
+        resp.set("incomplete_details", std::move(inc));
+        event.set("type", json::Value::string("response.incomplete"));
+        event.set("response", std::move(resp));
+        return std::make_pair(std::optional<json::Value>{std::move(event)},
+                              std::move(losses));
+    }
+    if (companion != nullptr && companion->category == ir::TERMINAL_FAILED) {
+        resp.set("status", json::Value::string("failed"));
+        event.set("type", json::Value::string("response.failed"));
+        event.set("response", std::move(resp));
+        return std::make_pair(std::optional<json::Value>{std::move(event)},
+                              std::move(losses));
+    }
+
     if (delta.stop_reason == ir::STOP_END_TURN || delta.stop_reason == ir::STOP_TOOL_USE) {
         resp.set("status", json::Value::string("completed"));
         event.set("type", json::Value::string("response.completed"));
@@ -5086,7 +5403,8 @@ StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> StreamEncoder::terminal(
         return invalid_argument("responses: stop reason \"" + std::string(delta.stop_reason) + "\" has no Responses equivalent");
     }
 
-    return std::make_pair(std::move(event), std::move(losses));
+    return std::make_pair(std::optional<json::Value>{std::move(event)},
+                          std::move(losses));
 }
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
@@ -5122,9 +5440,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("responses: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_block_index_));
         }
-        next_block_index_++;
+        // Commit the block index only after the block is accepted, so a
+        // rejected structural start leaves the stream position unchanged.
+        const auto accept = [this]() { ++next_block_index_; };
         if (const auto* tb = std::get_if<ir::TextBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_text_block(cbs->index, *tb, ordinal));
+            accept();
             if (tb->signature && !tb->signature->empty()) {
                 active_block_->part_signature_reported = true;
                 res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
@@ -5133,26 +5454,33 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* ws = std::get_if<ir::WebSearchCallBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_web_search_block(cbs->index, *ws));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ci = std::get_if<ir::CompactionItemBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_compaction_block(cbs->index, *ci));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ec = std::get_if<ir::EncryptedContentBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_encrypted_content_block(cbs->index, *ec));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (std::holds_alternative<ir::RedactedThinkingBlock>(cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_redacted_block(cbs->index, ordinal));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_thinking_block(cbs->index, *thinking, ordinal));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_function_call_block(cbs->index, *tu));
+            accept();
+            ++tool_calls_;
             if (tu->signature && !tu->signature->empty()) {
                 active_block_->part_signature_reported = true;
                 res.second.push_back(make_resp_loss("events[" + std::to_string(ordinal) + "].block", "signature", ir::LOSS_UNMAPPED_FIELD, "Responses carries no signature on message content parts or function_call items"));
@@ -5161,14 +5489,19 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_custom_tool_call_block(cbs->index, *custom));
+            accept();
+            ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_apply_patch_call_block(cbs->index, *ap));
+            accept();
+            ++tool_calls_;
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         if (const auto* apr = std::get_if<ir::ApplyPatchToolResultBlock>(&cbs->block)) {
             OXA_ASSIGN_OR_RETURN(auto res, start_apply_patch_result_block(cbs->index, *apr));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(res.first), std::move(res.second)};
         }
         return invalid_argument("responses: ContentBlockStart carries unsupported block");
@@ -5322,6 +5655,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("responses: MessageDelta out of grammar order");
             }
             OXA_ASSIGN_OR_RETURN(auto terminal_result, terminal(*md));
+            if (!terminal_result.first.has_value()) {
+                delta_ = true;
+                return Conversion<std::vector<json::Value>>{
+                    {}, std::move(terminal_result.second)};
+            }
             std::vector<json::Value> out;
             if (active_item_.has_value()) {
                 if (active_item_->kind == OutputItemKind::Message) {
@@ -5333,9 +5671,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 }
             }
             auto res = std::move(terminal_result);
+            json::Value terminal_event = std::move(*res.first);
             // The terminal response was built before the items closed; fill its
             // output snapshot from the completed list exactly once.
-            if (auto* resp = res.first.find("response"); resp != nullptr && resp->is_object()) {
+            if (auto* resp = terminal_event.find("response"); resp != nullptr && resp->is_object()) {
                 json::Value output_arr = json::Value::array();
                 for (const auto& item : completed_) {
                     output_arr.push_back(item);
@@ -5343,7 +5682,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 resp->set("output", std::move(output_arr));
             }
             delta_ = true;
-            out.push_back(std::move(res.first));
+            out.push_back(std::move(terminal_event));
             return Conversion<std::vector<json::Value>>{std::move(out), std::move(res.second)};
         }();
         if (!result.ok()) {

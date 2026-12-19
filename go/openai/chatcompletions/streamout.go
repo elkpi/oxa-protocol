@@ -59,9 +59,12 @@ type StreamEncoder struct {
 	active          *streamEncodeBlock
 	nextIRIndex     int
 	nextNativeTool  int
-	toolSeen        bool
+	toolSeen        bool // a retained ordinary or custom call started
 	orderingDegrade bool
 	pendingTools    []*Chunk
+	terminalFacts   bool
+	terminalRefused bool
+	callBlocksSeen  bool // any call block, including ones the filter drops
 	finished        bool // MessageDelta applied
 	done            bool // MessageDone applied
 	geminiCompat    bool
@@ -72,7 +75,7 @@ type StreamEncoder struct {
 // WithGeminiCompatOutput opts tool-call signatures into extra_content, N-CC-18).
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models, geminiCompat: o.geminiCompatOutput}
+	return &StreamEncoder{models: o.models, geminiCompat: o.geminiCompatOutput, terminalFacts: o.terminalFacts}
 }
 
 // Apply pushes one IR event and returns the chunks it produces (possibly none:
@@ -334,13 +337,17 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		e.finished = true
 		chunks := append([]*Chunk(nil), e.pendingTools...)
 		e.pendingTools = nil
+		wireUsage, err := streamUsage(event.Usage)
+		if err != nil {
+			return nil, nil, err
+		}
 		chunks = append(chunks, &Chunk{
 			ID:      e.id,
 			Object:  ObjectChatCompletionChunk,
 			Created: 0,
 			Model:   e.model,
 			Choices: []ChoiceDelta{{Index: 0, Delta: DeltaPayload{}, FinishReason: &finish}},
-			Usage:   streamUsage(event.Usage),
+			Usage:   wireUsage,
 		})
 		return chunks, losses, nil
 
@@ -461,11 +468,15 @@ func unwrapIRString(raw json.RawMessage) (string, error) {
 	return value, nil
 }
 
-func streamUsage(usage ir.Usage) *UsageWire {
+func streamUsage(usage ir.Usage) (*UsageWire, error) {
+	total, err := ir.DerivedUsageTotal(usage.InputTokens, usage.OutputTokens)
+	if err != nil {
+		return nil, err
+	}
 	out := &UsageWire{
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
-		TotalTokens:      usage.InputTokens + usage.OutputTokens,
+		TotalTokens:      total,
 	}
 	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens != nil {
 		out.PromptTokensDetails = &PromptTokensDetailsWire{
@@ -477,7 +488,7 @@ func streamUsage(usage ir.Usage) *UsageWire {
 			ReasoningTokens: *usage.OutputTokensDetails.ReasoningTokens,
 		}
 	}
-	return out
+	return out, nil
 }
 
 func isMessageDone(ev ir.Event) bool {

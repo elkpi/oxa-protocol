@@ -6,7 +6,8 @@ use serde_json::Value;
 use oxa_ir::{
     Block, CustomToolFormat, CustomToolOutput, InputTokensDetails, Loss, LossReason,
     OutputTokensDetails, Params, ReasoningEffort, Request as IrRequest, Response as IrResponse,
-    ResponseFormat, Role, StopReason, ToolChoice, ToolChoiceMode, ToolType, Usage,
+    ResponseFormat, Role, StopReason, Terminal, TerminalCategory, ToolChoice, ToolChoiceMode,
+    ToolType, Usage,
 };
 
 use crate::config::Config;
@@ -825,6 +826,25 @@ fn non_empty(value: String) -> Option<String> {
 /// (object, item ids/status) are exempt from losses; usage.total_tokens is
 /// derived and therefore ignored.
 pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
+    decode_response_impl(wire, config, false)
+}
+
+/// Explicit decode entry returning the non-document terminal companion. The
+/// IR response and losses are unchanged; the companion is additive.
+pub fn decode_response_with_terminal(
+    wire: &Response,
+    config: &Config,
+) -> Result<(IrResponse, Option<Terminal>, Vec<Loss>), Error> {
+    let (response, losses) = decode_response_impl(wire, config, true)?;
+    let terminal = derive_terminal(wire, response.stop_reason);
+    Ok((response, terminal, losses))
+}
+
+fn decode_response_impl(
+    wire: &Response,
+    config: &Config,
+    allow_unknown_status: bool,
+) -> Result<(IrResponse, Vec<Loss>), Error> {
     let mut losses = Vec::new();
     let mut compactions = Vec::new();
     let mut thinkings = Vec::new();
@@ -1106,7 +1126,8 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
             )),
         }
     }
-    let (mut stop_reason, status_losses) = decode_status(wire, has_tool_use, "")?;
+    let (mut stop_reason, status_losses) =
+        decode_status_mode(wire, has_tool_use, "", allow_unknown_status)?;
     losses.extend(status_losses);
     let mut content = compactions;
     content.extend(thinkings);
@@ -1114,6 +1135,19 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
     content.extend(calls);
     let has_refusal = content.iter().any(|b| matches!(b, Block::Refusal { .. }));
     if has_refusal && stop_reason == StopReason::EndTurn {
+        stop_reason = StopReason::Refusal;
+    }
+    // The explicit entry treats refusal content as a refusal signal for a
+    // recognized envelope status; a non-refusal error keeps precedence
+    // (spec/11 extended terminal table). An unknown status keeps `other`.
+    if allow_unknown_status
+        && has_refusal
+        && wire.error.is_none()
+        && matches!(
+            wire.status.as_str(),
+            STATUS_COMPLETED | STATUS_INCOMPLETE | STATUS_FAILED
+        )
+    {
         stop_reason = StopReason::Refusal;
     }
     if !has_refusal
@@ -1245,6 +1279,7 @@ fn decode_responses_tool_item(
 
     if kind == crate::types::TOOL_TYPE_APPLY_PATCH {
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::ApplyPatch),
             name: String::new(),
             description: None,
@@ -1352,6 +1387,7 @@ fn decode_responses_tool_item(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Custom),
             name: final_name,
             description: desc,
@@ -1439,6 +1475,7 @@ fn decode_responses_tool_item(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: final_name,
             description: desc,
@@ -1482,6 +1519,7 @@ fn decode_responses_tool_item(
         };
 
         return Ok(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Native),
             name: tool_name.to_string(),
             description: None,
@@ -1548,6 +1586,15 @@ pub(crate) fn decode_status(
     has_tool_use: bool,
     prefix: &str,
 ) -> Result<(StopReason, Vec<Loss>), Error> {
+    decode_status_mode(wire, has_tool_use, prefix, false)
+}
+
+fn decode_status_mode(
+    wire: &Response,
+    has_tool_use: bool,
+    prefix: &str,
+    allow_unknown_status: bool,
+) -> Result<(StopReason, Vec<Loss>), Error> {
     if let Some(error) = &wire.error {
         if error.code == "refusal" {
             return Ok((StopReason::Refusal, Vec::new()));
@@ -1605,9 +1652,70 @@ pub(crate) fn decode_status(
                 "failed Responses response carries no error object",
             )],
         )),
-        other => Err(Error::new(format!(
-            "responses: status {other:?} has no IR equivalent"
-        ))),
+        other => {
+            if allow_unknown_status {
+                Ok((
+                    StopReason::Other,
+                    vec![loss(
+                        format!("{prefix}status"),
+                        "status",
+                        LossReason::UnmappedValue,
+                        format!("Responses status {other:?} has no IR equivalent"),
+                    )],
+                ))
+            } else {
+                Err(Error::new(format!(
+                    "responses: status {other:?} has no IR equivalent"
+                )))
+            }
+        }
+    }
+}
+
+/// Derives the companion from the same validated wire response the IR
+/// projection used (spec/11 extended terminal table).
+pub(crate) fn derive_terminal(wire: &Response, stop: StopReason) -> Option<Terminal> {
+    let native = |value: &str| Some(value.to_string());
+    match stop {
+        StopReason::Refusal => Some(Terminal {
+            category: TerminalCategory::Refusal,
+            native: native("refusal"),
+        }),
+        StopReason::ToolUse => Some(Terminal {
+            category: TerminalCategory::RequiresAction,
+            native: Some(wire.status.clone()),
+        }),
+        StopReason::MaxTokens => Some(Terminal {
+            category: TerminalCategory::Incomplete,
+            native: native(INCOMPLETE_REASON_MAX_OUTPUT_TOKENS),
+        }),
+        StopReason::EndTurn | StopReason::StopSequence => Some(Terminal {
+            category: TerminalCategory::Completed,
+            native: Some(wire.status.clone()),
+        }),
+        StopReason::Other => {
+            if wire.error.is_some() || wire.status == STATUS_FAILED {
+                return Some(Terminal {
+                    category: TerminalCategory::Failed,
+                    native: native("failed"),
+                });
+            }
+            if wire.status == STATUS_INCOMPLETE {
+                let reason = wire
+                    .incomplete_details
+                    .as_ref()
+                    .map(|details| details.reason.as_str());
+                return Some(Terminal {
+                    category: TerminalCategory::Incomplete,
+                    native: match reason {
+                        Some("max_output_tokens") => native("max_output_tokens"),
+                        Some("content_filter") => native("content_filter"),
+                        _ => None,
+                    },
+                });
+            }
+            None
+        }
     }
 }
 

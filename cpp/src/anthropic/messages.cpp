@@ -1658,11 +1658,13 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     bw.set("id", json::Value::string(tu->id));
                     bw.set("name", json::Value::string(tu->name));
                     auto inp_res = json::parse(tu->input);
-                    if (inp_res.ok() && inp_res->is_object()) {
-                        bw.set("input", std::move(*inp_res));
-                    } else {
-                        bw.set("input", json::Value::raw(tu->input));
+                    if (!inp_res.ok() || !inp_res->is_object()) {
+                        return invalid_argument(
+                            "anthropic: messages[" + std::to_string(i) + "].content[" +
+                            std::to_string(bi) + "].input must be a JSON object");
                     }
+                    // INV-1: preserve the raw object text verbatim.
+                    bw.set("input", json::Value::raw(tu->input));
                     if (auto cc = get_block_cache_control(tu->native)) {
                         bw.set("cache_control", std::move(*cc));
                     }
@@ -1967,6 +1969,18 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view) {
+    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, {}));
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<std::string>> encode_request_json(const ir::Request& req, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(req, opts));
     // Only alter the temporary JSON text representation. The object-returning
@@ -2120,11 +2134,13 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             bw.set("id", json::Value::string(tu->id));
             bw.set("name", json::Value::string(tu->name));
             auto inp_res = json::parse(tu->input);
-            if (inp_res.ok() && inp_res->is_object()) {
-                bw.set("input", std::move(*inp_res));
-            } else {
-                bw.set("input", json::Value::raw(tu->input));
+            if (!inp_res.ok() || !inp_res->is_object()) {
+                return invalid_argument(
+                    "anthropic: content[" + std::to_string(i) +
+                    "].input must be a JSON object");
             }
+            // INV-1: preserve the raw object text verbatim.
+            bw.set("input", json::Value::raw(tu->input));
             content_arr.push_back(std::move(bw));
             retained_tool_use = true;
         } else if (const auto* ctu = std::get_if<ir::CustomToolUseBlock>(&b)) {
@@ -2242,6 +2258,36 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(resp.content);
+        if (!calls.any) {
+            return invalid_argument(
+                "anthropic: requires_action terminal has no tool call block");
+        }
+        if (!calls.function_like) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    return refuse();
 }
 
 // ---- StreamDecoder --------------------------------------------------------
@@ -2633,6 +2679,9 @@ StreamEncoder::StreamEncoder(Options opts) : opts_(std::move(opts)) {}
 
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
     if (done_) return invalid_argument("anthropic: event applied after MessageDone");
+    if (terminal_refused_ && !std::holds_alternative<ir::MessageDone>(event)) {
+        return invalid_argument("anthropic: event after a refused terminal");
+    }
     const std::size_t ordinal = event_ordinal_++;
 
     std::vector<json::Value> chunks;
@@ -2670,6 +2719,30 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("anthropic: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_ir_index_));
         }
+        // Validate the block's required fields before committing the IR index
+        // or native block lifecycle, so a rejected start can be retried.
+        if (const auto* custom_check = std::get_if<ir::CustomToolUseBlock>(&cbs->block);
+            custom_check != nullptr &&
+            (custom_check->id.empty() || custom_check->name.empty())) {
+            return invalid_argument(
+                "anthropic: ContentBlockStart custom_tool_use id and name are required");
+        }
+        if (const auto* tool_check = std::get_if<ir::ToolUseBlock>(&cbs->block);
+            tool_check != nullptr) {
+            if (tool_check->id.empty()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use id is required");
+            }
+            if (tool_check->name.empty()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use name is required");
+            }
+            auto input_check = json::parse(tool_check->input);
+            if (!input_check.ok() || !input_check->is_object()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use input must be a JSON object");
+            }
+        }
         next_ir_index_++;
         block_open_ = true;
         open_ir_index_ = cbs->index;
@@ -2684,6 +2757,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             open_redacted_ = false;
             open_custom_ = true;
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             tool_input_ = custom->input;
             tool_parts_.clear();
             open_index_ = next_index_++;
@@ -2719,6 +2793,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             (void)ap;
+            call_blocks_seen_ = true;
             skipped_atomic_ = true; skipped_custom_ = false; open_tool_ = false; open_thinking_ = false;
             losses.push_back(make_ant_loss("events[" + std::to_string(cbs->index) + "].block", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "Anthropic Messages streaming does not support apply_patch tools"));
@@ -2754,10 +2829,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
             if (tu->id.empty()) return invalid_argument("anthropic: ContentBlockStart tool_use id is required");
             if (tu->name.empty()) return invalid_argument("anthropic: ContentBlockStart tool_use name is required");
+            auto inp_res = json::parse(tu->input);
+            if (!inp_res.ok() || !inp_res->is_object()) {
+                return invalid_argument(
+                    "anthropic: ContentBlockStart tool_use input must be a JSON object");
+            }
             open_tool_ = true;
             open_thinking_ = false;
             open_redacted_ = false;
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             tool_input_ = tu->input;
             tool_parts_.clear();
             if (tu->signature && !tu->signature->empty()) {
@@ -3006,40 +3087,74 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     }
 
     if (const auto* md = std::get_if<ir::MessageDelta>(&event)) {
-        if (!started_ || block_open_ || delta_seen_) {
-            return invalid_argument("anthropic: MessageDelta out of grammar order");
+        auto result = [&]() -> StatusOr<Conversion<std::vector<json::Value>>> {
+            if (!started_ || block_open_ || delta_seen_) {
+                return invalid_argument("anthropic: MessageDelta out of grammar order");
+            }
+            const ir::Terminal* companion = nullptr;
+            if (opts_.terminal_facts && md->terminal.has_value()) {
+                OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
+                OXA_RETURN_IF_ERROR(
+                    ir::validate_terminal(*md->terminal, md->stop_reason));
+                companion = &*md->terminal;
+                if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                    if (!call_blocks_seen_) {
+                        return invalid_argument(
+                            "anthropic: requires_action terminal has no call block");
+                    }
+                    if (!tool_seen_) {
+                        terminal_refused_ = true;
+                        return Conversion<std::vector<json::Value>>{
+                            {}, {ir::terminal_not_encodable_loss(*companion)}};
+                    }
+                } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                           companion->category != ir::TERMINAL_REFUSAL) {
+                    terminal_refused_ = true;
+                    return Conversion<std::vector<json::Value>>{
+                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                }
+            }
+            std::string effective_reason = md->stop_reason;
+            if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
+                effective_reason = std::string(ir::STOP_END_TURN);
+                losses.push_back(make_ant_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
+                    "tool_use was downgraded to end_turn because no supported tool call remains"));
+            }
+            OXA_ASSIGN_OR_RETURN(std::string asr, encode_stop_reason(effective_reason));
+            json::Value chunk = json::Value::object();
+            chunk.set("type", json::Value::string("message_delta"));
+            json::Value delta = json::Value::object();
+            delta.set("stop_reason", json::Value::string(asr));
+            if (md->stop_sequence.has_value() && !md->stop_sequence->empty()) {
+                delta.set("stop_sequence", json::Value::string(*md->stop_sequence));
+            }
+            chunk.set("delta", std::move(delta));
+            json::Value usage = json::Value::object();
+            usage.set("input_tokens", json::Value::integer(md->usage.input_tokens));
+            usage.set("output_tokens", json::Value::integer(md->usage.output_tokens));
+            if (md->usage.cache_read_input_tokens.has_value()) {
+                usage.set("cache_read_input_tokens", json::Value::integer(*md->usage.cache_read_input_tokens));
+            }
+            if (md->usage.cache_creation_input_tokens.has_value()) {
+                usage.set("cache_creation_input_tokens", json::Value::integer(*md->usage.cache_creation_input_tokens));
+            }
+            chunk.set("usage", std::move(usage));
+            chunks.push_back(std::move(chunk));
+            delta_seen_ = true;
+            return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        }();
+        if (!result.ok()) {
+            event_ordinal_--;
+            return result.status();
         }
-        delta_seen_ = true;
-        std::string effective_reason = md->stop_reason;
-        if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
-            effective_reason = std::string(ir::STOP_END_TURN);
-            losses.push_back(make_ant_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
-                "tool_use was downgraded to end_turn because no supported tool call remains"));
-        }
-        OXA_ASSIGN_OR_RETURN(std::string asr, encode_stop_reason(effective_reason));
-        json::Value chunk = json::Value::object();
-        chunk.set("type", json::Value::string("message_delta"));
-        json::Value delta = json::Value::object();
-        delta.set("stop_reason", json::Value::string(asr));
-        if (md->stop_sequence.has_value() && !md->stop_sequence->empty()) {
-            delta.set("stop_sequence", json::Value::string(*md->stop_sequence));
-        }
-        chunk.set("delta", std::move(delta));
-        json::Value usage = json::Value::object();
-        usage.set("input_tokens", json::Value::integer(md->usage.input_tokens));
-        usage.set("output_tokens", json::Value::integer(md->usage.output_tokens));
-        if (md->usage.cache_read_input_tokens.has_value()) {
-            usage.set("cache_read_input_tokens", json::Value::integer(*md->usage.cache_read_input_tokens));
-        }
-        if (md->usage.cache_creation_input_tokens.has_value()) {
-            usage.set("cache_creation_input_tokens", json::Value::integer(*md->usage.cache_creation_input_tokens));
-        }
-        chunk.set("usage", std::move(usage));
-        chunks.push_back(std::move(chunk));
-        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        return result;
     }
 
     if (std::holds_alternative<ir::MessageDone>(event)) {
+        if (terminal_refused_) {
+            done_ = true;
+            return Conversion<std::vector<json::Value>>{{}, {}};
+        }
         if (!delta_seen_) return invalid_argument("anthropic: MessageDone out of grammar order");
         done_ = true;
         json::Value chunk = json::Value::object();

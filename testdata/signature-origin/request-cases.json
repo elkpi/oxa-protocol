@@ -1,0 +1,280 @@
+{
+  "gemini.nonstream.signature-origin-accepted-from-ir": {
+    "origin": "generate_content",
+    "expected_output": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Weather?"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "functionCall": {
+                "id": "call_1",
+                "name": "weather",
+                "args": {
+                  "city": "Paris"
+                }
+              },
+              "thoughtSignature": "SIG_CALL"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "id": "call_1",
+                "name": "weather",
+                "response": {
+                  "output": "18 C"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "expected_losses": []
+  },
+  "gemini.nonstream.signature-origin-foreign-rejected-from-ir": {
+    "origin": "interactions",
+    "expected_output": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Weather?"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Checking"
+            },
+            {
+              "text": "Check",
+              "thought": true
+            },
+            {
+              "functionCall": {
+                "id": "call_1",
+                "name": "weather",
+                "args": {
+                  "city": "Paris"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "id": "call_1",
+                "name": "weather",
+                "response": {
+                  "output": "18 C"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "expected_losses": [
+      {
+        "path": "messages[1].content[0].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"interactions\" is not accepted by target \"gemini\""
+      },
+      {
+        "path": "messages[1].content[1].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"interactions\" is not accepted by target \"gemini\""
+      },
+      {
+        "path": "messages[1].content[2].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"interactions\" is not accepted by target \"gemini\""
+      },
+      {
+        "path": "messages[1].content[3].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"interactions\" is not accepted by target \"gemini\""
+      }
+    ]
+  },
+  "gemini.nonstream.signature-origin-unverified-rejected-from-ir": {
+    "origin": null,
+    "expected_output": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "Weather?"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "functionCall": {
+                "name": "weather",
+                "args": {
+                  "city": "Paris"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "weather",
+                "response": {
+                  "output": "18 C"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "expected_losses": [
+      {
+        "path": "messages[1].content[0].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin is not verified for target \"gemini\""
+      }
+    ]
+  },
+  "chatcompletions.nonstream.signature-origin-foreign-rejected-from-ir": {
+    "origin": "anthropic",
+    "expected_output": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Weather?"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_1",
+          "content": "18 C"
+        }
+      ]
+    },
+    "expected_losses": [
+      {
+        "path": "messages[1].content[0].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"anthropic\" is not accepted by target \"chatcompletions\""
+      }
+    ]
+  },
+  "anthropic.nonstream.signature-origin-foreign-rejected-from-ir": {
+    "origin": "generate_content",
+    "expected_output": {
+      "model": "m",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Weather?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "Check"
+            }
+          ]
+        }
+      ]
+    },
+    "expected_losses": [
+      {
+        "path": "messages[1].content[0].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"generate_content\" is not accepted by target \"anthropic\""
+      }
+    ]
+  },
+  "interactions.nonstream.signature-origin-foreign-rejected-from-ir": {
+    "origin": "generate_content",
+    "expected_output": {
+      "model": "m",
+      "input": [
+        {
+          "type": "user_input",
+          "content": [
+            {
+              "type": "text",
+              "text": "Weather?"
+            }
+          ]
+        },
+        {
+          "type": "thought",
+          "summary": [
+            {
+              "type": "text",
+              "text": "Check"
+            }
+          ]
+        }
+      ]
+    },
+    "expected_losses": [
+      {
+        "path": "messages[1].content[0].signature",
+        "field": "signature",
+        "reason": "unmapped-field",
+        "detail": "signature origin \"generate_content\" is not accepted by target \"interactions\""
+      }
+    ]
+  }
+}

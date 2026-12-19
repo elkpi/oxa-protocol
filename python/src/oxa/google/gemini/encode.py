@@ -32,6 +32,11 @@ from oxa.ir import (
     Tool,
     ToolResultBlock,
     ToolUseBlock,
+    Terminal,
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
     validate_audio_source_value,
 )
 from oxa.ir.native import audio_native_omission_losses, validate_native_request
@@ -73,12 +78,12 @@ class _RawObject(RawJSONObject):
         self.update(value)
 
 
-def _dump_wire(value: Any) -> str:
+def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
     """Serialize the wire document via the shared raw-preserving serializer."""
     from oxa._wire import dump_json
 
     try:
-        return dump_json(value)
+        return dump_json(value, verbatim=verbatim)
     except ValueError as exc:
         _fail(str(exc))
 
@@ -223,6 +228,8 @@ def _encode_parts(
             else:
                 _fail(f"{loc} document carries neither data nor url")
         elif isinstance(block, ToolUseBlock):
+            if not block.id or not block.name:
+                _fail(f"gemini: {loc} functionCall requires non-empty id and name")
             if not saw_call[0] and block.signature is None:
                 losses.append(
                     _loss(
@@ -326,7 +333,11 @@ def _index_calls(req: Request) -> dict[str, tuple[str, bool]]:
     return calls
 
 
-def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
+def _encode_tools(
+    tools: list[Tool], losses: list[Any], hosts: dict[int, str] | None = None
+) -> list[dict[str, Any]]:
+    """hosts, when set, names the strict-schema host of each function tool
+    (spec/24 N-SC-9) and decides between parameters and parametersJsonSchema."""
     out: list[dict[str, Any]] = []
     for i, tool in enumerate(tools):
         path = f"tools[{i}]"
@@ -355,6 +366,11 @@ def _encode_tools(tools: list[Tool], losses: list[Any]) -> list[dict[str, Any]]:
                         _fail(f"{path} invalid function parameters annotation")
                     schema_key = parsed
                     break
+            # spec/24 N-SC-9: the planned host wins over the source annotation.
+            if hosts is not None and i in hosts:
+                schema_key = (
+                    "parameters" if hosts[i] == "gemini-schema" else "parametersJsonSchema"
+                )
             declaration: dict[str, Any] = {"name": tool.name}
             if tool.description is not None:
                 declaration["description"] = tool.description
@@ -433,12 +449,17 @@ def _tool_choice_dropped(req: Request) -> bool:
 
 
 def _encode_params(
-    req: Request, native: dict[str, str], losses: list[Any]
+    req: Request,
+    native: dict[str, str],
+    losses: list[Any],
+    response_format_host: str | None = None,
 ) -> dict[str, Any] | None:
     params = req.params
     generation: dict[str, Any] = {}
     schema_value: Any = None
     dialect = _response_schema_dialect(req)
+    # spec/24 N-SC-9: a strict plan names the response schema host outright.
+    response_host = response_format_host if response_format_host is not None else ""
     if params is not None:
         if params.stop_sequences is not None and len(params.stop_sequences) > 5:
             _fail("at most five stop sequences are supported")
@@ -521,7 +542,12 @@ def _encode_params(
                     else format.schema
                 )
                 schema_value = schema
-                if dialect == "response_schema":
+                openapi_schema = (
+                    response_host == "gemini-schema"
+                    if response_host
+                    else dialect == "response_schema"
+                )
+                if openapi_schema:
                     generation["responseSchema"] = schema
                 else:
                     generation["responseJsonSchema"] = schema
@@ -587,7 +613,67 @@ def _encode_params(
     return generation or None
 
 
-def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
+def encode_request_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """encode_request with strict schema handling (spec/24 N-SC-2).
+
+    Each schema selects the host the plan chose for it (N-SC-9). A refusal
+    returns no request and only its refusal losses.
+    """
+    from oxa.ir.schema_dialect import (
+        SCHEMA_TARGET_GEMINI,
+        StrictOptions,
+        plan_strict_request,
+        response_format_host,
+        tool_host,
+    )
+
+    encode_request(req, table)
+    plan = plan_strict_request(req, SCHEMA_TARGET_GEMINI, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    hosts = {
+        index: tool_host(plan, index)
+        for index in range(len(plan.request.tools or []))
+        if tool_host(plan, index)
+    }
+    return _encode_request(plan.request, table, hosts, response_format_host(plan))
+
+
+def encode_request_json_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[str | None, list[Any]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Each schema is
+    written on the host the plan chose, and every verified schema source keeps
+    its bytes on the document (N-SC-13)."""
+    wire, losses = encode_request_strict_schema(req, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire, verbatim=True), losses
+
+
+def encode_request(
+    req: Request, table: Table | None = None, strict_schema: bool = False
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """Converts an IR request to a Gemini generateContent body (IR → face).
+
+    strict_schema selects the spec/24 entry point, which may refuse the
+    request and return no document.
+    """
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
+    return _encode_request(req, table, None, None)
+
+
+def _encode_request(
+    req: Request,
+    table: Table | None,
+    tool_hosts: dict[int, str] | None,
+    response_host: str | None,
+) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
     try:
         validate_native_request(req)
@@ -628,7 +714,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
                     losses.append(_unmapped(f"system[{i}].native.{ann.kind}", ann.kind))
         out["systemInstruction"] = {"parts": system_parts}
 
-    tools = _encode_tools(req.tools or [], losses)
+    tools = _encode_tools(req.tools or [], losses, tool_hosts)
     if tools:
         out["tools"] = tools
 
@@ -672,7 +758,7 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
         for ann in req.native
         if ann.source == "google"
     }
-    generation = _encode_params(req, native, losses)
+    generation = _encode_params(req, native, losses, response_host)
     if generation is not None:
         out["generationConfig"] = generation
     if "safety_settings" in native:
@@ -681,7 +767,12 @@ def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, 
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Any]]:
-    """Render a request as JSON while preserving opaque payload text."""
+    """Render a request as JSON while preserving opaque payload text.
+
+    A tool schema keeps the serialization released in v4.0.0 — the parsed
+    value — and the strict entry is the one that writes arrived bytes
+    (spec/24 §13, N-SC-13).
+    """
     wire, losses = encode_request(req, table)
     return _dump_wire(wire), losses
 
@@ -750,3 +841,42 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         },
         losses,
     )
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """``encode_response`` with a native terminal companion (spec/18, spec/22).
+
+    Gemini GenerateContent represents only ``completed``, ``requires_action``
+    (ordinary ``tool_use`` only), and ``refusal`` here; other categories are
+    refused with one loss.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    try:
+        validate_usage(resp.usage)
+    except ValueError as exc:
+        raise GeminiEncodeError(str(exc)) from exc
+    category = terminal.category
+    if category in ("completed", "refusal"):
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise GeminiEncodeError(
+                "gemini: requires_action terminal has no tool call block"
+            )
+        if not presence.function:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    return None, [terminal_not_encodable_loss(terminal)]
+
+
+def encode_response_json_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[str | None, list[Any]]:
+    """``encode_response_json`` with a native terminal companion (spec/22)."""
+    wire, losses = encode_response_with_terminal(resp, terminal, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire), losses

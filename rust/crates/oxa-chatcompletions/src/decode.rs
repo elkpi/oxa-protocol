@@ -100,6 +100,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                     }
                 }
                 tools.push(oxa_ir::Tool {
+                    input_schema_raw: None,
                     tool_type: Some(oxa_ir::ToolType::Custom),
                     name: custom.name.clone(),
                     description: custom.description.clone(),
@@ -126,6 +127,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
             }
             let func = tool.function.clone().unwrap_or_default();
             tools.push(oxa_ir::Tool {
+                input_schema_raw: None,
                 tool_type: None,
                 name: func.name,
                 description: non_empty(func.description),

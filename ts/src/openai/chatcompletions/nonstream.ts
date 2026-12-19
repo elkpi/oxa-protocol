@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { derivedUsageTotal, validateUsage } from "../../ir/usage.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -10,8 +11,25 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
+import {
+  classifyToolCalls,
+  isSignatureOrigin,
+  planStrictRequest,
+  requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseSignatureBindings,
+  SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
+} from "../../ir/index.js";
 import {
   parseUsageInteger,
   validateRequest,
@@ -25,7 +43,11 @@ import {
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   NATIVE_KIND_PROMPT_CACHE_OPTIONS,
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
+  type ConversionResultWithSignatureBindings,
   type NativeAnnotation,
+  type SignatureBinding,
+  type SignatureGate,
+  type SignatureOrigin,
 } from "../../ir/index.js";
 import {
   auditWire,
@@ -44,6 +66,7 @@ import type {
   Request,
   Response,
   ResponseFormat,
+  Terminal,
   TextBlock,
   Tool,
   ToolChoice,
@@ -56,6 +79,16 @@ export interface NonstreamOptions {
    * extra_content.google.thought_signature; default off (standard Chat
    * targets never receive the non-standard field). */
   readonly geminiCompatOutput?: boolean;
+  /** Names an anonymous json_schema response format. Only the strict-schema
+   * entry point reads it (spec/24 N-SC-17). */
+  readonly schemaFallbackName?: string;
+  /** Declares the protocol of the compatibility channel's tool signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface ChatCompletionsEncodeOptions extends NonstreamOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 import { classifyExtraContentValue } from "./extra-content.js";
@@ -532,6 +565,33 @@ export function decodeResponseJSON(
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
 }
 
+/** Explicit Chat Completions decode entry returning signature bindings only
+ * for a valid declared compatibility-channel origin. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  const origin = options.expectedSignatureOrigin;
+  return {
+    ...result,
+    bindings:
+      origin !== undefined && isSignatureOrigin(origin)
+        ? responseSignatureBindings(result.value, origin)
+        : [],
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  return decodeResponseWithSignatureBindings(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
+}
+
 function decodeResponseObject(
   wire: JsonObject,
   options: NonstreamOptions = {},
@@ -656,9 +716,39 @@ function getPromptCacheBreakpoint(item: {
   return cache ? { mode: "explicit" } : undefined;
 }
 
+/** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. A refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: ChatCompletionsEncodeOptions = {},
+): StrictConversionResult<JsonObject> {
+  // N-SC-12: structural errors outrank a schema refusal. Probe only when the
+  // plan refuses, so a successful strict encode runs once and maps the model
+  // once.
+  // A stale schema source fails before the plan rewrites it (spec/01
+  // §3.7.1); otherwise the rewrite would launder the old text.
+  for (const site of requestSchemaSites(request))
+    assertSourceMatches(site.schema);
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: true,
+    anonymousNameLossDetail:
+      "Chat Completions requires a non-empty schema name",
+    ...(options.schemaFallbackName === undefined
+      ? {}
+      : { schemaFallbackName: options.schemaFallbackName }),
+  });
+  if (!plan.request) {
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
+    return { value: null, losses: plan.losses };
+  }
+  return encodeRequest(plan.request, options);
+}
+
 export function encodeRequest(
   request: Request,
-  options: NonstreamOptions = {},
+  options: ChatCompletionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
   const losses: Loss[] = [];
@@ -691,6 +781,12 @@ export function encodeRequest(
       }),
     );
   });
+  const gate = requestSignatureGate(
+    request,
+    "generate_content",
+    "chatcompletions",
+    options,
+  );
   const messages: JsonValue[] = [];
   if (request.system !== undefined && request.system.length > 0) {
     const hasDeveloper = request.system.some(
@@ -734,6 +830,8 @@ export function encodeRequest(
           `messages[${index}].content`,
           losses,
           options.geminiCompatOutput === true,
+          gate,
+          index,
         ),
       );
       continue;
@@ -1096,7 +1194,10 @@ export function encodeResponse(
         prompt_tokens: integer(response.usage.input_tokens),
         completion_tokens: integer(response.usage.output_tokens),
         total_tokens: integer(
-          response.usage.input_tokens + response.usage.output_tokens,
+          derivedUsageTotal(
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+          ),
         ),
         ...(response.usage.input_tokens_details === undefined
           ? {}
@@ -1120,6 +1221,35 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Chat Completions encode entry reading the non-document terminal
+ * companion. Refusal returns no document and one response.status loss. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(response, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(response.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "chatcompletions: requires_action terminal has no tool call block",
+        );
+      if (!calls.functionLike)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(response, options);
+    }
+    default:
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function decodeContent(
@@ -1566,6 +1696,8 @@ function encodeAssistant(
   path: string,
   losses: Loss[],
   geminiCompatOutput = false,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonObject {
   let content = "";
   let hasText = false;
@@ -1664,19 +1796,41 @@ function encodeAssistant(
     } else if (block.type === "tool_use") {
       if (block.signature !== undefined && block.signature !== "") {
         if (geminiCompatOutput) {
-          toolCalls.push({
-            id: block.id,
-            type: "function",
-            function: { name: block.name, arguments: block.input },
-            extra_content: {
-              google: { thought_signature: block.signature },
-            },
-          });
-          continue;
+          if (gate !== undefined && messageIndex !== undefined) {
+            const resolved = gate.resolve(
+              requestSignatureRef(messageIndex, index),
+              block,
+              `${path}[${index}]`,
+            );
+            if (resolved.loss !== undefined) {
+              losses.push(resolved.loss);
+            } else if (resolved.signature !== "") {
+              toolCalls.push({
+                id: block.id,
+                type: "function",
+                function: { name: block.name, arguments: block.input },
+                extra_content: {
+                  google: { thought_signature: resolved.signature },
+                },
+              });
+              continue;
+            }
+          } else {
+            toolCalls.push({
+              id: block.id,
+              type: "function",
+              function: { name: block.name, arguments: block.input },
+              extra_content: {
+                google: { thought_signature: block.signature },
+              },
+            });
+            continue;
+          }
+        } else {
+          losses.push(
+            loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
+          );
         }
-        losses.push(
-          loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
-        );
       }
       toolCalls.push({
         id: block.id,

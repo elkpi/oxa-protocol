@@ -208,6 +208,54 @@ these losses are rooted at that event's `response` member (for example
 `response.error` or `response.incomplete_details.reason`), because the
 streaming source document nests the response object.
 
+**Extended terminal entries.** `DecodeResponseWithTerminal` (and its JSON
+form) returns the same losses plus a `Terminal`; a default entry returns
+neither and keeps its old projection. The companion is derived from the same
+validated response as the IR projection:
+
+| Responses input | Category | Native |
+|---|---|---|
+| `completed`, no retained call | `completed` | `completed` |
+| `completed` + retained call | `requires_action` | `completed` |
+| `incomplete` + `max_output_tokens` | `incomplete` | `max_output_tokens` |
+| `incomplete` + `content_filter` | `incomplete` | `content_filter` |
+| `incomplete` + other or missing reason | `incomplete` | empty |
+| `failed` + `error.code: "refusal"`, or refusal content | `refusal` | `refusal` |
+| `failed` with another error, or with no error | `failed` | `failed` |
+| any other status | none | none |
+
+A refusal signal takes priority over the envelope status when choosing
+`Native`; the distinction between an error-code refusal, refusal content,
+and `status: "failed"` is not preserved beyond `Category`. When a recognized
+envelope status carries refusal content and no error object, the explicit
+entry also returns `stop_reason: "refusal"` so the companion category agrees
+with the response stop reason (the default entry keeps its old projection).
+An unknown status keeps the existing `other` stop reason and `unmapped-value`
+loss and returns no companion; it is not a structural error. A known field
+with the wrong JSON type (`status`, `error`, `error.code`, `error.message`,
+`incomplete_details`, or `incomplete_details.reason`) is a structural error.
+
+`EncodeResponseWithTerminal` consults the companion only there:
+`completed` → `status: "completed"`; `requires_action` →
+`status: "completed"` with the retained calls. The response MUST contain at
+least one retained call block (ordinary function, custom, or apply_patch);
+a response with no call block at all is a structural error. `incomplete` →
+`status: "incomplete"` with `incomplete_details.reason` equal to `Native`
+(only the two recognized reasons); `failed` → `status: "failed"`;
+`refusal` → `status: "failed"` with `error {code: "refusal"}`;
+`cancelled` and `budget_exceeded` have no Responses equivalent and are
+refused with one `unsupported-semantic` loss at `response.status` and no
+response. The default `EncodeResponse` has no companion input. A default
+streaming encoder ignores companions on `MessageDelta`; an encoder opened
+with `WithTerminalFacts` applies the same table to the final `MessageDelta`
+and, on refusal, emits no terminal events and one `response.status` loss,
+and its `MessageDone` emits nothing. That decoder also treats a refusal
+content part as a refusal signal: the final `MessageDelta` projects
+`stop_reason: "refusal"` and `Terminal` `refusal`, while the default stream
+profile keeps skipping the part with one `unsupported-semantic` loss. A
+non-refusal envelope error keeps precedence over refusal content, so a failed
+response with an error object remains `failed`.
+
 ## 5. Envelope rendering defaults (IR → RE)
 
 When the IR lacks RE envelope fields, the encoder synthesizes fixed
@@ -397,7 +445,10 @@ Each rule has a stable ID usable as a vector tag.
   On encode, IR `ResponseFormat` renders into request `text.format`. A JSON
   Schema without a non-empty name cannot be represented: omit the entire format
   and record one `unsupported-semantic` loss at `params.response_format`, with
-  field `name`. Do not synthesize a name.
+  field `name`. Do not synthesize a name. The strict-schema encoder in
+  [23](24-schema-dialect-compatibility.md) may write a caller-supplied fallback
+  name instead of omitting the format, and refuses a schema the target dialect
+  cannot carry.
 - **N-R-16 (web_search_call history).** (Since 2.4.13). A non-streaming request `input[]` item or response `output[]` item with `type: "web_search_call"` maps to `WebSearchCallBlock`. `id` and `status` MUST be non-empty strings. `action` MUST be a JSON object whose `type` is `search`, `open_page`, or `find_in_page`. Missing or empty `id` or `status`, a missing or non-object `action`, an absent, empty, or unknown `action.type`, and an applicable action field of the wrong JSON type are structural errors. For `search`, `query`, `queries`, and `sources` are optional; each source requires `type: "url"` and a string `url`, and any other key on a source records one `unmapped-field` loss while remaining in the object. For `open_page`, `url` may be absent, a string, or null. For `find_in_page`, string `url` and `pattern` are required. Every other key on the item or inside `action` records one `unmapped-field` loss and does not drop the item; unknown action keys remain in `action`, and unknown item-level keys are retained in the optional `extra` object. Responses encoding restores `extra` keys to the item; `extra` MUST NOT contain `type`, `id`, `status`, or `action`. On a request, the item joins the assistant run used for `reasoning` and `function_call` (N-R-5): thinking, then text, then tool calls and web-search calls in encounter order. It does not set the response `tool_use` stop reason. On encode, Responses renders the block back as `web_search_call` with the same `id`, `status`, and `action`. Chat Completions and Anthropic omit each block and record one `unsupported-semantic` loss at that block, field `type`; they MUST NOT synthesize a function call or `server_tool_use`. Since 2.5.2 the Responses streaming profile decodes a `web_search_call` item when `response.output_item.done` carries it, emitting `ContentBlockStart` and `ContentBlockStop` for the same `WebSearchCallBlock` as non-streaming and no deltas. The item's progress events (`response.web_search_call.in_progress`, `.searching`, `.completed`) are not decoded: each records one `unsupported-semantic` loss and leaves valid state unchanged. Encoding that block back to Responses emits the item. Chat Completions and Anthropic streaming still omit the block and record one `unsupported-semantic` loss.
 - **N-R-15 (tool containers, namespacing, and native declarations).** (Since 2.4.9).
   Responses supports hierarchical tool containers (`namespace`, `toolbox`), dynamic tool injection items (`additional_tools`), deferred tool loading (`defer_loading`), and OpenAI native tool declarations (`web_search`, `file_search`, `code_interpreter`, `computer`, `mcp`, `tool_search`, etc.).
@@ -434,10 +485,12 @@ Each rule has a stable ID usable as a vector tag.
        - Unrecognized tool types lacking `name` or `server_label` (e.g. `{"type": "unsupported_tool"}`) record an `unsupported-semantic` loss: `Responses tool type <type> has no IR equivalent`.
 
   4. Encoding (IR → RE):
-     - All tools in `req.Tools` render in the request top-level `tools[]`.
+     - All tools in `req.Tools` render in the request top-level `tools[]`. Every ordinary or custom tool renders exactly once; an encoder MUST NOT drop one.
      - Native tools (`Type == "native"`) are restored verbatim from their `definition` text onto top-level `tools[]`. Native tools MUST NOT be swallowed into reconstructed containers even if their names share a prefix with a container.
      - Ordinary and custom tools:
        - Consecutive tools sharing a container `NativeAnnotation` path or dotted prefix `<prefix>.<subname>` are grouped into container objects reconstructing their path hierarchy and descriptions. If no container annotation is present, dotted names default to `type: "namespace"`.
+       - Grouping compares whole path entries, not names alone: two containers that share a `name` but differ in `type` or `description` are distinct containers and each renders with its own declaration. A tool whose container path ends at the current level is a direct child of that container and renders as a child declaration under it (its name stripped to the segment the container chain removes; a name that does not start with the chain prefix keeps its last dotted segment); a tool whose path continues below the current level groups with the tools sharing the same next entry and recurses into a nested container built from its full path.
+       - Grouped children render in encounter order: direct children and nested containers interleave in the order the tools appear in `req.Tools`, whichever order a mixed level arrives in.
        - Standalone tools without container prefix render as flat tool declarations.
        - Tools with `defer_loading: true` annotation render `"defer_loading": true`.
      - For `function_call` and `custom_tool_call` items, if the tool name contains a dot (`<ns>.<subname>`), the encoder renders `namespace: "<ns>"` and `name: "<subname>"`.

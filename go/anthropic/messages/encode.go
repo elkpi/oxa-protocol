@@ -43,6 +43,10 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		losses = append(losses, ir.Loss{Path: fmt.Sprintf("compaction_items[%d]", i), Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: ir.CompactionItemLossDetail})
 	}
 	o := newOptions(opts...)
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginAnthropic, "anthropic")
+	if err != nil {
+		return nil, nil, err
+	}
 	out := &Request{Model: o.models.Map(req.Model)}
 	encoded, metaLosses, err := encodeAnthropicMetadata(req.Metadata)
 	if err != nil {
@@ -227,7 +231,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		default:
 			return nil, nil, fmt.Errorf("anthropic: messages[%d]: unknown role %q", i, m.Role)
 		}
-		blocks, blockLosses, err := encodeRequestBlocks(m.Content, fmt.Sprintf("messages[%d].content", i))
+		blocks, blockLosses, err := encodeRequestBlocks(m.Content, i, gate)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -377,11 +381,12 @@ func encodeToolChoice(choice *ir.ToolChoice, req *ir.Request, outTools []ToolWir
 	return wire, losses, nil
 }
 
-func encodeRequestBlocks(blocks []ir.Block, path string) ([]BlockWire, []ir.Loss, error) {
+func encodeRequestBlocks(blocks []ir.Block, messageIndex int, gate *ir.SignatureGate) ([]BlockWire, []ir.Loss, error) {
+	path := fmt.Sprintf("messages[%d].content", messageIndex)
 	out := make([]BlockWire, 0, len(blocks))
 	var losses []ir.Loss
 	for i, block := range blocks {
-		encoded, blockLosses, mapped, err := encodeRequestBlock(block, fmt.Sprintf("%s[%d]", path, i))
+		encoded, blockLosses, mapped, err := encodeRequestBlock(block, ir.RequestSignatureRef(messageIndex, i), gate)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -406,7 +411,8 @@ func encodeRequestBlocks(blocks []ir.Block, path string) ([]BlockWire, []ir.Loss
 	return out, losses, nil
 }
 
-func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool, error) {
+func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureGate) (BlockWire, []ir.Loss, bool, error) {
+	path := ref.BlockPath()
 	switch b := block.(type) {
 	case ir.CompactionBlock:
 		var losses []ir.Loss
@@ -447,7 +453,10 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		return BlockWire{Type: BlockTypeRedactedThinking, Data: b.Data}, nil, true, nil
 	case ir.ThinkingBlock:
 		var blockLosses []ir.Loss
-		if b.Signature == "" {
+		sig, rejected := gate.Resolve(ref, b, path)
+		if rejected != nil {
+			blockLosses = append(blockLosses, *rejected)
+		} else if b.Signature == "" {
 			blockLosses = append(blockLosses, ir.Loss{
 				Path:   path,
 				Field:  "signature",
@@ -458,7 +467,7 @@ func encodeRequestBlock(block ir.Block, path string) (BlockWire, []ir.Loss, bool
 		return BlockWire{
 			Type:      BlockTypeThinking,
 			Thinking:  b.Thinking,
-			Signature: b.Signature,
+			Signature: sig,
 		}, blockLosses, true, nil
 	case ir.ImageBlock:
 		return encodeImageBlock(b, path)

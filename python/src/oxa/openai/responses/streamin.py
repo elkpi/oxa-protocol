@@ -33,6 +33,8 @@ from oxa.ir import (
     CompactionItemBlock,
     WebSearchCallBlock,
     Usage,
+    Terminal,
+    STOP_REFUSAL,
 )
 from oxa.modelmap import Table
 from oxa.openai.responses.constants import (
@@ -62,7 +64,7 @@ from oxa.openai.responses.constants import (
     PART_TYPE_OUTPUT_TEXT,
     ROLE_ASSISTANT,
 )
-from oxa.openai.responses.decode import _usage_count, _usage_details, _usage_total, decode_status
+from oxa.openai.responses.decode import _usage_count, _usage_details, _usage_total, decode_status, derive_terminal
 from oxa.openai.responses.normalize import (
     decode_apply_patch_call_status,
     decode_apply_patch_operation,
@@ -136,10 +138,16 @@ class StreamDecoder:
         "_block_index",
         "_content_index",
         "_text_done",
+        "_terminal_facts",
+        "_terminal",
+        "_refusal_seen",
     )
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
+        self._terminal: Terminal | None = None
+        self._refusal_seen = False
         self._losses: list[Loss] = []
         self._started = False
         self._terminated = False
@@ -177,6 +185,11 @@ class StreamDecoder:
 
     def losses(self) -> list[Loss]:
         return list(self._losses)
+
+    @property
+    def terminal(self) -> Terminal | None:
+        """The final terminal companion observed when ``terminal_facts`` is on."""
+        return self._terminal
 
     @staticmethod
     def _part_at(item: Any, member: str, index: int) -> dict[str, Any] | None:
@@ -429,6 +442,8 @@ class StreamDecoder:
             part = ev.get("part")
             if not isinstance(part, dict):
                 raise ValueError("responses: response.content_part.added without part")
+            if self._terminal_facts and part.get("type") == "refusal":
+                self._refusal_seen = True
             if self._skipped_item:
                 self._skipped_part = True
                 self._open_skipped_member = "content"
@@ -903,6 +918,18 @@ class StreamDecoder:
             if not isinstance(response, dict):
                 raise ValueError(f"responses: {kind} without response")
 
+            if self._terminal_facts:
+                expected_status = {
+                    EVENT_TYPE_RESPONSE_COMPLETED: "completed",
+                    EVENT_TYPE_RESPONSE_INCOMPLETE: "incomplete",
+                    EVENT_TYPE_RESPONSE_FAILED: "failed",
+                }[kind]
+                actual_status = response.get("status")
+                if actual_status != expected_status:
+                    raise ValueError(
+                        f"responses: {kind} carries status {actual_status!r}, want {expected_status!r}"
+                    )
+
             for item in response.get("output", []):
                 if not isinstance(item, dict):
                     continue
@@ -929,6 +956,16 @@ class StreamDecoder:
                             raise ValueError("responses: terminal apply patch output mismatch")
 
             stop, status_losses = decode_status(response, self._tool_use_seen, "response.")
+
+            snapshot_refusal = False
+            if self._terminal_facts:
+                for item in response.get("output", []):
+                    if isinstance(item, dict) and item.get("type") == ITEM_TYPE_MESSAGE:
+                        for part in item.get("content", []) or []:
+                            if isinstance(part, dict) and part.get("type") == "refusal":
+                                snapshot_refusal = True
+                if (self._refusal_seen or snapshot_refusal) and response.get("error") is None:
+                    stop = STOP_REFUSAL
 
             usage_raw = response.get("usage")
             if usage_raw is None:
@@ -960,9 +997,11 @@ class StreamDecoder:
             # The terminal state and its losses commit only after the usage
             # payload validates, so a rejected event can be retried.
             self._losses.extend(status_losses)
+            self._refusal_seen = self._refusal_seen or snapshot_refusal
+            self._terminal = derive_terminal(response, stop) if self._terminal_facts else None
             self._terminated = True
             return [
-                MessageDelta(stop_reason=stop, usage=usage),
+                MessageDelta(stop_reason=stop, usage=usage, terminal=self._terminal),
                 MessageDone(),
             ]
 

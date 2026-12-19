@@ -1,0 +1,68 @@
+{
+  "name": "interactions.nonstream.signature-origin-foreign-rejected-from-ir",
+  "description": "Legacy interactions request paired with the foreign-rejected signature-origin check in testdata/signature-origin/request-cases.json.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Check",
+            "signature": "SIG_THINK"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "type": "thought",
+        "summary": [
+          {
+            "type": "text",
+            "text": "Check"
+          }
+        ],
+        "signature": "SIG_THINK"
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "signature",
+    "signature-origin"
+  ]
+}

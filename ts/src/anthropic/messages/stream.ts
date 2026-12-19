@@ -1,12 +1,21 @@
 import { OxaError } from "../../error.js";
 import {
+  classifyToolCalls,
+  createSignatureCollector,
   encodeUsageInteger,
   parseUsageInteger,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  validateUsage,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type SignatureOrigin,
   type StopReason,
+  type Terminal,
   type TextCitation,
   type Usage,
 } from "../../ir/index.js";
@@ -34,11 +43,15 @@ import type { AnthropicStreamEvent } from "./types.js";
 
 export interface AnthropicStreamDecoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 /** Incrementally converts Anthropic Messages event objects to IR events. */
 export class AnthropicStreamDecoder {
   readonly #modelMapper: ModelMapper | undefined;
+  readonly #signatures: SignatureCollector | undefined;
   #losses: Loss[] = [];
   #started = false;
   #stopped = false;
@@ -67,6 +80,7 @@ export class AnthropicStreamDecoder {
 
   constructor(options: AnthropicStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#signatures = createSignatureCollector("anthropic", options);
   }
 
   Feed(event: AnthropicStreamEvent): readonly Event[] {
@@ -76,6 +90,7 @@ export class AnthropicStreamDecoder {
     const audit = auditWire(event, ANTHROPIC_STREAM_EVENT, droppedUnits(added));
     const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
+    this.#signatures?.observe(events);
     return events;
   }
 
@@ -121,6 +136,10 @@ export class AnthropicStreamDecoder {
 
   Losses(): readonly Loss[] {
     return [...this.#losses];
+  }
+
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 
   #messageStart(event: AnthropicStreamEvent): readonly Event[] {
@@ -581,6 +600,8 @@ export class AnthropicStreamDecoder {
 
 export interface AnthropicStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on message_delta input. */
+  readonly terminalFacts?: boolean;
 }
 
 type EncoderBlock =
@@ -646,12 +667,18 @@ export class AnthropicStreamEncoder {
   #eventOrdinal = 0;
   #partSignatureLossSeen = false;
   #partSignatureDeltaSeen = false;
+  #terminalFacts = false;
+  #terminalRefused = false;
+  #callBlocksSeen = false;
 
   constructor(options: AnthropicStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Apply(event: Event): ConversionResult<readonly AnthropicStreamEvent[]> {
+    if (this.#terminalRefused && event.type !== "message_done")
+      this.#lifecycle("event after a refused terminal");
     if (this.#done) this.#lifecycle("event applied after message_done");
     const ordinal = this.#eventOrdinal++;
     switch (event.type) {
@@ -674,6 +701,7 @@ export class AnthropicStreamEncoder {
         ]);
       case "content_block_start": {
         const result = this.#blockStart(event);
+        if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         this.#partSignatureDeltaSeen = false;
         const hasSignature =
           (event.block.type === "text" || event.block.type === "tool_use") &&
@@ -724,11 +752,17 @@ export class AnthropicStreamEncoder {
       case "content_block_stop":
         return this.#blockStop(event.index);
       case "message_delta":
-        return this.#messageDelta(event);
+        try {
+          return this.#messageDelta(event);
+        } catch (error) {
+          this.#eventOrdinal--;
+          throw error;
+        }
       case "message_done":
         if (!this.#messageDeltaSeen)
           this.#lifecycle("message_done out of grammar order");
         this.#done = true;
+        if (this.#terminalRefused) return this.#result([]);
         return this.#result([{ type: "message_stop" }]);
     }
   }
@@ -1114,6 +1148,34 @@ export class AnthropicStreamEncoder {
       this.#messageDeltaSeen
     )
       this.#lifecycle("message_delta out of grammar order");
+    validateUsage(event.usage);
+    if (this.#terminalFacts && event.terminal !== undefined) {
+      validateTerminal(event.terminal, event.stop_reason);
+      switch (event.terminal.category) {
+        case "completed":
+        case "refusal":
+          break;
+        case "requires_action":
+          if (!this.#callBlocksSeen)
+            this.#lifecycle("requires_action terminal has no call block");
+          if (!this.#toolSeen) {
+            this.#terminalRefused = true;
+            this.#messageDeltaSeen = true;
+            return {
+              value: [],
+              losses: [terminalNotEncodableLoss(event.terminal)],
+            };
+          }
+          break;
+        default:
+          this.#terminalRefused = true;
+          this.#messageDeltaSeen = true;
+          return {
+            value: [],
+            losses: [terminalNotEncodableLoss(event.terminal)],
+          };
+      }
+    }
     let stopReason = event.stop_reason;
     const losses: Loss[] = [];
     if (stopReason === "tool_use" && !this.#toolSeen) {

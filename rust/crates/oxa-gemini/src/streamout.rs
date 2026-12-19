@@ -1,6 +1,9 @@
 //! IR → Gemini stream chunk encoder (N-S-12, spec/18 §7).
 
-use oxa_ir::{Block, Event, Loss, LossReason, StopReason};
+use oxa_ir::{
+    Block, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
+};
 use serde_json::{Value, value::RawValue};
 
 use crate::config::Config;
@@ -41,6 +44,7 @@ pub struct StreamEncoder {
     citation_loss_seen: bool,
     ordinal: usize,
     active_tool: Option<StashedTool>,
+    tool_seen: bool,
 }
 
 #[derive(Clone)]
@@ -69,6 +73,7 @@ impl StreamEncoder {
             citation_loss_seen: false,
             ordinal: 0,
             active_tool: None,
+            tool_seen: false,
         }
     }
 
@@ -96,6 +101,46 @@ impl StreamEncoder {
 
     /// Pushes one IR event, returning the chunks it produced.
     pub fn apply(&mut self, event: &Event) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        self.apply_with_terminal(event, None)
+    }
+
+    /// Pushes one IR event with an optional non-document terminal companion on
+    /// the final `MessageDelta`.
+    pub fn apply_with_terminal(
+        &mut self,
+        event: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        let before = self.ordinal;
+        let result = self.apply_with_terminal_inner(event, terminal);
+        if result.is_err() {
+            self.ordinal = before;
+        }
+        result
+    }
+
+    fn apply_with_terminal_inner(
+        &mut self,
+        event: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        if !self.started && !matches!(event, Event::MessageStart { .. } | Event::MessageDone {}) {
+            return Err(Error::new("gemini: stream must start with message_start"));
+        }
+        if let Event::MessageDelta {
+            stop_reason, usage, ..
+        } = event
+            && let Some(terminal) = terminal
+        {
+            validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
+            validate_terminal(terminal, *stop_reason)
+                .map_err(|error| Error::new(error.to_string()))?;
+            if terminal.category == TerminalCategory::RequiresAction && !self.tool_seen {
+                return Err(Error::new(
+                    "gemini: requires_action terminal has no tool block",
+                ));
+            }
+        }
         let ordinal = self.ordinal;
         self.ordinal += 1;
         if self.done || (self.finished && !matches!(event, Event::MessageDone {})) {
@@ -133,7 +178,13 @@ impl StreamEncoder {
                         signature,
                         ..
                     } => {
+                        if id.is_empty() || name.is_empty() {
+                            return Err(Error::new(
+                                "gemini: functionCall requires non-empty id and name",
+                            ));
+                        }
                         self.kind = Some(Kind::Tool);
+                        self.tool_seen = true;
                         self.active_tool = Some(StashedTool {
                             id: id.clone(),
                             name: name.clone(),
@@ -294,6 +345,17 @@ impl StreamEncoder {
                 if self.kind.is_some() {
                     return Err(Error::new("gemini: message_delta with an open block"));
                 }
+                if let Some(terminal) = terminal {
+                    let supported = matches!(
+                        terminal.category,
+                        TerminalCategory::Completed | TerminalCategory::Refusal
+                    ) || (terminal.category == TerminalCategory::RequiresAction
+                        && self.tool_seen);
+                    if !supported {
+                        self.finished = true;
+                        return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                    }
+                }
                 let mut local_losses: Vec<Loss> = Vec::new();
                 let reason = encode_finish_reason(
                     *stop_reason,
@@ -304,10 +366,21 @@ impl StreamEncoder {
                     .output_tokens_details
                     .map(|details| details.reasoning_tokens)
                     .unwrap_or(0);
+                if reasoning > usage.output_tokens {
+                    return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
+                }
+                let candidates = usage
+                    .output_tokens
+                    .checked_sub(reasoning)
+                    .ok_or_else(|| Error::new("gemini: candidate token count exceeds int64"))?;
+                let total_tokens = usage
+                    .input_tokens
+                    .checked_add(usage.output_tokens)
+                    .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
                 let usage_metadata = UsageMetadata {
                     prompt_token_count: Some(usage.input_tokens),
-                    candidates_token_count: Some(usage.output_tokens - reasoning),
-                    total_token_count: Some(usage.input_tokens + usage.output_tokens),
+                    candidates_token_count: Some(candidates),
+                    total_token_count: Some(total_tokens),
                     thoughts_token_count: if usage.output_tokens_details.is_some() {
                         Some(reasoning)
                     } else {

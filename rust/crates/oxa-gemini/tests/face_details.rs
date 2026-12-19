@@ -790,3 +790,68 @@ fn malformed_extra_candidate_does_not_fail_the_retained_one() {
     assert_eq!(decoder.losses().len(), 1);
     assert_eq!(decoder.losses()[0].path, "candidates[1]");
 }
+
+#[test]
+fn default_json_entry_keeps_the_released_tool_schema_bytes() {
+    let schema = "{ \"type\" : \"OBJECT\", \"title\" : \"A&B\", \"maximum\" : 1.00 }";
+    let raw = format!(
+        r#"{{"model":"m","contents":[{{"role":"user","parts":[{{"text":"hi"}}]}}],"tools":[{{"functionDeclarations":[{{"name":"f","parameters":{}}}]}}]}}"#,
+        schema
+    );
+    let (request, losses) = oxa_gemini::decode_request_json(&raw, &config()).unwrap();
+    assert!(losses.is_empty());
+    // Released v4.0.0: the default JSON entry writes the parsed value with
+    // sorted members, not the retained source text (spec/24 §13).
+    let (text, losses) = oxa_gemini::encode_request_json(&request, &config()).unwrap();
+    assert!(losses.is_empty());
+    assert!(
+        text.contains(r#""parameters":{"maximum":1.00,"title":"A&B","type":"OBJECT"}"#),
+        "{text}"
+    );
+    assert!(!text.contains(schema), "{text}");
+    // The strict entry is the one that keeps the arrived bytes (N-SC-13).
+    let (strict, losses) =
+        oxa_gemini::encode_request_json_strict_schema(&request, &config(), "").unwrap();
+    assert!(losses.is_empty());
+    assert!(strict.unwrap().contains(schema));
+}
+
+#[test]
+fn function_declaration_keeps_its_released_fields() {
+    let declaration = oxa_gemini::FunctionDeclaration {
+        name: "f".into(),
+        description: None,
+        parameters: None,
+        parameters_json_schema: Some(serde_json::json!({"type": "object"})),
+        response: None,
+        response_json_schema: None,
+        extra: Default::default(),
+    };
+    let text = serde_json::to_string(&declaration).unwrap();
+    assert!(
+        text.contains(r#""parametersJsonSchema":{"type":"object"}"#),
+        "{text}"
+    );
+}
+
+#[test]
+fn schema_sources_follow_tools_past_a_native_member() {
+    // A native member sits between two function tools. Decode emits the native
+    // tool after the declarations of its own wire tool, so the source text of
+    // the second function tool must skip that slot (spec/24 N-SC-13).
+    let raw = r#"{"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"first","parameters":{ "type":"OBJECT", "title":"first" }}],"googleSearch":{}},{"functionDeclarations":[{"name":"second","parametersJsonSchema":{ "type":"OBJECT", "title":"second" }}]}]}"#;
+    let (request, losses) = oxa_gemini::decode_request_json(raw, &Default::default()).unwrap();
+    assert!(losses.is_empty(), "{losses:?}");
+    let tools = request.tools.as_ref().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["first", "googleSearch", "second"], "{names:?}");
+    assert_eq!(
+        tools[0].input_schema_raw.as_deref(),
+        Some(r#"{ "type":"OBJECT", "title":"first" }"#)
+    );
+    assert!(tools[1].input_schema_raw.is_none());
+    assert_eq!(
+        tools[2].input_schema_raw.as_deref(),
+        Some(r#"{ "type":"OBJECT", "title":"second" }"#)
+    );
+}

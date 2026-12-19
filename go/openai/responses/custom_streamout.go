@@ -37,6 +37,7 @@ func (e *StreamEncoder) startCustomCallBlock(index int, block ir.CustomToolUseBl
 	e.nextOutputIndex++
 	e.activeItem = item
 	e.activeBlock = &streamEncodeBlock{index: index, kind: streamCustomCallOutputItem, toolInput: input}
+	e.toolCalls++
 	empty := ""
 	out = append(out, &StreamEvent{Type: EventTypeResponseOutputItemAdded, OutputIndex: item.outputIndex, Item: &OutputItem{Type: ItemTypeCustomToolCall, ID: item.id, CallID: block.ID, Name: rawName, Namespace: namespace, Input: &empty}})
 	return out, nil, nil

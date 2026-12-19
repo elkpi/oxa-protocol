@@ -8,7 +8,7 @@ from oxa.ir.types import ToolChange, ToolChangeGroup, ToolChangePart
 
 from oxa._metadata import string_metadata
 from oxa._verbosity import decode_verbosity
-from oxa._wire import RawDocument, audit_decode, compact_json, raw_field
+from oxa._wire import RawDocument, audit_decode, bind_raw_object, compact_json, raw_field
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -18,6 +18,7 @@ from oxa.ir import (
     STOP_MAX_TOKENS,
     STOP_OTHER,
     STOP_REFUSAL,
+    STOP_STOP_SEQUENCE,
     STOP_TOOL_USE,
     ApplyPatchToolResultBlock,
     ApplyPatchToolUseBlock,
@@ -50,6 +51,12 @@ from oxa.ir import (
     TOOL_CHOICE_AUTO,
     ToolUseBlock,
     Usage,
+    Terminal,
+    TERMINAL_COMPLETED,
+    TERMINAL_REQUIRES_ACTION,
+    TERMINAL_INCOMPLETE,
+    TERMINAL_FAILED,
+    TERMINAL_REFUSAL,
 )
 from oxa.ir import (
     ROLE_USER as IR_ROLE_USER,
@@ -118,6 +125,7 @@ def decode_request(
     table: Table | None = None,
 ) -> tuple[Request, list[Loss]]:
     """Converts a Responses wire request to the IR (face → IR)."""
+    document = raw_text if isinstance(raw_text, RawDocument) else (RawDocument(raw_text) if raw_text else None)
     losses: list[Loss] = []
 
     text_config = wire.get("text")
@@ -138,7 +146,7 @@ def decode_request(
     seen_names: set[str] = set()
     tools: list[Tool] = []
     for index, tool in enumerate(wire.get("tools", [])):
-        tools.extend(decode_responses_tool_item(tool, [], f"tools[{index}]", seen_names, losses, raw_text))
+        tools.extend(decode_responses_tool_item(tool, [], f"tools[{index}]", seen_names, losses, document))
 
     tool_choice, tc_losses = decode_tool_choice(wire.get("tool_choice"))
     losses.extend(tc_losses)
@@ -244,7 +252,7 @@ def decode_request(
                 raise ValueError(f"responses: input[{marker['index']}].role must be developer")
             group_names: set[str] = set()
             for t_idx, t_entry in enumerate(item_tools):
-                decoded = decode_responses_tool_item(t_entry, [], f"input[{marker['index']}].tools[{t_idx}]", group_names, losses, raw_text)
+                decoded = decode_responses_tool_item(t_entry, [], f"input[{marker['index']}].tools[{t_idx}]", group_names, losses, document)
                 parts.extend(ToolChangePart(type="tool_change", change=ToolChange(op="add", tool=t)) for t in decoded)
             req.tool_change_groups.append(ToolChangeGroup(message_index=marker["message_index"], content_index=marker["content_index"], parts=parts, id=item.get("id"), extra={k: v for k, v in item.items() if k not in {"type", "role", "tools", "id"}} or None))
 
@@ -814,10 +822,16 @@ def _usage_details(
 def decode_status(
     wire: dict[str, Any], has_tool_use: bool, prefix: str = ""
 ) -> tuple[str, list[Loss]]:
-    if wire.get("error"):
-        error = wire["error"]
+    error = wire.get("error")
+    if error is not None and not isinstance(error, dict):
+        raise ValueError("responses: error must be an object")
+    if error is not None:
         code = error.get("code")
-        msg = error.get("message", "")
+        message = error.get("message", "")
+        if code is not None and not isinstance(code, str):
+            raise ValueError("responses: error.code must be a string")
+        if message is not None and not isinstance(message, str):
+            raise ValueError("responses: error.message must be a string")
         if code == "refusal":
             return STOP_REFUSAL, []
         return (
@@ -827,19 +841,27 @@ def decode_status(
                     f"{prefix}error",
                     "error",
                     LOSS_UNSUPPORTED_SEMANTIC,
-                    f"failed Responses response carries error {code!r}: {msg}",
+                    f"failed Responses response carries error {code!r}: {message}",
                 )
             ],
         )
 
-    status = wire.get("status", "")
+    status_value = wire.get("status")
+    if status_value is not None and not isinstance(status_value, str):
+        raise ValueError("responses: status must be a string")
+    status = status_value or ""
     if status == STATUS_COMPLETED:
         return (STOP_TOOL_USE if has_tool_use else STOP_END_TURN), []
     if status == STATUS_INCOMPLETE:
-        reason = ""
-        inc = wire.get("incomplete_details")
-        if isinstance(inc, dict):
-            reason = inc.get("reason", "")
+        details = wire.get("incomplete_details")
+        if details is not None and not isinstance(details, dict):
+            raise ValueError("responses: incomplete_details must be an object")
+        reason_value = details.get("reason") if isinstance(details, dict) else None
+        if reason_value is not None and not isinstance(reason_value, str):
+            raise ValueError(
+                "responses: incomplete_details.reason must be a string"
+            )
+        reason = reason_value or ""
         if reason == INCOMPLETE_REASON_MAX_OUTPUT_TOKENS:
             return STOP_MAX_TOKENS, []
         return STOP_OTHER, [
@@ -895,7 +917,7 @@ def decode_responses_tool_item(
     path: str,
     seen_names: set[str],
     losses: list[Loss],
-    raw_text: str = "",
+    document: RawDocument | None = None,
 ) -> list[Tool]:
     kind = tool.get("type", "")
 
@@ -913,7 +935,7 @@ def decode_responses_tool_item(
         new_stack = path_stack + [entry]
         res: list[Tool] = []
         for idx, child in enumerate(child_tools):
-            res.extend(decode_responses_tool_item(child, new_stack, f"{path}.tools[{idx}]", seen_names, losses, raw_text))
+            res.extend(decode_responses_tool_item(child, new_stack, f"{path}.tools[{idx}]", seen_names, losses, document))
         return res
 
     prefix = ".".join(e["name"] for e in path_stack)
@@ -1016,11 +1038,20 @@ def decode_responses_tool_item(
                 )
 
         desc = tool.get("description")
+        # Bind the parameters to their source text so the strict encoder
+        # re-emits the original number tokens (spec/24 N-SC-13).
+        input_schema = bind_raw_object(
+            document,
+            f"{path}.parameters",
+            tool.get("parameters", {}),
+            "tool parameters",
+            default_mode="value",
+        )
         return [
             Tool(
                 name=final_name,
                 description=desc if desc else None,
-                input_schema=tool.get("parameters", {}),
+                input_schema=input_schema,
                 strict=tool.get("strict"),
                 native=tuple(native_ann) if native_ann else (),
             )
@@ -1046,7 +1077,7 @@ def decode_responses_tool_item(
         raise ValueError(f"responses: duplicate tool name {tool_name!r}")
     seen_names.add(tool_name)
 
-    raw_slice = raw_field(raw_text, path) if raw_text else None
+    raw_slice = raw_field(document, path) if document else None
     if raw_slice:
         definition = compact_json(raw_slice)
     else:
@@ -1070,3 +1101,65 @@ def decode_request_json(raw_text: str, table: Table | None = None) -> tuple[Requ
 def decode_response_json(raw_text: str, table: Table | None = None) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_response(document.data, document, table)
+
+
+def derive_terminal(wire: dict[str, Any], stop: str) -> Terminal | None:
+    """Derive the native terminal companion from the decoded stop reason (spec/11)."""
+    status = wire.get("status", "")
+    if stop == STOP_REFUSAL:
+        return Terminal(TERMINAL_REFUSAL, "refusal")
+    if stop == STOP_TOOL_USE:
+        return Terminal(TERMINAL_REQUIRES_ACTION, status)
+    if stop == STOP_MAX_TOKENS:
+        return Terminal(TERMINAL_INCOMPLETE, "max_output_tokens")
+    if stop in (STOP_END_TURN, STOP_STOP_SEQUENCE):
+        return Terminal(TERMINAL_COMPLETED, status)
+    if stop == STOP_OTHER:
+        if wire.get("error") is not None or status == STATUS_FAILED:
+            return Terminal(TERMINAL_FAILED, "failed")
+        if status == STATUS_INCOMPLETE:
+            native: str | None = None
+            inc = wire.get("incomplete_details")
+            if isinstance(inc, dict):
+                reason = inc.get("reason")
+                if reason in (INCOMPLETE_REASON_MAX_OUTPUT_TOKENS, "content_filter"):
+                    native = reason
+            return Terminal(TERMINAL_INCOMPLETE, native)
+    return None
+
+
+def _attach_terminal(
+    wire: dict[str, Any], resp: Response
+) -> tuple[Response, Terminal | None]:
+    """Attach the explicit-entry companion and align the returned stop reason.
+
+    A refusal body without an error object takes priority over a recognized
+    envelope status (spec/11); the response stop reason is updated so the
+    companion category agrees with it. A default entry is untouched, and an
+    unknown status keeps ``other`` plus its loss with no companion.
+    """
+    status = wire.get("status")
+    recognized = status in (STATUS_COMPLETED, STATUS_INCOMPLETE, STATUS_FAILED)
+    has_refusal = any(isinstance(b, RefusalBlock) for b in resp.content)
+    if wire.get("error") is None and has_refusal and recognized:
+        resp = replace(resp, stop_reason=STOP_REFUSAL)
+    return resp, derive_terminal(wire, resp.stop_reason)
+
+
+def decode_response_with_terminal(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, Terminal | None, list[Loss]]:
+    """``decode_response`` plus the native terminal companion (spec/11, spec/22)."""
+    resp, losses = decode_response(wire, raw_text, table)
+    resp, terminal = _attach_terminal(wire, resp)
+    return resp, terminal, losses
+
+
+def decode_response_json_with_terminal(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, Terminal | None, list[Loss]]:
+    """``decode_response_json`` plus the native terminal companion (spec/11)."""
+    document = RawDocument(raw_text)
+    resp, losses = decode_response(document.data, document, table)
+    resp, terminal = _attach_terminal(document.data, resp)
+    return resp, terminal, losses

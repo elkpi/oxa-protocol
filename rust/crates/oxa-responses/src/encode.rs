@@ -4,7 +4,8 @@ use serde_json::Value;
 
 use oxa_ir::{
     Block, CustomToolOutput, Loss, LossReason, ReasoningEffort, Request as IrRequest,
-    Response as IrResponse, ResponseFormat, StopReason, ToolType, Usage,
+    Response as IrResponse, ResponseFormat, StopReason, Terminal, TerminalCategory, ToolType,
+    Usage, classify_tool_calls, terminal_not_encodable_loss, validate_terminal,
 };
 
 use crate::config::Config;
@@ -19,6 +20,249 @@ use crate::types::{
     Response, STATUS_COMPLETED, STATUS_FAILED, STATUS_INCOMPLETE, TOOL_TYPE_CUSTOM,
     TOOL_TYPE_FUNCTION, TextParams, ToolDef, UsageWire,
 };
+
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). A refusal
+/// returns no request and only its refusal losses. `schema_fallback_name`
+/// names an anonymous json_schema response format when it is non-empty.
+pub fn encode_request_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    encode_request(req, config)?;
+    let plan = plan_strict(req, schema_fallback_name)?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_strict_schema`] rendered to JSON text. Top-level tool
+/// parameters and the response format schema keep their verified source bytes
+/// (N-SC-13); the typed `Request` carries parsed values whose spelling serde
+/// normalizes, so this entry splices each planned schema text back in.
+pub fn encode_request_json_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let any_source = planned
+        .tools
+        .iter()
+        .flatten()
+        .any(|tool| tool.input_schema_raw.is_some())
+        || matches!(
+            planned
+                .params
+                .as_ref()
+                .and_then(|p| p.response_format.as_ref()),
+            Some(oxa_ir::ResponseFormat::JsonSchema {
+                schema_raw: Some(_),
+                ..
+            })
+        );
+    let mut sources: Vec<(usize, usize, String)> = Vec::new();
+    if any_source {
+        let slots = response_function_spans(&text)?;
+        let mut cursor = 0;
+        for tool in planned.tools.iter().flatten() {
+            let Some(schema) = &tool.input_schema else {
+                continue;
+            };
+            let raw = tool.input_schema_raw.as_deref();
+            let slot = response_schema_slot(&slots, text.as_str(), &tool.name, schema, cursor)?;
+            match slot {
+                Some(index) => {
+                    cursor = index + 1;
+                    if let Some(raw) = raw {
+                        oxa_ir::verify_schema_source(raw, schema)
+                            .map_err(|error| Error::new(error.to_string()))?;
+                        let span = &slots[index];
+                        sources.push((span.start, span.end, raw.to_string()));
+                    }
+                }
+                None if raw.is_none() => {}
+                None => {
+                    return Err(Error::new(format!(
+                        "responses: tool {:?} reached no wire slot for its schema",
+                        tool.name
+                    )));
+                }
+            }
+        }
+        if let Some(oxa_ir::ResponseFormat::JsonSchema {
+            schema,
+            schema_raw: Some(raw),
+            ..
+        }) = planned
+            .params
+            .as_ref()
+            .and_then(|params| params.response_format.as_ref())
+        {
+            oxa_ir::verify_schema_source(raw, &serde_json::Value::Object(schema.clone()))
+                .map_err(|error| Error::new(error.to_string()))?;
+            let span = oxa_ir::raw_json_at_wire(
+                &text,
+                &[
+                    oxa_ir::WirePath::key("text"),
+                    oxa_ir::WirePath::key("format"),
+                    oxa_ir::WirePath::key("schema"),
+                ],
+            )
+            .map_err(|error| Error::new(error.to_string()))?
+            .ok_or_else(|| Error::new("responses: response format schema not found"))?;
+            let start = span.as_ptr() as usize - text.as_ptr() as usize;
+            sources.push((start, start + span.len(), raw.to_string()));
+        }
+    }
+    let text = oxa_ir::splice_schema_spans_at(text, &sources)
+        .map_err(|error| Error::new(error.to_string()))?;
+    Ok((Some(text), losses))
+}
+
+// Responses groups dotted function names into namespace/toolbox arrays, and a
+// wire name can lose middle segments ("ns.ops.read" is written as "read").
+// Walk the output tree once, recording each function slot's byte span, then
+// match a schema source to its own wire tool by name and by the slot's current
+// value, so grouped or repeated names cannot capture each other's text.
+struct ResponseSchemaSlot {
+    /// Byte span of the slot's current JSON text within the document.
+    start: usize,
+    end: usize,
+    /// The container chain joined with the wire tool's own name.
+    full_name: String,
+    /// The container chain the wire tool sits under.
+    prefix: String,
+    local_name: String,
+}
+
+fn response_function_spans(text: &str) -> Result<Vec<ResponseSchemaSlot>, Error> {
+    fn visit(
+        text: &str,
+        raw: &str,
+        prefix: &str,
+        path: &[oxa_ir::WirePath],
+        out: &mut Vec<ResponseSchemaSlot>,
+    ) -> Result<(), Error> {
+        let items: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(raw).map_err(|e| Error::new(e.to_string()))?;
+        for (index, item) in items.iter().enumerate() {
+            let fields: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_str(item.get()).map_err(|e| Error::new(e.to_string()))?;
+            let kind = fields
+                .get("type")
+                .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                .unwrap_or_default();
+            let local = fields
+                .get("name")
+                .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                .unwrap_or_default();
+            let mut next = path.to_vec();
+            next.push(oxa_ir::WirePath::Index(index));
+            if kind == "namespace" || kind == "toolbox" {
+                let child_prefix = if prefix.is_empty() {
+                    local.clone()
+                } else {
+                    format!("{prefix}.{local}")
+                };
+                if let Some(children) = fields.get("tools") {
+                    next.push(oxa_ir::WirePath::key("tools"));
+                    visit(text, children.get(), &child_prefix, &next, out)?;
+                }
+            } else if kind == "function"
+                && let Some(parameters) = fields.get("parameters")
+            {
+                let full_name = if prefix.is_empty() {
+                    local.clone()
+                } else {
+                    format!("{prefix}.{local}")
+                };
+                // The array is already parsed; derive the span from the slice
+                // held here instead of walking the path again.
+                let slice = parameters.get();
+                let start = slice.as_ptr() as usize - text.as_ptr() as usize;
+                out.push(ResponseSchemaSlot {
+                    start,
+                    end: start + slice.len(),
+                    full_name,
+                    prefix: prefix.to_string(),
+                    local_name: local,
+                });
+            }
+        }
+        Ok(())
+    }
+    let Some(tools) =
+        oxa_ir::raw_json_at(text, &["tools"]).map_err(|e| Error::new(e.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    visit(text, tools, "", &[oxa_ir::WirePath::key("tools")], &mut out)?;
+    Ok(out)
+}
+
+/// Finds the wire slot an IR tool's schema source belongs to. A wire tool
+/// matches its IR name exactly, or — when the encoder kept only the last
+/// dotted segment — by that segment under the same container chain. The slot
+/// must currently hold the schema, so grouped or repeated names cannot
+/// capture each other's source. Scan from `start`; cursor order keeps
+/// equal-valued slots with their own tool.
+fn response_schema_slot(
+    slots: &[ResponseSchemaSlot],
+    text: &str,
+    name: &str,
+    schema: &Value,
+    start: usize,
+) -> Result<Option<usize>, Error> {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    for (offset, slot) in slots.iter().enumerate().skip(start) {
+        let dotted = !slot.prefix.is_empty()
+            && name.starts_with(&format!("{}.", slot.prefix))
+            && slot.local_name == last
+            && slot.full_name == format!("{}.{}", slot.prefix, last);
+        if slot.full_name != name && !dotted {
+            continue;
+        }
+        let current = &text[slot.start..slot.end];
+        if oxa_ir::schema_source_matches_value(current, schema) {
+            return Ok(Some(offset));
+        }
+    }
+    Ok(None)
+}
+
+/// Plans the request for the JSON Schema target, mapping a planning error to
+/// this face's structural error. A refusal stays in `plan.losses`.
+fn plan_strict(
+    req: &IrRequest,
+    schema_fallback_name: &str,
+) -> Result<oxa_ir::StrictRequestPlan, Error> {
+    oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions {
+            response_format_name_required: true,
+            schema_fallback_name: schema_fallback_name.to_string(),
+            anonymous_name_loss_detail: "Responses requires a non-empty schema name".to_string(),
+        },
+    )
+    .map_err(|err| Error::new(format!("responses: {err}")))
+}
+
+/// Plans a request that has already encoded once, so a refusal here is a bug.
+fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrRequest, Error> {
+    plan_strict(req, schema_fallback_name)?
+        .request
+        .ok_or_else(|| Error::new("responses: strict plan refused without an error"))
+}
 
 /// Converts an IR request to a Responses wire request (IR → face). System
 /// content renders as `instructions`; a sole user text message without system
@@ -776,6 +1020,67 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
     ))
 }
 
+/// Explicit Responses encode entry reading the non-document terminal
+/// companion. A refused category returns no document and one response.status
+/// loss; the default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    resp: &IrResponse,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<Response>, Vec<Loss>), Error> {
+    validate_terminal(terminal, resp.stop_reason).map_err(|error| Error::new(error.to_string()))?;
+    // Validate usage before any terminal decision so a permanent refusal cannot
+    // mask invalid counts (spec/20 §2.2).
+    validate_usage(&resp.usage)?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            if !classify_tool_calls(&resp.content).any {
+                return Err(Error::new(
+                    "responses: requires_action terminal has no tool call block",
+                ));
+            }
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Incomplete => {
+            let reason = terminal.native.as_deref();
+            if !matches!(reason, Some("max_output_tokens" | "content_filter")) {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            let mut planned = resp.clone();
+            planned.stop_reason = StopReason::EndTurn;
+            let (mut wire, losses) = encode_response(&planned, config)?;
+            wire.status = STATUS_INCOMPLETE.to_string();
+            wire.incomplete_details = Some(IncompleteWire {
+                reason: reason.unwrap_or_default().to_string(),
+            });
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Failed => {
+            let mut planned = resp.clone();
+            planned.stop_reason = StopReason::EndTurn;
+            let (mut wire, losses) = encode_response(&planned, config)?;
+            wire.status = STATUS_FAILED.to_string();
+            if resp
+                .content
+                .iter()
+                .any(|block| matches!(block, Block::Refusal { .. }))
+            {
+                wire.error = Some(ErrorWire {
+                    code: "server_error".to_string(),
+                    message: String::new(),
+                });
+            }
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Cancelled | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
+    }
+}
+
 fn parse_container_path(tool: &oxa_ir::Tool) -> Option<Vec<crate::decode::ContainerEntry>> {
     for ann in &tool.native {
         if ann.source == "openai" && ann.kind == "container" {
@@ -804,119 +1109,121 @@ fn parse_container_path(tool: &oxa_ir::Tool) -> Option<Vec<crate::decode::Contai
     None
 }
 
-fn build_nested_container(
+/// Renders one tool as a flat child declaration inside a container. The wire
+/// keeps only the tool's own last segment, so `stripped_name` carries the name
+/// with the container chain removed.
+fn container_child_json(sub_tool: &oxa_ir::Tool, stripped_name: &str) -> serde_json::Value {
+    let has_defer = sub_tool
+        .native
+        .iter()
+        .any(|ann| ann.kind == "defer_loading" && ann.value == "true");
+    let mut m = serde_json::Map::new();
+    if sub_tool.tool_type == Some(ToolType::Custom) {
+        m.insert(
+            "type".into(),
+            serde_json::Value::String(TOOL_TYPE_CUSTOM.into()),
+        );
+    } else {
+        m.insert(
+            "type".into(),
+            serde_json::Value::String(TOOL_TYPE_FUNCTION.into()),
+        );
+    }
+    m.insert(
+        "name".into(),
+        serde_json::Value::String(stripped_name.into()),
+    );
+    if let Some(ref d) = sub_tool.description {
+        m.insert("description".into(), serde_json::Value::String(d.clone()));
+    }
+    if sub_tool.tool_type != Some(ToolType::Custom) {
+        if let Some(ref p) = sub_tool.input_schema {
+            m.insert("parameters".into(), p.clone());
+        }
+        if let Some(strict) = sub_tool.strict {
+            m.insert("strict".into(), serde_json::Value::Bool(strict));
+        }
+    } else if let Some(f) = sub_tool
+        .format
+        .as_ref()
+        .and_then(|f| serde_json::to_value(f).ok())
+    {
+        m.insert("format".into(), f);
+    }
+    if has_defer {
+        m.insert("defer_loading".into(), serde_json::Value::Bool(true));
+    }
+    serde_json::Value::Object(m)
+}
+
+/// The container chain names joined with dots, used to strip a tool's wire
+/// name down to its own segment.
+fn container_prefix(path_stack: &[crate::decode::ContainerEntry], depth: usize) -> String {
+    let mut prefix = String::new();
+    for entry in &path_stack[..=depth] {
+        prefix.push_str(&entry.name);
+        prefix.push('.');
+    }
+    prefix
+}
+
+fn stripped_container_child_name<'a>(tool: &'a oxa_ir::Tool, prefix: &str) -> &'a str {
+    match tool.name.strip_prefix(prefix) {
+        Some(rest) => rest,
+        None => match tool.name.rfind('.') {
+            Some(idx) => &tool.name[idx + 1..],
+            None => &tool.name,
+        },
+    }
+}
+
+fn build_hierarchy_container(
     path_stack: &[crate::decode::ContainerEntry],
     tools: &[oxa_ir::Tool],
+    depth: usize,
 ) -> Result<ToolDef, Error> {
-    if path_stack.is_empty() {
+    if path_stack.len() <= depth {
         return Err(Error::new("empty path_stack"));
     }
-    let curr = &path_stack[0];
-    if path_stack.len() == 1 {
-        let mut child_tools = Vec::new();
-        for sub_tool in tools {
-            let last_dot = sub_tool.name.rfind('.');
-            let stripped_name = if let Some(idx) = last_dot {
-                &sub_tool.name[idx + 1..]
-            } else {
-                &sub_tool.name
-            };
-            let has_defer = sub_tool
-                .native
-                .iter()
-                .any(|ann| ann.kind == "defer_loading" && ann.value == "true");
-
-            if sub_tool.tool_type == Some(ToolType::Custom) {
-                let fmt_val = match &sub_tool.format {
-                    Some(f) => serde_json::to_value(f).ok(),
-                    None => None,
-                };
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    "type".into(),
-                    serde_json::Value::String(TOOL_TYPE_CUSTOM.into()),
-                );
-                m.insert(
-                    "name".into(),
-                    serde_json::Value::String(stripped_name.into()),
-                );
-                if let Some(ref d) = sub_tool.description {
-                    m.insert("description".into(), serde_json::Value::String(d.clone()));
-                }
-                if let Some(f) = fmt_val {
-                    m.insert("format".into(), f);
-                }
-                if has_defer {
-                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
-                }
-                child_tools.push(serde_json::Value::Object(m));
-            } else {
-                let mut m = serde_json::Map::new();
-                m.insert(
-                    "type".into(),
-                    serde_json::Value::String(TOOL_TYPE_FUNCTION.into()),
-                );
-                m.insert(
-                    "name".into(),
-                    serde_json::Value::String(stripped_name.into()),
-                );
-                if let Some(ref d) = sub_tool.description {
-                    m.insert("description".into(), serde_json::Value::String(d.clone()));
-                }
-                if let Some(ref p) = sub_tool.input_schema {
-                    m.insert("parameters".into(), p.clone());
-                }
-                if let Some(strict) = sub_tool.strict {
-                    m.insert("strict".into(), serde_json::Value::Bool(strict));
-                }
-                if has_defer {
-                    m.insert("defer_loading".into(), serde_json::Value::Bool(true));
-                }
-                child_tools.push(serde_json::Value::Object(m));
-            }
-        }
-        let mut obj = serde_json::Map::new();
-        obj.insert(
-            "type".into(),
-            serde_json::Value::String(curr.r#type.clone()),
-        );
-        obj.insert("name".into(), serde_json::Value::String(curr.name.clone()));
-        if let Some(ref d) = curr.description {
-            obj.insert("description".into(), serde_json::Value::String(d.clone()));
-        }
-        obj.insert(
-            "tools".into(),
-            serde_json::Value::Array(child_tools.clone()),
-        );
-        return Ok(ToolDef {
-            kind: curr.r#type.clone(),
-            name: curr.name.clone(),
-            description: curr.description.clone().unwrap_or_default(),
-            tools: Some(child_tools),
-            raw: Some(serde_json::Value::Object(obj)),
-            ..ToolDef::default()
-        });
-    }
-
-    // Multi-level
+    // `depth` counts container segments already consumed. The tool paths stay
+    // absolute, so the level under the current one is path_stack[depth]'s
+    // child: sub_path[depth + 1]. Children whose path ends at this level are
+    // direct tools; children sharing a deeper segment form nested containers.
+    // Both render in encounter order (N-R-15).
+    let curr = &path_stack[depth];
+    let prefix = container_prefix(path_stack, depth);
     let mut child_tools = Vec::new();
     let mut k = 0;
     while k < tools.len() {
         let sub_path = parse_container_path(&tools[k]);
-        if sub_path.as_ref().is_none_or(|p| p.len() < 2) {
+        let Some(next_entry) = sub_path.as_ref().and_then(|p| p.get(depth + 1)) else {
+            child_tools.push(container_child_json(
+                &tools[k],
+                stripped_container_child_name(&tools[k], &prefix),
+            ));
             k += 1;
             continue;
-        }
-        let next_name = sub_path.as_ref().unwrap()[1].name.clone();
+        };
         let mut m = k;
         while m < tools.len() {
             let p = parse_container_path(&tools[m]);
-            if p.as_ref().map_or(0, |p| p.len()) < 2 || p.as_ref().unwrap()[1].name != next_name {
+            // Compare the whole entry: two containers may share a name but
+            // differ in type or description, and each keeps its own identity
+            // (N-R-15).
+            let matches = p
+                .as_ref()
+                .and_then(|p| p.get(depth + 1))
+                .is_some_and(|entry| entry == next_entry);
+            if !matches {
                 break;
             }
             m += 1;
         }
-        let nested_def = build_nested_container(&path_stack[1..], &tools[k..m])?;
+        // Recurse with the group's own full path and the next depth: sibling
+        // groups rebuild from their own entries, and deeper levels keep every
+        // segment of the hierarchy (N-R-15).
+        let nested_def =
+            build_hierarchy_container(sub_path.as_ref().unwrap(), &tools[k..m], depth + 1)?;
         if let Some(raw) = nested_def.raw {
             child_tools.push(raw);
         }
@@ -1120,7 +1427,6 @@ fn encode_responses_grouped_tools(
         let container_path = parse_container_path(tool);
         let dot_idx = tool.name.find('.');
         if let Some(ref path_entries) = container_path {
-            let top_name = &path_entries[0].name;
             let mut j = i;
             while j < tools.len() {
                 let next_tool = &tools[j];
@@ -1132,13 +1438,13 @@ fn encode_responses_grouped_tools(
                 let next_path = parse_container_path(next_tool);
                 if next_path
                     .as_ref()
-                    .is_none_or(|p| p.is_empty() || &p[0].name != top_name)
+                    .is_none_or(|p| p.is_empty() || p[0] != path_entries[0])
                 {
                     break;
                 }
                 j += 1;
             }
-            out.push(build_nested_container(path_entries, &tools[i..j])?);
+            out.push(build_hierarchy_container(path_entries, &tools[i..j], 0)?);
             i = j;
             continue;
         } else if let Some(idx) = dot_idx {
@@ -1161,7 +1467,7 @@ fn encode_responses_grouped_tools(
                 name: prefix.to_string(),
                 description: None,
             }];
-            out.push(build_nested_container(&synthetic, &tools[i..j])?);
+            out.push(build_hierarchy_container(&synthetic, &tools[i..j], 0)?);
             i = j;
             continue;
         }

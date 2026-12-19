@@ -1,5 +1,11 @@
 import { OxaError } from "../../error.js";
-import type { Block, Message, Request, TextBlock } from "../../ir/index.js";
+import type {
+  Block,
+  Message,
+  Request,
+  SignatureOrigin,
+  TextBlock,
+} from "../../ir/index.js";
 import {
   isJsonArray,
   isJsonNumber,
@@ -17,6 +23,10 @@ import { decodeTools } from "./tools.js";
 export interface GeminiOptions {
   readonly requestModel?: string;
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the streaming encoder. */
+  readonly terminalFacts?: boolean;
+  /** Declares the protocol of unbound request signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
 function object(value: JsonValue | undefined, path: string): JsonObject {

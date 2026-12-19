@@ -1,10 +1,26 @@
 import { OxaError } from "../../error.js";
+import { validateUsage } from "../../ir/usage.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
+  classifyToolCalls,
+  planStrictRequest,
+  requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseFormatHost,
+  terminalNotEncodableLoss,
+  toolHost,
+  validateTerminal,
   validateRequest,
+  SCHEMA_DIALECT_GEMINI_SCHEMA,
+  SCHEMA_TARGET_GEMINI,
   type Block,
   type Request,
   type Response,
+  type SignatureBinding,
+  type SignatureGate,
+  type StrictRequestPlan,
+  type Terminal,
 } from "../../ir/index.js";
 import {
   canonicalJson,
@@ -17,9 +33,18 @@ import {
   type JsonValue,
 } from "../../json/index.js";
 import { assertSourceMatches } from "../../json/source-validation.js";
-import type { ConversionResult, Loss } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  StrictConversionResult,
+} from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
+
+export interface GeminiEncodeOptions extends GeminiOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
+}
 
 type Call = { readonly name: string; readonly native: boolean };
 function fail(message: string): never {
@@ -58,17 +83,36 @@ function encodeParts(
   calls: Map<string, Call>,
   losses: Loss[],
   allowAudio = false,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonObject[] {
   const parts: JsonObject[] = [];
   let sawCall = false;
   for (const [i, block] of blocks.entries()) {
     const loc = `${path}[${i}]`;
+    const resolved =
+      gate !== undefined && messageIndex !== undefined
+        ? gate.resolve(requestSignatureRef(messageIndex, i), block, loc)
+        : undefined;
+    if (resolved?.loss !== undefined) losses.push(resolved.loss);
+    const originalSignature =
+      block.type === "text" ||
+      block.type === "thinking" ||
+      block.type === "tool_use"
+        ? block.signature
+        : undefined;
+    const signature =
+      resolved === undefined
+        ? originalSignature
+        : resolved.signature === ""
+          ? undefined
+          : resolved.signature;
     switch (block.type) {
       case "text":
         if (
           blocks.length > 1 &&
           block.text === "" &&
-          block.signature === undefined &&
+          signature === undefined &&
           !block.citations?.length &&
           !block.native?.length
         )
@@ -82,18 +126,14 @@ function encodeParts(
           });
         parts.push({
           text: block.text,
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       case "thinking":
         parts.push({
           text: block.thinking,
           thought: true,
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       case "audio":
@@ -159,7 +199,9 @@ function encodeParts(
         break;
       }
       case "tool_use": {
-        if (!sawCall && block.signature === undefined)
+        if (block.id === "" || block.name === "")
+          fail(`${loc} functionCall requires non-empty id and name`);
+        if (!sawCall && !block.signature)
           losses.push({
             path: loc,
             field: "signature",
@@ -181,9 +223,7 @@ function encodeParts(
             name: block.name,
             args,
           },
-          ...(block.signature === undefined
-            ? {}
-            : { thoughtSignature: block.signature }),
+          ...(signature === undefined ? {} : { thoughtSignature: signature }),
         });
         break;
       }
@@ -265,8 +305,46 @@ function encodeParts(
   return parts;
 }
 
-export function encodeRequest(req: Request): ConversionResult<JsonObject> {
+export function encodeRequest(
+  req: Request,
+  options: GeminiEncodeOptions = {},
+): ConversionResult<JsonObject> {
+  return encodeRequestWithPlan(req, undefined, options);
+}
+
+/** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. Each schema selects the host the plan chose for it (N-SC-9). A
+ * refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  req: Request,
+  options: GeminiEncodeOptions = {},
+): StrictConversionResult<JsonObject> {
+  // N-SC-12: a structural error from the default encoder outranks a schema
+  // refusal. Probe only when the plan refuses, so a successful encode runs once.
+  // Each schema's source text is checked before the plan rewrites it: a stale
+  // value cannot launder its old text through a rewritten schema (spec/01
+  // §3.7.1).
+  for (const site of requestSchemaSites(req)) assertSourceMatches(site.schema);
+  const plan = planStrictRequest(req, SCHEMA_TARGET_GEMINI, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) {
+    encodeRequest(req, options);
+    return { value: null, losses: plan.losses };
+  }
+  return encodeRequestWithPlan(plan.request, plan, options);
+}
+
+function encodeRequestWithPlan(
+  req: Request,
+  // plan, when set, is the strict-schema plan whose hosts select the schema
+  // member of each site.
+  plan: StrictRequestPlan | undefined,
+  options: GeminiEncodeOptions,
+): ConversionResult<JsonObject> {
   validateRequest(req);
+  const gate = requestSignatureGate(req, "generate_content", "gemini", options);
   const losses: Loss[] = [];
   const calls = new Map<string, Call>();
   for (const message of req.messages)
@@ -286,6 +364,8 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       calls,
       losses,
       message.role !== "assistant",
+      gate,
+      i,
     );
     const last = contents.at(-1);
     if (last !== undefined && last.role === role && !last.hasResults) {
@@ -379,12 +459,18 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
       const keyAnnotation = tool.native?.find(
         (ann) => ann.source === "google" && ann.kind === "function_parameters",
       );
-      const schemaKey =
+      let schemaKey: JsonValue =
         keyAnnotation === undefined
           ? "parameters"
           : parseJson(keyAnnotation.value);
       if (schemaKey !== "parameters" && schemaKey !== "parametersJsonSchema")
         fail(`tools[${i}] invalid function parameters annotation`);
+      // spec/24 N-SC-9: the planned host decides between the two members.
+      if (plan !== undefined)
+        schemaKey =
+          toolHost(plan, i) === SCHEMA_DIALECT_GEMINI_SCHEMA
+            ? "parameters"
+            : "parametersJsonSchema";
       const responseSchema = tool.native?.find(
         (ann) => ann.source === "google" && ann.kind === "response_schema",
       );
@@ -521,7 +607,14 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
   if (dialectKinds.length > 1)
     fail("responseSchema and responseJsonSchema are mutually exclusive");
   const dialect = dialectKinds[0]?.kind;
+  // spec/24 N-SC-9: a strict plan names the response schema host outright.
+  const responseHost =
+    plan === undefined ? undefined : responseFormatHost(plan);
   const format = p?.response_format;
+  const openApiResponseSchema =
+    responseHost !== undefined
+      ? responseHost === SCHEMA_DIALECT_GEMINI_SCHEMA
+      : dialect === "response_schema";
   if (format?.type === "json_schema") {
     // The schema value carries its own source text; a mutated value with a
     // stale source is a structural error (spec/01 §3.7.1). Native annotations
@@ -558,7 +651,7 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
           ? { responseMimeType: "application/json" }
           : {
               responseMimeType: "application/json",
-              ...(dialect === "response_schema"
+              ...(openApiResponseSchema
                 ? {}
                 : { responseJsonSchema: format.schema }),
             }),
@@ -584,11 +677,15 @@ export function encodeRequest(req: Request): ConversionResult<JsonObject> {
     // IR. Without the projection the kinds are orphans and are ignored.
     ...(format?.type !== "json_schema"
       ? {}
-      : dialect === "response_schema"
-        ? { responseSchema: format.schema }
-        : dialect === "response_json_schema"
-          ? { responseJsonSchema: format.schema }
-          : {}),
+      : responseHost !== undefined
+        ? openApiResponseSchema
+          ? { responseSchema: format.schema }
+          : {}
+        : dialect === "response_schema"
+          ? { responseSchema: format.schema }
+          : dialect === "response_json_schema"
+            ? { responseJsonSchema: format.schema }
+            : {}),
     ...(format?.type !== "json_schema"
       ? {}
       : nativeMap.has("text_enum_mime")
@@ -671,4 +768,33 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Gemini encode entry reading the non-document terminal companion.
+ * Refusal returns no document and one response.status loss. */
+export function encodeResponseWithTerminal(
+  resp: Response,
+  terminal: Terminal,
+  options: GeminiOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, resp.stop_reason);
+  validateUsage(resp.usage);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(resp, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(resp.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "gemini: requires_action terminal has no tool call block",
+        );
+      if (!calls.function)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(resp, options);
+    }
+    default:
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }

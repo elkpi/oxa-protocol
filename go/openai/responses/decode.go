@@ -828,6 +828,81 @@ func encodeToolChoice(choice *ir.ToolChoice) (any, *ir.Loss) {
 	}
 }
 
+// decodeTerminal derives the non-document terminal companion of a Responses
+// response for the explicit entries (spec/11 N-R-11 extension). The decoded
+// stop reason is authoritative, so a completed response that retained a
+// function call is requires_action and a refusal block is refusal.
+func decodeTerminal(wire *Response, stop ir.StopReason) *ir.Terminal {
+	switch stop {
+	case ir.StopRefusal:
+		return &ir.Terminal{Category: ir.TerminalRefusal, Native: "refusal"}
+	case ir.StopToolUse:
+		return &ir.Terminal{Category: ir.TerminalRequiresAction, Native: wire.Status}
+	case ir.StopMaxTokens:
+		return &ir.Terminal{Category: ir.TerminalIncomplete, Native: "max_output_tokens"}
+	case ir.StopEndTurn, ir.StopSequence:
+		return &ir.Terminal{Category: ir.TerminalCompleted, Native: wire.Status}
+	case ir.StopOther:
+		if wire.Error != nil {
+			return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+		}
+		switch wire.Status {
+		case StatusFailed:
+			return &ir.Terminal{Category: ir.TerminalFailed, Native: "failed"}
+		case StatusIncomplete:
+			terminal := &ir.Terminal{Category: ir.TerminalIncomplete}
+			if wire.IncompleteDetails != nil {
+				switch wire.IncompleteDetails.Reason {
+				case IncompleteReasonMaxOutputTokens, IncompleteReasonContentFilter:
+					terminal.Native = wire.IncompleteDetails.Reason
+				}
+			}
+			return terminal
+		}
+	}
+	return nil
+}
+
+// DecodeResponseWithTerminal is DecodeResponse with the native terminal
+// companion (spec/11 N-R-11). The IR response and its losses are unchanged;
+// the companion is additive.
+func DecodeResponseWithTerminal(wire *Response, opts ...Option) (*ir.Response, *ir.Terminal, []ir.Loss, error) {
+	resp, losses, err := DecodeResponse(wire, opts...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// A refusal signal takes priority over the envelope status when choosing
+	// the companion category (spec/11). The default stop projection keeps a
+	// failed or incomplete status at StopOther, so lift refusal content to
+	// StopRefusal for the companion only; the streaming decoder applies the
+	// same override (and also requires an absent error object).
+	terminalStop := resp.StopReason
+	if wire.Error == nil && hasRefusalContent(resp) {
+		switch wire.Status {
+		case StatusCompleted, StatusIncomplete, StatusFailed:
+			// The explicit entry must return a stop reason that agrees with
+			// the refusal companion (spec/01 §4.1); a default entry keeps its
+			// old projection.
+			resp.StopReason = ir.StopRefusal
+			terminalStop = ir.StopRefusal
+		}
+	}
+	return resp, decodeTerminal(wire, terminalStop), losses, nil
+}
+
+// hasRefusalContent reports whether the decoded IR response retained a refusal
+// block. A refusal block comes either from a refusal content part or from an
+// error object whose code is "refusal" (decode.go), and both are refusal
+// signals for the companion.
+func hasRefusalContent(resp *ir.Response) bool {
+	for _, b := range resp.Content {
+		if _, ok := b.(ir.RefusalBlock); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // DecodeResponse converts a Responses wire response to the IR (face -> IR).
 // Envelope fields (object, item ids/status) are exempt from losses
 // (vectors/README.md loss conventions); usage.total_tokens is derived.

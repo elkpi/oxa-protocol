@@ -3,8 +3,9 @@
 use serde_json::value::RawValue;
 
 use oxa_ir::{
-    Block, Loss, LossReason, Request as IrRequest, Response as IrResponse, StopReason,
-    ToolChangeOp, ToolChangePart,
+    Block, Loss, LossReason, Request as IrRequest, Response as IrResponse, StopReason, Terminal,
+    TerminalCategory, ToolChangeOp, ToolChangePart, classify_tool_calls,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 
 use crate::config::Config;
@@ -345,6 +346,89 @@ fn tool_change_op_wire(op: ToolChangeOp) -> &'static str {
         ToolChangeOp::Add => "tool_addition",
         ToolChangeOp::Remove => "tool_removal",
     }
+}
+
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Anthropic
+/// Messages needs no response format name. A refusal returns no request and
+/// only its refusal losses.
+pub fn encode_request_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    encode_request(req, config)?;
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses))
+}
+
+/// [`encode_request_strict_schema`] rendered to JSON text. Tool input schemas
+/// and the response format schema keep their verified source bytes (N-SC-13);
+/// the typed `Request` carries parsed values whose spelling serde normalizes,
+/// so this entry splices each planned schema text back in.
+pub fn encode_request_json_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let Some(wire) = wire else {
+        return Ok((None, losses));
+    };
+    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+    let plan = oxa_ir::plan_strict_request(
+        req,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    let planned = plan
+        .request
+        .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))?;
+    let mut splices = Vec::new();
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("input_schema")];
+    for tool in planned.tools.iter().flatten() {
+        let Some(schema) = &tool.input_schema else {
+            continue;
+        };
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
+            schema,
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps: &schema_steps,
+        });
+    }
+    let mut text = oxa_ir::splice_named_tool_schemas(text, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("anthropic: {error}")))?;
+    if let Some(oxa_ir::ResponseFormat::JsonSchema {
+        schema, schema_raw, ..
+    }) = planned
+        .params
+        .as_ref()
+        .and_then(|params| params.response_format.as_ref())
+    {
+        text = oxa_ir::insert_schema_raw_wire(
+            text,
+            &[
+                oxa_ir::WirePath::key("output_config"),
+                oxa_ir::WirePath::key("format"),
+                oxa_ir::WirePath::key("schema"),
+            ],
+            &serde_json::Value::Object(schema.clone()),
+            schema_raw.as_deref(),
+        )
+        .map_err(|error| Error::new(error.to_string()))?;
+    }
+    Ok((Some(text), losses))
 }
 
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
@@ -1659,6 +1743,41 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         });
     }
     Ok((out, losses))
+}
+
+/// Explicit Anthropic encode entry reading the non-document terminal
+/// companion. A refused category returns no document and one response.status
+/// loss; the default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    resp: &IrResponse,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<Response>, Vec<Loss>), Error> {
+    validate_terminal(terminal, resp.stop_reason).map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&resp.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&resp.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "anthropic: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function_like {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response(resp, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Incomplete
+        | TerminalCategory::Cancelled
+        | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
+    }
 }
 
 pub(crate) fn encode_stop_reason(

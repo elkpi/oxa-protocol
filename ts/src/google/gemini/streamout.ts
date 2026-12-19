@@ -1,5 +1,12 @@
 import { OxaError } from "../../error.js";
-import type { Block, Event } from "../../ir/index.js";
+import {
+  terminalNotEncodableLoss,
+  validateTerminal,
+  validateUsage,
+  type Block,
+  type Event,
+  type Terminal,
+} from "../../ir/index.js";
 import {
   integer,
   isJsonArray,
@@ -29,6 +36,7 @@ export class GeminiStreamEncoder {
   #fragments: string[] = [];
   #citationSeen = false;
   #ordinal = 0;
+  #toolSeen = false;
   constructor(options: GeminiOptions = {}) {
     this.#options = options;
   }
@@ -46,6 +54,12 @@ export class GeminiStreamEncoder {
     };
   }
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
+    if (
+      !this.#started &&
+      event.type !== "message_start" &&
+      event.type !== "message_done"
+    )
+      this.#error("stream must start with message_start");
     const ordinal = this.#ordinal++;
     if (this.#done || (this.#terminal && event.type !== "message_done"))
       this.#error("event after terminal");
@@ -69,8 +83,14 @@ export class GeminiStreamEncoder {
           event.block.type !== "tool_use"
         )
           this.#error("unsupported block type");
+        if (
+          event.block.type === "tool_use" &&
+          (event.block.id === "" || event.block.name === "")
+        )
+          this.#error("functionCall requires non-empty id and name");
         this.#block = event.block;
         this.#index = event.index;
+        if (event.block.type === "tool_use") this.#toolSeen = true;
         this.#signature = event.block.signature;
         this.#signatureDelta = false;
         this.#fragments = [];
@@ -163,64 +183,94 @@ export class GeminiStreamEncoder {
       case "message_delta": {
         if (!this.#started || this.#block !== undefined)
           this.#error("terminal event before block stop");
-        const losses: Loss[] = [];
-        let reason: string;
-        switch (event.stop_reason) {
-          case "end_turn":
-          case "tool_use":
-            reason = "STOP";
-            break;
-          case "max_tokens":
-            reason = "MAX_TOKENS";
-            break;
-          case "refusal":
-            reason = "SAFETY";
-            break;
-          case "stop_sequence":
-            reason = "STOP";
-            losses.push({
-              path: "stop_reason",
-              field: "stop_reason",
-              reason: "unmapped-value",
-              detail: "Gemini has no stop sequence name",
-            });
-            break;
-          default:
-            return this.#error("unsupported stop reason");
+        try {
+          validateUsage(event.usage);
+          if (
+            this.#options.terminalFacts === true &&
+            event.terminal !== undefined
+          ) {
+            const terminal: Terminal = event.terminal;
+            validateTerminal(terminal, event.stop_reason);
+            switch (terminal.category) {
+              case "completed":
+              case "refusal":
+                break;
+              case "requires_action":
+                if (!this.#toolSeen)
+                  this.#error("requires_action terminal has no call block");
+                break;
+              default:
+                this.#terminal = true;
+                return {
+                  value: [],
+                  losses: [terminalNotEncodableLoss(terminal)],
+                };
+            }
+          }
+          const losses: Loss[] = [];
+          let reason: string;
+          switch (event.stop_reason) {
+            case "end_turn":
+            case "tool_use":
+              reason = "STOP";
+              break;
+            case "max_tokens":
+              reason = "MAX_TOKENS";
+              break;
+            case "refusal":
+              reason = "SAFETY";
+              break;
+            case "stop_sequence":
+              reason = "STOP";
+              losses.push({
+                path: "stop_reason",
+                field: "stop_reason",
+                reason: "unmapped-value",
+                detail: "Gemini has no stop sequence name",
+              });
+              break;
+            default:
+              return this.#error("unsupported stop reason");
+          }
+          const reasoning =
+            event.usage.output_tokens_details?.reasoning_tokens ?? 0n;
+          if (reasoning > event.usage.output_tokens)
+            this.#error("reasoning tokens exceed output tokens");
+          const usageMetadata: JsonObject = {
+            promptTokenCount: integer(event.usage.input_tokens),
+            candidatesTokenCount: integer(
+              event.usage.output_tokens - reasoning,
+            ),
+            totalTokenCount: integer(
+              event.usage.input_tokens + event.usage.output_tokens,
+            ),
+            ...(event.usage.output_tokens_details === undefined
+              ? {}
+              : { thoughtsTokenCount: integer(reasoning) }),
+            ...(event.usage.input_tokens_details === undefined
+              ? {}
+              : {
+                  cachedContentTokenCount: integer(
+                    event.usage.input_tokens_details.cached_tokens,
+                  ),
+                }),
+          };
+          this.#terminal = true;
+          return {
+            value: [
+              {
+                responseId: this.#id,
+                modelVersion: this.#model,
+                candidates: [{ index: integer(0n), finishReason: reason }],
+                usageMetadata,
+              },
+            ],
+            losses,
+          };
+        } catch (error) {
+          this.#ordinal--;
+          throw error;
         }
-        const reasoning =
-          event.usage.output_tokens_details?.reasoning_tokens ?? 0n;
-        if (reasoning > event.usage.output_tokens)
-          this.#error("reasoning tokens exceed output tokens");
-        const usageMetadata: JsonObject = {
-          promptTokenCount: integer(event.usage.input_tokens),
-          candidatesTokenCount: integer(event.usage.output_tokens - reasoning),
-          totalTokenCount: integer(
-            event.usage.input_tokens + event.usage.output_tokens,
-          ),
-          ...(event.usage.output_tokens_details === undefined
-            ? {}
-            : { thoughtsTokenCount: integer(reasoning) }),
-          ...(event.usage.input_tokens_details === undefined
-            ? {}
-            : {
-                cachedContentTokenCount: integer(
-                  event.usage.input_tokens_details.cached_tokens,
-                ),
-              }),
-        };
-        this.#terminal = true;
-        return {
-          value: [
-            {
-              responseId: this.#id,
-              modelVersion: this.#model,
-              candidates: [{ index: integer(0n), finishReason: reason }],
-              usageMetadata,
-            },
-          ],
-          losses,
-        };
       }
       case "message_done":
         if (!this.#terminal) this.#error("message_done before terminal");

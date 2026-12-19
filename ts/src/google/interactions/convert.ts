@@ -19,12 +19,43 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  classifyToolCalls,
+  planStrictRequest,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseSignatureBindings,
+  SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  validateUsage,
+  type ConversionResultWithSignatureBindings,
+  type ConversionResultWithTerminal,
+  type SignatureBinding,
+  type SignatureGate,
+  type SignatureOrigin,
+  type Terminal,
+} from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 
 export interface InteractionsOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the streaming decoder
+   * and encoder. */
+  readonly terminalFacts?: boolean;
+  /** Declares the protocol of unbound request signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface InteractionsEncodeOptions extends InteractionsOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 const servers = new Set([
@@ -327,11 +358,111 @@ export function decodeResponse(
   };
 }
 
+/** Explicit Interactions decode entry returning the non-document terminal
+ * companion. The companion comes from the same exact-name status the decoder
+ * validated (spec/22 N-IX-13 extension). */
+export function decodeResponseWithTerminal(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const result = decodeResponse(wire, options);
+  validateUsage(result.value.usage);
+  const status = typeof wire.status === "string" ? wire.status : "";
+  return { ...result, terminal: decodeTerminalStatus(status) };
+}
+
+export function decodeResponseJSONWithTerminal(
+  raw: string,
+  options: InteractionsOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const parsed = parseJson(raw);
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    isJsonArray(parsed) ||
+    isJsonNumber(parsed)
+  )
+    fail("interactions: response must be an object");
+  return decodeResponseWithTerminal(parsed as JsonObject, options);
+}
+
+/** Explicit Interactions decode entry returning native signature bindings. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: InteractionsOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    bindings: responseSignatureBindings(result.value, "interactions"),
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: InteractionsOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const parsed = parseJson(raw);
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    isJsonArray(parsed) ||
+    isJsonNumber(parsed)
+  )
+    fail("interactions: response must be an object");
+  return decodeResponseWithSignatureBindings(parsed as JsonObject, options);
+}
+
+export function decodeTerminalStatus(status: string): Terminal | undefined {
+  switch (status) {
+    case "completed":
+      return { category: "completed", native: status };
+    case "requires_action":
+      return { category: "requires_action", native: status };
+    case "failed":
+      return { category: "failed", native: status };
+    case "cancelled":
+      return { category: "cancelled", native: status };
+    case "budget_exceeded":
+      return { category: "budget_exceeded", native: status };
+    case "incomplete":
+      return { category: "incomplete", native: status };
+    default:
+      return undefined;
+  }
+}
+
+/** encodeRequest with strict schema handling (spec/24 N-SC-2). Interactions
+ * needs no response format name. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: InteractionsEncodeOptions = {},
+): StrictConversionResult<JsonObject> {
+  // N-SC-12: structural errors outrank a schema refusal. Probe only when the
+  // plan refuses, so a successful strict encode runs once and maps the model
+  // once.
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) {
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
+    return { value: null, losses: plan.losses };
+  }
+  return encodeRequest(plan.request, options);
+}
+
 export function encodeRequest(
   request: Request,
-  options: InteractionsOptions = {},
+  options: InteractionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
+  const gate = requestSignatureGate(
+    request,
+    "interactions",
+    "interactions",
+    options,
+  );
   const out: Record<string, JsonValue> = {
     model: mapModel(options.modelMapper, request.model),
   };
@@ -350,7 +481,7 @@ export function encodeRequest(
         return block.text;
       })
       .join("\n\n");
-  const requestStepValues = requestSteps(request.messages, losses);
+  const requestStepValues = requestSteps(request.messages, losses, gate);
   if (!requestStepValues.length)
     fail("interactions: request has no encodable input");
   if ((requestStepValues[0] as JsonObject).type !== "user_input")
@@ -479,6 +610,14 @@ export function encodeResponse(
   response: Response,
   options: InteractionsOptions = {},
 ): ConversionResult<JsonObject> {
+  return encodeResponseWithStatus(response, "", options);
+}
+
+function encodeResponseWithStatus(
+  response: Response,
+  statusOverride: string,
+  options: InteractionsOptions,
+): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
   losses.push(...usageLosses(response.usage));
   const steps = responseSteps(response.content, losses);
@@ -489,11 +628,13 @@ export function encodeResponse(
     fail("interactions: tool_use response has no retained function call");
   if (response.stop_reason === "end_turn" && calls > 0)
     fail("interactions: end_turn response contains a function call");
+  const status =
+    statusOverride === "" ? encodeStatus(response.stop_reason) : statusOverride;
   return {
     value: {
       id: response.id,
       model: mapModel(options.modelMapper, response.model),
-      status: encodeStatus(response.stop_reason),
+      status,
       steps,
       usage: {
         total_input_tokens: integer(response.usage.input_tokens),
@@ -502,6 +643,57 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Interactions encode entry reading the non-document terminal
+ * companion (spec/22 N-IX-13 extension). Refusal returns no document and one
+ * response.status loss; the default encoder never reads a companion. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: InteractionsOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
+  switch (terminal.category) {
+    case "completed":
+      return encodeResponse(response, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(response.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "interactions: requires_action terminal has no tool call block",
+        );
+      if (!calls.function)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(response, options);
+    }
+    case "failed":
+    case "cancelled":
+    case "incomplete": {
+      const planned: Response = {
+        ...response,
+        stop_reason: classifyToolCalls(response.content).function
+          ? "tool_use"
+          : "end_turn",
+      };
+      return encodeResponseWithStatus(planned, terminal.category, options);
+    }
+    case "budget_exceeded": {
+      // The status enum deprecates BUDGET_EXCEEDED; current Google responses
+      // return INCOMPLETE for budget exhaustion.
+      const planned: Response = {
+        ...response,
+        stop_reason: classifyToolCalls(response.content).function
+          ? "tool_use"
+          : "end_turn",
+      };
+      return encodeResponseWithStatus(planned, "incomplete", options);
+    }
+    case "refusal":
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
@@ -1123,6 +1315,7 @@ function validate(messages: readonly Message[]): void {
 function requestSteps(
   messages: readonly Message[],
   losses: Loss[],
+  gate?: SignatureGate,
 ): JsonValue[] {
   const stepsOut: JsonValue[] = [];
   messages.forEach((message, i) => {
@@ -1178,9 +1371,32 @@ function requestSteps(
             type: "model_output",
             content: [{ type: "text", text: block.text }],
           });
-        } else if (block.type === "thinking")
-          stepsOut.push(encodeThought(block));
-        else if (block.type === "tool_use") {
+        } else if (block.type === "thinking") {
+          const path = `messages[${i}].content[${j}]`;
+          let signature = block.signature;
+          let rejected = false;
+          if (gate !== undefined) {
+            const resolved = gate.resolve(
+              requestSignatureRef(i, j),
+              block,
+              path,
+            );
+            if (resolved.loss !== undefined) {
+              losses.push(resolved.loss);
+              rejected = true;
+            }
+            signature =
+              resolved.signature === "" ? undefined : resolved.signature;
+          }
+          if (!(rejected && !block.thinking))
+            stepsOut.push(
+              encodeThought(
+                signature === undefined
+                  ? { type: "thinking", thinking: block.thinking }
+                  : { type: "thinking", thinking: block.thinking, signature },
+              ),
+            );
+        } else if (block.type === "tool_use") {
           if (!block.id || !block.name)
             fail("interactions: tool_use requires id and name");
           if (block.signature)

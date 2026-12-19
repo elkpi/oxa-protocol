@@ -27,8 +27,9 @@ type streamFunctionCall struct {
 // items and parts are skipped as native lifecycle units so their follow-up events
 // do not duplicate losses.
 type StreamDecoder struct {
-	models modelmap.Table
-	losses []ir.Loss
+	models        modelmap.Table
+	terminalFacts bool
+	losses        []ir.Loss
 
 	started    bool
 	terminated bool
@@ -51,6 +52,7 @@ type StreamDecoder struct {
 	completedApplyPatchCalls   map[string]OutputItem
 	completedApplyPatchResults map[string]OutputItem
 	toolUseSeen                bool
+	refusalSeen                bool
 
 	blockOpen   bool
 	skippedPart bool
@@ -87,7 +89,7 @@ type skippedPartRecord struct {
 // response model in response.created.
 func NewStreamDecoder(opts ...Option) *StreamDecoder {
 	o := newOptions(opts...)
-	return &StreamDecoder{models: o.models}
+	return &StreamDecoder{models: o.models, terminalFacts: o.terminalFacts}
 }
 
 // Feed pushes one Responses streaming event and returns any completed IR
@@ -249,6 +251,9 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 			return nil, nil
 		}
 		if ev.Part.Type != PartTypeOutputText {
+			if d.terminalFacts && ev.Part.Type == "refusal" {
+				d.refusalSeen = true
+			}
 			d.skippedPart = true
 			d.openSkippedMember = "content"
 			// The part is carried as the event's `part` member and, on the item
@@ -604,6 +609,16 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		if d.itemOpen || d.blockOpen || d.skippedPart {
 			return nil, fmt.Errorf("responses: %s before output lifecycle completed", ev.Type)
 		}
+		if d.terminalFacts && ev.Response != nil && ev.Response.Status != "" {
+			valid := map[string]bool{
+				EventTypeResponseCompleted:  ev.Response.Status == StatusCompleted,
+				EventTypeResponseIncomplete: ev.Response.Status == StatusIncomplete,
+				EventTypeResponseFailed:     ev.Response.Status == StatusFailed,
+			}[ev.Type]
+			if !valid {
+				return nil, fmt.Errorf("responses: %s with status %q", ev.Type, ev.Response.Status)
+			}
+		}
 		if ev.Response == nil {
 			return nil, fmt.Errorf("responses: %s without response", ev.Type)
 		}
@@ -662,9 +677,25 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 				}
 			}
 		}
+		snapshotRefusal := false
+		if d.terminalFacts {
+			for _, item := range ev.Response.Output {
+				if item.Type != ItemTypeMessage {
+					continue
+				}
+				for _, part := range item.Content {
+					if part.Type == "refusal" {
+						snapshotRefusal = true
+					}
+				}
+			}
+		}
 		stop, losses, err := decodeStatus(ev.Response, d.toolUseSeen, "response.")
 		if err != nil {
 			return nil, err
+		}
+		if d.terminalFacts && (d.refusalSeen || snapshotRefusal) && ev.Response.Error == nil {
+			stop = ir.StopRefusal
 		}
 		var usage ir.Usage
 		if ev.Response.Usage != nil {
@@ -697,8 +728,13 @@ func (d *StreamDecoder) Feed(ev *StreamEvent) ([]ir.Event, error) {
 		// The terminal state and its losses commit only after usage validates,
 		// so a rejected terminal event can be retried.
 		d.losses = append(d.losses, losses...)
+		d.refusalSeen = d.refusalSeen || snapshotRefusal
 		d.terminated = true
-		return []ir.Event{ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{}}, nil
+		delta := ir.MessageDelta{StopReason: stop, Usage: usage}
+		if d.terminalFacts {
+			delta.Terminal = decodeTerminal(ev.Response, stop)
+		}
+		return []ir.Event{delta, ir.MessageDone{}}, nil
 	default:
 		if d.isSkippedItemDescendant(ev) || d.isSkippedPartDescendant(ev) {
 			return nil, nil

@@ -30,6 +30,17 @@ vectors/anthropic/nonstream/multiturn-to-ir.json
 veccheck enforces `name == <dotted relative path>` and global name
 uniqueness.
 
+## Signed tool turns
+
+`signature-origin` request vectors lock the default wire result, including
+`gemini-compat-encode` where tagged. Each has a second, explicit request
+case in `testdata/signature-origin/request-cases.json`, keyed by vector
+name. Reuse the vector input and options, add the indicated origin (null
+means explicitly empty bindings), and check the second output and ordered
+losses including details. The separate `gemini-chat-tool-loop.json` fixture
+drives the public stream and next-request APIs. These companion cases use
+in-memory bindings and do not add a persistence format to IR JSON.
+
 ## Comparison rules (normative)
 
 These rules are the single source of truth for how expected and actual

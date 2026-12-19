@@ -355,6 +355,38 @@ An empty string `content` is invalid. The presence of optional fields and the
 ordered tool changes must survive Anthropic round trips; `tool_changes` are not
 duplicated in the group list.
 
+### 3.10 Signature origin bindings (explicit entries)
+
+A response decoder may return a separate, in-memory list of bindings for
+nonempty `text`, `thinking` and `tool_use` signatures. The origin names the
+credential protocol, one of `generate_content`, `anthropic`, `interactions`.
+Neither vendor, model, call ID nor IR JSON establishes origin. Bindings are
+absent from IR documents and events. Compaction, encrypted content and
+redacted thinking retain their own replay rules.
+
+A binding records origin, block type, position and signature fingerprint.
+Response positions use message index −1 and the final zero-based IR block
+index. For the next request the caller moves each retained binding to the
+original `(message index, content index)` in `messages`, before target
+merging or filtering. Moving a binding changes only its position. Tool calls
+also match the ID and a fingerprint of the name, one NUL byte, then the exact
+argument text (unwrap the IR string token once). Both fingerprints use
+FNV-1a 64 over UTF-8, rendered as 16 lower-case hex digits. These are change
+checks within a trusted caller context. They cannot authenticate a token or
+an untrusted binding. Never store signature text in a binding or diagnostic.
+
+Providing bindings (even an empty list) or declaring an expected origin
+selects checked request encoding. At a supported host, resolve only the
+binding at that position. Its origin and block metadata must match. A stale
+or foreign binding cannot fall back to a declaration. Only an unbound block
+may use the caller's explicit declaration, which applies to all unbound
+hosts in that request. Use saved bindings alone for mixed histories.
+No lookup by call ID and no transfer of signature bytes between blocks is
+allowed. Validate tool pairing (INV-3/4) before checked replay. Duplicate
+binding positions and negative request coordinates are structural errors.
+Other positions grant nothing. See [02 §4.3](02-loss-policy.md#43-signature-origin-rejection).
+Default conversion, including Chat's compatibility switch alone, is unchanged.
+
 ## 4. Response-side types
 
 ### 4.1 Response
@@ -373,6 +405,31 @@ duplicated in the group list.
 | `refusal` | `other`. This is the union over the three faces; `other` is
 the escape hatch for face-native stop reasons with no IR equivalent, and
 mapping a value to `other` MUST record a loss (document [02](02-loss-policy.md)).
+
+**Terminal companion (explicit entries only).** An explicit
+response-conversion entry MAY return a `Terminal` as non-document companion
+data: the native terminal state the source carried. It is not an IR field,
+never appears in IR JSON, and `specVersion` is unchanged. `Terminal` has a
+closed `Category` — `completed`, `requires_action`, `incomplete`, `failed`,
+`cancelled`, `budget_exceeded`, `refusal` — and `Native`, the recognized
+source token (`max_output_tokens` or `content_filter` for a Responses
+incomplete reason, `refusal` for a refusal signal, otherwise the native
+status; empty when no token is recognized). `Native` identifies the
+recognized source token, not a second terminal axis: when one native state
+has several signals, the mapping document fixes which token is carried.
+`Category` MUST agree with `StopReason`: `completed` with `end_turn`,
+`requires_action` with `tool_use`, `refusal` with `refusal`, `incomplete`
+with `max_tokens` or `other` (a recognized `Native` reason also agrees:
+`max_output_tokens` with `max_tokens`, `content_filter` with `other`), and
+the remaining categories with `other`; disagreement is a structural error.
+A `requires_action` companion MUST be backed by at least one retained
+tool-use call: content with no call block at all is a structural error for
+an explicit entry, and a target that cannot retain any call MUST refuse the
+companion under [02](02-loss-policy.md) §4.2 instead of writing a success
+terminal. A default entry neither returns nor infers a companion, and a
+default streaming encoder ignores one supplied on its input. The explicit
+entries are named in [11](11-mapping-openai-responses.md) and
+[22](22-mapping-gemini-interactions.md).
 
 `stop_sequence` is permitted but not required when `stop_reason` is
 `stop_sequence`: Anthropic Messages names the matched sequence when it
@@ -427,6 +484,9 @@ JSON `type` property:
 
 `MessageDelta` occurs exactly once, immediately before `MessageDone`
 (INV-5); its `StopReason` and `Usage` are the final values of the stream.
+An explicit streaming entry MAY attach the same non-document `Terminal` to
+the final `MessageDelta`; it is not serialized and adds no event. Default
+streaming entries leave it absent.
 
 ### 5.2 Delta
 

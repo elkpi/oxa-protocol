@@ -1,0 +1,58 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-tool",
+  "description": "Strict-schema encoding translates a Gemini OpenAPI-subset function schema into JSON Schema (spec/23 N-SC-8): type names become lowercase, nullable widens the type, the format enum marker and integer text are rewritten, number spellings survive, and the conversion reports no loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {
+    "model": "gemini-3-pro",
+    "contents": [{"role": "user", "parts": [{"text": "Weather in Paris?"}]}],
+    "tools": [{
+      "functionDeclarations": [{
+        "name": "get_weather",
+        "description": "Get the weather",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "city": {"type": "STRING", "description": "City name", "minLength": "1"},
+            "days": {"type": "INTEGER", "nullable": true},
+            "units": {"type": "STRING", "format": "enum", "enum": ["C", "F"]},
+            "hours": {"type": "ARRAY", "items": {"type": "NUMBER"}, "maxItems": "24"},
+            "ratio": {"type": "NUMBER", "minimum": 0.50, "maximum": 1.50}
+          },
+          "required": ["city"]
+        }
+      }]
+    }]
+  },
+  "expected_output": {
+    "model": "gemini-3-pro",
+    "messages": [{"role": "user", "content": "Weather in Paris?"}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get the weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {"type": "string", "description": "City name", "minLength": 1},
+            "days": {"type": ["integer", "null"]},
+            "units": {"type": "string", "enum": ["C", "F"]},
+            "hours": {"type": "array", "items": {"type": "number"}, "maxItems": 24},
+            "ratio": {"type": "number", "minimum": 0.50, "maximum": 1.50}
+          },
+          "required": ["city"]
+        }
+      }
+    }]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "strict-schema", "n-sc-8"],
+  "provenance": {
+    "doc_url": "https://aistudio.google.com/api-reference/caching",
+    "retrieved": "2026-12-08"
+  }
+}

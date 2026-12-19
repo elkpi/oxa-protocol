@@ -12,10 +12,37 @@ import (
 
 // EncodeRequest renders an IR request as a Gemini body (spec/18 §4).
 func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	return encodeRequest(req, newOptions(opts...), nil)
+}
+
+// EncodeRequestStrictSchema is EncodeRequest with strict schema handling
+// (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
+// documented equivalence, or the request is refused. Each schema selects the
+// host the plan chose for it (N-SC-9). A refusal returns no request and only
+// its refusal losses; err is reserved for structural errors.
+func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("gemini: nil request")
+	}
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetGemini, ir.StrictOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("gemini: %w", err)
+	}
+	if plan.Request == nil {
+		return nil, plan.Losses, nil
+	}
+	return encodeRequest(plan.Request, newOptions(opts...), &plan)
+}
+
+// encodeRequest renders req. plan, when set, is the strict-schema plan whose
+// hosts select the schema member of each site.
+func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Request, []ir.Loss, error) {
 	if err := ir.ValidateNativeRequest(req); err != nil {
 		return nil, nil, err
 	}
-	o := newOptions(opts...)
 	out := &Request{}
 	var losses []ir.Loss
 
@@ -32,13 +59,18 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		}
 	}
 
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginGenerateContent, "gemini")
+	if err != nil {
+		return nil, nil, err
+	}
+	o.signatureGate = gate
 	calls, err := indexCalls(o, req.Messages)
 	if err != nil {
 		return nil, nil, err
 	}
 	merged := mergeSameRole(req.Messages)
 	for i := range merged {
-		content, cl, err := encodeMessage(o, &merged[i].message, merged[i].paths, calls)
+		content, cl, err := encodeMessage(o, &merged[i].message, merged[i].refs, calls)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -46,7 +78,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		losses = append(losses, cl...)
 	}
 
-	tools, tl, err := encodeTools(req.Tools)
+	tools, tl, err := encodeTools(req.Tools, plan)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,7 +94,11 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		losses = append(losses, tl...)
 	}
 
-	gen, pl, err := encodeParams(req)
+	responseHost := ""
+	if plan != nil {
+		responseHost = plan.ResponseFormatHost()
+	}
+	gen, pl, err := encodeParams(req, responseHost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,6 +129,20 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	return requestJSON(wire, losses)
+}
+
+// EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
+// handling (spec/24 N-SC-2). A refusal returns no bytes.
+func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []ir.Loss, error) {
+	wire, losses, err := EncodeRequestStrictSchema(req, opts...)
+	if err != nil || wire == nil {
+		return nil, losses, err
+	}
+	return requestJSON(wire, losses)
+}
+
+func requestJSON(wire *Request, losses []ir.Loss) ([]byte, []ir.Loss, error) {
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		return nil, nil, err
@@ -156,26 +206,26 @@ func indexCalls(o *options, messages []ir.Message) (map[string]encodedCall, erro
 // carries a tool result (spec/18 N-GM-20).
 type mergedMessage struct {
 	message ir.Message
-	paths   []string
+	refs    []ir.SignatureRef
 }
 
 func mergeSameRole(messages []ir.Message) []mergedMessage {
 	var out []mergedMessage
 	for i, msg := range messages {
-		paths := make([]string, len(msg.Content))
+		refs := make([]ir.SignatureRef, len(msg.Content))
 		for j := range msg.Content {
-			paths[j] = fmt.Sprintf("messages[%d].content[%d]", i, j)
+			refs[j] = ir.RequestSignatureRef(i, j)
 		}
 		if len(out) > 0 {
 			last := &out[len(out)-1]
 			if msg.Role == last.message.Role && (msg.Role != ir.RoleUser || !hasToolResult(last.message.Content)) {
 				last.message.Content = append(last.message.Content, msg.Content...)
-				last.paths = append(last.paths, paths...)
+				last.refs = append(last.refs, refs...)
 				continue
 			}
 		}
 		content := append([]ir.Block(nil), msg.Content...)
-		out = append(out, mergedMessage{message: ir.Message{Role: msg.Role, Content: content}, paths: paths})
+		out = append(out, mergedMessage{message: ir.Message{Role: msg.Role, Content: content}, refs: refs})
 	}
 	return out
 }
@@ -189,7 +239,7 @@ func hasToolResult(blocks []ir.Block) bool {
 	return false
 }
 
-func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string]encodedCall) (Content, []ir.Loss, error) {
+func encodeMessage(o *options, msg *ir.Message, refs []ir.SignatureRef, calls map[string]encodedCall) (Content, []ir.Loss, error) {
 	role := "user"
 	if msg.Role == ir.RoleAssistant {
 		role = "model"
@@ -199,8 +249,7 @@ func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string
 	sawCall := false
 	for j := range msg.Content {
 		block := msg.Content[j]
-		path := paths[j]
-		parts, bl, err := encodeBlock(o, block, path, calls, &sawCall, msg.Role, len(msg.Content) == 1)
+		parts, bl, err := encodeBlock(o, block, refs[j], calls, &sawCall, msg.Role, len(msg.Content) == 1)
 		if err != nil {
 			return Content{}, nil, err
 		}
@@ -213,14 +262,19 @@ func encodeMessage(o *options, msg *ir.Message, paths []string, calls map[string
 	return content, losses, nil
 }
 
-func encodeBlock(o *options, block ir.Block, path string, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
+func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
+	path := ref.BlockPath()
 	var parts []Part
 	var losses []ir.Loss
+	signature, rejected := o.signatureGate.Resolve(ref, block, path)
+	if rejected != nil {
+		losses = append(losses, *rejected)
+	}
 	switch b := block.(type) {
 	case ir.TextBlock:
 		// Preserve an empty standalone text block; omit placeholders next to other blocks.
-		if !keepSoleEmptyText && b.Text == "" && b.Signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
-			return nil, nil, nil
+		if !keepSoleEmptyText && b.Text == "" && signature == "" && len(b.Citations) == 0 && len(b.Native) == 0 {
+			return nil, losses, nil
 		}
 		if len(b.Citations) > 0 {
 			losses = append(losses, loss(path+".citations", "citations",
@@ -229,11 +283,11 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		for _, ann := range b.Native {
 			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
 		}
-		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(b.Signature)})
+		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(signature)})
 	case ir.ThinkingBlock:
 		thought := true
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
-			ThoughtSignature: optString(b.Signature)})
+			ThoughtSignature: optString(signature)})
 	case ir.AudioBlock:
 		if err := b.Source.Validate(); err != nil {
 			return nil, nil, fmt.Errorf("gemini: %s: %w", path, err)
@@ -269,6 +323,9 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 			return nil, nil, fmt.Errorf("gemini: %s document carries neither data nor url", path)
 		}
 	case ir.ToolUseBlock:
+		if b.ID == "" || b.Name == "" {
+			return nil, nil, fmt.Errorf("gemini: %s functionCall requires non-empty id and name", path)
+		}
 		if !*sawCall && b.Signature == "" {
 			losses = append(losses, loss(path, "signature", ir.LossDegraded,
 				"function call history carries no thought signature"))
@@ -282,7 +339,7 @@ func encodeBlock(o *options, block ir.Block, path string, calls map[string]encod
 		if !o.isSyntheticID(b.ID) {
 			call.ID = b.ID
 		}
-		parts = append(parts, Part{FunctionCall: call, ThoughtSignature: optString(b.Signature)})
+		parts = append(parts, Part{FunctionCall: call, ThoughtSignature: optString(signature)})
 	case ir.ToolResultBlock:
 		call, ok := calls[b.ToolUseID]
 		if !ok {
@@ -440,7 +497,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 	return payload, parts, text.String(), losses, nil
 }
 
-func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
+func encodeTools(tools []ir.Tool, plan *ir.StrictRequestPlan) ([]Tool, []ir.Loss, error) {
 	var out []Tool
 	var losses []ir.Loss
 	var pendingNative *Tool
@@ -456,7 +513,11 @@ func encodeTools(tools []ir.Tool) ([]Tool, []ir.Loss, error) {
 		switch tool.Type {
 		case "", ir.ToolTypeFunction:
 			flush()
-			decl, dl, err := encodeFunctionDeclaration(tool, i)
+			host := ""
+			if plan != nil {
+				host = plan.ToolHost(i)
+			}
+			decl, dl, err := encodeFunctionDeclaration(tool, i, host)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -559,7 +620,11 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, []ir.Loss, error) {
+// encodeFunctionDeclaration renders one function tool. host, when set, is the
+// dialect a strict-schema plan chose for the tool's schema; it decides
+// whether the schema goes to parameters or parametersJsonSchema (spec/24
+// N-SC-9). Empty keeps the default member rule of spec/18 N-GM-22.
+func encodeFunctionDeclaration(tool *ir.Tool, index int, host string) (FunctionDeclaration, []ir.Loss, error) {
 	path := fmt.Sprintf("tools[%d]", index)
 	decl := FunctionDeclaration{Name: tool.Name}
 	if tool.Description != "" {
@@ -581,6 +646,14 @@ func encodeFunctionDeclaration(tool *ir.Tool, index int) (FunctionDeclaration, [
 			decl.ParametersJSONSchema = schema
 		} else {
 			decl.Parameters = schema
+		}
+		if host != "" {
+			decl.Parameters, decl.ParametersJSONSchema = nil, nil
+			if host == ir.SchemaDialectGeminiSchema {
+				decl.Parameters = schema
+			} else {
+				decl.ParametersJSONSchema = schema
+			}
 		}
 	}
 	var losses []ir.Loss
@@ -690,7 +763,10 @@ func responseSchemaDialect(req *ir.Request) (string, error) {
 	return dialect, nil
 }
 
-func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
+// encodeParams renders the sampling parameters. responseHost, when set, is
+// the dialect a strict-schema plan chose for the response format schema
+// (spec/24 N-SC-9); empty keeps the member rule of spec/18 N-GM-29.
+func encodeParams(req *ir.Request, responseHost string) (*GenerationConfig, []ir.Loss, error) {
 	p := &req.Params
 	var losses []ir.Loss
 	if len(p.StopSequences) > 5 {
@@ -764,9 +840,14 @@ func encodeParams(req *ir.Request) (*GenerationConfig, []ir.Loss, error) {
 				return nil, nil, fmt.Errorf("gemini: json_schema requires a schema")
 			}
 			schema := append(json.RawMessage(nil), bytes.TrimSpace(p.ResponseFormat.Schema)...)
-			if dialect == "response_schema" {
+			switch {
+			case responseHost == ir.SchemaDialectGeminiSchema:
 				gen.ResponseSchema = schema
-			} else {
+			case responseHost != "":
+				gen.ResponseJSONSchema = schema
+			case dialect == "response_schema":
+				gen.ResponseSchema = schema
+			default:
 				gen.ResponseJSONSchema = schema
 			}
 			if p.ResponseFormat.Name != "" {
@@ -869,8 +950,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	sawCall := false
 	for i := range resp.Content {
 		block := resp.Content[i]
-		path := fmt.Sprintf("content[%d]", i)
-		parts, bl, err := encodeBlock(o, block, path, nil, &sawCall, ir.RoleAssistant, len(resp.Content) == 1)
+		parts, bl, err := encodeBlock(o, block, ir.ResponseSignatureRef(i), nil, &sawCall, ir.RoleAssistant, len(resp.Content) == 1)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -1,6 +1,9 @@
 //! Anthropic Messages streaming encoder: converts IR events into wire events (IR → face).
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason};
+use oxa_ir::{
+    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
+};
 use serde_json::value::RawValue;
 
 use crate::config::Config;
@@ -34,6 +37,7 @@ pub struct StreamEncoder {
     open_atomic: bool,
     custom_seen: bool,
     tool_seen: bool,
+    call_blocks_seen: bool,
     thinking_input: String,
     thinking_signature: Option<String>,
     thinking_parts: Vec<String>,
@@ -43,6 +47,7 @@ pub struct StreamEncoder {
     citation_loss_seen: bool,
     delta_seen: bool,
     done: bool,
+    refused: bool,
     event_ordinal: usize,
     part_signature_reported: bool,
     part_signature_delta_seen: bool,
@@ -68,6 +73,7 @@ impl StreamEncoder {
             open_atomic: false,
             custom_seen: false,
             tool_seen: false,
+            call_blocks_seen: false,
             thinking_input: String::new(),
             thinking_signature: None,
             thinking_parts: Vec::new(),
@@ -77,6 +83,7 @@ impl StreamEncoder {
             citation_loss_seen: false,
             delta_seen: false,
             done: false,
+            refused: false,
             event_ordinal: 0,
             part_signature_reported: false,
             part_signature_delta_seen: false,
@@ -85,6 +92,46 @@ impl StreamEncoder {
 
     /// Pushes one IR event and returns the wire events and losses it produces.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        self.apply_with_terminal(ev, None)
+    }
+
+    /// Pushes one IR event with an optional non-document terminal companion on
+    /// the final `MessageDelta`.
+    pub fn apply_with_terminal(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        let before = self.event_ordinal;
+        let result = self.apply_with_terminal_inner(ev, terminal);
+        if result.is_err() {
+            self.event_ordinal = before;
+        }
+        result
+    }
+
+    fn apply_with_terminal_inner(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        if self.refused && !matches!(ev, Event::MessageDone {}) {
+            return Err(Error::new("anthropic: event after a refused terminal"));
+        }
+        if let Event::MessageDelta {
+            stop_reason, usage, ..
+        } = ev
+            && let Some(terminal) = terminal
+        {
+            validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
+            validate_terminal(terminal, *stop_reason)
+                .map_err(|error| Error::new(error.to_string()))?;
+            if terminal.category == TerminalCategory::RequiresAction && !self.call_blocks_seen {
+                return Err(Error::new(
+                    "anthropic: requires_action terminal has no call block",
+                ));
+            }
+        }
         let ordinal = self.event_ordinal;
         self.event_ordinal += 1;
         if let Event::ContentBlockDelta { index, delta } = ev
@@ -118,7 +165,7 @@ impl StreamEncoder {
                 return Err(Error::new("anthropic: content delta after signature_delta"));
             }
         }
-        let (events, mut losses) = self.apply_inner(ev)?;
+        let (events, mut losses) = self.apply_inner(ev, terminal)?;
         if let Event::ContentBlockStart { block, .. } = ev {
             self.part_signature_delta_seen = false;
             let signature = match block {
@@ -140,7 +187,11 @@ impl StreamEncoder {
         Ok((events, losses))
     }
 
-    fn apply_inner(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+    fn apply_inner(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if self.done {
             return Err(Error::new("anthropic: event applied after MessageDone"));
         }
@@ -302,6 +353,7 @@ impl StreamEncoder {
                         self.open_thinking = false;
                         self.open_custom = false;
                         self.tool_seen = true;
+                        self.call_blocks_seen = true;
                         self.open_ir_index = *index;
                         self.open_index = self.next_wire_index;
                         self.next_wire_index += 1;
@@ -345,6 +397,7 @@ impl StreamEncoder {
                         self.open_custom = true;
                         self.open_atomic = false;
                         self.tool_seen = true;
+                        self.call_blocks_seen = true;
                         self.open_ir_index = *index;
                         self.open_index = self.next_wire_index;
                         self.next_wire_index += 1;
@@ -389,6 +442,9 @@ impl StreamEncoder {
                                 | Block::ServerToolUse { .. }
                                 | Block::WebSearchToolResult { .. }
                         );
+                        if matches!(block, Block::ApplyPatchToolUse { .. }) {
+                            self.call_blocks_seen = true;
+                        }
                         self.open_ir_index = *index;
                         let detail = if matches!(block, Block::WebSearchCall { .. }) {
                             "Responses web_search_call has no Anthropic equivalent"
@@ -714,6 +770,18 @@ impl StreamEncoder {
                 if !self.started || self.block_open || self.delta_seen {
                     return Err(Error::new("anthropic: MessageDelta out of grammar order"));
                 }
+                if let Some(terminal) = terminal {
+                    let supported = matches!(
+                        terminal.category,
+                        TerminalCategory::Completed | TerminalCategory::Refusal
+                    ) || (terminal.category == TerminalCategory::RequiresAction
+                        && self.tool_seen);
+                    if !supported {
+                        self.delta_seen = true;
+                        self.refused = true;
+                        return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                    }
+                }
                 let effective_stop = if *stop_reason == StopReason::ToolUse && !self.tool_seen {
                     StopReason::EndTurn
                 } else {
@@ -754,6 +822,9 @@ impl StreamEncoder {
                     return Err(Error::new("anthropic: MessageDone out of grammar order"));
                 }
                 self.done = true;
+                if self.refused {
+                    return Ok((Vec::new(), Vec::new()));
+                }
                 Ok((
                     vec![StreamEvent {
                         kind: EVENT_TYPE_MESSAGE_STOP.to_string(),

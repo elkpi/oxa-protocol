@@ -1,6 +1,9 @@
 //! Chat Completions streaming encoder: converts IR events into chunks (IR → face).
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason};
+use oxa_ir::{
+    Block, Delta, Event, Loss, LossReason, Terminal, TerminalCategory, terminal_not_encodable_loss,
+    validate_terminal,
+};
 
 use crate::config::Config;
 use crate::encode::{encode_finish_reason, validate_usage};
@@ -46,6 +49,7 @@ pub struct StreamEncoder {
     next_native_tool: usize,
     tool_seen: bool,
     custom_seen: bool,
+    call_blocks_seen: bool,
     ordering_degrade: bool,
     pending_tools: Vec<Chunk>,
     finished: bool,
@@ -73,6 +77,7 @@ impl StreamEncoder {
             next_native_tool: 0,
             tool_seen: false,
             custom_seen: false,
+            call_blocks_seen: false,
             ordering_degrade: false,
             pending_tools: Vec::new(),
             finished: false,
@@ -145,12 +150,49 @@ impl StreamEncoder {
 
     /// Pushes one IR event and returns the chunks and losses it produces.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
-        let mut result = self.apply_inner(ev)?;
+        self.apply_with_terminal(ev, None)
+    }
+
+    /// Pushes one IR event with an optional non-document terminal companion on
+    /// the final `MessageDelta`.
+    pub fn apply_with_terminal(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+        if let (
+            Event::MessageDelta {
+                stop_reason, usage, ..
+            },
+            Some(terminal),
+        ) = (ev, terminal)
+        {
+            validate_usage(usage)?;
+            validate_terminal(terminal, *stop_reason)
+                .map_err(|error| Error::new(error.to_string()))?;
+            if terminal.category == TerminalCategory::RequiresAction && !self.call_blocks_seen {
+                return Err(Error::new(
+                    "chatcompletions: requires_action terminal has no call block",
+                ));
+            }
+        }
+        let before = self.event_ordinal;
+        let mut result = match self.apply_inner(ev, terminal) {
+            Ok(result) => result,
+            Err(error) => {
+                self.event_ordinal = before;
+                return Err(error);
+            }
+        };
         result.1.extend(std::mem::take(&mut self.deferred_losses));
         Ok(result)
     }
 
-    fn apply_inner(&mut self, ev: &Event) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
+    fn apply_inner(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+    ) -> Result<(Vec<Chunk>, Vec<Loss>), Error> {
         if self.done || (self.finished && !matches!(ev, Event::MessageDone {})) {
             return Err(Error::new(
                 "chatcompletions: event applied after stream termination",
@@ -302,6 +344,7 @@ impl StreamEncoder {
                         let native_index = self.next_native_tool;
                         self.next_native_tool += 1;
                         self.tool_seen = true;
+                        self.call_blocks_seen = true;
                         self.active = Some(StreamEncodeBlock {
                             kind: StreamBlockKind::Tool,
                             index: *index,
@@ -335,6 +378,7 @@ impl StreamEncoder {
                         let native_index = self.next_native_tool;
                         self.next_native_tool += 1;
                         self.tool_seen = true;
+                        self.call_blocks_seen = true;
                         self.active = Some(StreamEncodeBlock {
                             kind: StreamBlockKind::CustomTool,
                             index: *index,
@@ -361,6 +405,9 @@ impl StreamEncoder {
                             citation_loss_seen: false,
                         });
                         self.custom_seen = true;
+                        if matches!(block, Block::ApplyPatchToolUse { .. }) {
+                            self.call_blocks_seen = true;
+                        }
                         let loss_detail = if matches!(block, Block::ApplyPatchToolUse { .. }) {
                             "apply_patch tools are not implemented by this profile"
                         } else {
@@ -630,6 +677,17 @@ impl StreamEncoder {
                     ));
                 }
                 validate_usage(usage)?;
+                if let Some(terminal) = terminal {
+                    let supported = matches!(
+                        terminal.category,
+                        TerminalCategory::Completed | TerminalCategory::Refusal
+                    ) || (terminal.category == TerminalCategory::RequiresAction
+                        && self.tool_seen);
+                    if !supported {
+                        self.finished = true;
+                        return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                    }
+                }
                 let total_tokens = usage
                     .input_tokens
                     .checked_add(usage.output_tokens)

@@ -259,6 +259,9 @@ Each rule has a stable ID usable as a vector tag.
   and description and each present strict value are omitted with separate
   `unmapped-field` losses at `params.response_format.name`,
   `params.response_format.description`, and `params.response_format.strict`.
+  The strict-schema encoder in [23](24-schema-dialect-compatibility.md) still
+  needs no response-format name; it refuses a schema the target dialect cannot
+  carry instead of emitting it verbatim.
   `json_object` and `text` are omitted with an `unmapped-field` loss at
   `params.response_format`. No tools or tool choices are synthesized.
   An absent or invalid type and a missing or non-object schema are structural
@@ -478,6 +481,11 @@ Each rule has a stable ID usable as a vector tag.
   - **Decode (Messages → IR).** An object with `type: "tool_reference"` decodes to `ToolReferenceBlock{ToolName: tool_name}`. When the `tool_name` key is present it MUST be a non-empty string (an empty or null `tool_name` is a structural error, even when `name` is present); when `tool_name` is absent, `name` is tolerated as an alias under the same non-empty-string rule; a block carrying neither is a structural error. Unrecognized properties on the block are audited per [spec/02 §4](02-loss-policy.md): one `unmapped-field` loss per present property. If `cache_control` is present, it is attached as a `NativeAnnotation` (`kind: "cache_control"`; `ToolReferenceBlock` is a valid request-side `cache_control` host per [spec/15 §2](15-native-request-options.md)).
   - **Encode (IR → Messages).** `ToolReferenceBlock` encodes as `{"type": "tool_reference", "tool_name": b.ToolName}`; an empty `ToolName` is a structural error. If a `cache_control` native annotation is attached, it is emitted on the wire block.
   - **Cross-face.** Target faces without tool search reference representation (OpenAI Chat Completions, OpenAI Responses) omit the block and emit exactly one `unsupported-semantic` loss; annotations attached to the dropped block are part of the whole-block loss and MUST NOT be reported a second time.
+
+**N-AN-11, explicit signature origins.** Bind native thinking signatures to
+`anthropic` in explicit response and stream decoding. Checked requests accept
+only this origin for `thinking` (spec/01 §3.10). On rejection keep the
+thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
 
 ## 8. Loss Catalog
 

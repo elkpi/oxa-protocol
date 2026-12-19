@@ -2,10 +2,14 @@ import { OxaError } from "../../error.js";
 import {
   encodeUsageInteger,
   parseUsageInteger,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  validateUsage,
   type ApplyPatchOperation,
   type Block,
   type Event,
   type StopReason,
+  type Terminal,
   type Usage,
 } from "../../ir/index.js";
 import {
@@ -28,7 +32,7 @@ import {
   inspectWebSearchCall,
   validateWebSearchExtra,
 } from "../../ir/web-search.js";
-import { decodeWebSearchCall } from "./nonstream.js";
+import { decodeWebSearchCall, deriveTerminal } from "./nonstream.js";
 import type {
   ApplyPatchOperationWire,
   ResponsesOutputContentPart,
@@ -40,6 +44,9 @@ import type {
 
 export interface ResponsesStreamDecoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on the final message_delta
+   * and the event-type/status consistency check it depends on. */
+  readonly terminalFacts?: boolean;
 }
 
 interface FunctionCallState {
@@ -143,9 +150,12 @@ export class ResponsesStreamDecoder {
   #blockIndex = 0;
   #contentIndex = 0;
   #textDone = false;
+  #refusalSeen = false;
+  #terminalFacts = false;
 
   constructor(options: ResponsesStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Feed(event: ResponsesStreamEvent): readonly Event[] {
@@ -599,6 +609,8 @@ export class ResponsesStreamDecoder {
       return [];
     }
     if (event.part.type !== "output_text") {
+      if (this.#terminalFacts && (event.part.type as string) === "refusal")
+        this.#refusalSeen = true;
       this.#skipped = {
         kind: "part",
         outputIndex: this.#outputIndex,
@@ -1045,7 +1057,31 @@ export class ResponsesStreamDecoder {
       }
     }
 
-    const [stopReason, losses] = this.#decodeStatus(event.response);
+    if (this.#terminalFacts && event.response.status !== "") {
+      const expected =
+        event.type === "response.completed"
+          ? "completed"
+          : event.type === "response.incomplete"
+            ? "incomplete"
+            : event.type === "response.failed"
+              ? "failed"
+              : undefined;
+      if (expected !== undefined && event.response.status !== expected)
+        this.#lifecycle(
+          `${event.type} with status ${JSON.stringify(event.response.status)}`,
+        );
+    }
+    const snapshotRefusal =
+      this.#terminalFacts &&
+      event.response.output.some(
+        (item) =>
+          item.type === "message" &&
+          item.content?.some((part) => (part.type as string) === "refusal"),
+      );
+    const [stopReason, losses] = this.#decodeStatus(
+      event.response,
+      this.#refusalSeen || snapshotRefusal,
+    );
     // A null usage member is absent.
     // The usage member is absent, null, or an object; any other shape is a
     // structural error (spec/11 §4).
@@ -1129,15 +1165,25 @@ export class ResponsesStreamDecoder {
     // The terminal state and its losses commit only after the usage payload
     // validates, so a rejected event can be retried.
     this.#losses.push(...losses);
+    this.#refusalSeen ||= snapshotRefusal;
     this.#terminated = true;
+    const terminal: Terminal | undefined = this.#terminalFacts
+      ? deriveTerminal(event.response, stopReason)
+      : undefined;
     return [
-      { type: "message_delta", stop_reason: stopReason, usage },
+      {
+        type: "message_delta",
+        stop_reason: stopReason,
+        usage,
+        ...(terminal === undefined ? {} : { terminal }),
+      },
       { type: "message_done" },
     ];
   }
 
   #decodeStatus(
     response: ResponsesResponse,
+    refusalSeen: boolean,
   ): readonly [StopReason, readonly Loss[]] {
     if (response.error?.code === "refusal") return ["refusal", []];
     if (response.error != null)
@@ -1152,6 +1198,7 @@ export class ResponsesStreamDecoder {
           },
         ],
       ];
+    if (this.#terminalFacts && refusalSeen) return ["refusal", []];
     if (response.status === "failed")
       return [
         "other",
@@ -1544,6 +1591,8 @@ function encodeApplyPatchOperation(
 
 export interface ResponsesStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
+  /** Enables the non-document terminal companion on message_delta input. */
+  readonly terminalFacts?: boolean;
 }
 
 type EncoderItem =
@@ -1680,9 +1729,12 @@ export class ResponsesStreamEncoder {
   #eventOrdinal = 0;
   #partSignatureLossSeen = false;
   #partSignatureDeltaSeen = false;
+  #terminalFacts = false;
+  #toolCalls = 0;
 
   constructor(options: ResponsesStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ResponsesStreamEvent[]> {
@@ -1760,7 +1812,11 @@ export class ResponsesStreamEncoder {
       case "content_block_stop":
         return this.#stopBlock(event.index);
       case "message_delta":
-        return this.#messageDelta(event.stop_reason, event.usage);
+        return this.#messageDelta(
+          event.stop_reason,
+          event.usage,
+          this.#terminalFacts ? event.terminal : undefined,
+        );
       case "message_done":
         if (!this.#terminal)
           this.#lifecycle("message_done out of grammar order");
@@ -1982,6 +2038,7 @@ export class ResponsesStreamEncoder {
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     if (callId === "" || name === "")
       this.#lifecycle("tool_use requires nonempty id and name");
+    this.#toolCalls++;
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "message") {
@@ -2021,6 +2078,7 @@ export class ResponsesStreamEncoder {
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     if (callId === "" || name === "")
       this.#lifecycle("custom_tool_use requires nonempty id and name");
+    this.#toolCalls++;
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "message") {
@@ -2065,6 +2123,7 @@ export class ResponsesStreamEncoder {
     index: number,
     block: Extract<Block, { type: "apply_patch_tool_use" }>,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
+    const operation = encodeApplyPatchOperation(block.operation);
     const events: ResponsesStreamEvent[] = [];
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind !== "message")
@@ -2082,6 +2141,7 @@ export class ResponsesStreamEncoder {
     };
     this.#activeItem = item;
     this.#activeBlock = { kind: "apply_patch_call", index, block };
+    this.#toolCalls++;
     events.push({
       type: "response.output_item.added",
       output_index: item.outputIndex,
@@ -2090,7 +2150,7 @@ export class ResponsesStreamEncoder {
         id: item.id,
         call_id: block.id,
         status: "in_progress",
-        operation: encodeApplyPatchOperation(block.operation),
+        operation,
       },
     });
     return this.#result(events);
@@ -2493,6 +2553,7 @@ export class ResponsesStreamEncoder {
   #messageDelta(
     stopReason: StopReason,
     usage: Usage,
+    terminal?: Terminal,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     try {
       // Build and fully validate the terminal event before mutating any
@@ -2501,7 +2562,44 @@ export class ResponsesStreamEncoder {
       // loss ordinal back, and can be retried (spec/20 §2.2).
       if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
         this.#lifecycle("message_delta out of grammar order");
-      const result = this.#terminalEvent(stopReason, usage);
+      validateUsage(usage);
+      if (this.#terminalFacts && terminal !== undefined) {
+        validateTerminal(terminal, stopReason);
+        switch (terminal.category) {
+          case "completed":
+          case "refusal":
+          case "failed":
+            break;
+          case "requires_action":
+            if (this.#toolCalls === 0)
+              this.#lifecycle("requires_action terminal has no retained call");
+            break;
+          case "incomplete":
+            if (
+              terminal.native !== "max_output_tokens" &&
+              terminal.native !== "content_filter"
+            ) {
+              this.#terminal = true;
+              return {
+                value: [],
+                losses: [terminalNotEncodableLoss(terminal)],
+              };
+            }
+            break;
+          case "cancelled":
+          case "budget_exceeded":
+            this.#terminal = true;
+            return {
+              value: [],
+              losses: [terminalNotEncodableLoss(terminal)],
+            };
+        }
+      }
+      const result = this.#terminalEvent(
+        stopReason,
+        usage,
+        this.#terminalFacts ? terminal : undefined,
+      );
       const events: ResponsesStreamEvent[] = [];
       if (this.#activeItem !== undefined) {
         if (this.#activeItem.kind === "message") {
@@ -2594,8 +2692,23 @@ export class ResponsesStreamEncoder {
   #terminalEvent(
     stopReason: StopReason,
     usage: Usage,
+    terminal?: Terminal,
   ): ConversionResult<ResponsesStreamEvent> {
     const response = this.#response("completed", usage, this.#completed);
+    if (terminal?.category === "failed")
+      return this.#result({
+        type: "response.failed",
+        response: { ...response, status: "failed" },
+      });
+    if (terminal?.category === "incomplete" && terminal.native !== undefined)
+      return this.#result({
+        type: "response.incomplete",
+        response: {
+          ...response,
+          status: "incomplete",
+          incomplete_details: { reason: terminal.native },
+        },
+      });
     switch (stopReason) {
       case "end_turn":
       case "tool_use":

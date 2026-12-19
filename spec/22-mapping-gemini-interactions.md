@@ -204,6 +204,31 @@ A `requires_action` response with no retained function call, or a
 `completed` response whose only retained action is a function call, is a
 structural error.
 
+**Extended terminal entries.** `DecodeResponseJSONWithTerminal` returns the
+same IR response and losses plus a `Terminal` whose category is the native
+status for `completed`, `requires_action`, `failed`, `cancelled`,
+`budget_exceeded`, and `incomplete`, with `Native` equal to that status.
+`budget_exceeded` remains a recognized legacy decode token. An unknown status
+keeps the existing `other` + `unmapped-value` behavior and returns no
+companion; `in_progress` and `queued` remain structural errors.
+`EncodeResponseJSONWithTerminal` writes the same status token for those
+categories except `budget_exceeded`, which encodes as `incomplete` because
+`BUDGET_EXCEEDED` is deprecated and budget exhaustion now returns
+`INCOMPLETE`; `refusal` has no Interactions equivalent and is refused with
+one `unsupported-semantic` loss at `response.status` and no document. For
+`requires_action`, Interactions retains only `function_call` steps: a
+response with no call block at all is a structural error, and a response
+whose call blocks are all unrepresentable (custom or apply_patch) is refused
+with one `response.status` loss and no document instead of a success
+status. The default entries and their losses are unchanged.
+
+The official `Interaction.Status` reference lists `FAILED`, `CANCELLED`,
+`INCOMPLETE`, and the deprecated `BUDGET_EXCEEDED`; a streaming
+`interaction.completed` carries the final interaction with that status.
+Those four states therefore use `interaction.completed.interaction.status`.
+`BUDGET_EXCEEDED` is not emitted; budget exhaustion is written as
+`INCOMPLETE`.
+
 **N-IX-14.** Usage maps `total_input_tokens` to `InputTokens` and
 `total_output_tokens` to `OutputTokens`; either field of a non-integer
 type is a structural error. `total_thought_tokens` reports one
@@ -227,7 +252,7 @@ Interactions carries only a string result. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
-and an object `input_schema`; a violation is a structural error. A
+and an object `input_schema`; a violation is a structural error. The strict-schema encoder in [23](24-schema-dialect-compatibility.md) rewrites or refuses that schema before this encoding; Interactions needs no response-format name. A
 function `Tool` carrying `strict` reports one `unmapped-field` loss at
 field `strict`, and a `Params.ResponseFormat` carrying a non-empty `name`
 or `description` reports one `unmapped-field` loss each at
@@ -353,7 +378,12 @@ corrected completion can close the step and report its losses once. Usage on thi
 inverse for text, thinking, signature, and function-call fragments:
 `end_turn` writes `completed` and `tool_use` writes `requires_action`.
 Any other stop reason is a structural error and MUST NOT be written as
-`incomplete`. For a tool block, an encoder MUST synthesize one full
+`incomplete`. A streaming decoder opened with `WithTerminalFacts` attaches
+the terminal companion to the final `MessageDelta`; a default decoder does
+not. A streaming encoder opened with `WithTerminalFacts` writes the
+completion status from the companion; on refusal it emits no completion
+event and one `response.status` loss, and the subsequent `MessageDone`
+emits nothing. For a tool block, an encoder MUST synthesize one full
 `arguments_delta` from the block input when no fragments were supplied;
 when fragments are supplied, their exact concatenation MUST equal the
 block input or encoding fails structurally. Native step indexes identify
@@ -402,6 +432,14 @@ deltas for dropped steps remain ignored. When source positions are available,
 losses from one event follow the JSON member encounter order. Earlier events'
 losses stay in their original order. Completion status and usage losses
 use `interaction.status` and `interaction.usage.<field>` as their paths.
+
+**N-IX-6/20, explicit signature origins.** Bind native thought signatures
+and N-IX-20 stream signatures to `interactions`. Only `thought` can host a
+signature in a request, and checked requests require this origin. On
+rejection apply spec/02 §4.3 and keep any summary. Drop a signature-only
+step if rejection removed its only content. A thought originally empty in
+IR remains a structural error. Text and function calls keep their existing
+no-host losses.
 
 ## 7. Not lossless
 

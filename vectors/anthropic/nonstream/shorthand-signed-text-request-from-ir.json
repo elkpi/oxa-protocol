@@ -1,0 +1,34 @@
+{
+  "name": "anthropic.nonstream.shorthand-signed-text-request-from-ir",
+  "description": "The string shorthand changes only the wire shape: a text block signature still reports one unmapped-field loss because Anthropic Messages has no host field for it.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "anthropic" },
+  "target": { "protocol": "anthropic" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "params": { "max_tokens": 100 },
+    "messages": [
+      {
+        "role": "user",
+        "content": [{ "type": "text", "text": "Weather?", "signature": "SIG_TEXT" }]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "max_tokens": 100,
+    "messages": [{ "role": "user", "content": "Weather?" }]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[0].signature",
+      "field": "signature",
+      "reason": "unmapped-field",
+      "detail": "Anthropic carries no signature field on text or tool_use blocks"
+    }
+  ],
+  "tags": ["text", "request", "signature"]
+}

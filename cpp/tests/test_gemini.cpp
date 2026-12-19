@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "oxa/google/gemini.hpp"
+#include "oxa/openai/chatcompletions.hpp"
 #include "test_util.hpp"
 
 using namespace oxa;
@@ -199,6 +200,97 @@ void audio_validation_tests() {
     }
 }
 
+void strict_rewrite_keeps_source_order_and_negative_zero() {
+    const auto wire =
+        R"({"model":"m","contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"OBJECT","properties":{"z":{"type":"STRING"},"a":{"type":"NUMBER","minimum":-0,"maximum":1.500}}}}]}]})";
+    auto decoded = google::gemini::decode_request(wire);
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto encoded = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(encoded.ok(), encoded.status().to_string());
+    CHECK(encoded->value.has_value());
+    const std::string text = json::serialize(*encoded->value);
+    const auto schema = text.find("\"parameters\":");
+    CHECK(schema != std::string::npos);
+    const auto z = text.find("\"z\"", schema);
+    const auto a = text.find("\"a\"", schema);
+    CHECK(z != std::string::npos && a != std::string::npos && z < a);
+    CHECK(text.find("\"minimum\":-0") != std::string::npos);
+    CHECK(text.find("\"maximum\":1.500") != std::string::npos);
+    CHECK(encoded->losses.empty());
+}
+
+void strict_same_face_keeps_unchanged_schema_text() {
+    const auto wire =
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{ "type":"NUMBER", "title":"Z", "minimum":-0, "maximum":1.500 }}]}]})";
+    auto decoded = google::gemini::decode_request(wire);
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto encoded = google::gemini::encode_request_strict_schema(decoded->value);
+    CHECK_MSG(encoded.ok(), encoded.status().to_string());
+    CHECK(encoded->value.has_value());
+    const std::string text = json::serialize(*encoded->value);
+    CHECK(text.find(R"({ "type":"NUMBER", "title":"Z", "minimum":-0, "maximum":1.500 })") !=
+          std::string::npos);
+    CHECK(encoded->losses.empty());
+}
+
+void strict_replayed_schema_stays_an_object() {
+    // A schema decoded with source text keeps its slice on replay (N-SC-13),
+    // and the strict plan arms it. The wire value must stay an object so a
+    // caller can still read members, and its text keeps source order.
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parametersJsonSchema":{ "type":"number", "title":"Z", "minimum":-0, "maximum":1.500 }}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    auto chat = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(chat.ok(), chat.status().to_string());
+    CHECK(chat->value.has_value());
+    const auto* function = chat->value->find("tools")->as_array()[0].find("function");
+    CHECK(function != nullptr);
+    const auto* parameters = function->find("parameters");
+    CHECK(parameters != nullptr);
+    CHECK_MSG(parameters->is_object(), "a replayed schema stays addressable in memory");
+    const std::string text = json::serialize(*parameters);
+    CHECK(text == R"({ "type":"number", "title":"Z", "minimum":-0, "maximum":1.500 })");
+}
+
+void strict_accepts_a_schema_built_in_memory() {
+    // A caller-built schema has no source slice. Arming it for replay must not
+    // send serialize and preserve_source after each other, and the strict
+    // encoders keep working on the current value.
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parametersJsonSchema":{"type":"number"}}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    json::Value schema = json::Value::object();
+    schema.set("type", json::Value::string("number"));
+    decoded->value.tools->front().input_schema = schema;
+    auto gemini = google::gemini::encode_request_strict_schema(decoded->value);
+    CHECK_MSG(gemini.ok(), gemini.status().to_string());
+    CHECK(gemini->value.has_value());
+    const std::string gemini_text = json::serialize(*gemini->value);
+    CHECK(gemini_text.find(R"("parametersJsonSchema":{"type":"number"})") != std::string::npos);
+    auto chat = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(chat.ok(), chat.status().to_string());
+    CHECK(chat->value.has_value());
+    const std::string chat_text = json::serialize(*chat->value);
+    CHECK(chat_text.find(R"("parameters":{"type":"number"})") != std::string::npos);
+    CHECK(chat->losses.empty());
+}
+
+void strict_edited_schema_keeps_untouched_numbers() {
+    // Editing one member must not normalize the numbers the rule did not touch
+    // (N-SC-13). The replay slice is stale, so the lossless writer takes over.
+    auto decoded = google::gemini::decode_request(
+        R"({"model":"m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parametersJsonSchema":{ "type":"number", "title":"old", "minimum":-0, "maximum":1.500 }}]}]})");
+    CHECK_MSG(decoded.ok(), decoded.status().to_string());
+    decoded->value.tools->front().input_schema.set("title", json::Value::string("new"));
+    auto chat = openai::chatcompletions::encode_request_strict_schema(decoded->value, {}, "");
+    CHECK_MSG(chat.ok(), chat.status().to_string());
+    CHECK(chat->value.has_value());
+    const std::string text = json::serialize(*chat->value);
+    CHECK(text.find("\"title\":\"new\"") != std::string::npos);
+    CHECK(text.find("\"minimum\":-0") != std::string::npos);
+    CHECK(text.find("\"maximum\":1.500") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -209,6 +301,11 @@ int main() {
     function_response_preserves_compact_source();
     encode_rejects_invalid_audio();
     audio_validation_tests();
+    strict_rewrite_keeps_source_order_and_negative_zero();
+    strict_same_face_keeps_unchanged_schema_text();
+    strict_replayed_schema_stays_an_object();
+    strict_accepts_a_schema_built_in_memory();
+    strict_edited_schema_keeps_untouched_numbers();
     std::printf("test_gemini: all checks passed\n");
     return 0;
 }

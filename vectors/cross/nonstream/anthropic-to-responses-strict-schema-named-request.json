@@ -1,0 +1,14 @@
+{
+  "name": "cross.nonstream.anthropic-to-responses-strict-schema-named-request",
+  "description": "A caller fallback name lets the strict encode keep an anonymous Anthropic format for Responses instead of omitting it; the JSON Schema source is carried verbatim (spec/23 N-SC-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "anthropic"},
+  "target": {"protocol": "responses"},
+  "input": {"model":"claude","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}},
+  "expected_output": {"model":"claude","max_output_tokens":64,"input":"hi","text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}},
+  "expected_losses": [],
+  "tags": ["cross", "request", "response_format", "strict-schema", "schema-fallback-name:answer", "n-sc-16"],
+  "provenance": {"doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs", "retrieved": "2026-12-08"}
+}

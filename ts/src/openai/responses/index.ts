@@ -3,8 +3,12 @@ export {
   decodeRequestJSON,
   decodeResponse,
   decodeResponseJSON,
+  decodeResponseJSONWithTerminal,
+  decodeResponseWithTerminal,
   encodeRequest,
+  encodeRequestStrictSchema,
   encodeResponse,
+  encodeResponseWithTerminal,
   type NonstreamOptions,
 } from "./nonstream.js";
 export {

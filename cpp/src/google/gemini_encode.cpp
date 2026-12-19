@@ -1,5 +1,6 @@
 #include "../json_source.hpp"
 #include "oxa/google/gemini.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "gemini_json.hpp"
 
 #include <algorithm>
@@ -240,6 +241,10 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             parts.push_back(std::move(part));
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
+            if (call->id.empty() || call->name.empty()) {
+                return oxa::invalid_argument("gemini: " + loc +
+                                             " functionCall requires non-empty id and name");
+            }
             if (!*saw_call && !call->signature.has_value()) {
                 losses->push_back(make_loss(loc, "signature", std::string(ir::LOSS_DEGRADED),
                                             "function call history carries no thought signature"));
@@ -347,7 +352,8 @@ StatusOr<std::vector<json::Value>> encode_parts(
 }
 
 StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& tools,
-                                                std::vector<ir::Loss>* losses) {
+                                                std::vector<ir::Loss>* losses,
+                                                const ir::StrictRequestPlan* schema_plan) {
     std::vector<json::Value> out;
     for (std::size_t i = 0; i < tools.size(); ++i) {
         const ir::Tool& tool = tools[i];
@@ -382,6 +388,11 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
                 }
                 schema_key = parsed.as_string();
                 break;
+            }
+            if (schema_plan != nullptr) {
+                const std::string host = schema_plan->tool_host(i);
+                if (host == ir::kSchemaDialectGeminiSchema) schema_key = "parameters";
+                else if (host == ir::kSchemaDialectGeminiJsonSchema) schema_key = "parametersJsonSchema";
             }
             json::Value declaration = json::Value::object();
             declaration.set("name", json::Value::string(tool.name));
@@ -426,7 +437,7 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
     return out;
 }
 
-StatusOr<std::optional<std::string>> response_schema_dialect(const ir::Request& req) {
+StatusOr<std::optional<std::string>> gemini_response_member(const ir::Request& req) {
     std::optional<std::string> dialect;
     for (const auto& ann : req.native) {
         if (ann.source != "google" ||
@@ -444,11 +455,17 @@ StatusOr<std::optional<std::string>> response_schema_dialect(const ir::Request& 
 
 StatusOr<json::Value> encode_params(const ir::Request& req,
                                     const std::vector<ir::NativeAnnotation>& native,
-                                    std::vector<ir::Loss>* losses) {
+                                    std::vector<ir::Loss>* losses,
+                                    const ir::StrictRequestPlan* schema_plan) {
     json::Value generation = json::Value::object();
     json::Value thinking = json::Value::object();
     bool has_thinking = false;
-    OXA_ASSIGN_OR_RETURN(auto dialect, response_schema_dialect(req));
+    OXA_ASSIGN_OR_RETURN(auto dialect, gemini_response_member(req));
+    if (schema_plan != nullptr) {
+        const std::string host = schema_plan->response_format_host();
+        if (host == ir::kSchemaDialectGeminiSchema) dialect = "response_schema";
+        else if (host == ir::kSchemaDialectGeminiJsonSchema) dialect = "response_json_schema";
+    }
     if (req.params.has_value()) {
         const ir::Params& params = *req.params;
         if (params.stop_sequences.has_value() && params.stop_sequences->size() > 5) {
@@ -580,7 +597,8 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
 
 }  // namespace
 
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const Options& opts) {
+StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& req, const Options& opts,
+                                                           const ir::StrictRequestPlan* schema_plan) {
     std::vector<ir::Loss> losses;
     OXA_ASSIGN_OR_RETURN(auto calls, index_calls(req, opts));
     json::Value contents = json::Value::array();
@@ -625,7 +643,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
     }
     out.set("contents", std::move(contents));
     if (req.tools.has_value() && !req.tools->empty()) {
-        OXA_ASSIGN_OR_RETURN(auto tools, encode_tools(*req.tools, &losses));
+        OXA_ASSIGN_OR_RETURN(auto tools, encode_tools(*req.tools, &losses, schema_plan));
         json::Value array = json::Value::array();
         for (auto& tool : tools) array.push_back(std::move(tool));
         if (!array.as_array().empty()) out.set("tools", std::move(array));
@@ -669,7 +687,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
             out.set("toolConfig", std::move(tool_config));
         }
     }
-    OXA_ASSIGN_OR_RETURN(auto generation, encode_params(req, req.native, &losses));
+    OXA_ASSIGN_OR_RETURN(auto generation, encode_params(req, req.native, &losses, schema_plan));
     if (!generation.as_object().empty()) {
         out.set("generationConfig", std::move(generation));
     }
@@ -679,6 +697,22 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
         out.set("safetySettings", std::move(settings));
     }
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const Options& opts) {
+    return encode_request_with_plan(req, opts, nullptr);
+}
+
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view) {
+    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetGemini, {}));
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request_with_plan(*plan.request, opts, &plan));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, const Options& opts) {
@@ -705,9 +739,15 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
                                      "\"");
     }
     const ir::Usage& usage = resp.usage;
-    std::int64_t reasoning = usage.output_tokens_details.has_value()
-                                 ? usage.output_tokens_details->reasoning_tokens
-                                 : 0;
+    OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
+                         ir::derived_usage_total(usage.input_tokens,
+                                                 usage.output_tokens));
+    const std::int64_t reasoning = usage.output_tokens_details.has_value()
+                                       ? usage.output_tokens_details->reasoning_tokens
+                                       : 0;
+    if (reasoning < 0) {
+        return oxa::invalid_argument("gemini: reasoning tokens must be non-negative");
+    }
     if (reasoning > usage.output_tokens) {
         return oxa::invalid_argument("gemini: reasoning tokens exceed output tokens");
     }
@@ -715,8 +755,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
     usage_metadata.set("candidatesTokenCount",
                        json::Value::integer(usage.output_tokens - reasoning));
-    usage_metadata.set("totalTokenCount",
-                       json::Value::integer(usage.input_tokens + usage.output_tokens));
+    usage_metadata.set("totalTokenCount", json::Value::integer(total_tokens));
     if (usage.input_tokens_details.has_value()) {
         usage_metadata.set("cachedContentTokenCount",
                            json::Value::integer(usage.input_tokens_details->cached_tokens));
@@ -741,6 +780,36 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     out.set("candidates", std::move(candidates));
     out.set("usageMetadata", std::move(usage_metadata));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(resp.content);
+        if (!calls.any) {
+            return oxa::invalid_argument(
+                "gemini: requires_action terminal has no tool call block");
+        }
+        if (!calls.function) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    return refuse();
 }
 
 }  // namespace oxa::google::gemini

@@ -459,6 +459,18 @@ impl oxa_vectest::Converter for InteractionsConverter {
         interactions::encode_request_json(request, &Config::default())
             .map_err(|err| err.to_string())
     }
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        _fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        match interactions::encode_request_json_strict_schema(request, &Config::default())
+            .map_err(|err| err.to_string())?
+        {
+            (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+            (Some(wire), losses) => Ok(oxa_vectest::StrictEncode::Document(wire, losses)),
+        }
+    }
     fn encode_response_ir(
         &self,
         response: &oxa_ir::Response,
@@ -1246,4 +1258,47 @@ fn response_logprobs_reports_loss() {
             .iter()
             .any(|l| l.path == "content[0]" && l.field == "logprobs")
     );
+}
+
+#[test]
+fn tool_parameters_source_text_survives_the_strict_json_entry() {
+    let schema = "{\n  \"type\" : \"object\",\n  \"maximum\" : 1.00,\n  \"default\" : -0\n}";
+    let raw = format!(
+        r#"{{"model":"m","input":"hi","tools":[{{"type":"function","name":"f","parameters":{}}}]}}"#,
+        schema
+    );
+    let config = Config::default();
+    let (request, losses) = interactions::decode_request_json(&raw, &config).unwrap();
+    assert!(losses.is_empty());
+    assert_eq!(
+        request.tools.as_ref().unwrap()[0]
+            .input_schema_raw
+            .as_deref(),
+        Some(schema),
+        "the decoder must retain the parameters source"
+    );
+    let (wire, losses) =
+        interactions::encode_request_json_strict_schema(&request, &config).unwrap();
+    assert!(losses.is_empty());
+    assert!(
+        wire.unwrap().contains(schema),
+        "an unrewritten tool schema is written exactly as it arrived (N-SC-13)"
+    );
+}
+
+#[test]
+fn dropped_tools_do_not_shift_tool_parameter_sources() {
+    let kept = "{\n  \"type\" : \"object\",\n  \"default\" : -0\n}";
+    let raw = format!(
+        r#"{{"model":"m","input":"hi","tools":[{{"type":"google_search"}},{{"type":"function","name":"f","parameters":{}}},{{"type":"code_execution"}}]}}"#,
+        kept
+    );
+    let config = Config::default();
+    let (request, losses) = interactions::decode_request_json(&raw, &config).unwrap();
+    assert_eq!(losses.len(), 2, "both non-function tools report a loss");
+    let tools = request.tools.as_ref().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].input_schema_raw.as_deref(), Some(kept));
+    let (wire, _) = interactions::encode_request_json_strict_schema(&request, &config).unwrap();
+    assert!(wire.unwrap().contains(kept));
 }

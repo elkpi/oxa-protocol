@@ -32,7 +32,7 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 | # | 语义 | IR 承载 | CC wire | RE wire | AN wire | GM wire | 权威规则 |
 |---|------|---------|---------|---------|---------|---------|----------|
 | 1 | privileged instruction | `System[]`（`SystemBlock.Role`: system/developer tier） | `system` / `developer` 消息 | `instructions` / developer item | 顶层 `system` | spec/01 §3.2；N-R-5；N-AN-* |
-| 2 | 结构化输出 | `Params.ResponseFormat` | `response_format`（嵌套 `json_schema`） | `text.format`（扁平） | `output_config.format` | N-CC-13；N-R-14；N-AN-12 |
+| 2 | 结构化输出 | `Params.ResponseFormat` | `response_format`（嵌套 `json_schema`） | `text.format`（扁平） | `output_config.format` | 默认原样携带；严格入口下按 [23](24-schema-dialect-compatibility.md) 定级。N-CC-13；N-R-14；N-AN-12 |
 | 3 | 强制工具选择（具名） | `ToolChoice{Mode:"tool", Name}` | `tool_choice` 具名对象 | `tool_choice` 具名对象 | `tool_choice.type:"tool"` | N-CC-7；N-R-9；N-AN-6 |
 | 4 | 禁用工具（`none`） | `ToolChoice{Mode:"none"}` | `tool_choice:"none"` | `tool_choice:"none"` | `tool_choice.type:"none"` | N-CC-7；N-R-9；N-AN-6 |
 | 5 | 工具循环历史 | `ToolUseBlock` + `ToolResultBlock` | assistant `tool_calls` + `role:"tool"` | `function_call` / `function_call_output` 项 | `tool_use` / `tool_result` 块 | N-CC-*；N-R-5；N-AN-* |
@@ -62,11 +62,33 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 
 - **¹ C→A privileged instruction**：`degraded | system[i].role | role`（Chat `developer` 消息降为 Anthropic system 内容；Anthropic 无 developer tier。detail 固定提及 "Anthropic has no developer role"）。i 为该指令块在 `System[]` 中的下标。
 - **² R→A 与 C→A 结构化输出**：`unmapped-field | params.response_format.name | name` 与 `unmapped-field | params.response_format.strict | strict`（N-AN-12：Anthropic 只承载 schema；若源带 description 再加一条 `params.response_format.description`）。
-- **³ A→R 与 A→C 结构化输出**：`unsupported-semantic | params.response_format | name`，整个 format 省略，MUST NOT 合成 name（N-R-14 / N-CC-13）。这是本矩阵唯一的 unsupported 格。
+- **³ A→R 与 A→C 结构化输出**：默认编码下 `unsupported-semantic | params.response_format | name`，整个 format 省略，MUST NOT 合成 name（N-R-14 / N-CC-13）。这是本矩阵唯一的 unsupported 格。严格入口下按 [23](24-schema-dialect-compatibility.md) 定级：调用方给出的后备名可以写出该 format，无法验证的关键字则拒绝整份请求。
 
 其余格为 P 的依据：N-CC-7 / N-R-9 / N-AN-6 的工具选择 1:1 映射、工具循环与预算的 1:1 映射（`max_completion_tokens` 经 N-NAT-2 native 保留）、 privileged instruction 的 system/developer tier 映射（spec/01 §3.2）。
 
 未知字段与未知枚举值始终按 spec/02 报 `unmapped-field` / `unmapped-value`，与上表「已知但不可表示」的语义区别开：前者是输入审计，后者是能力定级。
+
+**终态（停止原因）补充**：默认入口维持各行现有的 StopReason 投影；显式终态入口按目标面的已确认能力写出，不能确认等价时按 spec/02 §4.2 记一条 `response.status` 诊断且不写原生终态。
+
+| 终态类别 | Responses | Interactions | Chat Completions | Anthropic Messages | Gemini |
+|---|---|---|---|---|---|
+| `completed` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `requires_action` | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ |
+| `incomplete` | 条件支持² | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `failed` | ✅ | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `cancelled` | 拒绝 | ✅ | 拒绝 | 拒绝 | 拒绝 |
+| `budget_exceeded` | 拒绝 | ✅³ | 拒绝 | 拒绝 | 拒绝 |
+| `refusal` | ✅ | 拒绝 | ✅ | ✅ | ✅ |
+
+¹ 目标必须保留至少一个调用块；一个都保留不了时返回一条 `response.status` loss 且不写原生终态，源 IR 完全没有调用块则是结构错误。Responses 保留普通、custom 与 apply_patch 调用；Chat Completions 与 Anthropic Messages 保留普通与 custom 调用；Gemini 只保留普通函数调用；Interactions 只保留 `function_call` step。
+
+² 只接受 `max_output_tokens` 与 `content_filter` 两个 `Native` 原因；其他 `incomplete` 原因不可编码。
+
+³ Interactions 仍解码旧的 `budget_exceeded` 状态 token；编码时因 `BUDGET_EXCEEDED` 已弃用而写 `incomplete`。
+
+Gemini 流式只接受 `text`、`thinking` 与普通 `tool_use` 块；custom 或 apply_patch 块在流式是结构错误。因此「调用全部被丢弃 → 终态拒绝」只适用于 Gemini 非流式；流式在出现这些块时即停止。
+
+来源端目前只有 Responses 与 Interactions 提供解码伴随数据；Chat Completions、Anthropic Messages、Gemini 只提供显式编码入口。默认入口既不返回也不读取伴随数据。本阶段已有 Go、TypeScript、Rust、Python 与 C++ 实现。
 
 ### 4.1 Gemini 扩展列（规范 3.4.0）
 
@@ -92,6 +114,19 @@ D 与 U 的区别是契约性区别：D 允许请求继续（调用方决定是�
 - **⁵ native tool**：跨面整项省略，`unsupported-semantic | tools[i] | type`，detail 为 N-NT-3 原文（L15）。
 - **⁶ safetySettings**：`unsupported-semantic | native[i] | safety_settings`（L26）。
 - **⁷ topK/thinking kinds**：`topK` 到 AN 为 P，到 CC/RE 为 U（`unmapped-field`，L29）；`thinking_budget` 为 D/U（L19/L20），`thinking_include_thoughts` 为 U（`unmapped-field`，L28），`thinking_level` 已投影为 P。
+
+### 显式签名来源检查（Go 参考实现）
+
+以上各格仍描述默认路径。显式响应解码和流式收集提供块级来源，调用方将绑定移动到请求位置。仅下表列出的目标宿主支持受控回放（spec/01 §3.10）。
+
+| 来源 | 目标请求 | 已验证子集 |
+|---|---|---|
+| GenerateContent | GenerateContent | text、thinking、tool_use，含经受控 Chat 兼容流返回的函数调用 |
+| GenerateContent | Chat Completions | 仅开启 `gemini_compat_output` 的 tool_use |
+| Anthropic | Anthropic | thinking |
+| Interactions | Interactions | thought，流式 text 和 function_call 的签名在请求侧无宿主 |
+
+Chat 扩展没有原生来源证明。受控通道须由调用方声明来源或携带留存的绑定。异源、未核验或失效的签名按块省略并报损（spec/02 §4.3），包括两个 Google 协议之间的转换。
 
 ## 5. 响应转换矩阵（4×4）
 

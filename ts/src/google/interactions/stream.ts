@@ -1,5 +1,18 @@
 import { OxaError } from "../../error.js";
-import type { Block, Delta, Event, Usage } from "../../ir/index.js";
+import {
+  createSignatureCollector,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  validateUsage,
+  type Block,
+  type Delta,
+  type Event,
+  type SignatureBinding,
+  type SignatureCollector,
+  type SignatureOrigin,
+  type Terminal,
+  type Usage,
+} from "../../ir/index.js";
 import {
   integer,
   isJsonArray,
@@ -13,6 +26,7 @@ import type { ConversionResult, Loss } from "../../loss.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
 import {
   auditUnknown,
+  decodeTerminalStatus,
   usageLosses,
   type InteractionsOptions,
 } from "./convert.js";
@@ -164,8 +178,15 @@ function citationLoss(): Loss {
   };
 }
 
+export interface InteractionsStreamDecoderOptions extends InteractionsOptions {
+  /** Opts the decoder into closed-block signature binding collection. */
+  readonly signatureBindings?: boolean;
+  readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
 export class InteractionsStreamDecoder {
   #modelMapper: ModelMapper | undefined;
+  readonly #signatures: SignatureCollector | undefined;
   #id = "";
   #model = "";
   #started = false;
@@ -181,13 +202,20 @@ export class InteractionsStreamDecoder {
   #calls = 0;
   #sigSeen = false;
   readonly #losses: Loss[] = [];
+  #terminalFacts = false;
 
-  constructor(options: InteractionsOptions = {}) {
+  constructor(options: InteractionsStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
+    this.#signatures = createSignatureCollector("interactions", options);
   }
 
   Losses(): readonly Loss[] {
     return this.#losses;
+  }
+
+  SignatureBindings(): readonly SignatureBinding[] {
+    return this.#signatures?.bindings() ?? [];
   }
 
   Feed(event: JsonObject): readonly Event[] {
@@ -204,6 +232,7 @@ export class InteractionsStreamDecoder {
     this.#auditEvent(event, kind, wasDropped);
     const ordered = orderJsonLosses(event, this.#losses.splice(before));
     for (const item of ordered) this.#losses.push(item);
+    this.#signatures?.observe(events);
     return events;
   }
 
@@ -513,6 +542,8 @@ export class InteractionsStreamDecoder {
           "interactions: interaction.completed model does not match the stream identity",
         );
     }
+    const parsed = usageOf(interaction.usage);
+    if (this.#terminalFacts) validateUsage(parsed.usage);
     const retainedCalls = this.#calls + (this.#open === "tool" ? 1 : 0);
     let stop: "end_turn" | "tool_use" | "other" = "end_turn";
     if (status === "completed") {
@@ -531,15 +562,18 @@ export class InteractionsStreamDecoder {
         detail: `unmapped interaction status ${status}`,
       });
     }
-    const parsed = usageOf(interaction.usage);
     this.#losses.push(...parsed.losses);
     const events: Event[] = [];
     if (this.#open !== "") events.push(...this.#stop());
     this.#completed = true;
+    const terminal: Terminal | undefined = this.#terminalFacts
+      ? decodeTerminalStatus(status)
+      : undefined;
     events.push({
       type: "message_delta",
       stop_reason: stop,
       usage: parsed.usage,
+      ...(terminal === undefined ? {} : { terminal }),
     });
     events.push({ type: "message_done" });
     return events;
@@ -562,12 +596,15 @@ export class InteractionsStreamEncoder {
   #toolInput = "";
   #fragments: string[] = [];
   #calls = 0;
+  #callBlocksSeen = false;
   #started = false;
   #finished = false;
   #done = false;
+  #terminalFacts = false;
 
   constructor(options: InteractionsOptions = {}) {
     this.#modelMapper = options.modelMapper;
+    this.#terminalFacts = options.terminalFacts === true;
   }
 
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
@@ -643,6 +680,7 @@ export class InteractionsStreamEncoder {
         this.#toolInput = block.input;
         this.#fragments = [];
         this.#open = "function_call";
+        this.#callBlocksSeen = true;
         return {
           value: [
             {
@@ -662,6 +700,7 @@ export class InteractionsStreamEncoder {
         this.#customInput = block.input;
         this.#fragments = [];
         this.#open = "drop";
+        this.#callBlocksSeen = true;
         return {
           value: [],
           losses: [
@@ -675,6 +714,7 @@ export class InteractionsStreamEncoder {
         };
       } else {
         this.#open = "drop";
+        if (this.#blockKind === "apply_patch") this.#callBlocksSeen = true;
         return {
           value: [],
           losses: [
@@ -836,6 +876,49 @@ export class InteractionsStreamEncoder {
       if (this.#open !== "")
         fail("interactions: message_delta with an open block");
       if (this.#finished) fail("interactions: duplicate message_delta");
+      validateUsage(event.usage);
+      if (this.#terminalFacts && event.terminal !== undefined) {
+        validateTerminal(event.terminal, event.stop_reason);
+        switch (event.terminal.category) {
+          case "completed":
+            break;
+          case "requires_action":
+            if (!this.#callBlocksSeen)
+              fail("interactions: requires_action terminal has no call block");
+            if (this.#calls === 0) {
+              this.#finished = true;
+              return {
+                value: [],
+                losses: [terminalNotEncodableLoss(event.terminal)],
+              };
+            }
+            break;
+          case "failed":
+          case "cancelled":
+          case "incomplete":
+            this.#finished = true;
+            return {
+              value: [
+                this.#completedEvent(event.terminal.category, event.usage),
+              ],
+              losses: usageLosses(event.usage),
+            };
+          case "budget_exceeded":
+            // The status enum deprecates BUDGET_EXCEEDED; current Google
+            // streaming returns INCOMPLETE for budget exhaustion.
+            this.#finished = true;
+            return {
+              value: [this.#completedEvent("incomplete", event.usage)],
+              losses: usageLosses(event.usage),
+            };
+          case "refusal":
+            this.#finished = true;
+            return {
+              value: [],
+              losses: [terminalNotEncodableLoss(event.terminal)],
+            };
+        }
+      }
       let status = "";
       if (event.stop_reason === "tool_use") {
         if (this.#calls === 0)
@@ -852,19 +935,7 @@ export class InteractionsStreamEncoder {
       }
       this.#finished = true;
       return {
-        value: [
-          {
-            event_type: "interaction.completed",
-            interaction: {
-              id: this.#id,
-              status,
-              usage: {
-                total_input_tokens: integer(event.usage.input_tokens),
-                total_output_tokens: integer(event.usage.output_tokens),
-              },
-            },
-          },
-        ],
+        value: [this.#completedEvent(status, event.usage)],
         losses: usageLosses(event.usage),
       };
     }
@@ -875,5 +946,21 @@ export class InteractionsStreamEncoder {
       return { value: [], losses: [] };
     }
     fail("interactions: unsupported IR stream event");
+  }
+
+  /** The single interaction.completed envelope shared by the ordinary and
+   * terminal-companion paths. */
+  #completedEvent(status: string, usage: Usage): JsonObject {
+    return {
+      event_type: "interaction.completed",
+      interaction: {
+        id: this.#id,
+        status,
+        usage: {
+          total_input_tokens: integer(usage.input_tokens),
+          total_output_tokens: integer(usage.output_tokens),
+        },
+      },
+    };
   }
 }

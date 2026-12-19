@@ -1,0 +1,81 @@
+{
+  "gemini_response": {
+    "responseId": "r",
+    "modelVersion": "m",
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "functionCall": {
+                "id": "call_1",
+                "name": "weather",
+                "args": {"city": "Paris", "unit":"c"}
+              },
+              "thoughtSignature": " SIG_TOOL+/= "
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ]
+  },
+  "fragments": [
+    "{\"city\": \"Pa",
+    "ris\", \"unit\":\"c\"}"
+  ],
+  "user_block": {"type": "text", "text": "Weather?"},
+  "tool_result": {
+    "type": "tool_result",
+    "tool_use_id": "call_1",
+    "content": [
+      {
+        "type": "text",
+        "text": "18 C"
+      }
+    ]
+  },
+  "expected_gemini_request": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Weather?"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "functionCall": {
+              "id": "call_1",
+              "name": "weather",
+              "args": {
+                "city": "Paris",
+                "unit": "c"
+              }
+            },
+            "thoughtSignature": " SIG_TOOL+/= "
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_1",
+              "name": "weather",
+              "response": {
+                "output": "18 C"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -7,8 +7,9 @@ in-process libraries.
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **Latest coordinated release: v4.1.1** (976 shared golden vectors). The source tree
-targets Spec **4.1.1** across Go, TypeScript, Rust, Python, and C++.
-The Google Gemini face, the Gemini Interactions face, and request-side audio input
+targets Spec **4.1.1** across Go, TypeScript, Rust, Python, and C++, and currently
+carries 1010 shared golden vectors including unreleased work. The Google Gemini
+face, the Gemini Interactions face, and request-side audio input
 ship in all five implementations; see [spec/18](spec/18-mapping-google-gemini.md),
 [spec/19](spec/19-audio-input.md), and
 [spec/22](spec/22-mapping-gemini-interactions.md).

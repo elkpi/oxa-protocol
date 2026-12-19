@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Go adds explicit response and stream signature bindings, plus checked
+  request encoding for GenerateContent, Chat Completions, Anthropic Messages
+  and Gemini Interactions. A controlled Chat compatibility channel can
+  preserve a signed GenerateContent tool turn. Unverified or mismatched
+  credentials are omitted with a loss per block. Default behavior and IR
+  JSON remain unchanged. See [the Go guide](go/README.md#签名工具回合).
+
+- Strict schema encoding (spec/24) on Chat Completions, Responses, Anthropic
+  Messages, Gemini, and Interactions, in Go, TypeScript, Python, Rust, and C++.
+  A request schema is carried verbatim, rewritten by a documented Gemini
+  OpenAPI-subset equivalence, or refused with one loss per unverifiable
+  keyword. The strict entries change no default serialization. The shared
+  suite is 1004 vectors.
+
+- Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript,
+  Rust, Python, and C++ provide explicit entries that carry a non-document
+  `Terminal` companion
+  for `completed`, `requires_action`, `incomplete`, `failed`, `cancelled`,
+  `budget_exceeded`, and `refusal`. Responses and Interactions map the
+  categories their native statuses can represent; a target without a
+  confirmed equivalent refuses with one `response.status` loss instead of
+  writing a success terminal. `requires_action` requires a retained call on
+  every target, including Responses streaming; when every call would be
+  dropped, the target refuses the companion instead of writing a success
+  terminal. IR JSON is unchanged. Default entries keep their existing
+  projections except the structural corrections listed under Fixed.
+
+### Fixed
+
+- Explicit Responses refusal decoding now returns a stop reason and
+  companion category that agree (`refusal`/`refusal`) for a recognized
+  envelope status; an unknown status keeps `other` plus its loss and returns
+  no companion. Applied across Go, TypeScript, Rust, Python, and C++.
+- Streaming terminal validation now rejects negative usage, missing
+  `message_start`, invalid terminal field types, and duplicate `MessageDone`
+  before committing native state, across the five implementations.
+- Anthropic streaming accepts `refusal` terminals again, and C++/Python
+  preserve raw tool-argument bytes while rejecting non-object inputs.
+- Gemini rejects empty function-call ids and names; C++/Rust audit unknown
+  Interactions response members; Chat and Gemini derived token totals and
+  Responses unknown-status losses are structural-error aligned.
+
+### Changed
+
+- The IR terminal companion is returned separately by the explicit
+  non-streaming entry and attached to the final streaming `MessageDelta`
+  only. It has no `Response` field and is excluded from standard-library
+  JSON. Code using positional `ir.MessageDelta` literals must use keyed
+  fields.
+- A permanently refused streaming terminal consumes the final `MessageDelta`:
+  `MessageDone` closes the stream without a native terminal. A structural
+  terminal rejection still leaves the stream position unchanged so the caller
+  can retry.
+- Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
+  whose nested container came before a direct child used to drop the child
+  with no loss. Grouped children now render in encounter order, two
+  containers that share a name but differ in type or description stay
+  distinct, and a child name keeps the segment the container chain removes,
+  so `ns` › `ops.read` round-trips as `ops.read`.
+- Python `encode_request` on each request face is typed as
+  `(wire | None, losses)`. The strict-schema flag can refuse the request and
+  return no wire; calling it without that flag still returns one.
+- Rust `oxa_ir::Tool` gains `input_schema_raw`. It is not part of the IR JSON.
+  A struct literal needs the field, or `..Tool::default()`.
+
 ## [v4.1.1] - 2026-12-19
 
 ### Added

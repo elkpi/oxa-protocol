@@ -4,6 +4,7 @@
 #include "interactions_internal.hpp"
 #include "../json_source.hpp"
 #include "loss_order.hpp"
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <string>
@@ -560,8 +561,40 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, cons
             else if (key != "total_input_tokens" && key != "total_output_tokens") losses.push_back(make_loss("usage." + key, key, "unmapped-field", "Interactions usage field " + key + " has no IR equivalent"));
         }
     }
+    for (const auto& [key, _] : wire.as_object()) {
+        if (key == "id" || key == "model" || key == "status" || key == "steps" ||
+            key == "usage" || key == "output_text") {
+            continue;
+        }
+        losses.push_back(make_loss(key, key, "unmapped-field",
+                                   "Interactions " + key + " has no IR equivalent"));
+    }
     oxa::google::detail::order_losses_by_source(wire, losses);
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
+}
+
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    const Status usage_status = ir::validate_usage(conversion.value.usage);
+    if (!usage_status.ok()) {
+        return invalid("interactions: " + std::string(usage_status.message()));
+    }
+    std::optional<ir::Terminal> terminal;
+    if (const json::Value* status_value = wire.get("status");
+        status_value != nullptr && status_value->is_string()) {
+        const std::string status = status_value->as_string();
+        const bool known =
+            status == "completed" || status == "requires_action" ||
+            status == "failed" || status == "cancelled" ||
+            status == "incomplete" || status == "budget_exceeded";
+        if (known) {
+            terminal = ir::Terminal{status, status};
+        }
+    }
+    return ir::TerminalConversion<ir::Response>{
+        std::move(conversion.value), std::move(terminal),
+        std::move(conversion.losses)};
 }
 
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
@@ -687,8 +720,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 if (rf.type == "json_schema") {
                     format.set("mime_type", json::Value::string("application/json"));
                     if (!rf.schema.has_value() || !rf.schema->is_object()) return invalid("interactions: json_schema response format requires an object schema");
-                    // Preserve the schema source text (spec/01 §3.7.1): the IR
-                    // value retains its source span, so emit it verbatim.
+                    // A schema whose retained source no longer matches is a structural
+                    // error (spec/01 §3.7). The strict planner installs a new source
+                    // when it rewrites, so this stays exact for both outcomes.
                     auto preserved = json::preserve_source(*rf.schema);
                     if (!preserved.ok()) return preserved.status();
                     format.set("schema", std::move(*preserved));
@@ -728,7 +762,21 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
-StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts) {
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& request, const Options& opts,
+                                                     std::string_view) {
+    auto probe = encode_request(request, opts);
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(request, ir::kSchemaTargetJsonSchema, {}));
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
+static StatusOr<Conversion<json::Value>> encode_response_with_status(
+    const ir::Response& response, const std::optional<std::string>& status_override,
+    const Options& opts) {
     if (response.stop_reason != "end_turn" && response.stop_reason != "tool_use") return invalid("interactions: stop reason " + response.stop_reason + " cannot be encoded");
     json::Value steps = json::Value::array();
     json::Value content = json::Value::array();
@@ -757,12 +805,69 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, 
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(response.id));
     out.set("model", json::Value::string(opts.model_map.map(response.model)));
-    out.set("status", json::Value::string(response.stop_reason == "tool_use" ? "requires_action" : "completed"));
+    out.set("status", json::Value::string(
+        status_override.has_value()
+            ? *status_override
+            : (response.stop_reason == "tool_use" ? "requires_action" : "completed")));
     out.set("steps", std::move(steps));
     out.set("usage", std::move(usage));
     auto usage_loss_list = usage_losses(response.usage);
     losses.insert(losses.end(), std::make_move_iterator(usage_loss_list.begin()), std::make_move_iterator(usage_loss_list.end()));
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& response, const Options& opts) {
+    return encode_response_with_status(response, std::nullopt, opts);
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& response, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, response.stop_reason));
+    const Status usage_status = ir::validate_usage(response.usage);
+    if (!usage_status.ok()) {
+        return invalid("interactions: " + std::string(usage_status.message()));
+    }
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_COMPLETED) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(response, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(response.content);
+        if (!calls.any) {
+            return invalid("interactions: requires_action terminal has no tool call block");
+        }
+        if (!calls.function) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(response, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_FAILED ||
+        terminal.category == ir::TERMINAL_CANCELLED ||
+        terminal.category == ir::TERMINAL_INCOMPLETE ||
+        terminal.category == ir::TERMINAL_BUDGET_EXCEEDED) {
+        const bool has_call =
+            std::any_of(response.content.begin(), response.content.end(),
+                        [](const ir::Block& block) {
+                            return std::holds_alternative<ir::ToolUseBlock>(block);
+                        });
+        ir::Response planned = response;
+        planned.stop_reason = has_call ? "tool_use" : "end_turn";
+        const std::string status = terminal.category == ir::TERMINAL_BUDGET_EXCEEDED
+                                       ? "incomplete"
+                                       : terminal.category;
+        OXA_ASSIGN_OR_RETURN(auto encoded,
+                             encode_response_with_status(planned, status, opts));
+        return wrap(std::move(encoded));
+    }
+    // refusal has no Interactions equivalent.
+    return refuse();
 }
 
 std::vector<ir::Loss> usage_losses(const ir::Usage& usage) {

@@ -1,0 +1,32 @@
+{
+  "name": "cross.nonstream.gemini-to-chatcompletions-strict-schema-positive-exponent",
+  "description": "multipleOf is positive when its significand is positive, so 1e-3 is kept while the Gemini type name is rewritten (spec/23 Table J, N-SC-8).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "gemini"},
+  "target": {"protocol": "chatcompletions"},
+  "input": {
+    "model": "gemini-3-pro",
+    "contents": [{"role": "user", "parts": [{"text": "Scale it"}]}],
+    "tools": [{
+      "functionDeclarations": [{
+        "name": "scale",
+        "parameters": {"type": "NUMBER", "multipleOf": 1e-3}
+      }]
+    }]
+  },
+  "expected_output": {
+    "model": "gemini-3-pro",
+    "messages": [{"role": "user", "content": "Scale it"}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "scale",
+        "parameters": {"type": "number", "multipleOf": 1e-3}
+      }
+    }]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "tools", "strict-schema", "n-sc-8"]
+}

@@ -269,6 +269,32 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	return out, losses, nil
 }
 
+// EncodeRequestStrictSchema is EncodeRequest with strict schema handling
+// (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
+// documented equivalence, or the request is refused. A refusal returns no
+// request and only its refusal losses; err is reserved for structural errors.
+func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("responses: nil request")
+	}
+	// N-SC-12: a structural error from the default encoder outranks a schema refusal.
+	if _, _, err := EncodeRequest(req, opts...); err != nil {
+		return nil, nil, err
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{
+		ResponseFormatNameRequired: true,
+		SchemaFallbackName:         newOptions(opts...).schemaFallbackName,
+		AnonymousNameLossDetail:    "Responses requires a non-empty schema name",
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("responses: %w", err)
+	}
+	if plan.Request == nil {
+		return nil, plan.Losses, nil
+	}
+	return EncodeRequest(plan.Request, opts...)
+}
+
 func encodeTextFormat(rf *ir.ResponseFormat) *TextFormatWire {
 	if rf == nil {
 		return nil

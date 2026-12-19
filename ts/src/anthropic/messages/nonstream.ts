@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { validateUsage } from "../../ir/usage.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -14,7 +15,23 @@ import {
   type JsonText,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  classifyToolCalls,
+  planStrictRequest,
+  requestSchemaSites,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseSignatureBindings,
+  SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
+} from "../../ir/index.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   parseUsageInteger,
@@ -22,6 +39,10 @@ import {
   validateRequest,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
+  type ConversionResultWithSignatureBindings,
+  type SignatureBinding,
+  type SignatureGate,
+  type SignatureOrigin,
 } from "../../ir/index.js";
 import {
   auditWire,
@@ -60,6 +81,7 @@ import type {
   ReasoningEffort,
   Request,
   Response,
+  Terminal,
   TextBlock,
   TextCitation,
   ThinkingBlock,
@@ -288,6 +310,13 @@ function extractCustomInput(input: JsonObject): string | undefined {
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** Declares the protocol of unbound request signatures. */
+  readonly expectedSignatureOrigin?: SignatureOrigin;
+}
+
+export interface AnthropicEncodeOptions extends NonstreamOptions {
+  /** Selects checked request encoding with these request-position bindings. */
+  readonly signatureBindings?: readonly SignatureBinding[];
 }
 
 export function decodeRequest(
@@ -713,6 +742,28 @@ export function decodeResponseJSON(
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
 }
 
+/** Explicit Anthropic decode entry returning native signature bindings. */
+export function decodeResponseWithSignatureBindings(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  const result = decodeResponse(wire, options);
+  return {
+    ...result,
+    bindings: responseSignatureBindings(result.value, "anthropic"),
+  };
+}
+
+export function decodeResponseJSONWithSignatureBindings(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithSignatureBindings<Response> {
+  return decodeResponseWithSignatureBindings(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
+}
+
 function decodeResponseObject(
   wire: JsonObject,
   options: NonstreamOptions = {},
@@ -823,9 +874,33 @@ function decodeResponseObject(
   };
 }
 
+/** encodeRequest with strict schema handling (spec/24 N-SC-2). Anthropic
+ * Messages needs no response format name. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: AnthropicEncodeOptions = {},
+): StrictConversionResult<JsonObject> {
+  // N-SC-12: structural errors outrank a schema refusal. Probe only when the
+  // plan refuses, so a successful strict encode runs once and maps the model
+  // once.
+  // A stale schema source fails before the plan rewrites it (spec/01
+  // §3.7.1); otherwise the rewrite would launder the old text.
+  for (const site of requestSchemaSites(request))
+    assertSourceMatches(site.schema);
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: false,
+  });
+  if (!plan.request) {
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
+    return { value: null, losses: plan.losses };
+  }
+  return encodeRequest(plan.request, options);
+}
+
 export function encodeRequest(
   request: Request,
-  options: NonstreamOptions = {},
+  options: AnthropicEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
   const losses: Loss[] = [];
@@ -837,6 +912,7 @@ export function encodeRequest(
       detail: COMPACTION_ITEM_LOSS_DETAIL,
     }),
   );
+  const gate = requestSignatureGate(request, "anthropic", "anthropic", options);
   const metadata = encodeAnthropicMetadata(request.metadata, losses);
   const maxTokens = request.params?.max_tokens ?? 4096n;
   if (request.params?.max_tokens === undefined)
@@ -874,15 +950,21 @@ export function encodeRequest(
         }
       });
     }
+    // The shorthand changes only the wire shape. The blocks are still encoded
+    // so a signature without a host field keeps reporting its loss (spec/01
+    // §3.4) instead of being dropped silently.
+    const encodedBlocks = encodeContent(
+      message.content,
+      `messages[${index}].content`,
+      losses,
+      true,
+      true,
+      gate,
+      index,
+    );
     const encoded = shorthand
       ? (message.content[0] as { readonly text: string }).text
-      : encodeContent(
-          message.content,
-          `messages[${index}].content`,
-          losses,
-          true,
-          true,
-        );
+      : encodedBlocks;
     return {
       role: message.role,
       content:
@@ -1343,6 +1425,36 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Anthropic Messages encode entry reading the non-document
+ * terminal companion. Refusal returns no document and one response.status
+ * loss. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(response, options);
+    case "requires_action": {
+      const calls = classifyToolCalls(response.content);
+      if (!calls.any)
+        throw new OxaError(
+          "invalid-input",
+          "messages: requires_action terminal has no tool call block",
+        );
+      if (!calls.functionLike)
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      return encodeResponse(response, options);
+    }
+    default:
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function decodeContent(
@@ -1815,6 +1927,8 @@ function encodeContent(
   losses: Loss[],
   replay: boolean,
   isRequest: boolean,
+  gate?: SignatureGate,
+  messageIndex?: number,
 ): JsonValue[] {
   const output: JsonValue[] = [];
   for (let index = 0; index < blocks.length; index += 1) {
@@ -1945,15 +2059,30 @@ function encodeContent(
         ...(cc ? { cache_control: cc } : {}),
       });
     } else if (block.type === "thinking") {
+      let signature = block.signature;
+      let rejected = false;
+      if (isRequest && gate !== undefined && messageIndex !== undefined) {
+        const resolved = gate.resolve(
+          requestSignatureRef(messageIndex, index),
+          block,
+          `${path}[${index}]`,
+        );
+        if (resolved.loss !== undefined) {
+          losses.push(resolved.loss);
+          rejected = true;
+        }
+        signature = resolved.signature === "" ? undefined : resolved.signature;
+      }
       output.push({
         type: "thinking",
         thinking: block.thinking,
-        ...(block.signature === undefined
-          ? {}
-          : { signature: block.signature }),
+        ...(signature === undefined ? {} : { signature }),
         ...(cc ? { cache_control: cc } : {}),
       });
-      if (block.signature === undefined)
+      if (
+        !rejected &&
+        (block.signature === undefined || block.signature === "")
+      )
         losses.push({
           path: `${path}[${index}]`,
           field: "signature",

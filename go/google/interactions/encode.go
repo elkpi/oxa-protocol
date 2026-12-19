@@ -10,12 +10,38 @@ import (
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
+// EncodeRequestJSONStrictSchema is EncodeRequestJSON with strict schema
+// handling (spec/24 N-SC-2): every schema is carried verbatim, rewritten by a
+// documented equivalence, or the request is refused. A refusal returns no
+// bytes and only its refusal losses; err is reserved for structural errors.
+// Interactions needs no response format name.
+func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) (json.RawMessage, []ir.Loss, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("interactions: request model is required")
+	}
+	if _, _, err := EncodeRequestJSON(req, opts...); err != nil {
+		return nil, nil, err
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("interactions: %w", err)
+	}
+	if plan.Request == nil {
+		return nil, plan.Losses, nil
+	}
+	return EncodeRequestJSON(plan.Request, opts...)
+}
+
 // EncodeRequestJSON converts an IR request into an Interactions request.
 func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if req == nil || req.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
 	o := newOptions(opts...)
+	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginInteractions, "interactions")
+	if err != nil {
+		return nil, nil, err
+	}
 	enc := &encoder{}
 	out := map[string]any{"model": o.models.Map(req.Model)}
 	if len(req.System) > 0 {
@@ -28,7 +54,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 		}
 		out["system_instruction"] = strings.Join(parts, "\n\n")
 	}
-	steps, err := enc.requestSteps(req.Messages)
+	steps, err := enc.requestSteps(req.Messages, gate)
 	if err != nil {
 		return nil, enc.losses, err
 	}
@@ -92,6 +118,14 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 
 // EncodeResponseJSON converts an IR response into an Interactions resource.
 func EncodeResponseJSON(resp *ir.Response, opts ...Option) (json.RawMessage, []ir.Loss, error) {
+	return encodeResponseJSONWithStatus(resp, "", opts...)
+}
+
+// encodeResponseJSONWithStatus converts an IR response into an Interactions
+// resource. When statusOverride is non-empty it replaces the status derived
+// from resp.StopReason, so callers can write a non-default terminal token
+// without re-serializing the already-encoded wire (INV-1).
+func encodeResponseJSONWithStatus(resp *ir.Response, statusOverride string, opts ...Option) (json.RawMessage, []ir.Loss, error) {
 	if resp == nil || resp.ID == "" || resp.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: response id and model are required")
 	}
@@ -99,6 +133,9 @@ func EncodeResponseJSON(resp *ir.Response, opts ...Option) (json.RawMessage, []i
 	status, err := encodeStatus(resp.StopReason)
 	if err != nil {
 		return nil, nil, err
+	}
+	if statusOverride != "" {
+		status = statusOverride
 	}
 	enc := &encoder{}
 	steps, err := enc.responseSteps(resp.Content)
@@ -214,7 +251,7 @@ func (e *encoder) citationLoss(path string) {
 	e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
 }
 
-func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
+func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any, error) {
 	var steps []any
 	for i, msg := range msgs {
 		if msg.Role == ir.RoleUser {
@@ -258,6 +295,14 @@ func (e *encoder) requestSteps(msgs []ir.Message) ([]any, error) {
 				}
 				steps = append(steps, map[string]any{"type": "model_output", "content": []any{map[string]any{"type": "text", "text": block.Text}}})
 			case ir.ThinkingBlock:
+				sig, rejected := gate.Resolve(ir.RequestSignatureRef(i, j), block, path)
+				if rejected != nil {
+					e.losses = append(e.losses, *rejected)
+					if block.Thinking == "" {
+						continue
+					}
+				}
+				block.Signature = sig
 				step, err := thoughtStep(block, path)
 				if err != nil {
 					return nil, err

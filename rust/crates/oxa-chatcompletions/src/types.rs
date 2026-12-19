@@ -164,6 +164,8 @@ pub struct CustomCallWire {
 /// A Chat Completions function definition or call payload. `parameters` is a
 /// JSON-Schema-shaped object carried verbatim; `arguments` is raw JSON text
 /// held as a plain string and copied into the IR without parsing (INV-1).
+/// Strict encodes keep a schema's source bytes on the JSON entry point, not on
+/// this struct: its field set is the released one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FunctionWire {

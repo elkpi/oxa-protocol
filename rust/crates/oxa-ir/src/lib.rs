@@ -15,6 +15,8 @@ mod native;
 mod raw_schema;
 mod request;
 mod response;
+mod schema_dialect;
+mod terminal;
 mod tool_change;
 pub use tool_change::validate_tool_availability;
 mod web_search;
@@ -43,7 +45,9 @@ pub use native::{
     validate_native_request,
 };
 pub use raw_schema::{
-    insert_schema_raw, raw_json_at, reject_duplicate_keys, request_from_json, request_to_json,
+    ToolSchemaSplice, WirePath, insert_schema_raw, insert_schema_raw_wire, raw_json_at,
+    raw_json_at_wire, reject_duplicate_keys, request_from_json, request_to_json,
+    splice_named_tool_schemas, splice_schema_spans_at,
 };
 pub use request::{
     ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
@@ -54,3 +58,15 @@ pub use request::{
     ToolChoiceMode, ToolType, WEB_SEARCH_HISTORY_LOSS_DETAIL,
 };
 pub use response::{InputTokensDetails, OutputTokensDetails, Response, StopReason, Usage};
+pub use schema_dialect::{
+    ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
+    SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_TARGET_GEMINI,
+    SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue, SchemaPlan, SchemaSite, StrictOptions,
+    StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
+    response_schema_dialect, schema_loss, schema_source_matches_value, tool_schema_dialect,
+    validate_schema_fallback_name, verify_schema_source,
+};
+pub use terminal::{
+    Terminal, TerminalCategory, ToolCallPresence, classify_tool_calls, terminal_not_encodable_loss,
+    validate_terminal, validate_usage,
+};

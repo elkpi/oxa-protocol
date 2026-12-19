@@ -26,6 +26,9 @@ public:
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
         return oxa::google::interactions::encode_request(req);
     }
+    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view) const override {
+        return oxa::google::interactions::encode_request_strict_schema(req);
+    }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::google::interactions::encode_response(resp);
     }
@@ -47,6 +50,11 @@ public:
         oxa::openai::chatcompletions::Options opts;
         opts.gemini_compat_output = gemini_compat_;
         return oxa::openai::chatcompletions::encode_request(req, opts);
+    }
+    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view fallback) const override {
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat_;
+        return oxa::openai::chatcompletions::encode_request_strict_schema(req, opts, fallback);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         oxa::openai::chatcompletions::Options opts;
@@ -70,6 +78,9 @@ public:
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
         return oxa::google::gemini::encode_request(req);
+    }
+    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view) const override {
+        return oxa::google::gemini::encode_request_strict_schema(req);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::google::gemini::encode_response(resp);
@@ -106,6 +117,9 @@ public:
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
         return oxa::anthropic::messages::encode_request(req);
     }
+    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view) const override {
+        return oxa::anthropic::messages::encode_request_strict_schema(req);
+    }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::anthropic::messages::encode_response(resp);
     }
@@ -129,6 +143,11 @@ public:
         oxa::openai::responses::Options opts;
         opts.official_audio_output = official_audio_;
         return oxa::openai::responses::encode_request(req, opts);
+    }
+    oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view fallback) const override {
+        oxa::openai::responses::Options opts;
+        opts.official_audio_output = official_audio_;
+        return oxa::openai::responses::encode_request_strict_schema(req, opts, fallback);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::openai::responses::encode_response(resp);
@@ -388,7 +407,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 99);
+        CHECK(r->executed == 100);
     }
 
     // 2. Anthropic nonstream
@@ -401,7 +420,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 152);
+        CHECK(r->executed == 154);
     }
 
     // 3. Responses nonstream
@@ -441,7 +460,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 53);
+        CHECK(r->executed == 58);
     }
 
     // 5. Cross-protocol nonstream
@@ -457,7 +476,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 199); // includes Gemini and Interactions cross vectors
+        CHECK(r->executed == vector_file_count("cross", "nonstream"));
         std::printf("test_cross: all %zu vectors passed\n", r->executed);
     }
 
@@ -752,6 +771,6 @@ int main() {
         CHECK(!(*dec_unknown->value.tools)[0].format.has_value());
     }
 
-    std::puts("test_vectors: all 241 nonstream vectors passed");
+    std::puts("test_vectors: all nonstream vectors passed");
     return 0;
 }

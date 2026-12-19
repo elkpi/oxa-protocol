@@ -1,5 +1,7 @@
 #include "oxa/json.hpp"
 
+#include "json_source.hpp"
+
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -403,6 +405,22 @@ void serialize_to(std::string& out, const Value& v) {
             break;
         }
         case Value::Kind::Object: {
+            // Replay is explicit and needs a slice: preserve_source falls back
+            // to serialize for a value without one, which would recurse here.
+            // A root object from ordinary parse also spans its whole buffer,
+            // and that must stay on the sorted-key path.
+            if (v.replays_source() && !v.raw_slice().empty()) {
+                auto preserved = preserve_source(v);
+                if (preserved.ok() && preserved->is_raw()) {
+                    out += preserved->as_raw_text();
+                    break;
+                }
+                // The plan text is stale. Fall back to the lossless writer so
+                // numbers whose source token is not canonical (for example
+                // -0 or 1.500) keep their spelling (N-SC-13).
+                out += json::detail::schema_text(v);
+                break;
+            }
             out += '{';
             bool first = true;
             for (const auto& [k, item] : v.as_object()) {

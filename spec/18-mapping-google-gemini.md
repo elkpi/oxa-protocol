@@ -84,7 +84,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-21.** `SystemBlock`s become `systemInstruction.parts[]`. A developer-tier block reports one `degraded` loss and is written as an ordinary part.
 
-**N-GM-22.** Function tools become `tools[].functionDeclarations[]`: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. A tool-level `response_schema`/`response_json_schema` annotation writes the declaration's `response`/`responseJsonSchema` member from that annotation. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
+**N-GM-22.** Function tools become `tools[].functionDeclarations[]`. The strict-schema encoder in [23](24-schema-dialect-compatibility.md) chooses `parameters` or `parametersJsonSchema` from the host planned for that schema, overriding the annotation. Default encoding follows this paragraph: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. A tool-level `response_schema`/`response_json_schema` annotation writes the declaration's `response`/`responseJsonSchema` member from that annotation. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
 
 **N-GM-23.** A `source: "google"` native tool is written as a one-member `tools[]` item whose key is the tool name and whose value is the `definition` member value verbatim. A native tool from any other source reports one `unsupported-semantic` loss with the N-NT-3 detail and is dropped. Adjacent Google native tools that came from one wire item are merged back in their original order.
 
@@ -146,6 +146,16 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 **N-GM-61.** The encoder emits no chunk for `message_start`. Each `text_delta`/`thinking_delta` emits one chunk holding that part. A tool block emits one completed `functionCall` chunk at `content_block_stop`. `message_delta` emits the terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries `responseId` and `modelVersion`.
 
 **N-GM-62.** IR stream grammar is that of [20](20-streaming-semantics.md). `signature_delta` closes a text or tool_use block and emits nothing.
+
+**N-GM-26/27, explicit signature origins.** Explicit response and stream
+decoders bind native text, thought and function-call signatures to
+`generate_content`. Checked requests accept only this protocol on those
+three hosts. Use the original IR positions even after N-GM-20 merging. On
+rejection omit `thoughtSignature` and apply spec/02 §4.3 once. Apply the
+N-GM-26 empty text rule to the remaining part, retaining the rejection loss
+even if the part is omitted. L17 still applies to a first call that was
+unsigned in IR. A retained binding can be
+used after compatibility transport only if the call and token still match.
 
 ## 8. Loss catalog
 

@@ -1,0 +1,47 @@
+{
+  "name": "cross.nonstream.responses-to-responses-container-dotted-name",
+  "description": "Round-trip: a dotted function name under a namespace keeps the segment the container chain removes. Decoding \"ns\" > \"ops.read\" yields the IR name ns.ops.read, and encoding strips the ns. prefix back to ops.read (N-R-15).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "responses" },
+  "target": { "protocol": "responses" },
+  "input": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Dotted.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "ns",
+        "tools": [
+          {
+            "type": "function",
+            "name": "ops.read",
+            "parameters": { "type": "object", "title": "R" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Dotted.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "ns",
+        "tools": [
+          {
+            "type": "function",
+            "name": "ops.read",
+            "parameters": { "type": "object", "title": "R" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "container", "namespace", "N-R-15"]
+}

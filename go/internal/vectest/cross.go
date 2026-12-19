@@ -29,21 +29,23 @@ func RunCross(t *testing.T, source, target Converter) {
 	for _, v := range matched {
 		v := v
 		t.Run(v.Name, func(t *testing.T) {
-			// A vector's tags carry its encode options: the target encoder
-			// turns on the options it recognizes (the N-CC-18
-			// "gemini-compat-encode" tag on a Chat target, the N-AUD-2
-			// "official-audio-encode" tag on a Responses target) and ignores
-			// the rest. Tags are reset after the vector runs.
-			if setter, ok := target.(vectorTagSetter); ok {
-				setter.SetVectorTags(v.Tags)
-				defer setter.SetVectorTags(nil)
-			} else if setter, ok := source.(vectorTagSetter); ok {
-				setter.SetVectorTags(v.Tags)
-			}
+			// Each adapter honors only the tags it knows (e.g. gemini-compat-encode
+			// on Chat or official-audio-encode on Responses).
+			setVectorTags(source, v.Tags)
+			defer setVectorTags(source, nil)
+			setVectorTags(target, v.Tags)
+			defer setVectorTags(target, nil)
 			runCrossVector(t, source, target, v)
 		})
 	}
 	t.Logf("vectest: executed %d cross vectors for %s -> %s", len(matched), source.Face(), target.Face())
+}
+
+// setVectorTags forwards tags to a converter that reads per-vector options.
+func setVectorTags(conv Converter, tags []string) {
+	if setter, ok := conv.(vectorTagSetter); ok {
+		setter.SetVectorTags(tags)
+	}
 }
 
 // crossVectorsFor selects the vectors whose endpoints match the pair.
@@ -154,7 +156,26 @@ func runCrossVector(t *testing.T, source, target Converter, v Vector) {
 	if v.isRequest() {
 		var req *ir.Request
 		req, decodeLosses, err = source.DecodeRequestWire(v.Input)
+		if err == nil && hasTag(v.Tags, TagStrictSchema) {
+			encoder, capErr := strictSchemaEncoder(target)
+			if capErr != nil {
+				t.Fatalf("vector %s: %v", v.Name, capErr)
+			}
+			var omitted bool
+			out, encodeLosses, omitted, err = encoder.EncodeRequestIRStrictSchema(req, strictSchemaOptions(v.Tags))
+			if err != nil {
+				t.Fatalf("strict cross encode failed: %v", err)
+			}
+			if outcomeErr := verifyStrictOutcome(v, out, omitted); outcomeErr != nil {
+				t.Errorf("strict outcome mismatch: %v", outcomeErr)
+			}
+			compareLosses(t, v, append(append([]ir.Loss{}, decodeLosses...), encodeLosses...))
+			return
+		}
 		if err == nil {
+			if v.ExpectedOmitted {
+				t.Fatalf("vector %s: expected_omitted needs the %q tag", v.Name, TagStrictSchema)
+			}
 			out, encodeLosses, err = target.EncodeRequestIR(req)
 		}
 	} else {

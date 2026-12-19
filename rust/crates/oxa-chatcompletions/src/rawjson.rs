@@ -20,6 +20,29 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
             .map_err(|error| Error::new(error.to_string()))?
             .map(str::to_owned);
     }
+    // Keep each function tool's schema source so a later strict encode can
+    // write it back verbatim (N-SC-13). Chat decode keeps tool order, so the
+    // IR index names the same wire slot.
+    if let Some(tools) = value.tools.as_mut() {
+        for (index, tool) in tools.iter_mut().enumerate() {
+            if (tool.tool_type.is_some() && tool.tool_type != Some(oxa_ir::ToolType::Function))
+                || tool.input_schema.is_none()
+            {
+                continue;
+            }
+            let path = [
+                oxa_ir::WirePath::key("tools"),
+                oxa_ir::WirePath::Index(index),
+                oxa_ir::WirePath::key("function"),
+                oxa_ir::WirePath::key("parameters"),
+            ];
+            if let Some(text) = oxa_ir::raw_json_at_wire(raw, &path)
+                .map_err(|error| Error::new(error.to_string()))?
+            {
+                tool.input_schema_raw = Some(text.to_owned());
+            }
+        }
+    }
     Ok((value, crate::audit::audit_losses(raw, "request", losses)?))
 }
 

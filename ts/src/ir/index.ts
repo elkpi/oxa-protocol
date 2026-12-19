@@ -1,5 +1,62 @@
 export { assertEventSequence } from "./checker.js";
 export {
+  classifyToolCalls,
+  terminalNotEncodableLoss,
+  validateTerminal,
+  type ConversionResultWithTerminal,
+  type Terminal,
+  type TerminalCategory,
+  type ToolCallPresence,
+} from "./terminal.js";
+export {
+  ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL,
+  SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
+  SCHEMA_DIALECT_GEMINI_SCHEMA,
+  SCHEMA_DIALECT_JSON_SCHEMA,
+  SCHEMA_MAX_DEPTH,
+  SCHEMA_TARGET_GEMINI,
+  SCHEMA_TARGET_JSON_SCHEMA,
+  planSchema,
+  planStrictRequest,
+  requestSchemaSites,
+  responseFormatHost,
+  responseSchemaDialect,
+  schemaLoss,
+  toolHost,
+  toolSchemaDialect,
+  validateSchemaFallbackName,
+  type SchemaDialect,
+  type SchemaIssue,
+  type SchemaPlan,
+  type SchemaSite,
+  type SchemaTarget,
+  type StrictOptions,
+  type StrictRequestPlan,
+} from "./schema-dialect.js";
+export {
+  SignatureCollector,
+  SignatureGate,
+  bindSignature,
+  callFingerprint,
+  createSignatureCollector,
+  isSignatureOrigin,
+  moveSignatureBinding,
+  requestSignatureGate,
+  requestSignatureRef,
+  responseSignatureBindings,
+  responseSignatureRef,
+  signatureBindingMatches,
+  signatureFingerprint,
+  signatureRefBlockPath,
+  type ConversionResultWithSignatureBindings,
+  type SignatureBinding,
+  type SignatureCollectionOptions,
+  type SignatureOrigin,
+  type SignatureRef,
+  type SignatureRequestOptions,
+  type SignatureTargetName,
+} from "./signature.js";
+export {
   decodeRequest,
   decodeResponse,
   encodeRequest,
@@ -7,6 +64,7 @@ export {
   validateCitation,
   validateCitationValue,
   validateRequest,
+  validateToolPairs,
 } from "./nonstream.js";
 export { decodeEventStream, encodeEventStream } from "./codec.js";
 export {
@@ -59,6 +117,7 @@ export {
   encodeUsageInteger,
   maxUsageTokens,
   parseUsageInteger,
+  validateUsage,
 } from "./usage.js";
 export {
   validateNativeRequest,
@@ -147,6 +206,7 @@ export {
   type ReasoningEffort,
   type Request,
   type Response,
+  type ResponseFormatJsonSchema,
   type ResponseFormat,
   type SignatureDelta,
   type StopReason,

@@ -94,6 +94,212 @@ pub fn insert_schema_raw(
     Ok(output)
 }
 
+/// A segment of a wire JSON path: an array index or a member name.
+#[derive(Clone, Debug)]
+pub enum WirePath {
+    Index(usize),
+    Key(String),
+}
+
+impl WirePath {
+    pub fn key(name: &str) -> Self {
+        WirePath::Key(name.to_string())
+    }
+}
+
+use WirePath::{Index, Key};
+
+/// 提取 wire JSON 中带数组下标的路径原文。中途对象按 `RawValue` 读取，因此
+/// 不会递归解析 schema 值，128 层的 schema 也能定位。
+pub fn raw_json_at_wire<'a>(text: &'a str, path: &[WirePath]) -> Result<Option<&'a str>, Error> {
+    let mut current = text;
+    for segment in path {
+        current = match segment {
+            Key(key) => {
+                let object: BTreeMap<String, &RawValue> = serde_json::from_str(current)?;
+                let Some(value) = object.get(key.as_str()) else {
+                    return Ok(None);
+                };
+                value.get()
+            }
+            Index(index) => {
+                let array: Vec<&RawValue> = serde_json::from_str(current)?;
+                let Some(value) = array.get(*index) else {
+                    return Ok(None);
+                };
+                value.get()
+            }
+        };
+    }
+    Ok(Some(current))
+}
+
+/// The schema slot text of a wire tool that can hold `name`'s schema, or `None`
+/// when the tool does not match. Native declarations restore their bytes
+/// verbatim from `definition` (spec/16), so only function-shaped declarations
+/// qualify: a top-level string `type` either says `function` or is absent, the
+/// tool name must equal the IR name, and the schema slot must currently hold
+/// the schema. Returning the slice lets the caller skip re-resolving the path
+/// when it splices the source back.
+fn matching_schema_slot<'a>(
+    item: &'a RawValue,
+    name_steps: &[WirePath],
+    schema_steps: &[WirePath],
+    name: &str,
+    schema: &Value,
+) -> Result<Option<&'a str>, Error> {
+    if let Some(kind) = raw_json_at_wire(item.get(), &[WirePath::key("type")])? {
+        let kind: Value = serde_json::from_str(kind)?;
+        if kind.as_str().is_some_and(|kind| kind != "function") {
+            return Ok(None);
+        }
+    }
+    let Some(found) = raw_json_at_wire(item.get(), name_steps)? else {
+        return Ok(None);
+    };
+    if serde_json::from_str::<Value>(found)?.as_str() != Some(name) {
+        return Ok(None);
+    }
+    let Some(slot) = raw_json_at_wire(item.get(), schema_steps)? else {
+        return Ok(None);
+    };
+    if crate::schema_dialect::schema_source_matches_value(slot, schema) {
+        Ok(Some(slot))
+    } else {
+        Ok(None)
+    }
+}
+
+/// One tool's schema source for [`splice_named_tool_schemas`]. `schema_steps`
+/// already names the tool's schema member as a wire path (it differs between
+/// faces and, for Gemini, between hosts), so the batch loop never rebuilds it.
+pub struct ToolSchemaSplice<'a> {
+    pub name: &'a str,
+    pub schema: &'a Value,
+    pub raw: Option<&'a str>,
+    pub schema_steps: &'a [WirePath],
+}
+
+/// Locates every tool's schema slot in one pass over the wire `tools` array and
+/// writes all retained sources together, instead of re-parsing the array for
+/// each tool. Matching keeps a source with its own tool: the wire name must
+/// equal the IR name, the slot must currently hold the schema, and tools are
+/// consumed in order (a sourceless tool still occupies its slot). Every source
+/// is verified against its schema before it is written (N-SC-12, N-SC-13). An
+/// error names a tool whose source is invalid or found no slot. A request with
+/// no retained source returns its text untouched without reading the wire.
+pub fn splice_named_tool_schemas(
+    text: String,
+    name_steps: &[WirePath],
+    splices: &[ToolSchemaSplice],
+) -> Result<String, String> {
+    if splices.iter().all(|splice| splice.raw.is_none()) {
+        return Ok(text);
+    }
+    let Some(tools_text) =
+        raw_json_at_wire(&text, &[WirePath::key("tools")]).map_err(|error| error.to_string())?
+    else {
+        if let Some(missing) = splices.iter().find(|splice| splice.raw.is_some()) {
+            return Err(format!(
+                "tool {:?} reached no wire slot for its schema",
+                missing.name
+            ));
+        }
+        return Ok(text);
+    };
+    let items: Vec<&RawValue> =
+        serde_json::from_str(tools_text).map_err(|error| error.to_string())?;
+    let mut cursor = 0;
+    let mut sources: Vec<(usize, usize, String)> = Vec::new();
+    for splice in splices {
+        let schema_steps = splice.schema_steps;
+        let mut found = None;
+        for (offset, item) in items.iter().enumerate().skip(cursor) {
+            if let Some(slot) =
+                matching_schema_slot(item, name_steps, schema_steps, splice.name, splice.schema)
+                    .map_err(|error| error.to_string())?
+            {
+                found = Some((offset, slot));
+                break;
+            }
+        }
+        match found {
+            Some((index, slot)) => {
+                cursor = index + 1;
+                if let Some(raw) = splice.raw {
+                    crate::schema_dialect::verify_schema_source(raw, splice.schema)?;
+                    let start = slot.as_ptr() as usize - text.as_ptr() as usize;
+                    sources.push((start, start + slot.len(), raw.to_string()));
+                }
+            }
+            None if splice.raw.is_none() => {}
+            None => {
+                return Err(format!(
+                    "tool {:?} reached no wire slot for its schema",
+                    splice.name
+                ));
+            }
+        }
+    }
+    splice_schema_spans_at(text, &sources).map_err(|error| error.to_string())
+}
+
+/// 仅当原始文本与 IR schema 一致时替换 wire JSON 的对应子串。校验使用
+/// schema 深度边界，serde_json 递归上限之内的 128 层 schema 仍可拼接。
+pub fn insert_schema_raw_wire(
+    text: String,
+    path: &[WirePath],
+    schema: &Value,
+    raw: Option<&str>,
+) -> Result<String, Error> {
+    let Some(raw) = raw else { return Ok(text) };
+    crate::schema_dialect::verify_schema_source(raw, schema).map_err(Error::Custom)?;
+    let existing = raw_json_at_wire(&text, path)?
+        .ok_or_else(|| Error::Custom("schema not found in encoded JSON".into()))?;
+    let start = existing.as_ptr() as usize - text.as_ptr() as usize;
+    let end = start + existing.len();
+    let mut output = String::with_capacity(text.len() - existing.len() + raw.len());
+    output.push_str(&text[..start]);
+    output.push_str(raw);
+    output.push_str(&text[end..]);
+    Ok(output)
+}
+
+/// 按调用方已解析好的字节区间一次遍历写入 schema 原文。区间必须互不重叠且
+/// 都以原始文本为基准；调用前需逐份完成原文校验。
+pub fn splice_schema_spans_at(
+    text: String,
+    spans: &[(usize, usize, String)],
+) -> Result<String, Error> {
+    if spans.is_empty() {
+        return Ok(text);
+    }
+    let mut ordered: Vec<(usize, usize, &str)> = spans
+        .iter()
+        .map(|(s, e, raw)| (*s, *e, raw.as_str()))
+        .collect();
+    ordered.sort_by_key(|span| span.0);
+    let mut output = String::with_capacity(text.len());
+    let mut position = 0;
+    for (start, end, raw) in ordered {
+        // A span must sit on character boundaries and advance monotonically;
+        // otherwise the slice below would panic on caller-supplied offsets.
+        if start < position || end < start || end > text.len() {
+            return Err(Error::Custom("schema splice ranges are invalid".into()));
+        }
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(Error::Custom(
+                "schema splice range is not on a character boundary".into(),
+            ));
+        }
+        output.push_str(&text[position..start]);
+        output.push_str(raw);
+        position = end;
+    }
+    output.push_str(&text[position..]);
+    Ok(output)
+}
+
 /// 解析 IR 请求并保留响应 schema 的原始文本。
 pub fn request_from_json(text: &str) -> Result<Request, Error> {
     reject_duplicate_keys(text).map_err(|error| Error::Custom(format!("IR JSON: {error}")))?;

@@ -12,6 +12,7 @@ import (
 
 // StreamDecoder converts parsed Interactions SSE payloads into IR events.
 type StreamDecoder struct {
+	signatures         *ir.SignatureCollector
 	o                  *options
 	id, model          string
 	started, completed bool
@@ -27,8 +28,16 @@ type StreamDecoder struct {
 	losses             []ir.Loss
 }
 
+// SignatureBindings returns a snapshot of bindings for closed IR blocks.
+func (d *StreamDecoder) SignatureBindings() []ir.SignatureBinding {
+	return d.signatures.Bindings()
+}
+
 // NewStreamDecoder returns a decoder for one Interactions event stream.
-func NewStreamDecoder(opts ...Option) *StreamDecoder { return &StreamDecoder{o: newOptions(opts...)} }
+func NewStreamDecoder(opts ...Option) *StreamDecoder {
+	o := newOptions(opts...)
+	return &StreamDecoder{signatures: o.signatures.Collector(ir.SignatureOriginInteractions), o: o}
+}
 
 // FeedJSON accepts one parsed SSE data object.
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
@@ -70,6 +79,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	auditStreamEvent(&audit, event, kind, wasDropped, d.open == "drop")
 	d.losses = audit.losses
 	ir.OrderJSONLosses(raw, d.losses[before:])
+	d.signatures.Observe(events)
 	return events, nil
 }
 
@@ -371,6 +381,9 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 			return nil, err
 		}
 	}
+	if err := ir.ValidateUsage(&usage); err != nil {
+		return nil, err
+	}
 	var events []ir.Event
 	if d.open != "" {
 		stopped, err := d.stop()
@@ -380,7 +393,11 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 		events = append(events, stopped...)
 	}
 	d.completed = true
-	events = append(events, ir.MessageDelta{StopReason: stop, Usage: usage}, ir.MessageDone{})
+	delta := ir.MessageDelta{StopReason: stop, Usage: usage}
+	if d.o != nil && d.o.terminalFacts {
+		delta.Terminal = decodeTerminalStatus(status)
+	}
+	events = append(events, delta, ir.MessageDone{})
 	return events, nil
 }
 
@@ -436,6 +453,7 @@ type StreamEncoder struct {
 	toolFragments    strings.Builder
 	fragmentSeen     bool
 	calls            int
+	callBlocksSeen   bool
 	started          bool
 	finished         bool
 	done             bool
@@ -495,6 +513,18 @@ func citationLoss() ir.Loss {
 	return ir.Loss{Path: "block", Field: "citations", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no text citation representation"}
 }
 
+// completedEvent builds the single interaction.completed envelope shared by
+// the ordinary and terminal-companion paths.
+func (e *StreamEncoder) completedEvent(status string, usage ir.Usage) json.RawMessage {
+	return mustJSON(map[string]any{
+		"event_type": "interaction.completed",
+		"interaction": map[string]any{
+			"id": e.id, "status": status,
+			"usage": map[string]any{"total_input_tokens": usage.InputTokens, "total_output_tokens": usage.OutputTokens},
+		},
+	})
+}
+
 // NewStreamEncoder returns an encoder for one IR event stream.
 func NewStreamEncoder(opts ...Option) *StreamEncoder { return &StreamEncoder{o: newOptions(opts...)} }
 
@@ -528,6 +558,10 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		e.signatureSet = false
 		e.blockKind = streamBlockKind(event.Block)
+		switch e.blockKind {
+		case "tool", "custom", "apply_patch":
+			e.callBlocksSeen = true
+		}
 		e.citationLossed = false
 		var initial json.RawMessage
 		var losses []ir.Loss
@@ -681,6 +715,34 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: duplicate message_delta")
 		}
 		status := "completed"
+		if e.o != nil && e.o.terminalFacts && event.Terminal != nil {
+			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
+				return nil, nil, err
+			}
+			switch event.Terminal.Category {
+			case ir.TerminalFailed, ir.TerminalCancelled, ir.TerminalBudgetExceeded, ir.TerminalIncomplete:
+				if event.Usage.InputTokens < 0 || event.Usage.OutputTokens < 0 {
+					return nil, nil, fmt.Errorf("interactions: usage token counts must be non-negative")
+				}
+				status := string(event.Terminal.Category)
+				if event.Terminal.Category == ir.TerminalBudgetExceeded {
+					status = "incomplete"
+				}
+				e.finished = true
+				return []json.RawMessage{e.completedEvent(status, event.Usage)}, usageLosses(event.Usage), nil
+			case ir.TerminalRefusal:
+				e.finished = true
+				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+			case ir.TerminalRequiresAction:
+				if !e.callBlocksSeen {
+					return nil, nil, fmt.Errorf("interactions: requires_action terminal has no call block")
+				}
+				if e.calls == 0 {
+					e.finished = true
+					return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+				}
+			}
+		}
 		switch event.StopReason {
 		case ir.StopToolUse:
 			if e.calls == 0 {
@@ -696,7 +758,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		e.finished = true
 		losses := usageLosses(event.Usage)
-		return []json.RawMessage{mustJSON(map[string]any{"event_type": "interaction.completed", "interaction": map[string]any{"id": e.id, "status": status, "usage": map[string]any{"total_input_tokens": event.Usage.InputTokens, "total_output_tokens": event.Usage.OutputTokens}}})}, losses, nil
+		return []json.RawMessage{e.completedEvent(status, event.Usage)}, losses, nil
 	case ir.MessageDone:
 		if !e.finished {
 			return nil, nil, fmt.Errorf("interactions: message_done before message_delta")

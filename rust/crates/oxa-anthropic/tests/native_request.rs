@@ -332,6 +332,7 @@ fn test_defer_loading_tool_native_option() {
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: "t1".into(),
             description: None,
@@ -381,6 +382,7 @@ fn test_defer_loading_tool_native_option() {
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: "t1".into(),
             description: None,

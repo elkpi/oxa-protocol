@@ -39,6 +39,11 @@ from oxa.ir import (
     CompactionItemBlock,
     ServerToolUseBlock,
     WebSearchToolResultBlock,
+    Terminal,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
+    derived_usage_total,
 )
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import (
@@ -94,13 +99,21 @@ class StreamEncoder:
         "_done",
         "_event_ordinal",
         "_gemini_compat_output",
+        "_terminal_facts",
+        "_call_blocks_seen",
     )
 
     def __init__(
-        self, table: Table | None = None, gemini_compat_output: bool = False
+        self,
+        table: Table | None = None,
+        gemini_compat_output: bool = False,
+        *,
+        terminal_facts: bool = False,
     ) -> None:
         self._table = table
         self._gemini_compat_output = gemini_compat_output
+        self._terminal_facts = terminal_facts
+        self._call_blocks_seen = False
         self._id = ""
         self._model = ""
         self._started = False
@@ -171,6 +184,8 @@ class StreamEncoder:
                     f"chatcompletions: ContentBlockStart index {ev.index}, want {self._next_ir_index}"
                 )
             self._next_ir_index += 1
+            if isinstance(ev.block, (ToolUseBlock, CustomToolUseBlock, ApplyPatchToolUseBlock)):
+                self._call_blocks_seen = True
 
             if isinstance(ev.block, TextBlock):
                 if self._tool_seen:
@@ -370,6 +385,14 @@ class StreamEncoder:
         if isinstance(ev, MessageDelta):
             if not self._started or self._active is not None:
                 raise ValueError("chatcompletions: MessageDelta out of grammar order")
+            if self._terminal_facts and ev.terminal is not None:
+                try:
+                    gated = self._terminal_gate(ev)
+                except ValueError:
+                    self._event_ordinal -= 1
+                    raise
+                if gated is not None:
+                    return gated
 
             stop_reason = ev.stop_reason
             losses: list[Loss] = []
@@ -397,7 +420,7 @@ class StreamEncoder:
             usage: dict[str, Any] = {
                 "prompt_tokens": ev.usage.input_tokens,
                 "completion_tokens": ev.usage.output_tokens,
-                "total_tokens": ev.usage.input_tokens + ev.usage.output_tokens,
+                "total_tokens": derived_usage_total(ev.usage.input_tokens, ev.usage.output_tokens),
             }
             if ev.usage.input_tokens_details is not None:
                 usage["prompt_tokens_details"] = {
@@ -567,3 +590,26 @@ class StreamEncoder:
                 }
             ],
         }
+
+    def _terminal_gate(
+        self, ev: MessageDelta
+    ) -> tuple[list[dict[str, Any]], list[Loss]] | None:
+        comp = ev.terminal
+        assert comp is not None
+        # Structural validation before any state mutation (spec/20 §2.2).
+        validate_usage(ev.usage)
+        validate_terminal(comp, ev.stop_reason)
+        category = comp.category
+        if category in ("completed", "refusal"):
+            return None
+        if category == "requires_action":
+            if not self._call_blocks_seen:
+                raise ValueError(
+                    "chatcompletions: requires_action terminal has no tool call block"
+                )
+            if not self._tool_seen:
+                self._finished = True
+                return [], [terminal_not_encodable_loss(comp)]
+            return None
+        self._finished = True
+        return [], [terminal_not_encodable_loss(comp)]

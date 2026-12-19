@@ -40,8 +40,14 @@ from oxa.openai.responses.constants import (
     TOOL_TYPE_FUNCTION,
     TOOL_TYPE_CUSTOM,
 )
-from oxa.openai.responses.decode import decode_request, decode_response, decode_request_json, decode_response_json
-from oxa.openai.responses.encode import encode_request, encode_response
+from oxa.openai.responses.decode import decode_request, decode_response, decode_request_json, decode_response_json, decode_response_with_terminal, decode_response_json_with_terminal
+from oxa.openai.responses.encode import (
+    encode_request,
+    encode_request_json_strict_schema,
+    encode_request_strict_schema,
+    encode_response,
+    encode_response_with_terminal,
+)
 from oxa.openai.responses.streamin import StreamDecoder
 from oxa.openai.responses.streamout import StreamEncoder
 
@@ -90,8 +96,13 @@ __all__ = [
     "decode_request_json",
     "decode_response",
     "decode_response_json",
+    "decode_response_with_terminal",
+    "decode_response_json_with_terminal",
     "encode_request",
+    "encode_request_json_strict_schema",
+    "encode_request_strict_schema",
     "encode_response",
+    "encode_response_with_terminal",
     # Streaming Classes
     "StreamDecoder",
     "StreamEncoder",

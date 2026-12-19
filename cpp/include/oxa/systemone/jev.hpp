@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "oxa/json.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/status.hpp"

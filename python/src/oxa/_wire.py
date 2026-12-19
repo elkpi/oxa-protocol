@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from functools import wraps
-from typing import Any
+from typing import Any, Literal
 
 from oxa.ir import Loss
 from oxa.ir.constants import LOSS_UNMAPPED_STANDARD_FIELD
@@ -112,11 +112,30 @@ class RawDocument:
         return None if token is None else self.text[token[0]:token[1]]
 
 
+CarrierMode = Literal["verbatim", "compact", "value"]
+_CARRIER_MODES = ("verbatim", "compact", "value")
+
+
+def _check_carrier_mode(mode: str) -> None:
+    if mode not in _CARRIER_MODES:
+        raise ValueError(f"unknown carrier mode {mode!r}")
+
+
 class RawJSONObject(dict):
     """A parsed JSON object that remembers its source text so opaque members
-    (notably JSON-Schema numbers) survive re-encoding without float rounding."""
+    (notably JSON-Schema numbers) survive re-encoding without float rounding.
 
-    def __init__(self, raw: str, label: str = "JSON object") -> None:
+    `default_mode` is the serialization a default JSON entry writes for this
+    carrier, matching what the face released: "verbatim" (its source text),
+    "compact" (the whitespace-free form with the source tokens), or "value"
+    (the parsed value). A strict entry overrides it and writes "verbatim"
+    (spec/24 N-SC-13).
+    """
+
+    def __init__(
+        self, raw: str, label: str = "JSON object", *, default_mode: CarrierMode = "verbatim"
+    ) -> None:
+        _check_carrier_mode(default_mode)
         try:
             value = json.loads(raw, parse_constant=_reject_constant)
         except (ValueError, TypeError) as exc:
@@ -125,16 +144,19 @@ class RawJSONObject(dict):
             raise ValueError(f"{label} must be a JSON object")
         super().__init__(value)
         self.raw = raw.strip()
+        self.default_mode = default_mode
 
 
-def dump_json(value: Any) -> str:
-    """Serialize JSON, emitting raw-JSON carrier objects verbatim.
+def dump_json(value: Any, *, verbatim: bool = False) -> str:
+    """Serialize JSON, emitting raw-JSON carrier objects per their mode.
 
     A raw carrier (RawJSONObject, and any subclass of it such as Gemini's
-    _RawObject) is emitted as its source text after a type-sensitive
-    re-validation, so an IR edit invalidates the retained text instead of
-    emitting a stale value. A plain dict or an unrelated dict subclass is
-    serialized as an ordinary value.
+    _RawObject) is re-validated against its value, so an IR edit invalidates
+    the retained text instead of emitting a stale value. Each carrier is
+    written in its own `default_mode`, the serialization its face released
+    (spec/24 §13); `verbatim` forces its source text instead, which the
+    strict entries use (spec/24 N-SC-13). A plain dict or an unrelated dict
+    subclass is serialized as an ordinary value.
     """
     replacements: list[tuple[tuple, str]] = []
 
@@ -144,7 +166,10 @@ def dump_json(value: Any) -> str:
 
             if not _same_value(json.loads(item.raw, parse_constant=_reject_constant), dict(item)):
                 raise ValueError("raw JSON no longer matches its value")
-            replacements.append((path, item.raw))
+            mode = "verbatim" if verbatim else item.default_mode
+            if mode == "value":
+                return {key: prepare(child, path + (key,)) for key, child in item.items()}
+            replacements.append((path, item.raw if mode == "verbatim" else compact_json(item.raw)))
             return {}
         if isinstance(item, dict):
             return {key: prepare(child, path + (key,)) for key, child in item.items()}
@@ -194,6 +219,40 @@ def raw_field(raw: str | RawDocument, path: str) -> str | None:
         return None
     document = raw if isinstance(raw, RawDocument) else RawDocument(raw)
     return document.field(path)
+
+
+def bind_raw_object(
+    document: RawDocument | None,
+    path: str | tuple[str | int, ...],
+    value: Any,
+    label: str = "JSON object",
+    *,
+    default_mode: CarrierMode = "verbatim",
+) -> Any:
+    """Wraps `value` in a RawJSONObject built from its source text at `path`,
+    so a re-encode emits the source tokens (spec/01 §3.7.1, spec/24 N-SC-13).
+
+    The caller's `value` is authoritative for the schema language: when the
+    source text no longer describes it, the disagreement is a structural error
+    (spec/01 §3.7.1), never a silent fall back to the stale text. The source is
+    kept verbatim, whitespace included, so an unrewritten schema is written
+    exactly as it arrived (spec/24 N-SC-13); `default_mode` records the
+    serialization a default JSON entry writes for it (spec/24 §13). A schema
+    with no sliced source, or
+    a non-object value, is returned as it is: a value built in memory has no
+    token spelling to keep.
+    """
+    if document is None or not isinstance(value, dict):
+        return value
+    parts = path if isinstance(path, tuple) else parse_path(path)
+    source = document.field(parts)
+    if source is None:
+        return value
+    from oxa._raw_schema import _same_value
+
+    if not _same_value(json.loads(source, parse_constant=_reject_constant), value):
+        raise ValueError(f"{label} source no longer matches its value")
+    return RawJSONObject(source, label, default_mode=default_mode)
 
 
 def part_source_path(path: str) -> str | None:

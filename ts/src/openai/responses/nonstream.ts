@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { validateUsage } from "../../ir/usage.js";
 import {
   inspectWebSearchCall,
   validateWebSearchExtra,
@@ -16,7 +17,20 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../json/index.js";
-import type { ConversionResult, Loss, LossReason } from "../../loss.js";
+import type {
+  ConversionResult,
+  Loss,
+  LossReason,
+  StrictConversionResult,
+} from "../../loss.js";
+import {
+  classifyToolCalls,
+  planStrictRequest,
+  requestSchemaSites,
+  SCHEMA_TARGET_JSON_SCHEMA,
+  terminalNotEncodableLoss,
+  validateTerminal,
+} from "../../ir/index.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
@@ -46,12 +60,14 @@ import { RESPONSES_REQUEST, RESPONSES_RESPONSE } from "./audit.js";
 import type {
   ApplyPatchOperation,
   Block,
+  ConversionResultWithTerminal,
   ImageBlock,
   Message,
   ReasoningEffort,
   Request,
   Response,
   ResponseFormat,
+  Terminal,
   Tool,
   ToolChoice,
   ToolResultBlock,
@@ -118,6 +134,9 @@ export function decodeWebSearchCall(
 
 export interface NonstreamOptions {
   readonly modelMapper?: ModelMapper;
+  /** Names an anonymous json_schema response format. Only the strict-schema
+   * entry point reads it (spec/24 N-SC-17). */
+  readonly schemaFallbackName?: string;
   /** spec/19 N-AUD-2: opts request encoding into rendering plain wav/mp3
    * inline audio as the nested input_audio object; default off (inline audio
    * then stays an audio_url data URL). */
@@ -1009,13 +1028,7 @@ export function decodeResponse(
   wire: JsonObject,
   options: NonstreamOptions = {},
 ): ConversionResult<Response> {
-  const result = decodeResponseObject(wire, options);
-  const audit = auditWire(
-    wire,
-    RESPONSES_RESPONSE,
-    droppedUnits(result.losses),
-  );
-  return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
+  return decodeResponseWithStatusMode(wire, options, "error");
 }
 
 export function decodeResponseJSON(
@@ -1025,9 +1038,91 @@ export function decodeResponseJSON(
   return decodeResponse(objectOrThrow(parseJson(raw), "response"), options);
 }
 
+function decodeResponseWithStatusMode(
+  wire: JsonObject,
+  options: NonstreamOptions,
+  unknownStatus: "error" | "other",
+): ConversionResult<Response> {
+  const result = decodeResponseObject(wire, options, unknownStatus);
+  const audit = auditWire(
+    wire,
+    RESPONSES_RESPONSE,
+    droppedUnits(result.losses),
+  );
+  return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
+}
+
+/** Explicit Responses decode entry returning the non-document terminal
+ * companion (spec/11 N-R-11 extension). The IR response and its losses are
+ * unchanged; the companion is additive. */
+export function decodeResponseWithTerminal(
+  wire: JsonObject,
+  options: NonstreamOptions = {},
+): ConversionResultWithTerminal<Response> {
+  const result = decodeResponseWithStatusMode(wire, options, "other");
+  return {
+    ...result,
+    terminal: deriveTerminal(wire, result.value.stop_reason),
+  };
+}
+
+export function decodeResponseJSONWithTerminal(
+  raw: string,
+  options: NonstreamOptions = {},
+): ConversionResultWithTerminal<Response> {
+  return decodeResponseWithTerminal(
+    objectOrThrow(parseJson(raw), "response"),
+    options,
+  );
+}
+
+/** internal; not public API. Derives the companion from the same validated
+ * response the IR projection used (spec/11 extended terminal table). */
+export function deriveTerminal(
+  wire: {
+    readonly status?: unknown;
+    readonly error?: unknown;
+    readonly incomplete_details?: unknown;
+  },
+  stop: Response["stop_reason"],
+): Terminal | undefined {
+  const status = typeof wire.status === "string" ? wire.status : "";
+  switch (stop) {
+    case "refusal":
+      return { category: "refusal", native: "refusal" };
+    case "tool_use":
+      return { category: "requires_action", native: status };
+    case "max_tokens":
+      return { category: "incomplete", native: "max_output_tokens" };
+    case "end_turn":
+    case "stop_sequence":
+      return { category: "completed", native: status };
+    case "other": {
+      if (wire.error !== undefined && wire.error !== null)
+        return { category: "failed", native: "failed" };
+      if (status === "failed") return { category: "failed", native: "failed" };
+      if (status === "incomplete") {
+        const details = wire.incomplete_details;
+        const reason =
+          details !== undefined &&
+          details !== null &&
+          typeof details === "object" &&
+          !Array.isArray(details)
+            ? (details as JsonObject).reason
+            : undefined;
+        if (reason === "max_output_tokens" || reason === "content_filter")
+          return { category: "incomplete", native: reason };
+        return { category: "incomplete" };
+      }
+      return undefined;
+    }
+  }
+}
+
 function decodeResponseObject(
   wire: JsonObject,
   options: NonstreamOptions = {},
+  unknownStatus: "error" | "other" = "error",
 ): ConversionResult<Response> {
   const losses: Loss[] = [];
   const texts: Block[] = [];
@@ -1253,6 +1348,8 @@ function decodeResponseObject(
   const status = string(wire.status, "status");
   let stopReason: Response["stop_reason"];
   const hasRefusal = texts.some((b) => b.type === "refusal");
+  const recognizedStatus =
+    status === "completed" || status === "incomplete" || status === "failed";
   if (wire.error !== undefined && wire.error !== null) {
     const errObj = object(wire.error, "error");
     if (errObj.code === "refusal") {
@@ -1271,7 +1368,7 @@ function decodeResponseObject(
       stopReason = "other";
       losses.push(loss("error", "error", "unsupported-semantic"));
     }
-  } else if (hasRefusal) {
+  } else if (hasRefusal && (unknownStatus === "error" || recognizedStatus)) {
     stopReason = "refusal";
   } else if (status === "completed") {
     stopReason = calls.some(
@@ -1287,6 +1384,12 @@ function decodeResponseObject(
       wire.incomplete_details === undefined || wire.incomplete_details === null
         ? undefined
         : object(wire.incomplete_details, "incomplete_details");
+    if (
+      details?.reason !== undefined &&
+      details.reason !== null &&
+      typeof details.reason !== "string"
+    )
+      fail("incomplete_details.reason must be a string");
     if (details?.reason === "max_output_tokens") stopReason = "max_tokens";
     else {
       stopReason = "other";
@@ -1297,6 +1400,14 @@ function decodeResponseObject(
   } else if (status === "failed") {
     stopReason = "other";
     losses.push(loss("error", "error", "unsupported-semantic"));
+  } else if (unknownStatus === "other") {
+    stopReason = "other";
+    losses.push({
+      path: "status",
+      field: "status",
+      reason: "unmapped-value",
+      detail: `Responses status ${JSON.stringify(status)} has no IR equivalent`,
+    });
   } else fail(`status ${status} has no IR equivalent`);
   const usage =
     wire.usage === undefined || wire.usage === null
@@ -1399,6 +1510,35 @@ function getPromptCacheBreakpoint(item: {
     (n) => n.source === "anthropic" && n.kind === "cache_control",
   );
   return cache ? { mode: "explicit" } : undefined;
+}
+
+/** encodeRequest with strict schema handling (spec/24 N-SC-2): every schema
+ * is carried verbatim, rewritten by a documented equivalence, or the request
+ * is refused. A refusal has no value and only its refusal losses. */
+export function encodeRequestStrictSchema(
+  request: Request,
+  options: NonstreamOptions = {},
+): StrictConversionResult<JsonObject> {
+  // N-SC-12: structural errors outrank a schema refusal. Probe only when the
+  // plan refuses, so a successful strict encode runs once and maps the model
+  // once.
+  // A stale schema source fails before the plan rewrites it (spec/01
+  // §3.7.1); otherwise the rewrite would launder the old text.
+  for (const site of requestSchemaSites(request))
+    assertSourceMatches(site.schema);
+  const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
+    responseFormatNameRequired: true,
+    anonymousNameLossDetail: "Responses requires a non-empty schema name",
+    ...(options.schemaFallbackName === undefined
+      ? {}
+      : { schemaFallbackName: options.schemaFallbackName }),
+  });
+  if (!plan.request) {
+    const { modelMapper: _mapper, ...probeOptions } = options;
+    encodeRequest(request, probeOptions);
+    return { value: null, losses: plan.losses };
+  }
+  return encodeRequest(plan.request, options);
 }
 
 export function encodeRequest(
@@ -2222,6 +2362,73 @@ export function encodeResponse(
     },
     losses,
   };
+}
+
+/** Explicit Responses encode entry reading the non-document terminal
+ * companion (spec/11 N-R-11 extension). Refusal returns no document and one
+ * response.status loss; the default encoder never reads a companion. */
+export function encodeResponseWithTerminal(
+  response: Response,
+  terminal: Terminal,
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject | null> {
+  validateTerminal(terminal, response.stop_reason);
+  validateUsage(response.usage);
+  switch (terminal.category) {
+    case "completed":
+    case "refusal":
+      return encodeResponse(response, options);
+    case "requires_action":
+      if (!classifyToolCalls(response.content).any)
+        throw new OxaError(
+          "invalid-input",
+          "responses: requires_action terminal has no tool call block",
+        );
+      return encodeResponse(response, options);
+    case "incomplete": {
+      if (
+        terminal.native !== "max_output_tokens" &&
+        terminal.native !== "content_filter"
+      )
+        return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+      const result = encodeResponse(
+        { ...response, stop_reason: "end_turn" },
+        options,
+      );
+      return {
+        value: {
+          ...(result.value as JsonObject),
+          status: "incomplete",
+          incomplete_details: { reason: terminal.native },
+        },
+        losses: result.losses,
+      };
+    }
+    case "failed": {
+      const result = encodeResponse(
+        { ...response, stop_reason: "end_turn" },
+        options,
+      );
+      // A refusal part would otherwise decode back as `refusal`; the error
+      // object keeps the failed terminal stable across a round-trip (N-R-11).
+      const hasRefusal = response.content.some(
+        (block) => block.type === "refusal",
+      );
+      return {
+        value: {
+          ...(result.value as JsonObject),
+          status: "failed",
+          ...(hasRefusal
+            ? { error: { code: "server_error", message: "" } }
+            : {}),
+        },
+        losses: result.losses,
+      };
+    }
+    case "cancelled":
+    case "budget_exceeded":
+      return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
+  }
 }
 
 function encodeUserMessage(
@@ -3237,75 +3444,96 @@ function parseContainerPath(tool: Tool): ContainerEntry[] | undefined {
   return undefined;
 }
 
+function containerPrefix(
+  pathStack: readonly ContainerEntry[],
+  depth: number,
+): string {
+  return (
+    pathStack
+      .slice(0, depth + 1)
+      .map((entry) => entry.name)
+      .join(".") + "."
+  );
+}
+
+function containerChild(subTool: Tool, prefix: string): JsonValue {
+  const rawName = subTool.name ?? "";
+  const strippedName = rawName.startsWith(prefix)
+    ? rawName.slice(prefix.length)
+    : (() => {
+        const lastDot = rawName.lastIndexOf(".");
+        return lastDot >= 0 ? rawName.slice(lastDot + 1) : rawName;
+      })();
+  const hasDefer = subTool.native?.some(
+    (ann) => ann.kind === "defer_loading" && ann.value === "true",
+  );
+  if (subTool.type === "custom") {
+    return {
+      type: "custom",
+      name: strippedName,
+      ...(subTool.description !== undefined
+        ? { description: subTool.description }
+        : {}),
+      ...(subTool.format !== undefined
+        ? { format: encodeCustomToolFormat(subTool.format) }
+        : {}),
+      ...(hasDefer ? { defer_loading: true } : {}),
+    };
+  }
+  return {
+    type: "function",
+    name: strippedName,
+    ...(subTool.description !== undefined
+      ? { description: subTool.description }
+      : {}),
+    parameters: (subTool as any).input_schema as JsonObject,
+    ...((subTool as any).strict === undefined
+      ? {}
+      : { strict: (subTool as any).strict }),
+    ...(hasDefer ? { defer_loading: true } : {}),
+  };
+}
+
+function sameContainerEntry(a: ContainerEntry, b: ContainerEntry): boolean {
+  return (
+    a.type === b.type && a.name === b.name && a.description === b.description
+  );
+}
+
+/** Grouping compares whole path entries, never the name alone: a tool whose
+ * path ends at this level renders as a direct child of it, and tools sharing
+ * the next entry recurse into a nested container built from their full path.
+ * Every tool renders exactly once, in encounter order (N-R-15). */
 function buildNestedContainer(
   pathStack: readonly ContainerEntry[],
   tools: readonly Tool[],
+  depth = 0,
 ): JsonValue {
-  const curr = pathStack[0]!;
-  if (pathStack.length === 1) {
-    const childTools: JsonValue[] = [];
-    for (const subTool of tools) {
-      const rawName = subTool.name ?? "";
-      const lastDot = rawName.lastIndexOf(".");
-      const strippedName = lastDot >= 0 ? rawName.slice(lastDot + 1) : rawName;
-      const hasDefer = subTool.native?.some(
-        (ann) => ann.kind === "defer_loading" && ann.value === "true",
-      );
-      if (subTool.type === "custom") {
-        childTools.push({
-          type: "custom",
-          name: strippedName,
-          ...(subTool.description !== undefined
-            ? { description: subTool.description }
-            : {}),
-          ...(subTool.format !== undefined
-            ? { format: encodeCustomToolFormat(subTool.format) }
-            : {}),
-          ...(hasDefer ? { defer_loading: true } : {}),
-        });
-      } else {
-        childTools.push({
-          type: "function",
-          name: strippedName,
-          ...(subTool.description !== undefined
-            ? { description: subTool.description }
-            : {}),
-          parameters: (subTool as any).input_schema as JsonObject,
-          ...((subTool as any).strict === undefined
-            ? {}
-            : { strict: (subTool as any).strict }),
-          ...(hasDefer ? { defer_loading: true } : {}),
-        });
-      }
-    }
-    return {
-      type: curr.type,
-      name: curr.name,
-      ...(curr.description !== undefined
-        ? { description: curr.description }
-        : {}),
-      tools: childTools,
-    };
-  }
-
-  // Multi-level
+  const curr = pathStack[depth]!;
+  const prefix = containerPrefix(pathStack, depth);
   const childTools: JsonValue[] = [];
   let k = 0;
   while (k < tools.length) {
     const subPath = parseContainerPath(tools[k]!);
-    if (!subPath || subPath.length < 2) {
+    if (!subPath || subPath.length <= depth + 1) {
+      childTools.push(containerChild(tools[k]!, prefix));
       k++;
       continue;
     }
-    const nextName = subPath[1]!.name;
+    const nextEntry = subPath[depth + 1]!;
     let m = k;
     while (m < tools.length) {
       const p = parseContainerPath(tools[m]!);
-      if (!p || p.length < 2 || p[1]!.name !== nextName) break;
+      if (
+        !p ||
+        p.length <= depth + 1 ||
+        !sameContainerEntry(p[depth + 1]!, nextEntry)
+      )
+        break;
       m++;
     }
     childTools.push(
-      buildNestedContainer(pathStack.slice(1), tools.slice(k, m)),
+      buildNestedContainer(subPath, tools.slice(k, m), depth + 1),
     );
     k = m;
   }
@@ -3351,14 +3579,18 @@ function encodeResponsesGroupedTools(
     const containerPath = parseContainerPath(tool);
     const dotIdx = tool.name ? tool.name.indexOf(".") : -1;
     if (containerPath && containerPath.length > 0) {
-      const topName = containerPath[0]!.name;
+      const root = containerPath[0]!;
       let j = i;
       while (j < tools.length) {
         const nextTool = tools[j]!;
         if (nextTool.type === "native" || nextTool.type === "apply_patch")
           break;
         const nextPath = parseContainerPath(nextTool);
-        if (!nextPath || nextPath.length === 0 || nextPath[0]!.name !== topName)
+        if (
+          !nextPath ||
+          nextPath.length === 0 ||
+          !sameContainerEntry(nextPath[0]!, root)
+        )
           break;
         j++;
       }

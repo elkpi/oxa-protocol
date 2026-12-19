@@ -97,6 +97,19 @@ is part of that validation. For CC, final usage may arrive before or with the fi
 chunk; the last observed usage is final. Absent final usage is the zero
 `Usage` envelope default and records no loss.
 
+An explicit response entry may carry the non-document `Terminal` of
+[01](01-intermediate-representation.md) §4.1. In a stream it rides on the
+final `MessageDelta`, adds no event, and `MessageDone` never repeats it. A
+decoder not opened for companions leaves it absent, so an encoder without
+the matching option sees exactly the old stream. An encoder MUST verify
+that a `requires_action` companion is backed by a retained tool call before
+writing a terminal event; otherwise it refuses under
+[02](02-loss-policy.md) §4.2. A permanently refused terminal consumes the
+final `MessageDelta`, and `MessageDone` closes the stream without a native
+terminal; a structurally rejected terminal leaves the stream position
+unchanged for retry. A native stream that ends early remains the `Flush`
+structural error above and is neither a terminal success nor a failure.
+
 ### 2.3 Index ownership and compaction — N-S-2
 
 IR block indexes are owned by the IR, not by a provider. Every emitted IR
@@ -157,6 +170,16 @@ use them. Protocol envelope defaults have their native form: AN
 `message_start` renders `stop_reason: null`, while RE and CC use their own
 response/chunk envelopes. Optional native sequence numbers are envelope data
 and have no IR equivalent.
+
+### 2.6 Signature binding collection
+
+An opted-in decoder exposes a snapshot of bindings for closed blocks in IR
+order (spec/01 §3.10). Observe only successful event batches, including
+buffered calls delivered by `Flush`. Use the emitted IR index after dropped
+blocks, the complete call input and the nonempty start signature, otherwise
+the signature delta. Publish at `content_block_stop` only. An open block,
+failed feed or unowned delta contributes no binding. This changes neither
+INV-5/6 nor timing, losses, events or terminal facts.
 
 ## 3. Chat Completions profile — N-S-5
 

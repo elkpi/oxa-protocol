@@ -25,6 +25,14 @@ from oxa.vectest.compare import compare_json, compare_losses
 from oxa.vectest.load import Vector
 
 
+def _strict_kwargs(vector: Vector) -> dict[str, Any]:
+    """The strict-schema options a vector's tags carry (spec/24 N-SC-16)."""
+    for tag in vector.tags:
+        if tag.startswith("schema-fallback-name:"):
+            return {"schema_fallback_name": tag[len("schema-fallback-name:"):]}
+    return {}
+
+
 # Encode options implied by a vector's tags, keyed to the target protocol each
 # option belongs to. A face ignores tags it does not define. Request-only
 # options are never passed to a response encoder.
@@ -90,7 +98,18 @@ def run_nonstream_vector(
         )
         if vector.is_request():
             ir_req = load_request(vector.input)
-            actual_wire, losses = encode_request(ir_req, table, **options)
+            if "strict-schema" in vector.tags:
+                # spec/24: the face's strict-schema entry point. A refusal
+                # returns no document, which only expected_omitted allows.
+                actual_wire, losses = encode_request(
+                    ir_req, table, strict_schema=True, **_strict_kwargs(vector), **options
+                )
+                if getattr(vector, "expected_omitted", False):
+                    assert actual_wire is None, f"vector {vector.name}: expected no output"
+                    compare_losses(vector.expected_losses, losses)
+                    return
+            else:
+                actual_wire, losses = encode_request(ir_req, table, **options)
         else:
             ir_resp = load_response(vector.input)
             actual_wire, losses = encode_response(ir_resp, table, **options)
@@ -122,7 +141,17 @@ def run_cross_vector(
     )
     if vector.is_request():
         ir_req, dec_losses = source_decode_request(vector.input, vector.input_raw, table)
-        actual_wire, enc_losses = target_encode_request(ir_req, table, **target_kwargs)
+        if "strict-schema" in vector.tags:
+            # spec/24: the target's strict-schema entry point.
+            actual_wire, enc_losses = target_encode_request(
+                ir_req, table, strict_schema=True, **_strict_kwargs(vector), **target_kwargs
+            )
+            if getattr(vector, "expected_omitted", False):
+                assert actual_wire is None, f"vector {vector.name}: expected no output"
+                compare_losses(vector.expected_losses, dec_losses + enc_losses)
+                return
+        else:
+            actual_wire, enc_losses = target_encode_request(ir_req, table, **target_kwargs)
     else:
         ir_resp, dec_losses = source_decode_response(vector.input, vector.input_raw, table)
         actual_wire, enc_losses = target_encode_response(ir_resp, table, **target_kwargs)

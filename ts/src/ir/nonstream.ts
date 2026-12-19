@@ -744,21 +744,46 @@ function rejectRequestAudio(blocks: readonly Block[], path: string): void {
   }
 }
 
-function validateToolTurn(messages: Request["messages"], index: number): void {
+/**
+ * Enforces the INV-3/INV-4 call identity rules checked replay needs:
+ * one-to-one call ids and calls only in assistant messages. Default
+ * conversion keeps the looser pairing rules of validateRequest, which do not
+ * reject those two shapes.
+ */
+export function validateToolPairs(request: Request): void {
+  for (let index = 0; index < request.messages.length; index += 1)
+    validateToolTurn(request.messages, index, true);
+}
+
+function validateToolTurn(
+  messages: Request["messages"],
+  index: number,
+  strict = false,
+): void {
   const message = messages[index]!;
+  const isToolCall = (block: Block) =>
+    block.type === "tool_use" ||
+    block.type === "custom_tool_use" ||
+    block.type === "apply_patch_tool_use";
   const toolUses =
-    message.role === "assistant"
-      ? message.content.filter(
-          (block) =>
-            block.type === "tool_use" ||
-            block.type === "custom_tool_use" ||
-            block.type === "apply_patch_tool_use",
-        )
+    strict || message.role === "assistant"
+      ? message.content.filter(isToolCall)
       : [];
   const toolResults = topLevelToolResults(message.content);
 
   if (message.role !== "user" && toolResults.length > 0)
     invalid("INV-3: tool results must appear in a user message");
+
+  if (strict) {
+    if (message.role !== "assistant" && toolUses.length > 0)
+      invalid("INV-3: tool calls require assistant role");
+    const seenCallIds = new Set<string>();
+    for (const toolUse of toolUses) {
+      if (toolUse.id === "" || seenCallIds.has(toolUse.id))
+        invalid("INV-3: duplicate or empty call id");
+      seenCallIds.add(toolUse.id);
+    }
+  }
 
   if (toolUses.length > 0) {
     const following = messages[index + 1];

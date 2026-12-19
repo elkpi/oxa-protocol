@@ -1,0 +1,34 @@
+{
+  "name": "gemini.nonstream.strict-schema-carrier-from-ir",
+  "description": "A hand-built IR request carries no Gemini annotation, so its schema is JSON Schema (spec/23 N-SC-1). The strict encode keeps it verbatim on the Gemini JSON Schema host, which documents $ref and $defs; the default encode would write it to parameters (N-SC-9).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "gemini" },
+  "target": { "protocol": "gemini" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Go" }] }
+    ],
+    "tools": [
+      {
+        "name": "lookup",
+        "input_schema": { "$defs": { "q": { "type": "string" } }, "type": "object", "properties": { "q": { "$ref": "#/$defs/q" } }, "additionalProperties": false }
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [{ "role": "user", "parts": [{ "text": "Go" }] }],
+    "tools": [
+      {
+        "functionDeclarations": [
+          { "name": "lookup", "parametersJsonSchema": { "$defs": { "q": { "type": "string" } }, "type": "object", "properties": { "q": { "$ref": "#/$defs/q" } }, "additionalProperties": false } }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["tools", "request", "strict-schema", "n-sc-9"]
+}

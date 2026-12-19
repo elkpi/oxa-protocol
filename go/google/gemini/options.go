@@ -3,6 +3,7 @@ package gemini
 import (
 	"fmt"
 
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 	"github.com/elkpi/oxa-protocol/go/v4/modelmap"
 )
 
@@ -21,14 +22,23 @@ type ToolUseIDGenerator func(ToolUseIDContext) string
 const defaultToolIDPrefix = "gemini_call_"
 
 type options struct {
-	models       modelmap.Table
-	requestModel string
-	toolIDPrefix string
-	toolIDGen    ToolUseIDGenerator
+	signatureGate *ir.SignatureGate
+	signatures    ir.SignatureOptions
+	models        modelmap.Table
+	requestModel  string
+	toolIDPrefix  string
+	toolIDGen     ToolUseIDGenerator
+	terminalFacts bool
 }
 
 // Option configures a converter.
 type Option func(*options)
+
+// WithTerminalFacts enables the non-document terminal companion on streaming
+// encoding. It adds no serialized field and is off by default.
+func WithTerminalFacts() Option {
+	return func(o *options) { o.terminalFacts = true }
+}
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 §2). It
 // applies on both conversion directions.
@@ -72,4 +82,21 @@ func (o *options) toolID(ctx ToolUseIDContext) string {
 
 func (o *options) isSyntheticID(id string) bool {
 	return len(id) > len(o.toolIDPrefix) && id[:len(o.toolIDPrefix)] == o.toolIDPrefix
+}
+
+// WithSignatureBindings collects closed stream bindings or selects checked
+// request encoding with the supplied request positions. An empty list still
+// enables checks. Repeated options accumulate bindings.
+func WithSignatureBindings(bindings ...ir.SignatureBinding) Option {
+	saved := append([]ir.SignatureBinding(nil), bindings...)
+	return func(o *options) {
+		o.signatures.Collect = true
+		o.signatures.Bindings = append(o.signatures.Bindings, saved...)
+	}
+}
+
+// WithExpectedSignatureOrigin declares the protocol of unbound request
+// signatures. A binding at the same position always takes precedence.
+func WithExpectedSignatureOrigin(origin ir.SignatureOrigin) Option {
+	return func(o *options) { o.signatures.Expected = &origin }
 }

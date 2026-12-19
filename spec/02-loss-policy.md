@@ -161,6 +161,42 @@ unrecognized-field losses and semantic losses. Implementations MUST preserve
 that order when combining the two. For typed in-memory input with no source
 document order, implementations MUST return losses in a deterministic order.
 
+### 4.2. Terminal-state refusal
+
+When an explicit response encoder is given a terminal companion whose
+category has no confirmed equivalent on the target face, it MUST NOT write a
+native terminal state. It returns no document (or, in a stream, no terminal
+events) and exactly one loss: `path` `response.status`, `field` `status`,
+reason `unsupported-semantic`, detail
+`terminal state "<category>" has no equivalent on the target face`. This is a
+refusal, not an error; the category is a closed-set identifier and no
+upstream message, error object, or free text is included. Text already
+emitted by a stream stays delivered; the caller decides how to close it.
+After a permanent refusal the final `MessageDelta` is consumed: the encoder
+emits no terminal event, and a following `MessageDone` closes the stream
+without a native terminal. A structural rejection — for example a
+companion/stop-reason mismatch — instead leaves the stream position
+unchanged so the caller can retry the same event.
+
+### 4.3 Signature origin rejection
+
+For a nonempty signature with a target host, checked request encoding
+(spec/01 §3.10) omits the credential and reports one `unmapped-field` at
+`messages[i].content[j].signature`, field `signature`, in original block
+order. Use the first applicable detail below. Target names are `gemini`,
+`chatcompletions`, `anthropic`, `interactions`. Render any unrecognized
+origin as `unknown` and never interpolate a caller token or fingerprint.
+
+- No evidence — `signature origin is not verified for target "<target>"`
+- Wrong protocol — `signature origin "<origin>" is not accepted by target "<target>"`
+- Stale binding — `signature binding does not match this block`
+
+This loss takes the place of an unsigned-block warning caused by that
+omission. The remaining output does not establish replayability. Callers
+requiring signed replay must check losses before sending it. Never fabricate
+a placeholder. Originally unsigned blocks and blocks with no target host
+keep the existing mapping and loss rules.
+
 ## 5. Streaming
 
 During a streaming conversion, losses accumulate as they are discovered.

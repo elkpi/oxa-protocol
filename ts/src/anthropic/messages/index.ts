@@ -3,8 +3,13 @@ export {
   decodeRequestJSON,
   decodeResponse,
   decodeResponseJSON,
+  decodeResponseJSONWithSignatureBindings,
+  decodeResponseWithSignatureBindings,
   encodeRequest,
+  encodeRequestStrictSchema,
   encodeResponse,
+  encodeResponseWithTerminal,
+  type AnthropicEncodeOptions,
   type NonstreamOptions,
 } from "./nonstream.js";
 export {

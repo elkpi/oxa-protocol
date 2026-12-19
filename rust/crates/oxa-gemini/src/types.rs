@@ -1445,6 +1445,7 @@ wire_serialize_fields!(Part, {
 
 wire_type!(Tool);
 wire_type!(FunctionDeclaration);
+
 wire_type!(ToolConfig);
 wire_type!(FunctionCallingConfig);
 

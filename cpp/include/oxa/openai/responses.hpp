@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "oxa/ir.hpp"
+#include "oxa/schema_dialect.hpp"
 #include "oxa/json.hpp"
 #include "oxa/modelmap.hpp"
 #include "oxa/status.hpp"
@@ -84,6 +85,10 @@ struct Options {
     // inline audio as the nested input_audio {data, format} object; default
     // off, so inline audio stays an audio_url data URL.
     bool official_audio_output = false;
+    // spec/20 §2.2: opt streaming entries into the non-document terminal
+    // companion and refusal-content terminal facts; ignored by non-streaming
+    // entries.
+    bool terminal_facts = false;
 };
 
 // Non-streaming converters (spec/11 §4).
@@ -92,6 +97,9 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire,
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
                                                  const Options& opts = {});
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req,
+                                                      const Options& opts = {},
+                                                      std::string_view schema_fallback_name = {});
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts = {});
 
@@ -100,8 +108,22 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
 
+// Explicit entries: the same IR response and losses plus a non-document
+// terminal companion (spec/11 Extended terminal entries).
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    const json::Value& wire, const Options& opts = {});
+StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
+    std::string_view wire_json, const Options& opts = {});
+
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+
+// Explicit encode entry with a non-document terminal companion; a category
+// Responses cannot represent returns std::nullopt plus one response.status
+// loss (spec/11 Extended terminal entries).
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal,
+    const Options& opts = {});
 
 // Streaming converters (spec/20).
 class StreamDecoder {
@@ -112,6 +134,7 @@ public:
     StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    const std::optional<ir::Terminal>& terminal() const noexcept { return terminal_; }
 
 private:
     StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& event);
@@ -166,6 +189,8 @@ private:
     std::int64_t block_index_ = 0;
     std::int64_t content_index_ = 0;
     bool text_done_ = false;
+    bool refusal_seen_ = false;
+    std::optional<ir::Terminal> terminal_;
 
     Status require_started(std::string_view event_type);
     Status require_active_item(const json::Value& ev, std::string_view event_type);
@@ -274,6 +299,7 @@ private:
     std::optional<StreamEncodeBlock> active_block_;
     std::vector<json::Value> completed_;
     std::size_t event_ordinal_ = 0;
+    std::size_t tool_calls_ = 0;
 
     std::pair<StreamOutputItem, json::Value> open_message_item();
     std::pair<StreamOutputItem, json::Value> open_reasoning_item();
@@ -299,7 +325,8 @@ private:
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_custom_tool_call_block();
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_apply_patch_call_block();
     StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> stop_apply_patch_result_block();
-    StatusOr<std::pair<json::Value, std::vector<ir::Loss>>> terminal(const ir::MessageDelta& delta);
+    StatusOr<std::pair<std::optional<json::Value>, std::vector<ir::Loss>>> terminal(
+        const ir::MessageDelta& delta);
 };
 
 }  // namespace oxa::openai::responses

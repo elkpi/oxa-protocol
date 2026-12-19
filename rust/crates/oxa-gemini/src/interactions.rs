@@ -5,7 +5,10 @@ mod stream_impl;
 pub use stream_impl::{StreamDecoder, StreamEncoder};
 
 use crate::{Config, Error};
-use oxa_ir::{Loss, LossReason, Request, Response, ResponseFormat, Usage};
+use oxa_ir::{
+    Loss, LossReason, Request, Response, ResponseFormat, Terminal, TerminalCategory, Usage,
+    classify_tool_calls, terminal_not_encodable_loss, validate_terminal, validate_usage,
+};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -141,6 +144,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
             result["params"] = Value::Object(params);
         }
     }
+    let mut function_tool_indexes = Vec::new();
     if let Some(tools) = object.get("tools") {
         let mut decoded = Vec::new();
         for (index, tool) in tools
@@ -194,6 +198,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
                 &mut losses,
             );
             decoded.push(item);
+            function_tool_indexes.push(index);
         }
         result["tools"] = Value::Array(decoded);
     }
@@ -292,6 +297,19 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         }
     }
     let mut request: Request = serde_json::from_value(result)?;
+    // Preserve each function tool's parameters source text for JSON-text
+    // callers (spec/01 §3.7.1). The sidecar is in-memory only.
+    if let Some(tools) = request.tools.as_mut() {
+        let sources = tool_parameter_sources(raw, &function_tool_indexes)?;
+        if sources.len() != tools.len() {
+            return Err(Error::new(
+                "interactions: tool parameter sources do not match the decoded tools",
+            ));
+        }
+        for (tool, source) in tools.iter_mut().zip(sources) {
+            tool.input_schema_raw = Some(source);
+        }
+    }
     // Preserve the response_format schema source text for JSON-text callers
     // (spec/01 §3.7.1). The sidecar is in-memory only.
     if let Some(ResponseFormat::JsonSchema { schema_raw, .. }) = request
@@ -305,6 +323,31 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     }
     crate::decode::order_json_losses(raw, &mut losses)?;
     Ok((request, losses))
+}
+
+/// The `parameters` source text of the function tools the decoder kept, addressed
+/// by their wire index so a dropped tool cannot shift the binding (spec/01 §3.7.1).
+fn tool_parameter_sources(raw: &str, indexes: &[usize]) -> Result<Vec<String>, Error> {
+    if indexes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mismatch = "interactions: tool parameter sources do not match the decoded tools";
+    let Some(tools) =
+        oxa_ir::raw_json_at(raw, &["tools"]).map_err(|e| Error::new(e.to_string()))?
+    else {
+        return Err(Error::new(mismatch));
+    };
+    let items: Vec<&RawValue> = serde_json::from_str(tools)?;
+    let mut sources = Vec::with_capacity(indexes.len());
+    for index in indexes {
+        let item = items.get(*index).ok_or_else(|| Error::new(mismatch))?;
+        let parameters =
+            oxa_ir::raw_json_at_wire(item.get(), &[oxa_ir::WirePath::key("parameters")])
+                .map_err(|e| Error::new(e.to_string()))?
+                .ok_or_else(|| Error::new(mismatch))?;
+        sources.push(parameters.to_owned());
+    }
+    Ok(sources)
 }
 
 fn citation_loss_at(path: &str) -> Loss {
@@ -346,6 +389,24 @@ pub(super) fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &
 }
 
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    let (response, _, losses) = decode_response_json_impl(raw, config, false)?;
+    Ok((response, losses))
+}
+
+/// Explicit decode entry returning the non-document terminal companion
+/// (spec/22 N-IX-13 extension).
+pub fn decode_response_json_with_terminal(
+    raw: &str,
+    config: &Config,
+) -> Result<(Response, Option<Terminal>, Vec<Loss>), Error> {
+    decode_response_json_impl(raw, config, true)
+}
+
+fn decode_response_json_impl(
+    raw: &str,
+    config: &Config,
+    with_terminal: bool,
+) -> Result<(Response, Option<Terminal>, Vec<Loss>), Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Value = serde_json::from_str(raw)?;
     let object = wire
@@ -496,6 +557,27 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
             }
         }
     }
+    for key in object.keys() {
+        if matches!(
+            key.as_str(),
+            "id" | "model"
+                | "status"
+                | "steps"
+                | "usage"
+                | "output_text"
+                | "output_image"
+                | "output_audio"
+                | "output_video"
+        ) {
+            continue;
+        }
+        losses.push(loss(
+            key,
+            key,
+            LossReason::UnmappedField,
+            &format!("Interactions {key} has no IR equivalent"),
+        ));
+    }
     let response = serde_json::from_value(json!({
         "id": id,
         "model": config.map_model(model),
@@ -504,14 +586,96 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
         "usage": usage,
     }))?;
     crate::decode::order_json_losses(raw, &mut losses)?;
-    Ok((response, losses))
+    let terminal = if with_terminal {
+        validate_usage(&usage).map_err(|error| Error::new(error.to_string()))?;
+        decode_terminal_status(status)
+    } else {
+        None
+    };
+    Ok((response, terminal, losses))
+}
+
+pub(crate) fn decode_terminal_status(status: &str) -> Option<Terminal> {
+    let category = match status {
+        "completed" => TerminalCategory::Completed,
+        "requires_action" => TerminalCategory::RequiresAction,
+        "failed" => TerminalCategory::Failed,
+        "cancelled" => TerminalCategory::Cancelled,
+        "budget_exceeded" => TerminalCategory::BudgetExceeded,
+        "incomplete" => TerminalCategory::Incomplete,
+        _ => return None,
+    };
+    Some(Terminal {
+        category,
+        native: Some(status.to_string()),
+    })
+}
+
+/// [`encode_request_json`] with strict schema handling (spec/24 N-SC-2).
+/// Interactions needs no response format name. A refusal returns no document.
+/// Tool parameters keep their verified source bytes (N-SC-13); the response
+/// format schema already splices through the default JSON encode.
+pub fn encode_request_json_strict_schema(
+    request: &Request,
+    config: &Config,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    encode_request_json(request, config)?;
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("interactions: {err}")))?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_json(&planned, config)?;
+    let mut splices = Vec::new();
+    let name_steps = [oxa_ir::WirePath::key("name")];
+    let schema_steps = [oxa_ir::WirePath::key("parameters")];
+    for tool in planned.tools.iter().flatten() {
+        let Some(schema) = &tool.input_schema else {
+            continue;
+        };
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
+            schema,
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps: &schema_steps,
+        });
+    }
+    let wire = oxa_ir::splice_named_tool_schemas(wire, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("interactions: {error}")))?;
+    Ok((Some(wire), losses))
 }
 
 pub fn encode_request_json(
     request: &Request,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
-    let value = serde_json::to_value(request)?;
+    // The wire carries a placeholder where a response format schema would be;
+    // a verified source text is spliced back below. The schema value's own
+    // depth stays the default encoder's business.
+    let splices_source = matches!(
+        request
+            .params
+            .as_ref()
+            .and_then(|p| p.response_format.as_ref()),
+        Some(ResponseFormat::JsonSchema {
+            schema_raw: Some(_),
+            ..
+        })
+    );
+    let mut value = serde_json::to_value(request)?;
+    if splices_source
+        && let Some(format) = value
+            .get_mut("params")
+            .and_then(|params| params.get_mut("response_format"))
+            .and_then(|format| format.as_object_mut())
+            .filter(|format| format.get("type").and_then(Value::as_str) == Some("json_schema"))
+    {
+        format.insert("schema".into(), Value::Object(Default::default()));
+    }
     let mut losses = Vec::new();
     let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
@@ -734,19 +898,25 @@ pub fn encode_request_json(
     }
     let text = serialize_steps_with_raw_arguments(out, "input", &raw_arguments)?;
     // Restore the response_format schema source text for JSON-text callers
-    // (spec/01 §3.7.1). The sidecar is in-memory only.
+    // (spec/01 §3.7.1). The sidecar is in-memory only; without it the wire
+    // already carries the value's own serialization.
     if let Some(ResponseFormat::JsonSchema {
-        schema, schema_raw, ..
+        schema,
+        schema_raw: Some(raw),
+        ..
     }) = request
         .params
         .as_ref()
         .and_then(|p| p.response_format.as_ref())
     {
-        let text = oxa_ir::insert_schema_raw(
+        let text = oxa_ir::insert_schema_raw_wire(
             text,
-            &["response_format", "schema"],
-            schema,
-            schema_raw.as_deref(),
+            &[
+                oxa_ir::WirePath::key("response_format"),
+                oxa_ir::WirePath::key("schema"),
+            ],
+            &Value::Object(schema.clone()),
+            Some(raw),
         )
         .map_err(|e| Error::new(e.to_string()))?;
         return Ok((text, losses));
@@ -756,6 +926,63 @@ pub fn encode_request_json(
 
 pub fn encode_response_json(
     response: &Response,
+    config: &Config,
+) -> Result<(String, Vec<Loss>), Error> {
+    encode_response_json_with_status(response, None, config)
+}
+
+/// Explicit encode entry reading the non-document terminal companion
+/// (spec/22 N-IX-13 extension). A refused category returns no document and
+/// one response.status loss; the default encoder never reads a companion.
+pub fn encode_response_json_with_terminal(
+    response: &Response,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    validate_terminal(terminal, response.stop_reason)
+        .map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&response.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed => {
+            encode_response_json(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&response.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "interactions: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response_json(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Cancelled
+        | TerminalCategory::Incomplete
+        | TerminalCategory::BudgetExceeded => {
+            let mut planned = response.clone();
+            planned.stop_reason = if classify_tool_calls(&response.content).function {
+                oxa_ir::StopReason::ToolUse
+            } else {
+                oxa_ir::StopReason::EndTurn
+            };
+            let status = if terminal.category == TerminalCategory::BudgetExceeded {
+                "incomplete"
+            } else {
+                terminal.category.as_str()
+            };
+            let (wire, losses) = encode_response_json_with_status(&planned, Some(status), config)?;
+            Ok((Some(wire), losses))
+        }
+        TerminalCategory::Refusal => Ok((None, vec![terminal_not_encodable_loss(terminal)])),
+    }
+}
+
+fn encode_response_json_with_status(
+    response: &Response,
+    status_override: Option<&str>,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
     if !matches!(
@@ -768,11 +995,12 @@ pub fn encode_response_json(
         )));
     }
     let value = serde_json::to_value(response)?;
-    let status = if response.stop_reason == oxa_ir::StopReason::ToolUse {
-        "requires_action"
-    } else {
-        "completed"
-    };
+    let status =
+        status_override.unwrap_or(if response.stop_reason == oxa_ir::StopReason::ToolUse {
+            "requires_action"
+        } else {
+            "completed"
+        });
     let mut losses = Vec::new();
     let mut raw_arguments = Vec::new();
     let steps = response_steps(

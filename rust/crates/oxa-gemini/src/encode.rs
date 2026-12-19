@@ -2,7 +2,8 @@
 
 use oxa_ir::{
     AudioSource, Block, Loss, LossReason, NativeAnnotation, ReasoningEffort, ResponseFormat, Role,
-    StopReason, ToolChoiceMode, ToolType,
+    StopReason, Terminal, TerminalCategory, ToolChoiceMode, ToolType, classify_tool_calls,
+    terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 use serde_json::{Map, Value, value::RawValue};
 
@@ -305,6 +306,11 @@ fn encode_parts(
                 signature,
                 ..
             } => {
+                if id.is_empty() || name.is_empty() {
+                    return Err(Error::new(format!(
+                        "gemini: {loc} functionCall requires non-empty id and name"
+                    )));
+                }
                 if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
                     losses.push(loss(
                         &loc,
@@ -633,10 +639,47 @@ pub fn encode_request(
     request: &oxa_ir::Request,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    encode_request_with_plan(request, config, None)
+}
+
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Each schema
+/// is written to the host the plan chose (N-SC-9). A refusal returns no request
+/// and only its refusal losses. Gemini needs no response format name.
+pub fn encode_request_strict_schema(
+    request: &oxa_ir::Request,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    encode_request(request, config)?;
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_GEMINI,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+    let Some(planned) = plan.request.clone() else {
+        return Ok((None, plan.losses));
+    };
+    let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan))?;
+    Ok((Some(wire), losses))
+}
+
+fn encode_request_with_plan(
+    request: &oxa_ir::Request,
+    config: &Config,
+    schema_plan: Option<&oxa_ir::StrictRequestPlan>,
+) -> Result<(WireRequest, Vec<Loss>), Error> {
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let mut out = WireRequest::default();
-    let dialect = response_schema_dialect(request)?;
+    let mut dialect = response_schema_dialect(request)?;
+    if let Some(plan) = schema_plan {
+        match plan.response_format_host() {
+            oxa_ir::SCHEMA_DIALECT_GEMINI_SCHEMA => dialect = Some("response_schema"),
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => dialect = Some("response_json_schema"),
+            _ => {}
+        }
+    }
 
     for (i, block) in request.system.iter().enumerate() {
         let SystemBlock::Text { text, native, role } = block;
@@ -694,7 +737,7 @@ pub fn encode_request(
         let path = format!("tools[{i}]");
         match tool.tool_type {
             None | Some(ToolType::Function) => {
-                let schema_key = tool
+                let mut schema_key = tool
                     .native
                     .iter()
                     .find(|ann| ann.source == "google" && ann.kind == "function_parameters")
@@ -702,6 +745,17 @@ pub fn encode_request(
                     .transpose()
                     .map_err(|err| Error::new(err.to_string()))?
                     .unwrap_or_else(|| "parameters".to_string());
+                if let Some(plan) = schema_plan {
+                    match plan.tool_host(i) {
+                        oxa_ir::SCHEMA_DIALECT_GEMINI_SCHEMA => {
+                            schema_key = "parameters".to_string();
+                        }
+                        oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => {
+                            schema_key = "parametersJsonSchema".to_string();
+                        }
+                        _ => {}
+                    }
+                }
                 if schema_key != "parameters" && schema_key != "parametersJsonSchema" {
                     return Err(Error::new(format!(
                         "gemini: {path} invalid function parameters annotation"
@@ -717,6 +771,9 @@ pub fn encode_request(
                     description: tool.description.clone(),
                     ..FunctionDeclaration::default()
                 };
+                // Source bytes stay on the IR and are spliced by the JSON strict
+                // entry. The declaration itself keeps the released field set, so
+                // its serialization is the parsed value (spec/24 §13).
                 if schema_key == "parameters" {
                     declaration.parameters = Some(schema.clone());
                 } else {
@@ -1025,16 +1082,20 @@ fn encode_params(
                 // The raw-text sidecar is authoritative: a schema value edited without
                 // refreshing its raw text is a structural error (spec/01 §3.7.1).
                 // Native annotations only name the source dialect and never
-                // override the value.
-                for text in schema_raw.iter() {
-                    let original: Value = serde_json::from_str(text).map_err(|err| {
-                        Error::new(format!("gemini: invalid response schema: {err}"))
-                    })?;
-                    if original != Value::Object(schema.clone()) {
-                        return Err(Error::new(
-                            "gemini: response schema source no longer matches its value",
-                        ));
-                    }
+                // override the value. The check uses the schema depth boundary,
+                // so a 128-level schema serde_json's cap rejects is not misread.
+                if let Some(text) = schema_raw.as_deref() {
+                    oxa_ir::verify_schema_source(text, &Value::Object(schema.clone())).map_err(
+                        |reason| {
+                            if reason.contains("no longer matches") {
+                                Error::new(
+                                    "gemini: response schema source no longer matches its value",
+                                )
+                            } else {
+                                Error::new(format!("gemini: invalid response schema: {reason}"))
+                            }
+                        },
+                    )?;
                 }
                 wire.response_mime_type = "application/json".into();
                 let schema_text = schema_raw
@@ -1231,10 +1292,15 @@ pub fn encode_response(
     if reasoning > response.usage.output_tokens {
         return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
     }
+    let total_tokens = response
+        .usage
+        .input_tokens
+        .checked_add(response.usage.output_tokens)
+        .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
     let usage = UsageMetadata {
         prompt_token_count: Some(response.usage.input_tokens),
         candidates_token_count: Some(response.usage.output_tokens - reasoning),
-        total_token_count: Some(response.usage.input_tokens + response.usage.output_tokens),
+        total_token_count: Some(total_tokens),
         thoughts_token_count: if response.usage.output_tokens_details.is_some() {
             Some(reasoning)
         } else {
@@ -1265,6 +1331,107 @@ pub fn encode_response(
         },
         losses,
     ))
+}
+
+/// Explicit Gemini encode entry reading the non-document terminal companion.
+/// A refused category returns no document and one response.status loss; the
+/// default encoder never reads a companion.
+pub fn encode_response_with_terminal(
+    response: &oxa_ir::Response,
+    terminal: &Terminal,
+    config: &Config,
+) -> Result<(Option<WireResponse>, Vec<Loss>), Error> {
+    validate_terminal(terminal, response.stop_reason)
+        .map_err(|error| Error::new(error.to_string()))?;
+    validate_usage(&response.usage).map_err(|error| Error::new(error.to_string()))?;
+    match terminal.category {
+        TerminalCategory::Completed | TerminalCategory::Refusal => {
+            encode_response(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::RequiresAction => {
+            let calls = classify_tool_calls(&response.content);
+            if !calls.any {
+                return Err(Error::new(
+                    "gemini: requires_action terminal has no tool call block",
+                ));
+            }
+            if !calls.function {
+                return Ok((None, vec![terminal_not_encodable_loss(terminal)]));
+            }
+            encode_response(response, config).map(|(wire, losses)| (Some(wire), losses))
+        }
+        TerminalCategory::Failed
+        | TerminalCategory::Incomplete
+        | TerminalCategory::Cancelled
+        | TerminalCategory::BudgetExceeded => {
+            Ok((None, vec![terminal_not_encodable_loss(terminal)]))
+        }
+    }
+}
+
+pub fn encode_request_json_strict_schema(
+    request: &oxa_ir::Request,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<(Option<String>, Vec<Loss>), Error> {
+    match encode_request_strict_schema(request, config, schema_fallback_name)? {
+        (None, losses) => Ok((None, losses)),
+        (Some(wire), losses) => {
+            let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
+            let raw = splice_tool_schema_text(request, raw)?;
+            Ok((Some(raw), losses))
+        }
+    }
+}
+
+/// Writes each planned tool schema's verified source text back into the
+/// rendered document (N-SC-13). The plan also fixes which member —
+/// `parameters` or `parametersJsonSchema` — the splice targets.
+fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<String, Error> {
+    let plan = oxa_ir::plan_strict_request(
+        request,
+        oxa_ir::SCHEMA_TARGET_GEMINI,
+        &oxa_ir::StrictOptions::default(),
+    )
+    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+    let Some(planned) = plan.request.clone() else {
+        return Err(Error::new("gemini: strict plan refused without an error"));
+    };
+    let mut splices = Vec::new();
+    // The schema member depends on each tool's planned host, so the steps live
+    // in two prebuilt paths and each splice borrows one.
+    let name_steps = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("name"),
+    ];
+    let parameters = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("parameters"),
+    ];
+    let parameters_json_schema = [
+        oxa_ir::WirePath::key("functionDeclarations"),
+        oxa_ir::WirePath::Index(0),
+        oxa_ir::WirePath::key("parametersJsonSchema"),
+    ];
+    for (index, tool) in planned.tools.iter().flatten().enumerate() {
+        let Some(schema) = &tool.input_schema else {
+            continue;
+        };
+        let schema_steps = match plan.tool_host(index) {
+            oxa_ir::SCHEMA_DIALECT_GEMINI_JSON_SCHEMA => &parameters_json_schema,
+            _ => &parameters,
+        };
+        splices.push(oxa_ir::ToolSchemaSplice {
+            name: &tool.name,
+            schema,
+            raw: tool.input_schema_raw.as_deref(),
+            schema_steps,
+        });
+    }
+    oxa_ir::splice_named_tool_schemas(raw, &name_steps, &splices)
+        .map_err(|error| Error::new(format!("gemini: {error}")))
 }
 
 pub fn encode_request_json(

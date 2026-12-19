@@ -166,6 +166,15 @@ int main() {
         CHECK(dback.ok());
         CHECK(dback->is_double());
         CHECK(dback->as_double() == 10.0);
+
+        // A parsed root object spans its whole buffer. That is not a strict
+        // schema, so keys stay sorted (json.hpp).
+        auto root = oxa::json::parse(R"({"z":-0,"a":1.500})");
+        CHECK(root.ok());
+        const std::string root_text = oxa::json::serialize(*root);
+        const auto a = root_text.find("\"a\"");
+        const auto z = root_text.find("\"z\"");
+        CHECK(a != std::string::npos && z != std::string::npos && a < z);
     }
     {
         // Raw values are emitted verbatim and compare structurally.

@@ -1,0 +1,69 @@
+{
+  "name": "cross.nonstream.responses-to-responses-container-mixed-nested-first",
+  "description": "Round-trip: a namespace whose nested container comes before a direct child keeps every tool. The direct child renders under its parent beside the nested container, in encounter order (N-R-15).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "responses" },
+  "target": { "protocol": "responses" },
+  "input": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Mix tools.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "outer",
+        "tools": [
+          {
+            "type": "toolbox",
+            "name": "inner",
+            "tools": [
+              {
+                "type": "function",
+                "name": "deep",
+                "parameters": { "type": "object", "properties": { "q": { "type": "string" } } }
+              }
+            ]
+          },
+          {
+            "type": "function",
+            "name": "direct",
+            "parameters": { "type": "object", "properties": { "d": { "type": "string" } } }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gpt-5.5",
+    "max_output_tokens": 1024,
+    "input": "Mix tools.",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "outer",
+        "tools": [
+          {
+            "type": "toolbox",
+            "name": "inner",
+            "tools": [
+              {
+                "type": "function",
+                "name": "deep",
+                "parameters": { "type": "object", "properties": { "q": { "type": "string" } } }
+              }
+            ]
+          },
+          {
+            "type": "function",
+            "name": "direct",
+            "parameters": { "type": "object", "properties": { "d": { "type": "string" } } }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["cross", "request", "container", "namespace", "toolbox", "N-R-15"]
+}

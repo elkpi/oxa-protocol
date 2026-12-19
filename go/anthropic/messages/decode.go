@@ -1455,3 +1455,23 @@ func anthropicMetadata(v any) (map[string]string, []ir.Loss, error) {
 	}
 	return out, losses, nil
 }
+
+// DecodeResponseWithSignatureBindings returns DecodeResponse's result plus
+// non-document bindings at final response block positions.
+func DecodeResponseWithSignatureBindings(wire *Response, opts ...Option) (*ir.Response, []ir.SignatureBinding, []ir.Loss, error) {
+	resp, losses, err := DecodeResponse(wire, opts...)
+	if err != nil {
+		return nil, nil, losses, err
+	}
+	return resp, ir.ResponseSignatureBindings(resp, ir.SignatureOriginAnthropic), losses, nil
+}
+
+// DecodeResponseJSONWithSignatureBindings returns DecodeResponseJSON's result plus
+// non-document bindings at final response block positions.
+func DecodeResponseJSONWithSignatureBindings(raw []byte, opts ...Option) (*ir.Response, []ir.SignatureBinding, []ir.Loss, error) {
+	resp, losses, err := DecodeResponseJSON(raw, opts...)
+	if err != nil {
+		return nil, nil, losses, err
+	}
+	return resp, ir.ResponseSignatureBindings(resp, ir.SignatureOriginAnthropic), losses, nil
+}

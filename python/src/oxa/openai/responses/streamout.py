@@ -40,6 +40,10 @@ from oxa.ir import (
     OutputTokensDetails,
     Usage,
     WebSearchCallBlock,
+    Terminal,
+    validate_terminal,
+    validate_usage,
+    terminal_not_encodable_loss,
 )
 from oxa.modelmap import Table
 from oxa.openai.responses.constants import (
@@ -204,10 +208,12 @@ class StreamEncoder:
         "_active_apply_patch_result",
         "_completed",
         "_event_ordinal",
+        "_terminal_facts",
     )
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
         self._id = ""
         self._model = ""
         self._started = False
@@ -451,18 +457,10 @@ class StreamEncoder:
                     or self._delta
                 ):
                     raise ValueError("responses: MessageDelta out of grammar order")
+                if self._terminal_facts and ev.terminal is not None:
+                    return self._terminal_companion(ev)
                 terminal, losses = self._terminal(ev)
-                out: list[dict[str, Any]] = []
-                if self._active_item is not None:
-                    if self._active_item.kind == "message":
-                        out.append(self._close_message_item())
-                    elif self._active_item.kind == "reasoning":
-                        out.append(self._close_reasoning_item())
-                    else:
-                        raise ValueError(
-                            "responses: MessageDelta with an uncompleted function_call item"
-                        )
-
+                out = self._close_active_item_for_terminal()
                 resp = terminal.get("response")
                 if isinstance(resp, dict):
                     resp["output"] = list(self._completed)
@@ -993,21 +991,7 @@ class StreamEncoder:
     def _terminal(self, delta: MessageDelta) -> tuple[dict[str, Any], list[Loss]]:
         _terminal_stop_reason(delta.stop_reason)
         _terminal_usage(delta.usage)
-        usage: dict[str, Any] = {
-            "input_tokens": delta.usage.input_tokens,
-            "output_tokens": delta.usage.output_tokens,
-            "total_tokens": _derived_total(
-                delta.usage.input_tokens, delta.usage.output_tokens
-            ),
-        }
-        if delta.usage.input_tokens_details is not None:
-            usage["input_tokens_details"] = {
-                "cached_tokens": delta.usage.input_tokens_details.cached_tokens
-            }
-        if delta.usage.output_tokens_details is not None:
-            usage["output_tokens_details"] = {
-                "reasoning_tokens": delta.usage.output_tokens_details.reasoning_tokens
-            }
+        usage = self._usage_wire(delta.usage)
         resp: dict[str, Any] = {
             "id": self._id,
             "object": OBJECT_RESPONSE,
@@ -1045,6 +1029,106 @@ class StreamEncoder:
             ]
 
         raise AssertionError("unreachable: stop reason validated")
+
+    def _close_active_item_for_terminal(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if self._active_item is not None:
+            if self._active_item.kind == "message":
+                out.append(self._close_message_item())
+            elif self._active_item.kind == "reasoning":
+                out.append(self._close_reasoning_item())
+            else:
+                raise ValueError(
+                    "responses: MessageDelta with an uncompleted function_call item"
+                )
+        return out
+
+    def _usage_wire(self, usage: Usage) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "total_tokens": _derived_total(usage.input_tokens, usage.output_tokens),
+        }
+        if usage.input_tokens_details is not None:
+            out["input_tokens_details"] = {
+                "cached_tokens": usage.input_tokens_details.cached_tokens
+            }
+        if usage.output_tokens_details is not None:
+            out["output_tokens_details"] = {
+                "reasoning_tokens": usage.output_tokens_details.reasoning_tokens
+            }
+        return out
+
+    def _retained_call_count(self) -> int:
+        return sum(
+            1
+            for item in self._completed
+            if item.get("type")
+            in (ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_CUSTOM_TOOL_CALL, "apply_patch_call")
+        )
+
+    def _failed_event(self, ev: MessageDelta) -> tuple[dict[str, Any], list[Loss]]:
+        resp: dict[str, Any] = {
+            "id": self._id,
+            "object": OBJECT_RESPONSE,
+            "status": STATUS_FAILED,
+            "model": self._model,
+            "output": [],
+            "usage": self._usage_wire(ev.usage),
+        }
+        return {"type": EVENT_TYPE_RESPONSE_FAILED, "response": resp}, []
+
+    def _incomplete_event(
+        self, ev: MessageDelta, reason: str
+    ) -> tuple[dict[str, Any], list[Loss]]:
+        resp: dict[str, Any] = {
+            "id": self._id,
+            "object": OBJECT_RESPONSE,
+            "status": STATUS_INCOMPLETE,
+            "model": self._model,
+            "output": [],
+            "usage": self._usage_wire(ev.usage),
+            "incomplete_details": {"reason": reason},
+        }
+        return {"type": EVENT_TYPE_RESPONSE_INCOMPLETE, "response": resp}, []
+
+    def _terminal_companion(
+        self, ev: MessageDelta
+    ) -> tuple[list[dict[str, Any]], list[Loss]]:
+        comp = ev.terminal
+        assert comp is not None
+        # Structural validation before any state mutation (spec/20 §2.2).
+        validate_usage(ev.usage)
+        validate_terminal(comp, ev.stop_reason)
+        category = comp.category
+        if category == "requires_action":
+            if self._retained_call_count() == 0:
+                raise ValueError(
+                    "responses: requires_action terminal has no tool call block"
+                )
+            terminal, losses = self._terminal(ev)
+        elif category in ("completed", "refusal"):
+            terminal, losses = self._terminal(ev)
+        elif category == "incomplete":
+            if comp.native == INCOMPLETE_REASON_MAX_OUTPUT_TOKENS:
+                terminal, losses = self._terminal(ev)
+            elif comp.native == "content_filter":
+                terminal, losses = self._incomplete_event(ev, "content_filter")
+            else:
+                self._delta = True
+                return [], [terminal_not_encodable_loss(comp)]
+        elif category == "failed":
+            terminal, losses = self._failed_event(ev)
+        else:  # cancelled / budget_exceeded
+            self._delta = True
+            return [], [terminal_not_encodable_loss(comp)]
+        out = self._close_active_item_for_terminal()
+        resp = terminal.get("response")
+        if isinstance(resp, dict):
+            resp["output"] = list(self._completed)
+        self._delta = True
+        out.append(terminal)
+        return out, losses
 
     def _start_encrypted_content_block(
         self, index: int, block: EncryptedContentBlock

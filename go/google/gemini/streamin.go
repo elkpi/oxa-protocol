@@ -11,7 +11,8 @@ import (
 // StreamDecoder incrementally converts Gemini response chunks into IR events
 // (spec/18 §7, N-S-12).
 type StreamDecoder struct {
-	o *options
+	signatures *ir.SignatureCollector
+	o          *options
 
 	id, model string
 	started   bool
@@ -34,13 +35,27 @@ type bufferedCall struct {
 	call ir.ToolUseBlock
 }
 
+// SignatureBindings returns a snapshot of bindings for closed IR blocks.
+func (d *StreamDecoder) SignatureBindings() []ir.SignatureBinding {
+	return d.signatures.Bindings()
+}
+
 // NewStreamDecoder returns a decoder for Gemini stream chunks.
 func NewStreamDecoder(opts ...Option) *StreamDecoder {
-	return &StreamDecoder{o: newOptions(opts...), lossSeen: map[string]bool{}, skippedCalls: map[string]bool{}, usedCallIDs: map[string]bool{}}
+	o := newOptions(opts...)
+	return &StreamDecoder{signatures: o.signatures.Collector(ir.SignatureOriginGenerateContent), o: o, lossSeen: map[string]bool{}, skippedCalls: map[string]bool{}, usedCallIDs: map[string]bool{}}
 }
 
 // Feed pushes one parsed GenerateContentResponse chunk.
 func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
+	events, err := d.feed(chunk)
+	if err == nil {
+		d.signatures.Observe(events)
+	}
+	return events, err
+}
+
+func (d *StreamDecoder) feed(chunk *Response) ([]ir.Event, error) {
 	if d.done {
 		return nil, fmt.Errorf("gemini: chunk after message_done")
 	}

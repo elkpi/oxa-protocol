@@ -285,6 +285,44 @@ pub fn decode_response(
     ))
 }
 
+fn bind_tool_schema_sources(
+    raw: &str,
+    wire: &Request,
+    request: &mut oxa_ir::Request,
+) -> Result<(), Error> {
+    let Some(tools) = request.tools.as_mut() else {
+        return Ok(());
+    };
+    // Decode emits one IR tool per function declaration and then one per
+    // non-function member, in wire order. Mirror that order so a native member
+    // never takes the next function tool's slot.
+    let mut slot = 0;
+    for (tool_index, item) in wire.tools.iter().enumerate() {
+        for declaration_index in 0..item.function_declarations.len() {
+            if slot < tools.len() {
+                for member in ["parameters", "parametersJsonSchema"] {
+                    let path = [
+                        oxa_ir::WirePath::key("tools"),
+                        oxa_ir::WirePath::Index(tool_index),
+                        oxa_ir::WirePath::key("functionDeclarations"),
+                        oxa_ir::WirePath::Index(declaration_index),
+                        oxa_ir::WirePath::key(member),
+                    ];
+                    let source = oxa_ir::raw_json_at_wire(raw, &path)
+                        .map_err(|err| Error::new(err.to_string()))?;
+                    if let Some(source) = source {
+                        tools[slot].input_schema_raw = Some(source.to_string());
+                        break;
+                    }
+                }
+            }
+            slot += 1;
+        }
+        slot += item.members.len();
+    }
+    Ok(())
+}
+
 pub fn decode_request_json(
     raw: &str,
     config: &Config,
@@ -292,7 +330,8 @@ pub fn decode_request_json(
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
     let wire: Request =
         serde_json::from_str(raw).map_err(|err| Error::new(format!("gemini: request: {err}")))?;
-    let (request, mut losses) = decode_request(&wire, config)?;
+    let (mut request, mut losses) = decode_request(&wire, config)?;
+    bind_tool_schema_sources(raw, &wire, &mut request)?;
     order_json_losses(raw, &mut losses)?;
     Ok((request, losses))
 }
@@ -1229,6 +1268,7 @@ fn decode_tool(
             losses.push(unmapped_field(&format!("{path}.{key}"), key));
         }
         out.push(Tool {
+            input_schema_raw: None,
             tool_type: None,
             name: declaration.name.clone(),
             description: declaration.description.clone(),
@@ -1249,6 +1289,7 @@ fn decode_tool(
         let trimmed = raw.get().trim();
         let definition = format!("{{{}:{trimmed}}}", serde_json::to_string(key).expect("key"));
         out.push(Tool {
+            input_schema_raw: None,
             tool_type: Some(ToolType::Native),
             name: key.clone(),
             description: None,

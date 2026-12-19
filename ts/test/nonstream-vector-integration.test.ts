@@ -31,7 +31,7 @@ test("preserves Responses instructions and composed losses across faces", () => 
       interactions,
       responses,
     }),
-    43,
+    48,
   );
 });
 
@@ -42,7 +42,7 @@ test("runs Chat Completions cross request vectors across faces", () => {
       interactions,
       responses,
     }),
-    27,
+    29,
   );
 });
 
@@ -54,7 +54,7 @@ test("runs Anthropic cross request vectors across faces including native roundtr
       interactions,
       responses,
     }),
-    44,
+    46,
   );
 });
 

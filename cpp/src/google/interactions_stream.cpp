@@ -313,13 +313,27 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
         losses_.push_back(make_loss("interaction.status", "status", "unmapped-value", "unmapped interaction status " + status));
     }
     OXA_ASSIGN_OR_RETURN(ir::Usage usage, usage_of(field(raw, "usage"), losses_));
+    const Status usage_status = ir::validate_usage(usage);
+    if (!usage_status.ok()) {
+        return invalid("interactions: " + std::string(usage_status.message()));
+    }
     std::vector<ir::Event> events;
     if (!open_.empty()) {
         OXA_ASSIGN_OR_RETURN(auto stopped, stop());
         events.insert(events.end(), stopped.begin(), stopped.end());
     }
     completed_ = true;
-    events.push_back(ir::Event{ir::MessageDelta{stop_reason, std::nullopt, usage}});
+    std::optional<ir::Terminal> terminal;
+    if (opts_.terminal_facts) {
+        const bool known =
+            status == "completed" || status == "requires_action" ||
+            status == "failed" || status == "cancelled" ||
+            status == "incomplete" || status == "budget_exceeded";
+        if (known) terminal = ir::Terminal{status, status};
+    }
+    terminal_ = terminal;
+    events.push_back(ir::Event{
+        ir::MessageDelta{stop_reason, std::nullopt, usage, std::move(terminal)}});
     events.push_back(ir::Event{ir::MessageDone{}});
     return events;
 }
@@ -390,6 +404,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             if (call->id.empty() || call->name.empty()) return invalid("interactions: tool block requires id and name");
             auto parsed_input = json::parse_lossless(call->input);
             if (!parsed_input.ok() || !parsed_input->is_object()) return invalid("interactions: tool input must be a JSON object");
+            call_blocks_seen_ = true;
             tool_input_ = call->input;
             fragments_.clear();
             open_ = "function_call";
@@ -402,10 +417,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             custom_input_ = custom->input;
             fragments_.clear();
             open_ = "drop";
+            call_blocks_seen_ = true;
             losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         } else {
             open_ = "drop";
+            if (block_kind_ == "apply_patch") call_blocks_seen_ = true;
             losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
@@ -528,8 +545,38 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* message = std::get_if<ir::MessageDelta>(&event)) {
         if (!open_.empty()) return invalid("interactions: message_delta with an open block");
         if (finished_) return invalid("interactions: duplicate message_delta");
+        const ir::Terminal* companion = nullptr;
+        if (opts_.terminal_facts && message->terminal.has_value()) {
+            OXA_RETURN_IF_ERROR(ir::validate_usage(message->usage));
+            OXA_RETURN_IF_ERROR(ir::validate_terminal(*message->terminal, message->stop_reason));
+            companion = &*message->terminal;
+            if (companion->category == ir::TERMINAL_REFUSAL) {
+                finished_ = true;
+                return Conversion<std::vector<json::Value>>{
+                    {}, {ir::terminal_not_encodable_loss(*companion)}};
+            }
+            if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                if (!call_blocks_seen_) {
+                    return invalid(
+                        "interactions: requires_action terminal has no call block");
+                }
+                if (calls_ == 0) {
+                    finished_ = true;
+                    return Conversion<std::vector<json::Value>>{
+                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                }
+            }
+        }
         std::string status;
-        if (message->stop_reason == ir::STOP_TOOL_USE) {
+        if (companion != nullptr &&
+            (companion->category == ir::TERMINAL_FAILED ||
+             companion->category == ir::TERMINAL_CANCELLED ||
+             companion->category == ir::TERMINAL_INCOMPLETE ||
+             companion->category == ir::TERMINAL_BUDGET_EXCEEDED)) {
+            status = companion->category == ir::TERMINAL_BUDGET_EXCEEDED
+                         ? "incomplete"
+                         : companion->category;
+        } else if (message->stop_reason == ir::STOP_TOOL_USE) {
             if (calls_ == 0) return invalid("interactions: tool_use stream has no function call");
             status = "requires_action";
         } else if (message->stop_reason == ir::STOP_END_TURN) {

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final, Literal
 
 from oxa.ir.constants import (
     BLOCK_TYPE_DOCUMENT,
@@ -688,6 +688,39 @@ class Usage:
     output_tokens_details: OutputTokensDetails | None = None
 
 
+# ---- Terminal companion (spec/11, spec/20, spec/22) -----------------------
+
+TERMINAL_COMPLETED: Final = "completed"
+TERMINAL_REQUIRES_ACTION: Final = "requires_action"
+TERMINAL_INCOMPLETE: Final = "incomplete"
+TERMINAL_FAILED: Final = "failed"
+TERMINAL_CANCELLED: Final = "cancelled"
+TERMINAL_BUDGET_EXCEEDED: Final = "budget_exceeded"
+TERMINAL_REFUSAL: Final = "refusal"
+TerminalCategory = Literal[
+    "completed",
+    "requires_action",
+    "incomplete",
+    "failed",
+    "cancelled",
+    "budget_exceeded",
+    "refusal",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    """A non-document terminal-state companion carried alongside a response.
+
+    It is returned by the explicit entries in memory only; it has no IR JSON
+    field (spec/22). ``category`` is one of the ``TerminalCategory`` values;
+    ``native`` records the source protocol's status spelling where relevant.
+    """
+
+    category: str
+    native: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Response:
     """A completed (aggregated) model response (spec/01 §4.1)."""
@@ -805,6 +838,7 @@ class MessageDelta:
     stop_reason: str
     usage: Usage
     stop_sequence: str | None = None
+    terminal: Terminal | None = None
     type: str = field(default=EVENT_TYPE_MESSAGE_DELTA, init=False)
 
 

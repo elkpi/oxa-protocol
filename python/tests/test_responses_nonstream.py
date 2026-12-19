@@ -1235,3 +1235,37 @@ class ResponsesUsageTotalsTest(unittest.TestCase):
             decoder.feed({"type": "response.created", "response": {**base, "status": "in_progress"}})
             with self.assertRaises(TypeError):
                 decoder.feed({"type": "response.completed", "response": {**base, "usage": shape}})
+
+
+class ResponsesStrictFlagTest(unittest.TestCase):
+    """The strict-schema flags are keyword-only, so a positional call fails
+    instead of silently selecting a different encoder (spec/24 N-SC-2)."""
+
+    def _request(self) -> Request:
+        return Request(
+            model="m",
+            messages=[Message(role=ROLE_USER, content=[TextBlock(text="hi")])],
+        )
+
+    def test_positional_strict_flags_are_rejected(self) -> None:
+        with self.assertRaises(TypeError):
+            encode_request(self._request(), None, False, True)
+        with self.assertRaises(TypeError):
+            encode_request(self._request(), None, False, False, "named")
+
+    def test_keyword_strict_flag_still_selects_the_strict_encoder(self) -> None:
+        # A schema the strict encoder must refuse. The default encoder writes
+        # it, so the assertion fails if the flag is ignored.
+        raw = (
+            '{"model":"m","input":"hi","tools":[{"type":"function","name":"f",'
+            '"parameters":{"maxLength":1e2}}]}'
+        )
+        request, _ = decode_request_json(raw)
+        document, _ = encode_request(request)
+        self.assertIsNotNone(document)
+        refused, losses = encode_request(request, strict_schema=True)
+        self.assertIsNone(refused)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("tools[0].input_schema/maxLength", "maxLength")],
+        )

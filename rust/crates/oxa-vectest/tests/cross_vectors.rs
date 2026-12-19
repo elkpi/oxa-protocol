@@ -12,6 +12,14 @@ use oxa_vectest::{Converter, Outcome, run_cross_in};
 
 macro_rules! converter {
     ($name:ident, $face:literal, $provider:ident) => {
+        converter!(@new $name, $face, $provider, with_strict);
+    };
+    // Jev has no strict entry (spec/24 §1). The trait default refuses a strict
+    // vector instead of calling the default encoder.
+    (plain $name:ident, $face:literal, $provider:ident) => {
+        converter!(@new $name, $face, $provider, without_strict);
+    };
+    (@new $name:ident, $face:literal, $provider:ident, $mode:ident) => {
         struct $name {
             config: $provider::Config,
         }
@@ -54,12 +62,41 @@ macro_rules! converter {
                 let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
                 Ok((wire, losses))
             }
+
+            converter!(@strict $mode, $provider);
         }
     };
+    // The strict adapter compares rendered JSON text, so every face goes
+    // through its JSON strict entry and keeps schema source bytes (N-SC-13).
+    (@strict with_strict, $provider:ident) => {
+        fn encode_request_ir_strict(
+            &self,
+            request: &oxa_ir::Request,
+            fallback_name: &str,
+        ) -> Result<oxa_vectest::StrictEncode, String> {
+            strict_document($provider::encode_request_json_strict_schema(
+                request,
+                &self.config,
+                fallback_name,
+            ))
+        }
+    };
+    (@strict without_strict, $provider:ident) => {};
+}
+
+fn strict_document(
+    encoded: Result<(Option<String>, Vec<oxa_ir::Loss>), impl ToString>,
+) -> Result<oxa_vectest::StrictEncode, String> {
+    match encoded.map_err(|err| err.to_string())? {
+        (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
+        (Some(text), losses) => Ok(oxa_vectest::StrictEncode::Document(text, losses)),
+    }
 }
 
 converter!(Anthropic, "anthropic", anthropic);
 converter!(Gemini, "gemini", gemini);
+converter!(plain Jev, "jev", jev);
+
 /// Responses supports the spec/19 N-AUD-2 "official-audio-encode" vector tag.
 struct Responses {
     config: responses::Config,
@@ -111,8 +148,19 @@ impl Converter for Responses {
         let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((wire, losses))
     }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        strict_document(responses::encode_request_json_strict_schema(
+            request,
+            &self.live.borrow(),
+            fallback_name,
+        ))
+    }
 }
-converter!(Jev, "jev", jev);
 
 /// ChatCompletions supports the N-CC-18 "gemini-compat-encode" vector tag.
 struct ChatCompletions {
@@ -164,6 +212,18 @@ impl Converter for ChatCompletions {
             .map_err(|err| err.to_string())?;
         let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((wire, losses))
+    }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        strict_document(chatcompletions::encode_request_json_strict_schema(
+            request,
+            &self.live.borrow(),
+            fallback_name,
+        ))
     }
 }
 
@@ -224,15 +284,15 @@ fn nonstream_cross_vectors() {
         config: jev::Config::default(),
     };
 
-    assert_cross(&anthropic, &chatcompletions, 25);
-    assert_cross(&anthropic, &responses, 23);
+    assert_cross(&anthropic, &chatcompletions, 26);
+    assert_cross(&anthropic, &responses, 24);
     assert_cross(&anthropic, &anthropic, 2);
-    assert_cross(&chatcompletions, &anthropic, 15);
+    assert_cross(&chatcompletions, &anthropic, 17);
     assert_cross(&chatcompletions, &responses, 14);
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 30);
     assert_cross(&responses, &chatcompletions, 22);
-    assert_cross(&responses, &responses, 1);
+    assert_cross(&responses, &responses, 6);
     assert_cross(&jev, &anthropic, 1);
     assert_cross(&jev, &chatcompletions, 1);
     assert_cross(&jev, &responses, 1);
@@ -240,14 +300,15 @@ fn nonstream_cross_vectors() {
     let gemini = Gemini {
         config: gemini::Config::default(),
     };
-    assert_cross(&gemini, &chatcompletions, 2);
-    assert_cross(&chatcompletions, &gemini, 4);
-    assert_cross(&gemini, &responses, 3);
-    assert_cross(&responses, &gemini, 4);
-    assert_cross(&gemini, &anthropic, 3);
-    assert_cross(&anthropic, &gemini, 3);
+    assert_cross(&gemini, &chatcompletions, 7);
+    assert_cross(&chatcompletions, &gemini, 7);
+    assert_cross(&gemini, &responses, 5);
+    assert_cross(&responses, &gemini, 6);
+    assert_cross(&gemini, &anthropic, 4);
+    assert_cross(&anthropic, &gemini, 4);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
+    assert_cross(&gemini, &gemini, 1);
 
     let interactions = Interactions {
         config: gemini::Config::default(),
@@ -258,8 +319,8 @@ fn nonstream_cross_vectors() {
     assert_cross(&anthropic, &interactions, 5);
     assert_cross(&interactions, &responses, 6);
     assert_cross(&responses, &interactions, 4);
-    assert_cross(&interactions, &gemini, 6);
-    assert_cross(&gemini, &interactions, 5);
+    assert_cross(&interactions, &gemini, 7);
+    assert_cross(&gemini, &interactions, 6);
 }
 
 struct Interactions {
@@ -292,6 +353,17 @@ impl Converter for Interactions {
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
         gemini::interactions::encode_request_json(request, &self.config)
             .map_err(|err| err.to_string())
+    }
+
+    fn encode_request_ir_strict(
+        &self,
+        request: &oxa_ir::Request,
+        _fallback_name: &str,
+    ) -> Result<oxa_vectest::StrictEncode, String> {
+        strict_document(gemini::interactions::encode_request_json_strict_schema(
+            request,
+            &self.config,
+        ))
     }
 
     fn encode_response_ir(

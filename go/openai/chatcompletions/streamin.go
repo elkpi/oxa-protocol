@@ -69,6 +69,7 @@ func (call *streamToolCall) bindVariant(kind *string, custom, function bool) (st
 // a usage-only chunk after the finish_reason chunk. Function tool calls buffer
 // until Flush so their complete opaque input can be present in ToolUseBlock.
 type StreamDecoder struct {
+	signatures       *ir.SignatureCollector
 	models           modelmap.Table
 	losses           []ir.Loss
 	started          bool
@@ -95,12 +96,17 @@ type StreamDecoder struct {
 	droppedCallPaths []string
 }
 
+// SignatureBindings returns a snapshot of bindings for closed IR blocks.
+func (d *StreamDecoder) SignatureBindings() []ir.SignatureBinding {
+	return d.signatures.Bindings()
+}
+
 // NewStreamDecoder returns a chunk-stream decoder. The variadic Options match
 // the package conversion functions (WithModelMap applies to
 // MessageStart.Model).
 func NewStreamDecoder(opts ...Option) *StreamDecoder {
 	o := newOptions(opts...)
-	return &StreamDecoder{models: o.models}
+	return &StreamDecoder{signatures: o.signatures.Collector(""), models: o.models}
 }
 
 // Feed pushes one wire chunk and returns any IR events it completes. Only
@@ -375,6 +381,7 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 		ir.MessageDelta{StopReason: d.stop, StopSequence: "", Usage: usage},
 		ir.MessageDone{},
 	)
+	d.signatures.Observe(events)
 	return events, nil
 }
 

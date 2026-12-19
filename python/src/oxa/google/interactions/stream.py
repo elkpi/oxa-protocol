@@ -38,6 +38,12 @@ from oxa.ir import (
     ThinkingDelta,
     ToolUseBlock,
     Usage,
+    Terminal,
+)
+from oxa.ir.terminal import (
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -115,8 +121,10 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
 class StreamDecoder:
     """Incrementally converts parsed Interactions events into IR events."""
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
+        self._terminal: Terminal | None = None
         self._id = ""
         self._model = ""
         self._started = False
@@ -135,6 +143,11 @@ class StreamDecoder:
 
     def losses(self) -> list[Loss]:
         return list(self._losses)
+
+    @property
+    def terminal(self) -> Terminal | None:
+        """The final terminal companion observed when ``terminal_facts`` is on."""
+        return self._terminal
 
     def feed(self, event: dict[str, Any], raw_text: str = "") -> list[Event]:
         try:
@@ -414,11 +427,27 @@ class StreamDecoder:
         if "usage" in interaction:
             usage, losses = _usage(interaction["usage"])
             self._losses.extend(losses)
+        try:
+            validate_usage(usage)
+        except ValueError as exc:
+            raise InteractionsStreamError(str(exc)) from exc
         events: list[Event] = []
         if self._open:
             events.extend(self._stop())
+        terminal = None
+        if self._terminal_facts:
+            category = {
+                "completed": "completed",
+                "requires_action": "requires_action",
+                "failed": "failed",
+                "cancelled": "cancelled",
+                "incomplete": "incomplete",
+                "budget_exceeded": "budget_exceeded",
+            }.get(status)
+            terminal = Terminal(category, status) if category is not None else None
+            self._terminal = terminal
         self._completed = True
-        events.append(MessageDelta(stop_reason=stop, usage=usage))
+        events.append(MessageDelta(stop_reason=stop, usage=usage, terminal=terminal))
         events.append(MessageDone())
         return events
 
@@ -462,8 +491,9 @@ def _citation_loss() -> Loss:
 class StreamEncoder:
     """Renders IR events as parsed Interactions SSE payloads."""
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
         self._table = table
+        self._terminal_facts = terminal_facts
         self._id = ""
         self._model = ""
         self._next = 0
@@ -477,6 +507,7 @@ class StreamEncoder:
         self._custom_input = ""
         self._fragments: list[str] = []
         self._calls = 0
+        self._call_blocks_seen = False
         self._started = False
         self._finished = False
         self._done = False
@@ -517,6 +548,8 @@ class StreamEncoder:
             self._citation_lossed = False
             losses: list[Loss] = []
             block = event.block
+            if isinstance(block, (ToolUseBlock, CustomToolUseBlock, ApplyPatchToolUseBlock)):
+                self._call_blocks_seen = True
             if isinstance(block, (TextBlock, ThinkingBlock, ToolUseBlock)):
                 self._signature = block.signature or ""
             if isinstance(block, TextBlock):
@@ -628,6 +661,8 @@ class StreamEncoder:
                 raise InteractionsStreamError("interactions: message_delta with an open block")
             if self._finished:
                 raise InteractionsStreamError("interactions: duplicate message_delta")
+            if self._terminal_facts and event.terminal is not None:
+                return self._terminal_companion(event)
             if event.stop_reason == STOP_TOOL_USE:
                 if self._calls == 0:
                     raise InteractionsStreamError("interactions: tool_use stream has no function call")
@@ -659,3 +694,53 @@ class StreamEncoder:
             self._done = True
             return [], []
         raise InteractionsStreamError("interactions: unsupported IR stream event")
+
+    def _terminal_companion(
+        self, event: MessageDelta
+    ) -> tuple[list[dict[str, Any]], list[Loss]]:
+        comp = event.terminal
+        assert comp is not None
+        try:
+            validate_usage(event.usage)
+            validate_terminal(comp, event.stop_reason)
+        except ValueError as exc:
+            raise InteractionsStreamError(str(exc)) from exc
+        category = comp.category
+        status: str
+        if category == "completed":
+            if self._calls:
+                raise InteractionsStreamError(
+                    "interactions: completed stream contains a function call"
+                )
+            status = "completed"
+        elif category == "requires_action":
+            if not self._call_blocks_seen:
+                raise InteractionsStreamError(
+                    "interactions: requires_action stream has no function call"
+                )
+            if self._calls == 0:
+                self._finished = True
+                return [], [terminal_not_encodable_loss(comp)]
+            status = "requires_action"
+        elif category in ("failed", "cancelled", "incomplete"):
+            status = category
+        elif category == "budget_exceeded":
+            status = "incomplete"
+        else:  # refusal / unknown
+            self._finished = True
+            return [], [terminal_not_encodable_loss(comp)]
+        self._finished = True
+        losses = _usage_losses(event.usage)
+        return [
+            {
+                "event_type": "interaction.completed",
+                "interaction": {
+                    "id": self._id,
+                    "status": status,
+                    "usage": {
+                        "total_input_tokens": event.usage.input_tokens,
+                        "total_output_tokens": event.usage.output_tokens,
+                    },
+                },
+            }
+        ], losses

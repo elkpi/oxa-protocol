@@ -437,6 +437,29 @@ StatusOr<FinishReasonResult> encode_finish_reason(std::string_view stop_reason) 
                             "\" has no Chat Completions equivalent");
 }
 
+StatusOr<json::Value> encode_usage_wire(const ir::Usage& usage) {
+    OXA_ASSIGN_OR_RETURN(
+        const std::int64_t total,
+        ir::derived_usage_total(usage.input_tokens, usage.output_tokens));
+    json::Value out = json::Value::object();
+    out.set("prompt_tokens", json::Value::integer(usage.input_tokens));
+    out.set("completion_tokens", json::Value::integer(usage.output_tokens));
+    out.set("total_tokens", json::Value::integer(total));
+    if (usage.input_tokens_details.has_value()) {
+        json::Value details = json::Value::object();
+        details.set("cached_tokens",
+                    json::Value::integer(usage.input_tokens_details->cached_tokens));
+        out.set("prompt_tokens_details", std::move(details));
+    }
+    if (usage.output_tokens_details.has_value()) {
+        json::Value details = json::Value::object();
+        details.set("reasoning_tokens",
+                    json::Value::integer(usage.output_tokens_details->reasoning_tokens));
+        out.set("completion_tokens_details", std::move(details));
+    }
+    return out;
+}
+
 }  // namespace
 
 static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Value& wire,
@@ -1818,6 +1841,22 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     return Conversion<ir::Response>{std::move(resp), std::move(losses)};
 }
 
+StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
+                                                     std::string_view schema_fallback_name) {
+    ir::StrictOptions strict;
+    strict.response_format_name_required = true;
+    strict.schema_fallback_name = std::string(schema_fallback_name);
+    strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
+    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
+    if (!plan.request) {
+        if (!probe.ok()) return probe.status();
+        return ir::StrictWire{std::nullopt, std::move(plan.losses)};
+    }
+    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
+}
+
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts) {
     auto result = decode_response_unchecked(wire, opts);
     if (!result.ok()) return result;
@@ -1990,23 +2029,40 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     choices.push_back(std::move(choice));
     out.set("choices", std::move(choices));
 
-    json::Value usage = json::Value::object();
-    usage.set("prompt_tokens", json::Value::integer(resp.usage.input_tokens));
-    usage.set("completion_tokens", json::Value::integer(resp.usage.output_tokens));
-    usage.set("total_tokens", json::Value::integer(resp.usage.input_tokens + resp.usage.output_tokens));
-    if (resp.usage.input_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("cached_tokens", json::Value::integer(resp.usage.input_tokens_details->cached_tokens));
-        usage.set("prompt_tokens_details", std::move(details));
-    }
-    if (resp.usage.output_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("reasoning_tokens", json::Value::integer(resp.usage.output_tokens_details->reasoning_tokens));
-        usage.set("completion_tokens_details", std::move(details));
-    }
+    OXA_ASSIGN_OR_RETURN(json::Value usage, encode_usage_wire(resp.usage));
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
+    const ir::Response& resp, const ir::Terminal& terminal, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_terminal(terminal, resp.stop_reason));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
+    const auto wrap = [](Conversion<json::Value>&& encoded) {
+        return Conversion<std::optional<json::Value>>{
+            std::move(encoded.value), std::move(encoded.losses)};
+    };
+    const auto refuse = [&terminal]() {
+        return Conversion<std::optional<json::Value>>{
+            std::nullopt, {ir::terminal_not_encodable_loss(terminal)}};
+    };
+    if (terminal.category == ir::TERMINAL_REQUIRES_ACTION) {
+        const auto calls = ir::classify_tool_calls(resp.content);
+        if (!calls.any) {
+            return invalid_argument(
+                "chatcompletions: requires_action terminal has no tool call block");
+        }
+        if (!calls.function_like) return refuse();
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    if (terminal.category == ir::TERMINAL_COMPLETED ||
+        terminal.category == ir::TERMINAL_REFUSAL) {
+        OXA_ASSIGN_OR_RETURN(auto encoded, encode_response(resp, opts));
+        return wrap(std::move(encoded));
+    }
+    return refuse();
 }
 
 // ---- StreamDecoder --------------------------------------------------------
@@ -2494,7 +2550,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     std::vector<ir::Loss> losses;
 
     auto make_base_chunk = [&](json::Value delta, const std::string& finish_reason = "",
-                               const std::optional<ir::Usage>& usage = std::nullopt) -> json::Value {
+                               std::optional<json::Value> usage = std::nullopt) -> json::Value {
         json::Value chunk = json::Value::object();
         chunk.set("id", json::Value::string(id_));
         chunk.set("object", json::Value::string("chat.completion.chunk"));
@@ -2512,21 +2568,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         choices.push_back(std::move(ch));
         chunk.set("choices", std::move(choices));
         if (usage.has_value()) {
-            json::Value u = json::Value::object();
-            u.set("prompt_tokens", json::Value::integer(usage->input_tokens));
-            u.set("completion_tokens", json::Value::integer(usage->output_tokens));
-            u.set("total_tokens", json::Value::integer(usage->input_tokens + usage->output_tokens));
-            if (usage->input_tokens_details.has_value()) {
-                json::Value details = json::Value::object();
-                details.set("cached_tokens", json::Value::integer(usage->input_tokens_details->cached_tokens));
-                u.set("prompt_tokens_details", std::move(details));
-            }
-            if (usage->output_tokens_details.has_value()) {
-                json::Value details = json::Value::object();
-                details.set("reasoning_tokens", json::Value::integer(usage->output_tokens_details->reasoning_tokens));
-                u.set("completion_tokens_details", std::move(details));
-            }
-            chunk.set("usage", std::move(u));
+            chunk.set("usage", std::move(*usage));
         }
         return chunk;
     };
@@ -2552,7 +2594,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("chatcompletions: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_ir_index_));
         }
-        next_ir_index_++;
+        // Commit the IR index only after the block is accepted, so a rejected
+        // structural start leaves the stream position unchanged.
+        const auto accept = [this]() { ++next_ir_index_; };
         if (const auto* tb = std::get_if<ir::TextBlock>(&cbs->block)) {
             if (tool_seen_) {
                 ordering_degrade_ = true;
@@ -2574,6 +2618,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     "anthropic text citations; the target face cannot preserve source locations and replay metadata"));
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (std::holds_alternative<ir::RedactedThinkingBlock>(cbs->block) || std::holds_alternative<ir::EncryptedContentBlock>(cbs->block) || std::holds_alternative<ir::WebSearchCallBlock>(cbs->block)) {
@@ -2589,6 +2634,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&cbs->block)) {
@@ -2602,6 +2648,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                                               "Chat Completions carries no signature field on content parts or tool_calls"));
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* tu = std::get_if<ir::ToolUseBlock>(&cbs->block)) {
@@ -2609,6 +2656,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("chatcompletions: ToolUseBlock requires nonempty ID and name");
             }
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::Tool;
             act.index = cbs->index;
@@ -2626,6 +2674,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 }
             }
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* custom = std::get_if<ir::CustomToolUseBlock>(&cbs->block)) {
@@ -2633,6 +2682,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("chatcompletions: CustomToolUseBlock requires nonempty ID and name");
             }
             tool_seen_ = true;
+            call_blocks_seen_ = true;
             ActiveBlock act;
             act.kind = ActiveBlock::Kind::CustomTool;
             act.index = cbs->index;
@@ -2641,14 +2691,17 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             act.tool_input = custom->input;
             act.native_index = next_native_tool_++;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* ap = std::get_if<ir::ApplyPatchToolUseBlock>(&cbs->block)) {
             (void)ap;
+            call_blocks_seen_ = true;
             losses.push_back(make_cc_loss("events[" + std::to_string(ordinal) + "].block", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tools are not implemented by this profile"));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (const auto* apr = std::get_if<ir::ApplyPatchToolResultBlock>(&cbs->block)) {
@@ -2657,6 +2710,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, "apply_patch tool results are not implemented by this profile"));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         if (std::holds_alternative<ir::CompactionItemBlock>(cbs->block) ||
@@ -2669,6 +2723,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(detail)));
             ActiveBlock act; act.kind = ActiveBlock::Kind::SkippedAtomic; act.index = cbs->index;
             active_ = std::move(act);
+            accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
         return invalid_argument("chatcompletions: ContentBlockStart carries unsupported block");
@@ -2900,27 +2955,58 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     }
 
     if (const auto* md = std::get_if<ir::MessageDelta>(&event)) {
-        if (!started_ || active_.has_value() || finished_) {
-            return invalid_argument("chatcompletions: MessageDelta out of grammar order");
+        auto result = [&]() -> StatusOr<Conversion<std::vector<json::Value>>> {
+            if (!started_ || active_.has_value() || finished_) {
+                return invalid_argument("chatcompletions: MessageDelta out of grammar order");
+            }
+            const ir::Terminal* companion = nullptr;
+            if (opts_.terminal_facts && md->terminal.has_value()) {
+                OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
+                OXA_RETURN_IF_ERROR(ir::validate_terminal(*md->terminal, md->stop_reason));
+                companion = &*md->terminal;
+                if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
+                    if (!call_blocks_seen_) {
+                        return invalid_argument(
+                            "chatcompletions: requires_action terminal has no call block");
+                    }
+                    if (!tool_seen_) {
+                        finished_ = true;
+                        return Conversion<std::vector<json::Value>>{
+                            {}, {ir::terminal_not_encodable_loss(*companion)}};
+                    }
+                } else if (companion->category != ir::TERMINAL_COMPLETED &&
+                           companion->category != ir::TERMINAL_REFUSAL) {
+                    finished_ = true;
+                    return Conversion<std::vector<json::Value>>{
+                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                }
+            }
+            OXA_ASSIGN_OR_RETURN(json::Value usage_wire, encode_usage_wire(md->usage));
+            std::string effective_reason = md->stop_reason;
+            if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
+                effective_reason = std::string(ir::STOP_END_TURN);
+                losses.push_back(make_cc_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
+                    "tool_use was downgraded to end_turn because no supported function call remains"));
+            }
+            OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
+            if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
+            if (ordering_degrade_) {
+                losses.push_back(make_cc_loss(
+                    "events", "ordering", ir::LOSS_DEGRADED,
+                    "N-S-10: the text block after a tool block is normalized ahead of the tool calls; IR source order is not preserved"));
+            }
+            finished_ = true;
+            chunks = std::move(pending_tools_);
+            json::Value delta = json::Value::object();
+            chunks.push_back(make_base_chunk(std::move(delta), fr_res.first,
+                                             std::move(usage_wire)));
+            return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        }();
+        if (!result.ok()) {
+            event_ordinal_--;
+            return result.status();
         }
-        std::string effective_reason = md->stop_reason;
-        if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
-            effective_reason = std::string(ir::STOP_END_TURN);
-            losses.push_back(make_cc_loss("stop_reason", "stop_reason", ir::LOSS_DEGRADED,
-                "tool_use was downgraded to end_turn because no supported function call remains"));
-        }
-        OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
-        if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
-        if (ordering_degrade_) {
-            losses.push_back(make_cc_loss(
-                "events", "ordering", ir::LOSS_DEGRADED,
-                "N-S-10: the text block after a tool block is normalized ahead of the tool calls; IR source order is not preserved"));
-        }
-        finished_ = true;
-        chunks = std::move(pending_tools_);
-        json::Value delta = json::Value::object();
-        chunks.push_back(make_base_chunk(std::move(delta), fr_res.first, md->usage));
-        return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
+        return result;
     }
 
     if (std::holds_alternative<ir::MessageDone>(event)) {

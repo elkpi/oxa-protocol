@@ -743,12 +743,16 @@ impl std::fmt::Debug for Block {
 
 /// A function or custom tool definition (spec/01 §3.5). Absent `tool_type`
 /// means the legacy function declaration and retains its historical JSON shape.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub tool_type: Option<ToolType>,
     pub name: String,
     pub description: Option<String>,
     pub input_schema: Option<Value>,
+    /// Original schema text when it still matches `input_schema`. Not part of
+    /// the IR JSON: it exists so an unchanged schema can be written byte for
+    /// byte (spec/24 N-SC-13).
+    pub input_schema_raw: Option<String>,
     pub strict: Option<bool>,
     pub format: Option<CustomToolFormat>,
     pub native: Vec<NativeAnnotation>,
@@ -925,6 +929,7 @@ impl<'de> Deserialize<'de> for Tool {
             name: raw.name,
             description: raw.description,
             input_schema: raw.input_schema,
+            input_schema_raw: None,
             strict: raw.strict,
             format: raw.format,
             native: raw.native,

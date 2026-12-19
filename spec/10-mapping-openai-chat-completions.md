@@ -255,7 +255,10 @@ Each rule has a stable ID usable as a vector tag.
   `json_schema` wrapping. A JSON Schema without a non-empty name cannot be
   represented: omit the entire response format and record one
   `unsupported-semantic` loss at `params.response_format`, with field `name`.
-  Do not synthesize a name.
+  Do not synthesize a name. The strict-schema encoder in
+  [23](24-schema-dialect-compatibility.md) may write a caller-supplied fallback
+  name instead of omitting the format, and refuses a schema the target dialect
+  cannot carry.
 
 - **Custom tool mapping (N-CC-14).** Chat Completions natively supports Custom Tools
   (spec/13, since 2.3.1). `tools[type=custom].custom.{name,description,format}` maps
@@ -381,6 +384,14 @@ Each rule has a stable ID usable as a vector tag.
     absorbed, so the rendered signature never depends on argument chunking.
     `TextBlock` signatures and reasoning signatures remain `unmapped-field`
     losses in both modes. Vectors opt in via the `gemini-compat-encode` tag.
+
+**N-CC-18, explicit signature origins.** A compatibility extension conveys
+only the value. Explicit response decoding and opted-in stream collection
+bind signed function calls only with a valid caller declaration of the
+compatibility channel's origin. Absent or invalid declarations leave the IR
+value unbound. For checked requests, `gemini_compat_output` must still be
+enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
+§4.3). Response and stream encoding retain the existing opt-in behavior.
 
 ## 8. Loss Catalog
 

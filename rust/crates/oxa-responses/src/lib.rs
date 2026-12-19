@@ -7,7 +7,7 @@ mod audit;
 pub mod codex;
 mod config;
 mod rawjson;
-pub use rawjson::{decode_request_json, decode_response_json};
+pub use rawjson::{decode_request_json, decode_response_json, decode_response_json_with_terminal};
 mod decode;
 mod encode;
 mod error;
@@ -17,8 +17,11 @@ mod streamout;
 mod types;
 
 pub use config::Config;
-pub use decode::{decode_request, decode_response};
-pub use encode::{encode_request, encode_response};
+pub use decode::{decode_request, decode_response, decode_response_with_terminal};
+pub use encode::{
+    encode_request, encode_request_json_strict_schema, encode_request_strict_schema,
+    encode_response, encode_response_with_terminal,
+};
 pub use error::Error;
 pub use streamin::StreamDecoder;
 pub use streamout::StreamEncoder;

@@ -19,6 +19,13 @@ from oxa.ir.types import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    Terminal,
+)
+from oxa.ir.terminal import (
+    classify_tool_calls,
+    terminal_not_encodable_loss,
+    validate_terminal,
+    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -27,14 +34,17 @@ from oxa._wire import _reject_constant, dump_json
 from oxa.google.interactions.decode import InteractionsError, _RawObject
 
 
-def _dump_wire(value: Any) -> str:
+def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
     try:
-        return dump_json(value)
+        return dump_json(value, verbatim=verbatim)
     except ValueError as exc:
         raise InteractionsError(str(exc)) from exc
 
 
 def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
+    """A tool schema keeps the serialization released in v4.0.0 — compact
+    text with its tokens; the strict entry writes arrived bytes (spec/24
+    §13, N-SC-13)."""
     wire, losses = encode_request(req, table)
     return _dump_wire(wire), losses
 
@@ -44,7 +54,42 @@ def encode_response_json(resp: Response, table: Table | None = None) -> tuple[st
     return _dump_wire(wire), losses
 
 
-def encode_request(req: Request, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+def encode_request_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/24 N-SC-2).
+
+    Interactions needs no response format name.
+    """
+    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+
+    encode_request(req, table)
+    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
+        response_format_name_required=False,
+    ))
+    if plan.request is None:
+        return None, list(plan.losses)
+    return encode_request(plan.request, table)
+
+
+def encode_request_json_strict_schema(
+    req: Request, table: Table | None = None
+) -> tuple[str | None, list[Loss]]:
+    """[`encode_request_strict_schema`] rendered to JSON text. Every verified
+    schema source keeps its bytes on the document (N-SC-13)."""
+    wire, losses = encode_request_strict_schema(req, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire, verbatim=True), losses
+
+
+def encode_request(
+    req: Request, table: Table | None = None, strict_schema: bool = False
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """strict_schema selects the spec/24 entry point, which may refuse the
+    request and return no document."""
+    if strict_schema:
+        return encode_request_strict_schema(req, table)
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
     if req.system:
@@ -152,7 +197,9 @@ def _usage_losses(usage: Usage) -> list[Loss]:
     return losses
 
 
-def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+def _encode_response_with_status(
+    resp: Response, status_override: str | None, table: Table | None
+) -> tuple[dict[str, Any], list[Loss]]:
     losses: list[Loss] = _usage_losses(resp.usage)
     steps = _response_steps(resp.content, losses)
     calls = sum(1 for step in steps if step.get("type") == "function_call")
@@ -160,7 +207,12 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         raise InteractionsError("interactions: tool_use response has no retained function call")
     if resp.stop_reason == "end_turn" and calls > 0:
         raise InteractionsError("interactions: end_turn response contains a function call")
-    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": _status(resp.stop_reason), "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+    status = status_override if status_override is not None else _status(resp.stop_reason)
+    return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": status, "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
+
+
+def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Loss]]:
+    return _encode_response_with_status(resp, None, table)
 
 
 def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
@@ -301,3 +353,44 @@ def _status(stop: str) -> str:
     if stop == "tool_use":
         return "requires_action"
     raise InteractionsError(f"interactions: stop reason {stop} cannot be encoded")
+
+
+def encode_response_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """``encode_response`` with a native terminal companion (spec/22).
+
+    A category the face cannot represent returns ``(None, [loss])``.
+    """
+    validate_terminal(terminal, resp.stop_reason)
+    try:
+        validate_usage(resp.usage)
+    except ValueError as exc:
+        raise InteractionsError(str(exc)) from exc
+    category = terminal.category
+    if category == "completed":
+        return encode_response(resp, table)
+    if category == "requires_action":
+        presence = classify_tool_calls(resp.content)
+        if not presence.any:
+            raise InteractionsError(
+                "interactions: requires_action terminal has no function call"
+            )
+        if not presence.function:
+            return None, [terminal_not_encodable_loss(terminal)]
+        return encode_response(resp, table)
+    if category in ("failed", "cancelled", "incomplete"):
+        return _encode_response_with_status(resp, category, table)
+    if category == "budget_exceeded":
+        return _encode_response_with_status(resp, "incomplete", table)
+    return None, [terminal_not_encodable_loss(terminal)]
+
+
+def encode_response_json_with_terminal(
+    resp: Response, terminal: Terminal, table: Table | None = None
+) -> tuple[str | None, list[Loss]]:
+    """``encode_response_json`` with a native terminal companion (spec/22)."""
+    wire, losses = encode_response_with_terminal(resp, terminal, table)
+    if wire is None:
+        return None, losses
+    return _dump_wire(wire), losses
