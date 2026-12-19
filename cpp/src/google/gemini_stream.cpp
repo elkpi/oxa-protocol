@@ -65,7 +65,50 @@ std::string raw_text(const json::Value& value) {
 
 }  // namespace
 
-StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
+StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {
+    if (opts_.signatures.bindings.has_value()) {
+        collector_.emplace(std::string(ir::SIGNATURE_ORIGIN_GENERATE_CONTENT));
+    }
+}
+
+std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
+    if (!collector_.has_value()) return {};
+    return collector_->bindings();
+}
+
+StreamDecoder::Snapshot StreamDecoder::take_snapshot() const {
+    Snapshot snap;
+    snap.id = id_;
+    snap.model = model_;
+    snap.started = started_;
+    snap.done = done_;
+    snap.next_index = next_index_;
+    snap.open_index = open_index_;
+    snap.open_kind = open_kind_;
+    snap.buffered_len = buffered_.size();
+    snap.usage = usage_;
+    snap.losses_len = losses_.size();
+    snap.loss_seen_len = loss_seen_.size();
+    return snap;
+}
+
+void StreamDecoder::restore(const Snapshot& snap) {
+    id_ = snap.id;
+    model_ = snap.model;
+    started_ = snap.started;
+    done_ = snap.done;
+    next_index_ = snap.next_index;
+    open_index_ = snap.open_index;
+    open_kind_ = snap.open_kind;
+    buffered_.resize(snap.buffered_len);
+    usage_ = snap.usage;
+    losses_.resize(snap.losses_len);
+    loss_seen_.resize(snap.loss_seen_len);
+    for (const auto& key : feed_added_skipped_) skipped_calls_.erase(key);
+    for (const auto& key : feed_added_used_ids_) used_call_ids_.erase(key);
+    feed_added_skipped_.clear();
+    feed_added_used_ids_.clear();
+}
 
 void StreamDecoder::add(const ir::Loss& loss) {
     const std::string key = dedupe_path(loss.path) + "|" + loss.reason;
@@ -103,6 +146,21 @@ std::vector<ir::Event> StreamDecoder::replay_calls() {
 }
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& chunk) {
+    const Snapshot snap = take_snapshot();
+    feed_added_skipped_.clear();
+    feed_added_used_ids_.clear();
+    auto result = feed_unchecked(chunk);
+    if (!result.ok()) {
+        restore(snap);
+        return result;
+    }
+    feed_added_skipped_.clear();
+    feed_added_used_ids_.clear();
+    if (collector_.has_value()) collector_->observe(*result);
+    return result;
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value& chunk) {
     if (done_) return oxa::invalid_argument("gemini: chunk after message_done");
     if (flushed_) return oxa::invalid_argument("gemini: chunk after flush");
     if (!chunk.is_object()) return oxa::invalid_argument("gemini: chunk must be an object");
@@ -203,9 +261,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 if (const json::Value* value = member(*call, "id"); value != nullptr && value->is_string()) native_id = value->as_string();
                 const std::string key = native_id.empty() ? "name:" + name : "id:" + native_id;
                 if (skipped_calls_.count(key) != 0 || member(*call, "partialArgs") != nullptr || member(*call, "willContinue") != nullptr) {
-                    if (skipped_calls_.insert(key).second)
+                    if (skipped_calls_.insert(key).second) {
+                        feed_added_skipped_.push_back(key);
                         losses_.push_back(make_loss(path, "functionCall", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                                    "streamed function call arguments are not supported"));
+                    }
                     continue;
                 }
                 if (name.empty()) return oxa::invalid_argument("gemini: " + path + " functionCall requires a name");
@@ -224,9 +284,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                     return oxa::invalid_argument("gemini: duplicate function call id");
                 }
                 used_call_ids_.insert(call_id);
+                feed_added_used_ids_.push_back(call_id);
                 std::string signature;
-                if (const json::Value* value = member(part, "thoughtSignature");
-                    value != nullptr && value->is_string()) {
+                if (const json::Value* value = member(part, "thoughtSignature")) {
+                    if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
                     signature = value->as_string();
                 }
                 buffered_.push_back(BufferedCall{call_id, name, input, signature});
@@ -254,8 +315,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 thought = flag->as_bool();
             }
             std::string signature;
-            if (const json::Value* value = member(part, "thoughtSignature");
-                value != nullptr && value->is_string()) {
+            if (const json::Value* value = member(part, "thoughtSignature")) {
+                if (!value->is_string()) return oxa::invalid_argument("gemini: " + path + " thoughtSignature must be a string");
                 signature = value->as_string();
             }
             if (text.empty() && signature.empty()) continue;

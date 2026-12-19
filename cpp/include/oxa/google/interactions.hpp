@@ -19,10 +19,17 @@ struct Options {
     // spec/20 §2.2: opt streaming entries into the non-document terminal
     // companion; ignored by non-streaming entries.
     bool terminal_facts = false;
+    // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
+    // declaration. Off by default; legacy entries are unchanged.
+    ir::SignatureOptions signatures;
 };
 
 StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, const Options& opts = {});
+// Explicit decode entry that also returns the native Interactions thought
+// signature bindings (spec/01 §3.10).
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts = {});
 // Explicit decode entry with the native Interaction status as a non-document
 // terminal companion (spec/22 N-IX-13 Extended terminal entries).
 StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
@@ -42,12 +49,15 @@ StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
 // Streaming converters (spec/22 §6).
 class StreamDecoder {
 public:
-    explicit StreamDecoder(Options opts = {}) : opts_(std::move(opts)) {}
+    explicit StreamDecoder(Options opts = {});
 
     StatusOr<std::vector<ir::Event>> feed(const json::Value& event);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
     const std::optional<ir::Terminal>& terminal() const noexcept { return terminal_; }
+    // A caller-owned snapshot of closed-block bindings collected so far
+    // (spec/20 §2.6). Empty unless signatures.bindings is set.
+    std::vector<ir::SignatureBinding> signature_bindings() const;
 
 private:
     StatusOr<std::vector<ir::Event>> feed_event(const json::Value& event, const std::string& kind);
@@ -74,6 +84,7 @@ private:
     bool signature_seen_ = false;
     std::vector<ir::Loss> losses_;
     std::optional<ir::Terminal> terminal_;
+    std::optional<ir::SignatureCollector> collector_;
     Options opts_;
 };
 

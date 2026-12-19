@@ -3,6 +3,7 @@
 #include "chatcompletions_audit.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace oxa::openai::chatcompletions {
 namespace {
@@ -962,6 +963,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts) {
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                    "chatcompletions", opts.signatures));
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_cc_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -1259,11 +1263,28 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     tcw.set("function", std::move(fn));
                     if (tu->signature && !tu->signature->empty()) {
                         if (opts.gemini_compat_output) {
-                            json::Value g = json::Value::object();
-                            g.set("thought_signature", json::Value::string(*tu->signature));
-                            json::Value ec = json::Value::object();
-                            ec.set("google", std::move(g));
-                            tcw.set("extra_content", std::move(ec));
+                            std::string signature = *tu->signature;
+                            bool rejected = false;
+                            if (signature_gate.active) {
+                                const std::string block_path =
+                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]";
+                                const auto resolved = signature_gate.resolve(
+                                    ir::request_signature_ref(static_cast<std::int64_t>(i),
+                                                              static_cast<std::int64_t>(bi)),
+                                    b, block_path);
+                                if (resolved.loss.has_value()) {
+                                    losses.push_back(*resolved.loss);
+                                    rejected = true;
+                                }
+                                signature = resolved.signature;
+                            }
+                            if (!rejected && !signature.empty()) {
+                                json::Value g = json::Value::object();
+                                g.set("thought_signature", json::Value::string(signature));
+                                json::Value ec = json::Value::object();
+                                ec.set("google", std::move(g));
+                                tcw.set("extra_content", std::move(ec));
+                            }
                         } else {
                             losses.push_back(make_cc_loss(
                                 "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].signature",
@@ -1870,6 +1891,25 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
     return decode_response(v, opts);
 }
 
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    std::vector<ir::SignatureBinding> bindings;
+    if (opts.signatures.expected_origin.has_value() &&
+        ir::is_signature_origin(*opts.signatures.expected_origin)) {
+        bindings = ir::response_signature_bindings(conversion.value,
+                                                   *opts.signatures.expected_origin);
+    }
+    return ir::SignatureConversion<ir::Response>{std::move(conversion.value), std::move(bindings),
+                                                 std::move(conversion.losses)};
+}
+
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
+    return decode_response_with_signature_bindings(v, opts);
+}
+
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts) {
     std::vector<ir::Loss> losses;
@@ -2067,7 +2107,78 @@ StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
 
 // ---- StreamDecoder --------------------------------------------------------
 
-StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
+StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {
+    if (opts_.signatures.bindings.has_value() && opts_.signatures.expected_origin.has_value() &&
+        ir::is_signature_origin(*opts_.signatures.expected_origin)) {
+        collector_.emplace(*opts_.signatures.expected_origin);
+    }
+}
+
+std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
+    if (!collector_.has_value()) return {};
+    return collector_->bindings();
+}
+
+StreamDecoder::FeedSnapshot StreamDecoder::take_feed_snapshot() {
+    feed_saved_tools_.clear();
+    FeedSnapshot snap;
+    snap.losses_size = losses_.size();
+    snap.started = started_;
+    snap.role = role_;
+    snap.thinking_open = thinking_open_;
+    snap.thinking_index = thinking_index_;
+    snap.id = id_;
+    snap.model = model_;
+    snap.text_index = text_index_;
+    snap.text_open = text_open_;
+    snap.finish_reason = finish_reason_;
+    snap.finish_seen = finish_seen_;
+    snap.usage = usage_;
+    snap.resolution_queue_size = resolution_queue_.size();
+    snap.staged_extensions = staged_extensions_;
+    snap.dropped_paths = dropped_paths_;
+    snap.tools_size = tools_.size();
+    snap.next_block_index = next_block_index_;
+    return snap;
+}
+
+void StreamDecoder::restore_feed(const FeedSnapshot& snap) {
+    losses_.resize(snap.losses_size);
+    started_ = snap.started;
+    role_ = snap.role;
+    thinking_open_ = snap.thinking_open;
+    thinking_index_ = snap.thinking_index;
+    id_ = snap.id;
+    model_ = snap.model;
+    text_index_ = snap.text_index;
+    text_open_ = snap.text_open;
+    finish_reason_ = snap.finish_reason;
+    finish_seen_ = snap.finish_seen;
+    usage_ = snap.usage;
+    resolution_queue_.resize(snap.resolution_queue_size);
+    staged_extensions_ = snap.staged_extensions;
+    dropped_paths_ = snap.dropped_paths;
+    while (tools_.size() > snap.tools_size) {
+        tools_.erase(std::prev(tools_.end()));
+    }
+    for (const auto& [idx, saved] : feed_saved_tools_) {
+        auto it = tools_.find(idx);
+        if (it != tools_.end()) it->second = saved;
+    }
+    feed_saved_tools_.clear();
+    next_block_index_ = snap.next_block_index;
+}
+
+StreamDecoder::ToolAccum& StreamDecoder::touch_tool(std::int64_t idx) {
+    auto it = tools_.find(idx);
+    if (it == tools_.end()) {
+        return tools_[idx];
+    }
+    if (feed_saved_tools_.find(idx) == feed_saved_tools_.end()) {
+        feed_saved_tools_.emplace(idx, it->second);
+    }
+    return it->second;
+}
 
 static ir::Loss tool_extension_loss(std::string_view path) {
     return make_cc_loss(std::string(path), "extra_content", ir::LOSS_UNMAPPED_FIELD,
@@ -2215,9 +2326,10 @@ void StreamDecoder::finish_tool_extensions(std::size_t before) {
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
+    const FeedSnapshot snap = take_feed_snapshot();
     auto result = feed_unchecked(event);
     if (!result.ok()) {
-        finish_tool_extensions(before);
+        restore_feed(snap);
         return result;
     }
     std::vector<ir::Loss> produced(losses_.begin() + before, losses_.end());
@@ -2250,6 +2362,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     losses_.resize(before);
     losses_.insert(losses_.end(), produced.begin(), produced.end());
     finish_tool_extensions(before);
+    feed_saved_tools_.clear();
+    if (collector_.has_value()) collector_->observe(*result);
     return result;
 }
 
@@ -2325,7 +2439,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (idx > static_cast<std::int64_t>(tools_.size())) {
                 return invalid_argument("chatcompletions: tool_calls index is not the next consecutive native index");
             }
-            auto& record = tools_[idx];
+            auto& record = touch_tool(idx);
             const bool wasBound = !record.tool_type.empty();
             const bool wasSkipped = record.skipped;
             record.index = idx;
@@ -2533,6 +2647,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
     ir::Usage us = usage_.value_or(ir::Usage{0, 0});
     events.push_back(ir::MessageDelta{stop_reason, std::nullopt, us});
     events.push_back(ir::MessageDone{});
+    if (collector_.has_value()) collector_->observe(events);
 
     return events;
 }

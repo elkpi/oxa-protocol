@@ -24,6 +24,9 @@ struct Options {
     // spec/20 §2.2: opt streaming entries into the non-document terminal
     // companion; ignored by non-streaming entries.
     bool terminal_facts = false;
+    // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
+    // declaration. Off by default; legacy entries are unchanged.
+    ir::SignatureOptions signatures;
 };
 
 // Non-streaming converters (spec/18 §3–§6).
@@ -35,6 +38,12 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
                                                   const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
+// Explicit decode entries that also return the native GenerateContent
+// signature bindings (spec/01 §3.10).
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts = {});
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts = {});
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts = {});
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req,
@@ -59,9 +68,29 @@ public:
     StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    // A caller-owned snapshot of closed-block bindings collected so far
+    // (spec/20 §2.6). Empty unless signatures.bindings is set.
+    std::vector<ir::SignatureBinding> signature_bindings() const;
 
 private:
+    struct Snapshot {
+        std::string id;
+        std::string model;
+        bool started = false;
+        bool done = false;
+        std::int64_t next_index = 0;
+        std::int64_t open_index = -1;
+        std::string open_kind;
+        std::size_t buffered_len = 0;
+        ir::Usage usage;
+        std::size_t losses_len = 0;
+        std::size_t loss_seen_len = 0;
+    };
+
+    StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& chunk);
     StatusOr<std::vector<ir::Event>> process(const json::Value& chunk);
+    Snapshot take_snapshot() const;
+    void restore(const Snapshot& snap);
     void add(const ir::Loss& loss);
     std::vector<ir::Event> close_open();
     std::vector<ir::Event> replay_calls();
@@ -87,6 +116,9 @@ private:
     ir::Usage usage_;
     std::vector<ir::Loss> losses_;
     std::vector<std::string> loss_seen_;
+    std::optional<ir::SignatureCollector> collector_;
+    std::vector<std::string> feed_added_skipped_;
+    std::vector<std::string> feed_added_used_ids_;
 };
 
 class StreamEncoder {

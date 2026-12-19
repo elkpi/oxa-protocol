@@ -91,6 +91,17 @@ ir::Loss citation_loss() {
 
 }  // namespace
 
+StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {
+    if (opts_.signatures.bindings.has_value()) {
+        collector_.emplace(std::string(ir::SIGNATURE_ORIGIN_INTERACTIONS));
+    }
+}
+
+std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
+    if (!collector_.has_value()) return {};
+    return collector_->bindings();
+}
+
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
     const bool was_dropped = open_ == "drop";
@@ -114,6 +125,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     audit_event(event, kind, was_dropped, current);
     oxa::google::detail::order_losses_by_source(event, current);
     losses_.insert(losses_.end(), std::make_move_iterator(current.begin()), std::make_move_iterator(current.end()));
+    if (collector_.has_value()) collector_->observe(*result);
     return result;
 }
 
@@ -186,10 +198,18 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) 
     if (!open_.empty()) return invalid("interactions: step.start before step.stop");
     const json::Value* index = field(event, "index");
     if (index == nullptr || !index->is_int() || index->as_int() < 0) return invalid("interactions: step.start requires a non-negative index");
-    native_index_ = index->as_int();
     const json::Value* step = field(event, "step");
     if (step == nullptr || !step->is_object()) return invalid("interactions: step must be an object");
     OXA_ASSIGN_OR_RETURN(std::string kind, required_string(field(*step, "type"), "step.type"));
+    std::string tool_id;
+    std::string tool_name;
+    if (kind == "function_call") {
+        OXA_ASSIGN_OR_RETURN(tool_id, required_string(field(*step, "id"), "function_call.id"));
+        OXA_ASSIGN_OR_RETURN(tool_name, required_string(field(*step, "name"), "function_call.name"));
+    }
+    // Commit state only after the event fully validates: a failed step.start
+    // leaves the decoder untouched for the caller to retry.
+    native_index_ = index->as_int();
     signature_seen_ = false;
     ir::Block block;
     if (kind == "model_output") {
@@ -199,8 +219,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::start(const json::Value& event) 
         open_ = "thinking";
         block = ir::ThinkingBlock{};
     } else if (kind == "function_call") {
-        OXA_ASSIGN_OR_RETURN(tool_id_, required_string(field(*step, "id"), "function_call.id"));
-        OXA_ASSIGN_OR_RETURN(tool_name_, required_string(field(*step, "name"), "function_call.name"));
+        tool_id_ = std::move(tool_id);
+        tool_name_ = std::move(tool_name);
         open_ = "tool";
         args_.clear();
         pending_.clear();

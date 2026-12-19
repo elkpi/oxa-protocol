@@ -573,6 +573,15 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, cons
     return Conversion<ir::Response>{std::move(response), std::move(losses)};
 }
 
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    auto bindings = ir::response_signature_bindings(conversion.value,
+                                                    ir::SIGNATURE_ORIGIN_INTERACTIONS);
+    return ir::SignatureConversion<ir::Response>{std::move(conversion.value), std::move(bindings),
+                                                 std::move(conversion.losses)};
+}
+
 StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
     const json::Value& wire, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
@@ -598,6 +607,9 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 }
 
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
+                                                    "interactions", opts.signatures));
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
@@ -648,10 +660,23 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& request, con
                 if (text->citations.has_value() && !text->citations->empty()) losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]"));
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); json::Value parts = json::Value::array(); parts.push_back(text_item(text->text)); step.set("content", std::move(parts)); input.push_back(std::move(step));
             } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) {
-                if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty");
+                const std::string block_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]";
+                std::optional<std::string> signature = thought->signature;
+                bool rejected = false;
+                if (signature_gate.active) {
+                    const auto resolved = signature_gate.resolve(
+                        ir::request_signature_ref(static_cast<std::int64_t>(i), static_cast<std::int64_t>(j)),
+                        block, block_path);
+                    if (resolved.loss.has_value()) { losses.push_back(*resolved.loss); rejected = true; }
+                    signature = resolved.signature.empty() ? std::nullopt : std::optional<std::string>(resolved.signature);
+                }
+                if (thought->thinking.empty() && !signature.has_value()) {
+                    if (rejected) continue;
+                    return invalid("interactions: thought is empty");
+                }
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("thought"));
                 if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); }
-                if (thought->signature.has_value()) step.set("signature", json::Value::string(*thought->signature));
+                if (signature.has_value()) step.set("signature", json::Value::string(*signature));
                 input.push_back(std::move(step));
             } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
                 if (call->id.empty() || call->name.empty()) return invalid("interactions: messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "] tool_use requires id and name");
