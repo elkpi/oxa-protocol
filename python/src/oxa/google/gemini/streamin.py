@@ -48,7 +48,7 @@ class GeminiStreamError(ValueError):
 
 @dataclass(slots=True)
 class _GeminiSnapshot:
-    """Lengths of the append-only feed state; keys added to the ordered sets
+    """Lengths of the append-only feed state; keys added to the tracked sets
     during this chunk are recorded on the decoder and removed on rollback."""
     id: str
     model: str
