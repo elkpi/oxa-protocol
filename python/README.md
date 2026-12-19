@@ -107,3 +107,38 @@ Gemini 写解析值；Anthropic、Interactions 与 IR 文档写紧凑的原始 t
 `gemini_compat_output`，其余 face 是 `strict_schema`）。跨 face 使用严格编码
 时，调用各 face 的 `encode_request_strict_schema` /
 `encode_request_json_strict_schema`，不要靠位置参数选择它。
+
+## 签名工具回合
+
+使用 `decode_response_json_with_signature_bindings(...)` 同时取得响应和来源
+绑定。流式解码在 `StreamDecoder(..., signature_bindings=True)` 上开启，消费
+`feed` / `feed_json` 和 `flush` 后读取 `signature_bindings()`。快照只包含已
+关闭的块。绑定属于调用方，IR JSON 不保存它。
+
+例如，将 GenerateContent 响应的所有块按原序追加到 `req.messages`，再追加调用
+方准备的 `results`（与工具调用逐一配对）。
+
+```python
+response, bindings, losses = gemini.decode_response_json_with_signature_bindings(raw)
+if losses:
+    raise RuntimeError(losses)
+assistant = len(req.messages)
+req.messages.append(Message(role="assistant", content=response.content))
+req.messages.append(Message(role="user", content=results))
+history = [
+    b.at(request_signature_ref(assistant, b.ref.block_index)) for b in bindings
+]
+wire, losses = gemini.encode_request_json(req, signature_bindings=history)
+```
+
+`history` 是 `list[SignatureBinding]`，包含已有历史的绑定。若块被重排，请按
+实际的新位置调用 `at`。传入空列表也会启用检查。发送前检查 `losses`，要求签
+名回放的调用方遇到签名损失时应停止发送。
+
+Chat 兼容流输出仍需 `encode_request(..., gemini_compat_output=True)`。返回时
+可携带原生绑定，或在受控通道解码时同时使用 `signature_bindings=True` 与
+`expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT`。单独的
+`extra_content.google.thought_signature` 无法证明来源。请求编码时的声明覆盖
+所有未绑定的签名宿主，混合历史建议只传逐块绑定。指纹用于发现编辑，不能鉴别
+伪造的绑定或验证提供方签名。完整示例见
+[跨回合测试](../python/tests/test_signature_fixtures.py)。
