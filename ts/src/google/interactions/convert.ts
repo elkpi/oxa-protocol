@@ -979,7 +979,7 @@ function thought(
     }
   });
   const signature =
-    step.signature === undefined
+    step.signature === undefined || step.signature === null
       ? undefined
       : text(step.signature, `${path}.signature`);
   if (!thinking && !signature)

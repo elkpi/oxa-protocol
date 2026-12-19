@@ -70,7 +70,7 @@ export function decodePart(
       `gemini: ${path} must contain exactly one content member`,
     );
   const signature =
-    part.thoughtSignature === undefined
+    part.thoughtSignature === undefined || part.thoughtSignature === null
       ? undefined
       : text(part.thoughtSignature, `${path}.thoughtSignature`);
   if (signature === "")

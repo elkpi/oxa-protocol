@@ -174,3 +174,53 @@ test("Anthropic string shorthand still reports the text signature loss", () => {
     );
   }
 });
+
+test("Anthropic treats null signature fields as absent", () => {
+  const decoded = decodeResponseJSONWithSignatureBindings(
+    '{"id":"r","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"plan","signature":null}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}',
+  );
+  assert.equal(decoded.losses.length, 0);
+  assert.equal(decoded.bindings.length, 0);
+  assert.deepEqual(decoded.value.content, [
+    { type: "thinking", thinking: "plan" },
+  ]);
+
+  const decoder = new AnthropicStreamDecoder({ signatureBindings: true });
+  decoder.feedJSON(
+    '{"type":"message_start","message":{"id":"r","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}',
+  );
+  assert.deepEqual(
+    decoder.feedJSON(
+      '{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":null}}',
+    ),
+    [
+      {
+        type: "content_block_start",
+        index: 0,
+        block: { type: "thinking", thinking: "" },
+      },
+    ],
+  );
+  assert.throws(
+    () =>
+      decoder.feedJSON(
+        '{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":null}}',
+      ),
+    /signature_delta without signature/,
+  );
+  decoder.feedJSON(
+    '{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"S"}}',
+  );
+  decoder.feedJSON('{"type":"content_block_stop","index":0}');
+  assert.equal(decoder.SignatureBindings().length, 1);
+  assert.equal(
+    decoder.SignatureBindings()[0]!.signatureFingerprint,
+    signatureFingerprint("S"),
+  );
+
+  assert.throws(() =>
+    decodeResponseJSONWithSignatureBindings(
+      '{"id":"r","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"plan","signature":5}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}',
+    ),
+  );
+});
