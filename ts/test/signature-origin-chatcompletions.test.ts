@@ -414,3 +414,31 @@ test("a duplicate finish_reason chunk commits nothing", () => {
   assert.equal(decoder.SignatureBindings().length, 0);
   assert.equal(decoder.Losses().length, 0);
 });
+
+test("a failed chunk leaves no stale loss snapshot", () => {
+  const declare =
+    '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}';
+  const failing =
+    '{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":1,"type":"mystery"},{"index":5,"id":"x"}]}}]}';
+  const finish =
+    '{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}';
+  for (const readBefore of [true, false]) {
+    const decoder = new ChatCompletionsStreamDecoder();
+    decoder.feedJSON(declare);
+    if (readBefore) assert.deepEqual(decoder.Losses(), []);
+    assert.throws(() => decoder.feedJSON(failing), /consecutive|tool_calls/);
+    assert.deepEqual(
+      decoder.Losses(),
+      [],
+      `readBefore=${readBefore}: failed chunk left a stale loss snapshot`,
+    );
+    assert.deepEqual(decoder.LossesSince(), [], `readBefore=${readBefore}`);
+    decoder.feedJSON(finish);
+    decoder.Flush();
+    assert.deepEqual(
+      decoder.Losses(),
+      [],
+      `readBefore=${readBefore} after flush`,
+    );
+  }
+});

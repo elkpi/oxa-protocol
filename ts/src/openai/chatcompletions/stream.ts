@@ -113,7 +113,7 @@ interface ToolCallSnapshot {
     id: string | undefined;
     name: string;
     type?: "function" | "custom";
-    fragments: string[];
+    fragmentsLength: number;
     skipped: boolean;
     signature?: string;
     extensions?: ToolExtensionOccurrence[];
@@ -207,6 +207,7 @@ export class ChatCompletionsStreamDecoder {
       this.#losses.length = before;
       for (const loss of produced) this.#losses.push(loss);
       this.#signatures?.observe(events);
+      this.#finishToolExtensions(before);
       return events;
     } catch (error) {
       // A failed chunk commits nothing (spec/20 §2.6): buffered call
@@ -214,8 +215,6 @@ export class ChatCompletionsStreamDecoder {
       // correct and retry.
       this.#rollback(snapshot);
       throw error;
-    } finally {
-      this.#finishToolExtensions(before);
     }
   }
 
@@ -240,16 +239,14 @@ export class ChatCompletionsStreamDecoder {
           id: call.id,
           name: call.name,
           ...(call.type === undefined ? {} : { type: call.type }),
-          fragments: [...call.fragments],
+          fragmentsLength: call.fragments.length,
           skipped: call.skipped,
           ...(call.signature === undefined
             ? {}
             : { signature: call.signature }),
           ...(call.extensions === undefined
             ? {}
-            : {
-                extensions: call.extensions.map((entry) => ({ ...entry })),
-              }),
+            : { extensions: call.extensions }),
           ...(call.dirty === undefined ? {} : { dirty: call.dirty }),
         },
       })),
@@ -277,31 +274,23 @@ export class ChatCompletionsStreamDecoder {
     this.#nextIrIndex = snapshot.nextIrIndex;
     this.#toolCalls.length = snapshot.toolCalls.length;
     for (const [index, record] of snapshot.toolCalls.entries()) {
-      const live = this.#toolCalls[index];
-      if (live === undefined || live !== record.ref) {
-        // The slot was created inside this chunk: reuse the live record so
-        // any map keys pointing at it stay valid, then restore its fields.
-        const record0 = record.ref;
-        Object.assign(record0, record.data);
-        this.#toolCalls[index] = record0;
-      } else {
-        live.id = record.data.id;
-        live.name = record.data.name;
-        if (record.data.type !== undefined) live.type = record.data.type;
-        else delete live.type;
-        live.fragments.length = record.data.fragments.length;
-        for (const [position, fragment] of record.data.fragments.entries())
-          live.fragments[position] = fragment;
-        live.skipped = record.data.skipped;
-        if (record.data.signature !== undefined)
-          live.signature = record.data.signature;
-        else delete live.signature;
-        if (record.data.extensions !== undefined)
-          live.extensions = record.data.extensions;
-        else delete live.extensions;
-        if (record.data.dirty !== undefined) live.dirty = record.data.dirty;
-        else delete live.dirty;
-      }
+      // Restore into the original record object so map keys stay valid.
+      const call = record.ref;
+      this.#toolCalls[index] = call;
+      call.id = record.data.id;
+      call.name = record.data.name;
+      if (record.data.type !== undefined) call.type = record.data.type;
+      else delete call.type;
+      call.fragments.length = record.data.fragmentsLength;
+      call.skipped = record.data.skipped;
+      if (record.data.signature !== undefined)
+        call.signature = record.data.signature;
+      else delete call.signature;
+      if (record.data.extensions !== undefined)
+        call.extensions = record.data.extensions;
+      else delete call.extensions;
+      if (record.data.dirty !== undefined) call.dirty = record.data.dirty;
+      else delete call.dirty;
     }
     for (const key of this.#stagedExtensions.keys())
       if (!snapshot.stagedExtensionKeys.includes(key))
@@ -315,9 +304,12 @@ export class ChatCompletionsStreamDecoder {
     for (const entry of [...this.#hidden])
       if (!snapshot.hidden.includes(entry)) this.#hidden.delete(entry);
     this.#droppedPaths.length = snapshot.droppedPathsLength;
-    // Cached visible-loss views predate the rollback; recompute on demand.
+    // Cached visible-loss views and one-shot snapshots predate the rollback;
+    // reset both revision guards so the next Losses() call rebuilds instead
+    // of returning the cleared snapshot.
     this.#visible = null;
     this.#snapshot = null;
+    this.#snapshotRevision = -1;
     this.#visibleRevision = snapshot.visibleRevision;
   }
 
