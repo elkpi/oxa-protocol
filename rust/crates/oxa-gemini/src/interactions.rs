@@ -653,8 +653,10 @@ pub fn encode_request_json_strict_schema_with_signatures(
     oxa_ir::encode_strict_request_with_signatures(
         request,
         options,
-        oxa_ir::SignatureOrigin::Interactions,
-        "interactions",
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::Interactions,
+            name: "interactions",
+        },
         |planned| {
             oxa_ir::plan_strict_request(
                 planned,

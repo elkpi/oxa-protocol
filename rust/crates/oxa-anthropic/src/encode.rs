@@ -454,8 +454,10 @@ pub fn encode_request_strict_schema_with_signatures(
     oxa_ir::encode_strict_request_with_signatures(
         req,
         options,
-        oxa_ir::SignatureOrigin::Anthropic,
-        "anthropic",
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::Anthropic,
+            name: "anthropic",
+        },
         |planned| {
             oxa_ir::plan_strict_request(
                 planned,
