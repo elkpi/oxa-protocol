@@ -385,6 +385,12 @@ No lookup by call ID and no transfer of signature bytes between blocks is
 allowed. Validate tool pairing (INV-3/4) before checked replay. Duplicate
 binding positions and negative request coordinates are structural errors.
 Other positions grant nothing. See [02 §4.3](02-loss-policy.md#43-signature-origin-rejection).
+At decode, a JSON `null` in a signature host field — Anthropic thinking
+`signature` (block or `content_block_start`), Gemini part `thoughtSignature`,
+Interactions thought `signature` — is treated as absent, matching the Go
+reference; any other non-string value is a structural error, and a
+`signature_delta` still requires a string `signature`. Compaction keeps its
+own strict field rules (§3.9).
 Default conversion, including Chat's compatibility switch alone, is unchanged.
 
 ## 4. Response-side types
