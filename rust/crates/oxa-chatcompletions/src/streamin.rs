@@ -80,6 +80,20 @@ struct FreshLosses {
     items: Vec<(usize, Loss)>,
 }
 
+/// One buffered call record's pre-chunk state (spec/20 §2.6). `name_len` and
+/// `fragments_len` unwind append-only growth in place, so a failed chunk
+/// never copies the accumulated argument text.
+struct ToolCallSnapshot {
+    id: String,
+    name_len: usize,
+    fragments_len: usize,
+    skipped: bool,
+    tool_type: String,
+    signature: Option<String>,
+    extensions: Vec<ToolExtensionOccurrence>,
+    dirty: bool,
+}
+
 /// The mutable decoder state one chunk may change (spec/20 §2.6: a failed
 /// feed commits nothing, so buffered call records, terminal state, and
 /// losses all roll back).
@@ -97,7 +111,7 @@ struct Snapshot {
     finish_seen: bool,
     stop: Option<StopReason>,
     usage: Option<Usage>,
-    tool_calls: Vec<StreamToolCall>,
+    tool_calls: Vec<ToolCallSnapshot>,
     staged_extensions: BTreeMap<String, usize>,
     resolution_queue: Vec<usize>,
     hidden: Vec<bool>,
@@ -124,7 +138,6 @@ impl StreamDecoder {
         let events = match self.feed_chunk(&event) {
             Ok(events) => events,
             Err(error) => {
-                self.finish_tool_extensions(before);
                 self.restore(snapshot);
                 return Err(error);
             }
@@ -169,7 +182,6 @@ impl StreamDecoder {
                 Ok(events)
             }
             Err(error) => {
-                self.finish_tool_extensions(before);
                 self.restore(snapshot);
                 Err(error)
             }
@@ -260,7 +272,20 @@ impl StreamDecoder {
             finish_seen: self.finish_seen,
             stop: self.stop,
             usage: self.usage,
-            tool_calls: self.tool_calls.clone(),
+            tool_calls: self
+                .tool_calls
+                .iter()
+                .map(|call| ToolCallSnapshot {
+                    id: call.id.clone(),
+                    name_len: call.name.len(),
+                    fragments_len: call.fragments.len(),
+                    skipped: call.skipped,
+                    tool_type: call.tool_type.clone(),
+                    signature: call.signature.clone(),
+                    extensions: call.extensions.clone(),
+                    dirty: call.dirty,
+                })
+                .collect(),
             staged_extensions: self.staged_extensions.clone(),
             resolution_queue: self.resolution_queue.clone(),
             hidden: self.hidden.clone(),
@@ -282,12 +307,25 @@ impl StreamDecoder {
         self.finish_seen = snapshot.finish_seen;
         self.stop = snapshot.stop;
         self.usage = snapshot.usage;
-        self.tool_calls = snapshot.tool_calls;
+        let tool_call_count = snapshot.tool_calls.len();
+        self.tool_calls.truncate(tool_call_count);
+        for (record, snap) in self.tool_calls.iter_mut().zip(snapshot.tool_calls) {
+            record.id = snap.id;
+            record.name.truncate(snap.name_len);
+            record.fragments.truncate(snap.fragments_len);
+            record.skipped = snap.skipped;
+            record.tool_type = snap.tool_type;
+            record.signature = snap.signature;
+            record.extensions = snap.extensions;
+            record.dirty = snap.dirty;
+        }
         self.staged_extensions = snapshot.staged_extensions;
         self.resolution_queue = snapshot.resolution_queue;
         self.hidden = snapshot.hidden;
         self.dropped_paths = snapshot.dropped_paths;
-        // Incremental loss readers must not observe rolled-back entries.
+        // The visible-loss cache and incremental readers must not observe
+        // rolled-back entries.
+        self.visible.take();
         let keep = snapshot.losses_len;
         let mut fresh = self.fresh.lock().expect("fresh losses lock");
         fresh.seen.retain(|index| *index < keep);
@@ -301,15 +339,14 @@ impl StreamDecoder {
     pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
         let snapshot = self.snapshot();
         let before = self.losses.len();
-        let result = self.feed_chunk(chunk);
-        self.finish_tool_extensions(before);
-        let events = match result {
+        let events = match self.feed_chunk(chunk) {
             Ok(events) => events,
             Err(error) => {
                 self.restore(snapshot);
                 return Err(error);
             }
         };
+        self.finish_tool_extensions(before);
         self.observe(&events);
         Ok(events)
     }
