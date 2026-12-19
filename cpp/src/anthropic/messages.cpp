@@ -2396,10 +2396,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             return invalid_argument("anthropic: content_block_start index " + std::to_string(idx) +
                                     ", want " + std::to_string(next_index_));
         }
-        next_index_++;
 
         const auto* cb = chunk.find("content_block");
         if (!cb || !cb->is_object()) {
+            next_index_++;
             skipped_.insert(idx);
             skipped_open_ = true;
             losses_.push_back(make_ant_loss(
@@ -2419,6 +2419,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (id.empty()) return invalid_argument("anthropic: content_block_start tool_use id is required");
             if (name.empty()) return invalid_argument("anthropic: content_block_start tool_use name is required");
 
+            next_index_++;
             block_open_ = true;
             open_tool_ = true;
             open_thinking_ = false;
@@ -2450,6 +2451,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 }
                 signature = sig->as_string();
             }
+            next_index_++;
             block_open_ = true;
             open_tool_ = false;
             open_thinking_ = true;
@@ -2472,6 +2474,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 return invalid_argument("anthropic: content_block_start[" + std::to_string(idx) + "].content_block.data is required");
             }
             std::string data = dv->as_string();
+            next_index_++;
             block_open_ = true;
             open_tool_ = false;
             open_thinking_ = false;
@@ -2483,12 +2486,6 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         if (btype == "text") {
-            block_open_ = true;
-            open_tool_ = false;
-            open_thinking_ = false;
-            open_redacted_ = false;
-            open_index_ = idx;
-            open_ir_index_ = next_ir_index_++;
             std::string text;
             if (const auto* tv = cb->find("text"); tv && tv->is_string()) text = tv->as_string();
             std::optional<std::vector<ir::TextCitation>> cites;
@@ -2497,6 +2494,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 OXA_ASSIGN_OR_RETURN(cites, decode_text_citations(cv, "content_block_start[" + std::to_string(idx) + "].content_block.citations", cite_losses));
                 for (auto& l : cite_losses) losses_.push_back(std::move(l));
             }
+            next_index_++;
+            block_open_ = true;
+            open_tool_ = false;
+            open_thinking_ = false;
+            open_redacted_ = false;
+            open_index_ = idx;
+            open_ir_index_ = next_ir_index_++;
             ir::TextBlock tb{std::move(text)};
             tb.citations = std::move(cites);
             events.push_back(ir::ContentBlockStart{open_ir_index_, std::move(tb)});
@@ -2504,6 +2508,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         // Unknown block type
+        next_index_++;
         skipped_.insert(idx);
         skipped_open_ = true;
         losses_.push_back(make_ant_loss(

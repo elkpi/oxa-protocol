@@ -167,7 +167,8 @@ void rollback_tests() {
     CHECK(bindings[0].signature_fingerprint == signature_fingerprint("T"));
     CHECK(decoder.losses().empty());
 
-    auto bad_signature = decoder.feed(std::string_view(
+    StreamDecoder bad_decoder(opts);
+    auto bad_signature = bad_decoder.feed(std::string_view(
         R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[)"
         R"({"text":"a","thoughtSignature":5}]}}]})"));
     CHECK(!bad_signature.ok());
