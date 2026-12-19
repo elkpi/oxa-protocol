@@ -297,7 +297,9 @@ void duplicate_synthetic_call_ids_across_turns_are_rejected() {
     CHECK_MSG(parsed.ok(), parsed.status().to_string());
     auto request = ir::load_request(*parsed);
     CHECK_MSG(request.ok(), request.status().to_string());
-    CHECK(!google::gemini::encode_request(*request).ok());
+    auto encoded = google::gemini::encode_request(*request);
+    CHECK(!encoded.ok());
+    CHECK(encoded.status().message().find("duplicate tool-use id") != std::string_view::npos);
 }
 
 }  // namespace
