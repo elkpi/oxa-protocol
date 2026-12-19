@@ -250,3 +250,102 @@ fn duplicate_finish_reason_rolls_back_and_retries() {
     assert_eq!(decoder.signature_bindings().len(), 1);
     assert_eq!(decoder.losses().len(), 0);
 }
+
+#[test]
+fn failed_batch_leaves_no_ghost_loss_in_losses() {
+    let config = Config::default();
+    // The failed chunk records one loss (unsupported tool type) before an
+    // out-of-range index fails it; a prior read initializes the visible cache.
+    for read_before in [true, false] {
+        let mut decoder = StreamDecoder::new(&config)
+            .with_signature_bindings()
+            .with_expected_signature_origin(oxa_ir::SignatureOrigin::GenerateContent);
+        decoder
+            .feed_json(
+                r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#,
+            )
+            .expect("declare");
+        if read_before {
+            assert_eq!(decoder.losses().len(), 0);
+        }
+        let error = decoder
+            .feed_json(
+                r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":1,"type":"mystery"},{"index":5,"id":"x"}]}}]}"#,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("consecutive"),
+            "read_before={read_before}: {error}"
+        );
+        assert_eq!(
+            decoder.losses().len(),
+            0,
+            "read_before={read_before}: failed batch left a ghost loss"
+        );
+        assert_eq!(decoder.losses_since().len(), 0, "read_before={read_before}");
+        decoder
+            .feed_json(
+                r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            )
+            .expect("finish");
+        let events = decoder.flush().expect("flush");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            oxa_ir::Event::ContentBlockStart {
+                block: oxa_ir::Block::ToolUse { .. },
+                ..
+            }
+        )));
+        assert_eq!(decoder.losses().len(), 0, "read_before={read_before}");
+    }
+}
+
+#[test]
+fn staged_extension_rolls_back_when_the_binding_chunk_fails() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config)
+        .with_signature_bindings()
+        .with_expected_signature_origin(oxa_ir::SignatureOrigin::GenerateContent);
+    // The signature arrives before the slot binds, staging one extension.
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","extra_content":{"google":{"thought_signature":"T"}}}]}}]}"#,
+        )
+        .expect("staged");
+    // The binding chunk also fails; the staged extension must survive intact.
+    let error = decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}},{"index":5,"id":"x"}]}}]}"#,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("consecutive"), "{error}");
+    // A clean binding chunk still carries the signature through to Flush.
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#,
+        )
+        .expect("bind");
+    decoder
+        .feed_json(
+            r#"{"id":"m","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+        )
+        .expect("finish");
+    let events = decoder.flush().expect("flush");
+    let signed = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                oxa_ir::Event::ContentBlockStart {
+                    block: oxa_ir::Block::ToolUse {
+                        signature: Some(signature),
+                        ..
+                    },
+                    ..
+                } if signature == "T"
+            )
+        })
+        .count();
+    assert_eq!(signed, 1, "the staged signature must replay once");
+    assert_eq!(decoder.signature_bindings().len(), 1);
+}
