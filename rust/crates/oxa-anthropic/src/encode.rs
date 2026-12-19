@@ -451,21 +451,23 @@ pub fn encode_request_strict_schema_with_signatures(
     config: &Config,
     _schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
-    let gate = options
-        .request_gate(req, oxa_ir::SignatureOrigin::Anthropic, "anthropic")
-        .map_err(|err| Error::new(err.to_string()))?;
-    encode_request_impl(req, config, gate.as_ref())?;
-    let plan = oxa_ir::plan_strict_request(
+    oxa_ir::encode_strict_request_with_signatures(
         req,
-        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-        &oxa_ir::StrictOptions::default(),
+        options,
+        oxa_ir::SignatureOrigin::Anthropic,
+        "anthropic",
+        |planned| {
+            oxa_ir::plan_strict_request(
+                planned,
+                oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
+                &oxa_ir::StrictOptions::default(),
+            )
+            .map_err(|err| Error::new(format!("anthropic: {err}")))
+        },
+        |gate| encode_request_impl(req, config, gate).map(|_| ()),
+        |planned, _plan, gate| encode_request_impl(planned, config, gate),
+        |err| Error::new(err.to_string()),
     )
-    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
-    let Some(planned) = plan.request else {
-        return Ok((None, plan.losses));
-    };
-    let (wire, losses) = encode_request_impl(&planned, config, gate.as_ref())?;
-    Ok((Some(wire), losses))
 }
 
 /// [`encode_request_json_strict_schema`] under checked signature replay.
