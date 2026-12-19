@@ -191,3 +191,32 @@ fn strict_schema_composes_with_the_signature_gate() {
         "signature origin \"generate_content\" is not accepted by target \"interactions\""
     );
 }
+
+#[test]
+fn strict_refusal_returns_refusal_losses_not_an_error() {
+    // A schema the JSON Schema dialect refuses is a refusal, not a
+    // structural error (spec/24 N-SC-2): both strict entries return no
+    // document and their refusal losses.
+    let request = oxa_ir::request_from_json(
+        r#"{"specVersion":"0.3.0","model":"m","tools":[{"type":"function","name":"t","input_schema":{"type":"banana"}}],"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#,
+    )
+    .expect("request");
+    let (legacy, legacy_losses) =
+        oxa_gemini::interactions::encode_request_json_strict_schema(&request, &Config::default())
+            .expect("legacy strict entry must refuse without error");
+    assert!(legacy.is_none(), "refused plan must omit the document");
+    assert_eq!(legacy_losses.len(), 1);
+    let options = SignatureOptions {
+        bindings: Some(Vec::new()),
+        expected_origin: None,
+    };
+    let (checked, checked_losses) =
+        oxa_gemini::interactions::encode_request_json_strict_schema_with_signatures(
+            &request,
+            &options,
+            &Config::default(),
+        )
+        .expect("checked strict entry must refuse without error");
+    assert!(checked.is_none());
+    assert_eq!(checked_losses, legacy_losses);
+}

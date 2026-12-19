@@ -633,7 +633,10 @@ pub fn encode_request_json_strict_schema(
     config: &Config,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
     encode_request_json(request, config)?;
-    let planned = strict_planned_request(request)?;
+    let (planned, refusal_losses) = strict_planned_request(request)?;
+    let Some(planned) = planned else {
+        return Ok((None, refusal_losses));
+    };
     let (wire, losses) = encode_request_json(&planned, config)?;
     let wire = splice_interactions_schema_text(&planned, wire)?;
     Ok((Some(wire), losses))
@@ -655,22 +658,28 @@ pub fn encode_request_json_strict_schema_with_signatures(
         )
         .map_err(|err| Error::new(err.to_string()))?;
     encode_request_json_impl(request, gate.as_ref(), config)?;
-    let planned = strict_planned_request(request)?;
+    let (planned, refusal_losses) = strict_planned_request(request)?;
+    let Some(planned) = planned else {
+        return Ok((None, refusal_losses));
+    };
     let (wire, losses) = encode_request_json_impl(&planned, gate.as_ref(), config)?;
     let wire = splice_interactions_schema_text(&planned, wire)?;
     Ok((Some(wire), losses))
 }
 
 /// The planned request the strict entry splices verified schema text against.
-fn strict_planned_request(request: &Request) -> Result<Request, Error> {
+/// A refused plan (`None`) carries only its refusal losses (spec/24 N-SC-2).
+fn strict_planned_request(request: &Request) -> Result<(Option<Request>, Vec<Loss>), Error> {
     let plan = oxa_ir::plan_strict_request(
         request,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
         &oxa_ir::StrictOptions::default(),
     )
     .map_err(|err| Error::new(format!("interactions: {err}")))?;
-    plan.request
-        .ok_or_else(|| Error::new("interactions: strict plan refused without an error"))
+    if plan.request.is_none() {
+        return Ok((None, plan.losses));
+    }
+    Ok((plan.request, Vec::new()))
 }
 
 /// Writes each planned tool schema's verified source text back into the
