@@ -299,6 +299,22 @@ class SignatureIrTest(unittest.TestCase):
         self.assertEqual(signature, "")
         self.assertIsNone(loss)
 
+    def test_non_string_signature_is_a_structural_error(self) -> None:
+        for signature in (5, True, {"a": 1}, ["a"]):
+            with self.subTest(signature=signature):
+                block = tool_use("call_1", "weather", "{}", signature)
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    bind_signature(
+                        SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                        request_signature_ref(1, 0),
+                        block,
+                    )
+                gate = SignatureGate(
+                    SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini", [], None
+                )
+                with self.assertRaisesRegex(ValueError, "signature must be a string"):
+                    gate.resolve(request_signature_ref(1, 0), block, "messages[1].content[0]")
+
     def test_diagnostics_never_carry_signature_text(self) -> None:
         block = tool_use("call_1", "weather", '{"city":"Paris"}', "SIG_TOOL")
         binding = bind_signature(

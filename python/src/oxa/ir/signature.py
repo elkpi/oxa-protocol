@@ -122,9 +122,16 @@ def call_fingerprint(name: str, input_text: str) -> str:
 
 
 def block_signature(block: Block) -> str:
-    """The non-empty signature of a supported host block, or ``""``."""
+    """The non-empty signature of a supported host block, or ``""``.
+
+    A non-string signature is a structural error: it can never be carried,
+    fingerprinted, or replayed (spec/01 §3.4).
+    """
     if isinstance(block, (TextBlock, ThinkingBlock, ToolUseBlock)):
-        return block.signature or ""
+        signature = block.signature
+        if signature is not None and not isinstance(signature, str):
+            raise ValueError("ir: signature must be a string")
+        return signature or ""
     return ""
 
 
