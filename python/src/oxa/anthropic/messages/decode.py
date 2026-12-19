@@ -36,6 +36,7 @@ from oxa.ir import (
     LOSS_UNMAPPED_VALUE,
     ROLE_ASSISTANT,
     ROLE_USER,
+    SIGNATURE_ORIGIN_ANTHROPIC,
     STOP_END_TURN,
     STOP_MAX_TOKENS,
     STOP_OTHER,
@@ -50,9 +51,11 @@ from oxa.ir import (
     ResponseFormatJsonSchema,
     Request,
     Response,
+    SignatureBinding,
     TextBlock,
     Tool,
     Usage,
+    response_signature_bindings,
 )
 from oxa.ir.native import (
     NATIVE_KIND_CACHE_CONTROL,
@@ -508,3 +511,23 @@ def decode_request_json(raw_text: str, table: Table | None = None) -> tuple[Requ
 def decode_response_json(raw_text: str, table: Table | None = None) -> tuple[Response, list[Loss]]:
     document = RawDocument(raw_text)
     return decode_response(document.data, document, table)
+
+
+def decode_response_with_signature_bindings(
+    wire: dict[str, Any],
+    raw_text: str = "",
+    table: Table | None = None,
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response`` plus native Anthropic thinking signature bindings."""
+    response, losses = decode_response(wire, raw_text, table)
+    bindings = response_signature_bindings(response, SIGNATURE_ORIGIN_ANTHROPIC)
+    return response, bindings, losses
+
+
+def decode_response_json_with_signature_bindings(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response_json`` plus native Anthropic thinking signature bindings."""
+    response, losses = decode_response_json(raw_text, table)
+    bindings = response_signature_bindings(response, SIGNATURE_ORIGIN_ANTHROPIC)
+    return response, bindings, losses
