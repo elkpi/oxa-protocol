@@ -267,6 +267,24 @@ void encode_gate_tests() {
     CHECK(strict_rejected->value.has_value());
     CHECK(strict_rejected->losses.size() == 1);
     CHECK(json::serialize(*strict_rejected->value).find("SIG_CALL") == std::string::npos);
+
+    // A checked strict encode keeps only the refusal losses when the schema is
+    // refused.
+    Request refused_req;
+    refused_req.model = "m";
+    refused_req.messages.push_back(Message{"user", {Block{TextBlock{"q"}}}});
+    Tool bad_tool;
+    bad_tool.name = "t";
+    bad_tool.input_schema =
+        parse_json(R"({"type":"object","properties":{"q":{"const":"x"}}})");
+    refused_req.tools = std::vector<Tool>{bad_tool};
+    Options refused_opts;
+    refused_opts.signatures.bindings = std::vector<SignatureBinding>{};
+    auto refused = google::gemini::encode_request_strict_schema(refused_req, refused_opts);
+    CHECK_MSG(refused.ok(), std::string(refused.status().message()));
+    CHECK(!refused->value.has_value());
+    CHECK(!refused->losses.empty());
+    CHECK(refused->losses[0].reason == "unsupported-semantic");
 }
 
 void empty_signature_tests() {
@@ -364,6 +382,30 @@ void null_signature_tests() {
     CHECK(decoder.flush().ok());
     CHECK(decoder.signature_bindings().empty());
     CHECK(decoder.losses().empty());
+
+    StreamDecoder call_decoder(opts);
+    auto call_first = call_decoder.feed(std::string_view(
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",)"
+        R"("parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":null}]}}]})"));
+    CHECK_MSG(call_first.ok(), std::string(call_first.status().message()));
+    auto call_finish = call_decoder.feed(std::string_view(
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]})"));
+    CHECK_MSG(call_finish.ok(), std::string(call_finish.status().message()));
+    CHECK(call_decoder.flush().ok());
+    CHECK(call_decoder.signature_bindings().empty());
+    CHECK(call_decoder.losses().empty());
+    bool saw_call = false;
+    for (const auto* events : {&*call_first, &*call_finish}) {
+        for (const auto& event : *events) {
+            const auto* start = std::get_if<ContentBlockStart>(&event);
+            if (start == nullptr) continue;
+            const auto* tool = std::get_if<ToolUseBlock>(&start->block);
+            if (tool == nullptr) continue;
+            saw_call = true;
+            CHECK(!tool->signature.has_value());
+        }
+    }
+    CHECK(saw_call);
 }
 
 }  // namespace
