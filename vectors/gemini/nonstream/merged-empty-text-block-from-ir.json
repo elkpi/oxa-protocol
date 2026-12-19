@@ -1,0 +1,66 @@
+{
+  "name": "gemini.nonstream.merged-empty-text-block-from-ir",
+  "description": "Adjacent assistant messages merge (N-GM-20); each sole empty unsigned text block is omitted once the merged message has more than one block (N-GM-26).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Q"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": ""
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": ""
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Q"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": []
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request"
+  ]
+}

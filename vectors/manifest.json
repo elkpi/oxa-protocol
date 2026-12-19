@@ -6666,6 +6666,14 @@
       "sha256": "d21d7afefa2e97239b33ff8a0c0de3e4a26ea541803976039c667b3de3238525"
     },
     {
+      "name": "gemini.nonstream.merged-empty-text-block-from-ir",
+      "file": "gemini/nonstream/merged-empty-text-block-from-ir.json",
+      "tags": [
+        "request"
+      ],
+      "sha256": "3dd67bedebaf48d86ed3eb69efd1f03375ef3722639750112580efedfcf6c3c8"
+    },
+    {
       "name": "gemini.nonstream.multimodal-request-from-ir",
       "file": "gemini/nonstream/multimodal-request-from-ir.json",
       "tags": [
