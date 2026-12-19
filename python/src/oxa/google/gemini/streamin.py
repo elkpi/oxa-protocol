@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from oxa._wire import RawDocument
@@ -45,6 +46,23 @@ class GeminiStreamError(ValueError):
     pass
 
 
+@dataclass(slots=True)
+class _GeminiSnapshot:
+    id: str
+    model: str
+    started: bool
+    done: bool
+    next_index: int
+    open_index: int
+    open_kind: str
+    buffered: list[tuple[str, str, str, str]]
+    skipped_calls: set[str]
+    used_call_ids: set[str]
+    usage: Usage
+    losses: list[Loss]
+    loss_seen: set[str]
+
+
 class StreamDecoder:
     """Incrementally converts Gemini response chunks into ordered IR events."""
 
@@ -84,9 +102,48 @@ class StreamDecoder:
         document = RawDocument(raw_text)
         return self.feed(document.data, document.text)
 
+    def _snapshot(self) -> _GeminiSnapshot:
+        return _GeminiSnapshot(
+            id=self._id,
+            model=self._model,
+            started=self._started,
+            done=self._done,
+            next_index=self._next_index,
+            open_index=self._open_index,
+            open_kind=self._open_kind,
+            buffered=list(self._buffered),
+            skipped_calls=set(self._skipped_calls),
+            used_call_ids=set(self._used_call_ids),
+            usage=self._usage,
+            losses=list(self._losses),
+            loss_seen=set(self._loss_seen),
+        )
+
+    def _restore(self, snapshot: _GeminiSnapshot) -> None:
+        self._id = snapshot.id
+        self._model = snapshot.model
+        self._started = snapshot.started
+        self._done = snapshot.done
+        self._next_index = snapshot.next_index
+        self._open_index = snapshot.open_index
+        self._open_kind = snapshot.open_kind
+        self._buffered = snapshot.buffered
+        self._skipped_calls = snapshot.skipped_calls
+        self._used_call_ids = snapshot.used_call_ids
+        self._usage = snapshot.usage
+        self._losses = snapshot.losses
+        self._loss_seen = snapshot.loss_seen
+
     def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
+        """Pushes one parsed chunk. A failed chunk commits nothing so the
+        caller can correct and retry (spec/20 §2.6)."""
         document = RawDocument(raw_text) if raw_text else None
-        events = self._feed(chunk, document)
+        snapshot = self._snapshot()
+        try:
+            events = self._feed(chunk, document)
+        except Exception:
+            self._restore(snapshot)
+            raise
         if self._signature_collector is not None:
             self._signature_collector.observe(events)
         return events
