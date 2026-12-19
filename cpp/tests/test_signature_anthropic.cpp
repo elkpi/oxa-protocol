@@ -285,7 +285,7 @@ void encode_tests() {
     Tool bad_tool;
     bad_tool.name = "t";
     bad_tool.input_schema =
-        parse_json(R"({"type":"object","properties":{"q":{"const":"x"}}})");
+        parse_json(R"({"type":"object","propertyOrdering":["a"]})");
     refused_req.tools = std::vector<Tool>{bad_tool};
     Options refused_opts;
     refused_opts.signatures.bindings = std::vector<SignatureBinding>{};
