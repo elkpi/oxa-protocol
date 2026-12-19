@@ -249,6 +249,24 @@ void encode_tests() {
     CHECK(strict_rejected->value.has_value());
     CHECK(strict_rejected->losses.size() == 1);
     CHECK(json::serialize(*strict_rejected->value).find("IX_SIG") == std::string::npos);
+
+    // A checked strict encode keeps only the refusal losses when the schema is
+    // refused.
+    Request refused_req;
+    refused_req.model = "m";
+    refused_req.messages.push_back(Message{"user", {Block{TextBlock{"q"}}}});
+    Tool bad_tool;
+    bad_tool.name = "t";
+    bad_tool.input_schema =
+        parse_json(R"({"type":"object","properties":{"q":{"const":"x"}}})");
+    refused_req.tools = std::vector<Tool>{bad_tool};
+    Options refused_opts;
+    refused_opts.signatures.bindings = std::vector<SignatureBinding>{};
+    auto refused = interactions::encode_request_strict_schema(refused_req, refused_opts);
+    CHECK_MSG(refused.ok(), std::string(refused.status().message()));
+    CHECK(!refused->value.has_value());
+    CHECK(!refused->losses.empty());
+    CHECK(refused->losses[0].reason == "unsupported-semantic");
 }
 
 }  // namespace

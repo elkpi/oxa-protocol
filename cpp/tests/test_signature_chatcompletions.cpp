@@ -346,6 +346,19 @@ void encode_tests() {
     CHECK(!refused->value.has_value());
     CHECK(!refused->losses.empty());
     CHECK(refused->losses[0].reason == "unsupported-semantic");
+
+    // Face validation still runs before the signature gate is built.
+    CompactionBlock invalid_compaction;
+    invalid_compaction.content = json::Value::string("");
+    Request precedence_req;
+    precedence_req.model = "m";
+    precedence_req.messages.push_back(Message{"user", {Block{invalid_compaction}}});
+    precedence_req.messages.push_back(Message{"user", {Block{ToolResultBlock{"c1", {}}}}});
+    auto precedence =
+        chatcompletions::encode_request_strict_schema(precedence_req, refused_opts);
+    CHECK(!precedence.ok());
+    CHECK(precedence.status().message().find("invalid compaction content") !=
+          std::string_view::npos);
 }
 
 void staged_rollback_tests() {
