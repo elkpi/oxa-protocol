@@ -730,6 +730,20 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         self.assertEqual(produced, [])
         self.assertEqual(losses, [])
 
+    def test_duplicate_synthetic_ids_across_turns_are_structural(self) -> None:
+        raw = (
+            '{"specVersion":"0.3.0","model":"m","messages":['
+            '{"role":"user","content":[{"type":"text","text":"Q"}]},'
+            '{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"weather","input":"{}"}]},'
+            '{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"A"}]}]},'
+            '{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"clock","input":"{}"}]},'
+            '{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"B"}]}]}'
+            "]}"
+        )
+        request = load_request(raw)
+        with self.assertRaisesRegex(Exception, "duplicate tool-use id"):
+            encode_request(request)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -491,3 +491,25 @@ fn gate_keeps_the_unsigned_first_call_warning() {
             .is_none()
     );
 }
+
+#[test]
+fn duplicate_synthetic_ids_across_turns_are_structural() {
+    // Each id-less GenerateContent turn synthesizes gemini_call_0_0; a
+    // history that reuses it across turns cannot be addressed by id.
+    let request = oxa_ir::request_from_json(
+        r#"{"specVersion":"0.3.0","model":"m","messages":[
+          {"role":"user","content":[{"type":"text","text":"Q"}]},
+          {"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"weather","input":"{}"}]},
+          {"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"A"}]}]},
+          {"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"clock","input":"{}"}]},
+          {"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"B"}]}]}
+        ]}"#,
+    )
+    .expect("request");
+    let error = oxa_gemini::encode_request_json(&request, &Config::default())
+        .expect_err("duplicate synthesized ids must be structural");
+    assert!(
+        error.to_string().contains("duplicate tool-use id"),
+        "{error}"
+    );
+}

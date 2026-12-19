@@ -148,3 +148,14 @@ func TestGeminiFailedBatchCanBeRetried(t *testing.T) {
 		t.Fatal("unexpected losses")
 	}
 }
+
+func TestGeminiDuplicateSyntheticToolIDAcrossTurns(t *testing.T) {
+	raw := []byte(`{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"Q"}]},{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"weather","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"A"}]}]},{"role":"assistant","content":[{"type":"tool_use","id":"gemini_call_0_0","name":"clock","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"gemini_call_0_0","content":[{"type":"text","text":"B"}]}]}]}`)
+	request, err := ir.UnmarshalRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EncodeRequestJSON(request); err == nil || !strings.Contains(err.Error(), "duplicate tool-use id") {
+		t.Fatalf("expected duplicate tool-use id error, got %v", err)
+	}
+}
