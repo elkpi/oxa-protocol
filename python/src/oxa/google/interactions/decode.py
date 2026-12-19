@@ -7,7 +7,7 @@ from typing import Any
 
 from oxa._wire import CarrierMode, RawDocument, RawJSONObject, parse_path
 from oxa.ir.loss import Loss
-from oxa.ir.signature import (
+from oxa.ir import (
     SIGNATURE_ORIGIN_INTERACTIONS,
     SignatureBinding,
     response_signature_bindings,

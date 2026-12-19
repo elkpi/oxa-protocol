@@ -54,7 +54,7 @@ from oxa.ir import (
 from oxa.ir import (
     Message as IrMessage,
 )
-from oxa.ir.signature import resolve_signature
+from oxa.ir import resolve_signature
 from oxa.openai.chatcompletions.constants import (
     CONTENT_PART_TYPE_IMAGE_URL,
     CONTENT_PART_TYPE_TEXT,

@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from oxa._metadata import encode_anthropic_metadata
-from oxa.ir.signature import checked_request_gate, resolve_signature
+from oxa.ir import checked_request_gate, resolve_signature
 from oxa.anthropic.messages.constants import (
     BLOCK_TYPE_DOCUMENT,
     BLOCK_TYPE_IMAGE,

@@ -47,7 +47,7 @@ from oxa.ir import (
     request_signature_ref,
 )
 from oxa.ir.native import audio_native_omission_losses, validate_native_request
-from oxa.ir.signature import checked_request_gate, resolve_signature
+from oxa.ir import checked_request_gate, resolve_signature
 from oxa.modelmap import Table
 
 
