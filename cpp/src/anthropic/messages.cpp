@@ -389,7 +389,10 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                                        ? thinking_value->as_string()
                                        : "";
             ir::ThinkingBlock block{std::move(thinking), std::nullopt};
-            if (const auto* signature = item.find("signature"); signature && signature->is_string()) {
+            if (const auto* signature = item.find("signature")) {
+                if (!signature->is_string()) {
+                    return invalid_argument("anthropic: " + block_path + ".signature must be a string");
+                }
                 block.signature = signature->as_string();
             }
             blocks.push_back(std::move(block));
@@ -1191,6 +1194,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
     OXA_RETURN_IF_ERROR(ir::validate_native_request(req));
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
+                                                    "anthropic", opts.signatures));
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_ant_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -1568,15 +1574,31 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     }
                     content_arr.push_back(std::move(bw));
                 } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&b)) {
+                    const std::string block_path =
+                        "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]";
+                    std::optional<std::string> signature = thinking->signature;
+                    bool rejected = false;
+                    if (signature_gate.active) {
+                        const auto resolved = signature_gate.resolve(
+                            ir::request_signature_ref(static_cast<std::int64_t>(i),
+                                                      static_cast<std::int64_t>(bi)),
+                            b, block_path);
+                        if (resolved.loss.has_value()) {
+                            losses.push_back(*resolved.loss);
+                            rejected = true;
+                        }
+                        signature = resolved.signature.empty()
+                                        ? std::nullopt
+                                        : std::optional<std::string>(resolved.signature);
+                    }
                     json::Value bw = json::Value::object();
                     bw.set("type", json::Value::string("thinking"));
                     bw.set("thinking", json::Value::string(thinking->thinking));
-                    if (thinking->signature.has_value() && !thinking->signature->empty()) {
-                        bw.set("signature", json::Value::string(*thinking->signature));
-                    } else {
+                    if (signature.has_value() && !signature->empty()) {
+                        bw.set("signature", json::Value::string(*signature));
+                    } else if (!rejected) {
                         losses.push_back(make_ant_loss(
-                            "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
-                            "signature", ir::LOSS_DEGRADED,
+                            block_path, "signature", ir::LOSS_DEGRADED,
                             "unsigned thinking block; Anthropic may reject on replay"));
                     }
                     if (auto cc = get_block_cache_control(thinking->native)) {
@@ -2083,6 +2105,21 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
     return decode_response(v, opts);
 }
 
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    auto bindings = ir::response_signature_bindings(conversion.value,
+                                                    ir::SIGNATURE_ORIGIN_ANTHROPIC);
+    return ir::SignatureConversion<ir::Response>{std::move(conversion.value), std::move(bindings),
+                                                 std::move(conversion.losses)};
+}
+
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(json::Value v, json::parse(wire_json));
+    return decode_response_with_signature_bindings(v, opts);
+}
+
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts) {
     std::vector<ir::Loss> losses;
@@ -2292,7 +2329,16 @@ StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
 
 // ---- StreamDecoder --------------------------------------------------------
 
-StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {}
+StreamDecoder::StreamDecoder(Options opts) : opts_(std::move(opts)) {
+    if (opts_.signatures.bindings.has_value()) {
+        collector_.emplace(std::string(ir::SIGNATURE_ORIGIN_ANTHROPIC));
+    }
+}
+
+std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
+    if (!collector_.has_value()) return {};
+    return collector_->bindings();
+}
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
@@ -2302,6 +2348,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     produced = detail::audit_wire(event, "event", wire_profile(), std::move(produced));
     losses_.resize(before);
     losses_.insert(losses_.end(), produced.begin(), produced.end());
+    if (collector_.has_value()) collector_->observe(*result);
     return result;
 }
 
@@ -2349,10 +2396,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             return invalid_argument("anthropic: content_block_start index " + std::to_string(idx) +
                                     ", want " + std::to_string(next_index_));
         }
-        next_index_++;
 
         const auto* cb = chunk.find("content_block");
         if (!cb || !cb->is_object()) {
+            next_index_++;
             skipped_.insert(idx);
             skipped_open_ = true;
             losses_.push_back(make_ant_loss(
@@ -2372,6 +2419,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (id.empty()) return invalid_argument("anthropic: content_block_start tool_use id is required");
             if (name.empty()) return invalid_argument("anthropic: content_block_start tool_use name is required");
 
+            next_index_++;
             block_open_ = true;
             open_tool_ = true;
             open_thinking_ = false;
@@ -2394,6 +2442,16 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         if (btype == BLOCK_TYPE_THINKING) {
+            std::optional<std::string> signature;
+            if (const auto* sig = cb->find("signature")) {
+                if (!sig->is_string()) {
+                    return invalid_argument(
+                        "anthropic: content_block_start[" + std::to_string(idx) +
+                        "].content_block.signature must be a string");
+                }
+                signature = sig->as_string();
+            }
+            next_index_++;
             block_open_ = true;
             open_tool_ = false;
             open_thinking_ = true;
@@ -2404,10 +2462,6 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             std::string thinking;
             if (const auto* text = cb->find("thinking"); text && text->is_string()) {
                 thinking = text->as_string();
-            }
-            std::optional<std::string> signature;
-            if (const auto* sig = cb->find("signature"); sig && sig->is_string()) {
-                signature = sig->as_string();
             }
             events.push_back(ir::ContentBlockStart{
                 open_ir_index_, ir::ThinkingBlock{std::move(thinking), std::move(signature)}});
@@ -2420,6 +2474,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 return invalid_argument("anthropic: content_block_start[" + std::to_string(idx) + "].content_block.data is required");
             }
             std::string data = dv->as_string();
+            next_index_++;
             block_open_ = true;
             open_tool_ = false;
             open_thinking_ = false;
@@ -2431,12 +2486,6 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         if (btype == "text") {
-            block_open_ = true;
-            open_tool_ = false;
-            open_thinking_ = false;
-            open_redacted_ = false;
-            open_index_ = idx;
-            open_ir_index_ = next_ir_index_++;
             std::string text;
             if (const auto* tv = cb->find("text"); tv && tv->is_string()) text = tv->as_string();
             std::optional<std::vector<ir::TextCitation>> cites;
@@ -2445,6 +2494,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 OXA_ASSIGN_OR_RETURN(cites, decode_text_citations(cv, "content_block_start[" + std::to_string(idx) + "].content_block.citations", cite_losses));
                 for (auto& l : cite_losses) losses_.push_back(std::move(l));
             }
+            next_index_++;
+            block_open_ = true;
+            open_tool_ = false;
+            open_thinking_ = false;
+            open_redacted_ = false;
+            open_index_ = idx;
+            open_ir_index_ = next_ir_index_++;
             ir::TextBlock tb{std::move(text)};
             tb.citations = std::move(cites);
             events.push_back(ir::ContentBlockStart{open_ir_index_, std::move(tb)});
@@ -2452,6 +2508,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
 
         // Unknown block type
+        next_index_++;
         skipped_.insert(idx);
         skipped_open_ = true;
         losses_.push_back(make_ant_loss(

@@ -64,6 +64,9 @@ struct Options {
     // spec/20 §2.2: opt streaming entries into the non-document terminal
     // companion; ignored by non-streaming entries.
     bool terminal_facts = false;
+    // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
+    // declaration. Off by default; legacy entries are unchanged.
+    ir::SignatureOptions signatures;
 };
 
 // Non-streaming converters (spec/12 §4).
@@ -84,6 +87,12 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
                                                   const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
+// Explicit decode entries that also return the native Anthropic thinking
+// signature bindings (spec/01 §3.10).
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts = {});
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts = {});
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
@@ -104,11 +113,15 @@ public:
     StatusOr<std::vector<ir::Event>> feed(std::string_view wire_json);
     StatusOr<std::vector<ir::Event>> flush();
     const std::vector<ir::Loss>& losses() const noexcept { return losses_; }
+    // A caller-owned snapshot of closed-block bindings collected so far
+    // (spec/20 §2.6). Empty unless signatures.bindings is set.
+    std::vector<ir::SignatureBinding> signature_bindings() const;
 
 private:
     StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& event);
     Options opts_;
     std::vector<ir::Loss> losses_;
+    std::optional<ir::SignatureCollector> collector_;
     bool started_ = false;
     std::string id_;
     std::string model_;

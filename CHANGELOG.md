@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserve a signed GenerateContent tool turn. Unverified or mismatched
   credentials are omitted with a loss per block. Default behavior and IR
   JSON remain unchanged. See [the Go guide](go/README.md#签名工具回合).
-  TypeScript, Rust, and Python expose the same explicit bindings and checked
+  TypeScript, Rust, Python, and C++ expose the same explicit bindings and checked
   request entries.
 
 - Strict schema encoding (spec/24) on Chat Completions, Responses, Anthropic

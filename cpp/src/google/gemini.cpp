@@ -1075,4 +1075,19 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json, c
     return decode_response(wire, opts);
 }
 
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire, opts));
+    auto bindings = ir::response_signature_bindings(conversion.value,
+                                                    ir::SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    return ir::SignatureConversion<ir::Response>{std::move(conversion.value), std::move(bindings),
+                                                 std::move(conversion.losses)};
+}
+
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto wire, json::parse(wire_json));
+    return decode_response_with_signature_bindings(wire, opts);
+}
+
 }  // namespace oxa::google::gemini
