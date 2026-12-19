@@ -30,7 +30,6 @@ from oxa.ir import (
     ResponseFormatText,
     SignatureBinding,
     SignatureGate,
-    SignatureOptions,
     SignatureOrigin,
     ToolResultBlock,
     Terminal,
@@ -48,6 +47,7 @@ from oxa.ir import (
     ROLE_USER as IR_ROLE_USER,
 )
 from oxa.modelmap import Table
+from oxa.ir.signature import checked_request_gate
 from oxa.openai.chatcompletions.constants import (
     FINISH_REASON_CONTENT_FILTER,
     FINISH_REASON_LENGTH,
@@ -74,14 +74,12 @@ def _build_signature_gate(
     signature_bindings: Sequence[SignatureBinding] | None,
     expected_signature_origin: SignatureOrigin | None,
 ) -> SignatureGate | None:
-    options = SignatureOptions(
-        bindings=None if signature_bindings is None else tuple(signature_bindings),
-        expected_origin=expected_signature_origin,
-    )
-    if not options.enabled:
-        return None
-    return options.request_gate(
-        req, SIGNATURE_ORIGIN_GENERATE_CONTENT, "chatcompletions"
+    return checked_request_gate(
+        req,
+        SIGNATURE_ORIGIN_GENERATE_CONTENT,
+        "chatcompletions",
+        signature_bindings,
+        expected_signature_origin,
     )
 
 

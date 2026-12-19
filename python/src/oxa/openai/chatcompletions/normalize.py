@@ -54,6 +54,7 @@ from oxa.ir import (
 from oxa.ir import (
     Message as IrMessage,
 )
+from oxa.ir.signature import resolve_signature
 from oxa.openai.chatcompletions.constants import (
     CONTENT_PART_TYPE_IMAGE_URL,
     CONTENT_PART_TYPE_TEXT,
@@ -822,14 +823,14 @@ def encode_assistant_message(
             if block.signature:
                 if gemini_compat_output:
                     if signature_gate is not None:
-                        resolved, gate_loss = signature_gate.resolve(
+                        resolved, _rejected = resolve_signature(
+                            signature_gate,
                             request_signature_ref(message_index, index),
                             block,
                             f"{path}[{index}]",
+                            losses,
                         )
-                        if gate_loss is not None:
-                            losses.append(gate_loss)
-                        elif resolved:
+                        if resolved:
                             call["extra_content"] = {
                                 "google": {"thought_signature": resolved}
                             }

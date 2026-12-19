@@ -31,7 +31,6 @@ from oxa.ir import (
     ResponseFormatJsonSchema,
     SignatureBinding,
     SignatureGate,
-    SignatureOptions,
     SignatureOrigin,
     SignatureRef,
     TextBlock,
@@ -48,6 +47,7 @@ from oxa.ir import (
     request_signature_ref,
 )
 from oxa.ir.native import audio_native_omission_losses, validate_native_request
+from oxa.ir.signature import checked_request_gate, resolve_signature
 from oxa.modelmap import Table
 
 
@@ -133,9 +133,7 @@ def _gate_signature(
     candidate = refs[index] if refs is not None and index < len(refs) else None
     if candidate is not None:
         ref = candidate
-    resolved, gate_loss = gate.resolve(ref, block, loc)
-    if gate_loss is not None:
-        losses.append(gate_loss)
+    resolved, _rejected = resolve_signature(gate, ref, block, loc, losses)
     return resolved if resolved else None
 
 
@@ -665,15 +663,13 @@ def _build_signature_gate(
     signature_bindings: Sequence[SignatureBinding] | None,
     expected_signature_origin: SignatureOrigin | None,
 ) -> SignatureGate | None:
-    options = SignatureOptions(
-        bindings=None if signature_bindings is None else tuple(signature_bindings),
-        expected_origin=expected_signature_origin,
-    )
-    if not options.enabled:
-        return None
     try:
-        return options.request_gate(
-            req, SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini"
+        return checked_request_gate(
+            req,
+            SIGNATURE_ORIGIN_GENERATE_CONTENT,
+            "gemini",
+            signature_bindings,
+            expected_signature_origin,
         )
     except ValueError as error:
         raise GeminiEncodeError(str(error)) from error
