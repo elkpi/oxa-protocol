@@ -495,18 +495,20 @@ def audit_feed(face: str):
                 if is_skipped:
                     audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
                 self._losses[before:] = _merge(self._losses[before:], audited, positions)
-                finish_extensions = getattr(self, "_finish_tool_extensions", None)
-                if finish_extensions is not None:
-                    finish_extensions(before)
-                observe_feed = getattr(self, "_observe_feed", None)
-                if observe_feed is not None:
-                    observe_feed(events)
-                return events
             except Exception:
                 if begin_feed is not None:
                     restore_feed = getattr(self, "_restore_feed", None)
                     if restore_feed is not None:
                         restore_feed(snapshot)
                 raise
+            # Post-commit steps run after the rollback scope, matching Go's
+            # Feed: the snapshot only has to cover the feed body itself.
+            finish_extensions = getattr(self, "_finish_tool_extensions", None)
+            if finish_extensions is not None:
+                finish_extensions(before)
+            observe_feed = getattr(self, "_observe_feed", None)
+            if observe_feed is not None:
+                observe_feed(events)
+            return events
         return feed
     return decorate
