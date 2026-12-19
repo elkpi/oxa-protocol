@@ -64,7 +64,7 @@ const json::Value* first_tool_call(const json::Value& wire) {
 
 void decode_tests() {
     const auto wire = parse_json(
-        R"({"id":"c","model":"m","choices":[{"index":0,"message":{"role":"assistant",)"
+        R"({"id":"c","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok",)"
         R"("tool_calls":[{"id":"call_1","type":"function",)"
         R"("function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"},)"
         R"("extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]},)"
