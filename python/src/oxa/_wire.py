@@ -476,6 +476,8 @@ def audit_feed(face: str):
             idx = wire.get("index")
             is_skipped = idx in skipped_indexes if idx is not None else False
             before = len(self._losses)
+            begin_feed = getattr(self, "_begin_feed", None)
+            snapshot = begin_feed() if begin_feed is not None else None
             try:
                 events = function(self, wire, document or "")
                 absorbed = tuple(getattr(self, "_skipped_tool_positions", ()))
@@ -493,13 +495,18 @@ def audit_feed(face: str):
                 if is_skipped:
                     audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
                 self._losses[before:] = _merge(self._losses[before:], audited, positions)
+                finish_extensions = getattr(self, "_finish_tool_extensions", None)
+                if finish_extensions is not None:
+                    finish_extensions(before)
                 observe_feed = getattr(self, "_observe_feed", None)
                 if observe_feed is not None:
                     observe_feed(events)
                 return events
-            finally:
-                finish_extensions = getattr(self, "_finish_tool_extensions", None)
-                if finish_extensions is not None:
-                    finish_extensions(before)
+            except Exception:
+                if begin_feed is not None:
+                    restore_feed = getattr(self, "_restore_feed", None)
+                    if restore_feed is not None:
+                        restore_feed(snapshot)
+                raise
         return feed
     return decorate

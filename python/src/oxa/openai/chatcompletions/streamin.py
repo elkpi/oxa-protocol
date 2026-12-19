@@ -67,6 +67,45 @@ def _tool_extension_loss(path: str) -> Loss:
                 "unrecognized extra_content shape; only google.thought_signature is modeled")
 
 
+@dataclass(slots=True)
+class _StreamToolCallSnapshot:
+    id: str
+    name: str
+    fragments_len: int
+    skipped: bool
+    tool_type: str
+    signature: str
+    extensions: list[_ToolExtensionOccurrence]
+    dirty: bool
+
+
+@dataclass(slots=True)
+class _ChatSnapshot:
+    losses: list[Loss]
+    skipped_tool_positions: list[str]
+    tool_call_shapes: dict[tuple[str | int, ...], str]
+    staged_extensions: dict[str, _StreamToolCall]
+    resolution_queue: list[_StreamToolCall]
+    hidden: set[int]
+    hidden_refs: dict[int, Loss]
+    fresh: list[tuple[int, Loss]]
+    fresh_seen: set[int]
+    dropped_paths: list[str]
+    started: bool
+    role: str
+    thinking_open: bool
+    thinking_index: int
+    text_open: bool
+    text_index: int
+    next_ir_index: int
+    id: str
+    model: str
+    finish_seen: bool
+    stop: str | None
+    usage: Usage | None
+    tool_calls: list[tuple[_StreamToolCall, _StreamToolCallSnapshot]]
+
+
 class StreamDecoder:
     """Incrementally converts a Chat Completions chunk stream into IR events."""
 
@@ -155,6 +194,84 @@ class StreamDecoder:
                 self._signature_collector = SignatureCollector(origin)
         if self._signature_collector is not None:
             self._signature_collector.observe(events)
+
+    def _begin_feed(self) -> _ChatSnapshot:
+        return _ChatSnapshot(
+            losses=list(self._losses),
+            skipped_tool_positions=list(self._skipped_tool_positions),
+            tool_call_shapes=dict(self._tool_call_shapes),
+            staged_extensions=dict(self._staged_extensions),
+            resolution_queue=list(self._resolution_queue),
+            hidden=set(self._hidden),
+            hidden_refs=dict(self._hidden_refs),
+            fresh=list(self._fresh),
+            fresh_seen=set(self._fresh_seen),
+            dropped_paths=list(self._dropped_paths),
+            started=self._started,
+            role=self._role,
+            thinking_open=self._thinking_open,
+            thinking_index=self._thinking_index,
+            text_open=self._text_open,
+            text_index=self._text_index,
+            next_ir_index=self._next_ir_index,
+            id=self._id,
+            model=self._model,
+            finish_seen=self._finish_seen,
+            stop=self._stop,
+            usage=self._usage,
+            tool_calls=[
+                (
+                    record,
+                    _StreamToolCallSnapshot(
+                        id=record.id,
+                        name=record.name,
+                        fragments_len=len(record.fragments),
+                        skipped=record.skipped,
+                        tool_type=record.tool_type,
+                        signature=record.signature,
+                        extensions=list(record.extensions),
+                        dirty=record.dirty,
+                    ),
+                )
+                for record in self._tool_calls
+            ],
+        )
+
+    def _restore_feed(self, snapshot: _ChatSnapshot | None) -> None:
+        assert snapshot is not None
+        self._losses = list(snapshot.losses)
+        self._skipped_tool_positions = list(snapshot.skipped_tool_positions)
+        self._tool_call_shapes = dict(snapshot.tool_call_shapes)
+        self._staged_extensions = dict(snapshot.staged_extensions)
+        self._resolution_queue = list(snapshot.resolution_queue)
+        self._hidden = set(snapshot.hidden)
+        self._hidden_refs = dict(snapshot.hidden_refs)
+        self._fresh = list(snapshot.fresh)
+        self._fresh_seen = set(snapshot.fresh_seen)
+        self._dropped_paths = list(snapshot.dropped_paths)
+        self._started = snapshot.started
+        self._role = snapshot.role
+        self._thinking_open = snapshot.thinking_open
+        self._thinking_index = snapshot.thinking_index
+        self._text_open = snapshot.text_open
+        self._text_index = snapshot.text_index
+        self._next_ir_index = snapshot.next_ir_index
+        self._id = snapshot.id
+        self._model = snapshot.model
+        self._finish_seen = snapshot.finish_seen
+        self._stop = snapshot.stop
+        self._usage = snapshot.usage
+        self._tool_calls = [record for record, _ in snapshot.tool_calls]
+        for record, saved in snapshot.tool_calls:
+            record.id = saved.id
+            record.name = saved.name
+            del record.fragments[saved.fragments_len:]
+            record.skipped = saved.skipped
+            record.tool_type = saved.tool_type
+            record.signature = saved.signature
+            record.extensions = list(saved.extensions)
+            record.dirty = saved.dirty
+        self._visible = None
 
     def _observe_feed(self, events: list[Event]) -> None:
         self._observe(events)
