@@ -306,6 +306,21 @@ void request_gate_tests() {
         request_signature_gate(request, SIGNATURE_ORIGIN_ANTHROPIC, "anthropic", declared);
     CHECK(decl_gate.ok());
     CHECK(decl_gate->declared);
+
+    // A prepared gate is reused without consulting the options.
+    SignatureOptions other_options;
+    other_options.expected_origin = std::string(SIGNATURE_ORIGIN_INTERACTIONS);
+    auto reused = signature_gate_for(request, SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini",
+                                     other_options, &*empty_gate);
+    CHECK(reused.ok());
+    CHECK(reused->active);
+    CHECK(reused->target == SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    CHECK(!reused->declared);
+    auto built = signature_gate_for(request, SIGNATURE_ORIGIN_GENERATE_CONTENT, "gemini",
+                                    other_options, nullptr);
+    CHECK(built.ok());
+    CHECK(built->declared);
+    CHECK(built->expected == SIGNATURE_ORIGIN_INTERACTIONS);
 }
 
 void tool_pair_tests() {
@@ -428,6 +443,17 @@ void collector_tests() {
     invalid_collector.observe({ContentBlockStart{0, Block{tool_use("c", "f", "{}", "T")}},
                                ContentBlockStop{0}});
     CHECK(invalid_collector.bindings().empty());
+
+    // The checked factory rejects an unrecognized origin.
+    auto made = make_signature_collector(std::string(SIGNATURE_ORIGIN_ANTHROPIC));
+    CHECK_MSG(made.ok(), std::string(made.status().message()));
+    made->observe({ContentBlockStart{0, Block{ThinkingBlock{"p", std::string("S")}}},
+                   ContentBlockStop{0}});
+    CHECK(made->bindings().size() == 1);
+    auto rejected_origin = make_signature_collector(std::string("google"));
+    CHECK(!rejected_origin.ok());
+    CHECK(rejected_origin.status().message().find("invalid signature origin") !=
+          std::string_view::npos);
 }
 
 }  // namespace

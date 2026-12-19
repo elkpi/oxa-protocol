@@ -1191,19 +1191,18 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
     return decode_request(v, opts);
 }
 
-static StatusOr<Conversion<json::Value>> encode_request_with_gate(
-    const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
+static Status validate_face_request(const ir::Request& req) {
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
-    OXA_RETURN_IF_ERROR(ir::validate_native_request(req));
-    ir::SignatureGate signature_gate;
-    if (prepared_gate != nullptr) {
-        signature_gate = *prepared_gate;
-    } else {
-        OXA_ASSIGN_OR_RETURN(signature_gate,
-                             ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
-                                                        "anthropic", opts.signatures));
-    }
+    return ir::validate_native_request(req);
+}
+
+static StatusOr<Conversion<json::Value>> encode_request_with_gate(
+    const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
+    OXA_RETURN_IF_ERROR(validate_face_request(req));
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::signature_gate_for(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
+                                                "anthropic", opts.signatures, prepared_gate));
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_ant_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -2005,6 +2004,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
                                                      std::string_view) {
+    OXA_RETURN_IF_ERROR(validate_face_request(req));
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
                                                     "anthropic", opts.signatures));

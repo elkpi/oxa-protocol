@@ -610,14 +610,9 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& request, const Options& opts, const ir::SignatureGate* prepared_gate) {
-    ir::SignatureGate signature_gate;
-    if (prepared_gate != nullptr) {
-        signature_gate = *prepared_gate;
-    } else {
-        OXA_ASSIGN_OR_RETURN(signature_gate,
-                             ir::request_signature_gate(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
-                                                        "interactions", opts.signatures));
-    }
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::signature_gate_for(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
+                                                "interactions", opts.signatures, prepared_gate));
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
     for (std::size_t i = 0; i < request.messages.size(); ++i) {

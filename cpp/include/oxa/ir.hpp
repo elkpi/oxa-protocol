@@ -809,6 +809,11 @@ StatusOr<SignatureGate> make_signature_gate(std::string_view target,
 StatusOr<SignatureGate> request_signature_gate(const Request& request, std::string_view target,
                                                std::string_view target_name,
                                                const SignatureOptions& options);
+// Reuses a prepared gate when present; otherwise builds the request gate.
+StatusOr<SignatureGate> signature_gate_for(const Request& request, std::string_view target,
+                                           std::string_view target_name,
+                                           const SignatureOptions& options,
+                                           const SignatureGate* prepared_gate);
 
 // Observes successful decoder batches and publishes bindings at
 // content_block_stop only (spec/20 §2.6).
@@ -826,6 +831,9 @@ private:
     std::optional<SignatureBinding> pending_;
     std::vector<SignatureBinding> closed_;
 };
+
+// Checked constructor for caller-supplied origins.
+StatusOr<SignatureCollector> make_signature_collector(std::string origin);
 
 // Explicit decode result: the same value and losses as the default entry plus
 // the non-document signature bindings.
