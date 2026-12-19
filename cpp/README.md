@@ -75,3 +75,27 @@ stream decoder 新增 `feed(std::string_view)`。解析后的 `json::Value` 也�
 `ir::dump_request_checked` 返回 `StatusOr<json::Value>`：先校验工具 strict 的类型适用范围及 native 约束，再用 `ir::load_request` 校验输出，并返回原始输出对象，不改写 schema 等不透明值。推荐直接构造 IR 的调用方使用此入口。
 
 为保持兼容，`ir::dump_request` 仍直接返回 `json::Value`，不提供错误返回值；它保留非法的非 function `strict` 字段，`ir::load_request` 会拒绝该输出。三个 face 的 request encoder 均会执行 `ir::validate_tool_strict`。
+
+## 签名工具回合
+
+显式解码入口 `decode_response_with_signature_bindings`（`json::Value` 与 `std::string_view` overload）返回 `ir::SignatureConversion<ir::Response>{value, bindings, losses}`，`bindings` 按响应块顺序记录非文档的来源绑定。流式解码在 face `Options` 中设置 `signatures.bindings`（空 vector 也可以）即可启用收集；消费 `feed` / `flush` 后用 `signature_bindings()` 读取已完成块的快照。Chat 兼容通道还需在 `signatures.expected_origin` 声明来源。IR JSON 不保存绑定，快照归调用方所有。
+
+```cpp
+auto decoded = oxa::google::gemini::decode_response_with_signature_bindings(raw_json);
+if (!decoded.ok() || !decoded->losses.empty()) {
+    // 检查并处理 loss；需要签名回放的调用方遇到签名 loss 应停止发送。
+}
+const auto assistant = static_cast<std::int64_t>(req.messages.size());
+req.messages.push_back(oxa::ir::Message{"assistant", decoded->value.content});
+req.messages.push_back(oxa::ir::Message{"user", results});
+std::vector<oxa::ir::SignatureBinding> history;
+for (const auto& binding : decoded->bindings) {
+    history.push_back(binding.at(oxa::ir::request_signature_ref(
+        assistant, binding.ref.block_index)));
+}
+oxa::google::gemini::Options opts;
+opts.signatures.bindings = std::move(history);
+auto encoded = oxa::google::gemini::encode_request(req, opts);
+```
+
+设置 `signatures.bindings`（即使为空）或 `signatures.expected_origin` 会启用受检请求编码：仅在原位置解析匹配绑定，未绑定块才可使用 `expected_origin` 声明；未验证、来源不符或已改动的签名会被省略并为每个块记录一条 loss。受检入口与 strict-schema 入口组合使用。`ir::SignatureCollector`、`ir::make_signature_collector`、`ir::SignatureGate` 与 `ir::make_signature_gate` 可直接在 `oxa/ir.hpp` 中使用。默认入口与 IR JSON 保持不变；指纹只用于发现改动，不能鉴别不可信绑定或验证提供方签名。
