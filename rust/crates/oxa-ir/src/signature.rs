@@ -42,6 +42,14 @@ impl SignatureOrigin {
     }
 }
 
+/// A face's accepted signature target: the protocol it replays and the target
+/// label used in loss details (spec/02 §4.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignatureTarget {
+    pub origin: SignatureOrigin,
+    pub name: &'static str,
+}
+
 /// The original IR position of a signed block (spec/01 §3.10). Response
 /// positions use `message_index == -1`; request positions use `>= 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -268,12 +276,10 @@ impl SignatureOptions {
 ///
 /// The probe's value is discarded so a structural error outranks a schema
 /// refusal; a refused plan returns `(None, refusal_losses)` and no document.
-#[allow(clippy::too_many_arguments)]
 pub fn encode_strict_request_with_signatures<W, E>(
     request: &Request,
     options: &SignatureOptions,
-    target: SignatureOrigin,
-    target_name: &str,
+    target: SignatureTarget,
     plan: impl FnOnce(&Request) -> Result<StrictRequestPlan, E>,
     probe: impl FnOnce(Option<&SignatureGate>) -> Result<(), E>,
     encode: impl FnOnce(
@@ -284,7 +290,7 @@ pub fn encode_strict_request_with_signatures<W, E>(
     map_gate_error: impl FnOnce(Error) -> E,
 ) -> Result<(Option<W>, Vec<Loss>), E> {
     let gate = options
-        .request_gate(request, target, target_name)
+        .request_gate(request, target.origin, target.name)
         .map_err(map_gate_error)?;
     probe(gate.as_ref())?;
     let plan = plan(request)?;

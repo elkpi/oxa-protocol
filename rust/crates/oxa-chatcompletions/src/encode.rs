@@ -115,8 +115,10 @@ pub fn encode_request_strict_schema_with_signatures(
     oxa_ir::encode_strict_request_with_signatures(
         req,
         options,
-        oxa_ir::SignatureOrigin::GenerateContent,
-        "chatcompletions",
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::GenerateContent,
+            name: "chatcompletions",
+        },
         |planned| plan_strict(planned, schema_fallback_name),
         |gate| encode_request_impl(req, config, gate).map(|_| ()),
         |planned, _plan, gate| encode_request_impl(planned, config, gate),
