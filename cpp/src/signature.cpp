@@ -262,7 +262,22 @@ StatusOr<SignatureGate> request_signature_gate(const Request& request, std::stri
     return make_signature_gate(target, target_name, bindings, options.expected_origin);
 }
 
+StatusOr<SignatureGate> signature_gate_for(const Request& request, std::string_view target,
+                                           std::string_view target_name,
+                                           const SignatureOptions& options,
+                                           const SignatureGate* prepared_gate) {
+    if (prepared_gate != nullptr) return *prepared_gate;
+    return request_signature_gate(request, target, target_name, options);
+}
+
 SignatureCollector::SignatureCollector(std::string origin) : origin_(std::move(origin)) {}
+
+StatusOr<SignatureCollector> make_signature_collector(std::string origin) {
+    if (!is_signature_origin(origin)) {
+        return invalid_argument("ir: invalid signature origin");
+    }
+    return SignatureCollector(std::move(origin));
+}
 
 std::vector<SignatureBinding> SignatureCollector::bindings() const { return closed_; }
 

@@ -959,18 +959,17 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
     return decode_request(v, opts);
 }
 
+static Status validate_face_request(const ir::Request& req) {
+    OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
+    return ir::validate_tool_strict(req);
+}
+
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
-    OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
-    OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
-    ir::SignatureGate signature_gate;
-    if (prepared_gate != nullptr) {
-        signature_gate = *prepared_gate;
-    } else {
-        OXA_ASSIGN_OR_RETURN(signature_gate,
-                             ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
-                                                        "chatcompletions", opts.signatures));
-    }
+    OXA_RETURN_IF_ERROR(validate_face_request(req));
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::signature_gate_for(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                "chatcompletions", opts.signatures, prepared_gate));
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_cc_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -1878,6 +1877,7 @@ StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, co
     strict.response_format_name_required = true;
     strict.schema_fallback_name = std::string(schema_fallback_name);
     strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
+    OXA_RETURN_IF_ERROR(validate_face_request(req));
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
                                                     "chatcompletions", opts.signatures));
