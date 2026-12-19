@@ -49,6 +49,9 @@ struct Options {
     // spec/20 §2.2: opt streaming entries into the non-document terminal
     // companion; ignored by non-streaming entries.
     bool terminal_facts = false;
+    // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
+    // declaration. Off by default; legacy entries are unchanged.
+    ir::SignatureOptions signatures;
 };
 
 // Non-streaming converters (spec/10 §4).
@@ -67,6 +70,13 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire,
                                                   const Options& opts = {});
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
                                                   const Options& opts = {});
+// Explicit decode entry that also returns bindings when the compatibility
+// channel's origin is declared in opts.signatures.expected_origin
+// (spec/10 N-CC-18, spec/01 §3.10).
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    const json::Value& wire, const Options& opts = {});
+StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(
+    std::string_view wire_json, const Options& opts = {});
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
@@ -92,6 +102,10 @@ public:
     // Losses that became visible since the previous losses() / losses_since()
     // call, in cumulative source order.
     std::vector<ir::Loss> losses_since();
+    // A caller-owned snapshot of closed-block bindings collected so far
+    // (spec/20 §2.6). Empty unless signatures.bindings and a valid declared
+    // expected_origin are set.
+    std::vector<ir::SignatureBinding> signature_bindings() const;
 
 private:
     StatusOr<std::vector<ir::Event>> feed_unchecked(const json::Value& event);
@@ -133,6 +147,29 @@ private:
         std::vector<ToolExtensionOccurrence> extensions;
         bool dirty = false;
     };
+    struct FeedSnapshot {
+        std::size_t losses_size = 0;
+        bool started = false;
+        std::string role;
+        bool thinking_open = false;
+        std::int64_t thinking_index = 0;
+        std::string id;
+        std::string model;
+        std::int64_t text_index = -1;
+        bool text_open = false;
+        std::string finish_reason;
+        bool finish_seen = false;
+        std::optional<ir::Usage> usage;
+        std::size_t resolution_queue_size = 0;
+        std::map<std::string, std::int64_t> staged_extensions;
+        std::vector<std::string> dropped_paths;
+        std::size_t tools_size = 0;
+        std::int64_t next_block_index = 0;
+    };
+    ToolAccum& touch_tool(std::int64_t idx);
+    FeedSnapshot take_feed_snapshot();
+    void restore_feed(const FeedSnapshot& snapshot);
+
     std::map<std::string, std::int64_t> staged_extensions_;
     std::vector<std::int64_t> resolution_queue_;
     std::vector<bool> hidden_;
@@ -144,6 +181,8 @@ private:
     mutable std::unordered_set<std::size_t> fresh_seen_;
     std::map<std::int64_t, ToolAccum> tools_;
     std::int64_t next_block_index_ = 0;
+    std::optional<ir::SignatureCollector> collector_;
+    std::map<std::int64_t, ToolAccum> feed_saved_tools_;
 };
 
 class StreamEncoder {

@@ -696,6 +696,144 @@ struct MessageDone {};
 using Event = std::variant<MessageStart, ContentBlockStart, ContentBlockDelta, ContentBlockStop,
                            MessageDelta, MessageDone>;
 
+// ---- signature origin bindings (spec/01 §3.10, spec/02 §4.3, spec/20 §2.6) --
+//
+// Bindings are caller-held companion data: they never serialize into IR
+// documents or events and carry fingerprints rather than signature bytes.
+
+inline constexpr std::string_view SIGNATURE_ORIGIN_ANTHROPIC = "anthropic";
+inline constexpr std::string_view SIGNATURE_ORIGIN_GENERATE_CONTENT = "generate_content";
+inline constexpr std::string_view SIGNATURE_ORIGIN_INTERACTIONS = "interactions";
+
+bool is_signature_origin(std::string_view origin);
+
+// The original IR position of a signed block. Response positions use
+// message_index == -1; request positions use >= 0.
+struct SignatureRef {
+    std::int64_t message_index = 0;
+    std::int64_t block_index = 0;
+
+    bool operator==(const SignatureRef& other) const noexcept {
+        return message_index == other.message_index && block_index == other.block_index;
+    }
+    bool operator!=(const SignatureRef& other) const noexcept { return !(*this == other); }
+
+    // The original IR path used by per-block loss reports.
+    std::string block_path() const;
+};
+
+inline SignatureRef response_signature_ref(std::int64_t block_index) {
+    return SignatureRef{-1, block_index};
+}
+inline SignatureRef request_signature_ref(std::int64_t message_index,
+                                          std::int64_t block_index) {
+    return SignatureRef{message_index, block_index};
+}
+
+// Caller-held companion data for one signed block (spec/01 §3.10). The
+// fingerprints are change checks within a trusted caller context; they do not
+// authenticate anything.
+struct SignatureBinding {
+    std::string origin;
+    SignatureRef ref;
+    std::string block_type;
+    std::string call_id;
+    std::string call_fingerprint;
+    std::string signature_fingerprint;
+
+    // Moves a copy of this binding without refreshing any fingerprint.
+    SignatureBinding at(SignatureRef position) const;
+    // Checks exact position, block type, signature and the complete call.
+    bool matches(SignatureRef position, const Block& block) const;
+
+    bool operator==(const SignatureBinding& other) const {
+        return origin == other.origin && ref == other.ref &&
+               block_type == other.block_type && call_id == other.call_id &&
+               call_fingerprint == other.call_fingerprint &&
+               signature_fingerprint == other.signature_fingerprint;
+    }
+    bool operator!=(const SignatureBinding& other) const { return !(*this == other); }
+};
+
+// FNV-1a 64 over the exact UTF-8 bytes, as 16 lower-case hex digits.
+std::string signature_fingerprint(std::string_view signature);
+// Hashes the tool name, one NUL byte, and the exact input text.
+std::string call_fingerprint(std::string_view name, std::string_view input);
+// Records the caller-asserted protocol for a signed host block; nullopt for
+// invalid positions, unknown origins, unknown hosts and unsigned blocks.
+std::optional<SignatureBinding> bind_signature(std::string_view origin, SignatureRef ref,
+                                               const Block& block);
+std::vector<SignatureBinding> response_signature_bindings(const Response& response,
+                                                          std::string_view origin);
+// Validates INV-3/4 tool pairing before checked replay (spec/01 §3.10).
+Status validate_tool_pairs(const Request& request);
+
+// Explicit signature options shared by the faces. Setting bindings (even an
+// empty vector) selects checked request encoding and opts a stream decoder
+// into closed-block binding collection. expected_origin declares the protocol
+// of unbound request signatures; on a Chat Completions compatibility stream it
+// also supplies the origin of collected bindings.
+struct SignatureOptions {
+    std::optional<std::vector<SignatureBinding>> bindings;
+    std::optional<std::string> expected_origin;
+
+    bool enabled() const noexcept { return bindings.has_value() || expected_origin.has_value(); }
+};
+
+// Resolves exact request positions only. An inactive gate leaves default
+// conversion untouched.
+struct SignatureGate {
+    struct Resolution {
+        std::string signature;
+        std::optional<Loss> loss;
+    };
+
+    bool active = false;
+    std::string target;
+    std::string target_name;
+    bool declared = false;
+    std::string expected;
+    std::map<std::pair<std::int64_t, std::int64_t>, SignatureBinding> bindings;
+
+    Resolution resolve(const SignatureRef& ref, const Block& block,
+                       const std::string& block_path) const;
+};
+
+// Validates the target, binding positions and duplicates (structural errors).
+StatusOr<SignatureGate> make_signature_gate(std::string_view target,
+                                            std::string_view target_name,
+                                            const std::vector<SignatureBinding>& bindings,
+                                            const std::optional<std::string>& declaration);
+// Builds the request gate when the options are present, validating tool
+// pairing first (spec/01 §3.10). The returned gate is inactive otherwise.
+StatusOr<SignatureGate> request_signature_gate(const Request& request, std::string_view target,
+                                               std::string_view target_name,
+                                               const SignatureOptions& options);
+
+// Observes successful decoder batches and publishes bindings at
+// content_block_stop only (spec/20 §2.6).
+class SignatureCollector {
+public:
+    explicit SignatureCollector(std::string origin);
+
+    void observe(const std::vector<Event>& events);
+    const std::vector<SignatureBinding>& bindings() const noexcept { return closed_; }
+
+private:
+    std::string origin_;
+    std::optional<SignatureBinding> pending_;
+    std::vector<SignatureBinding> closed_;
+};
+
+// Explicit decode result: the same value and losses as the default entry plus
+// the non-document signature bindings.
+template <typename T>
+struct SignatureConversion {
+    T value;
+    std::vector<SignatureBinding> bindings;
+    std::vector<Loss> losses;
+};
+
 // ---- canonical codec (spec/01, INV-9) ----------------------------------------
 
 json::Value dump_block(const Block& b);

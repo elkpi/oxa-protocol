@@ -18,6 +18,7 @@ endif()
 add_library(oxa
   src/json.cpp
   src/ir.cpp
+  src/signature.cpp
   src/terminal.cpp
   src/schema_dialect.cpp
   src/tool_change.cpp
@@ -84,7 +85,7 @@ install(FILES
 
 enable_testing()
 
-foreach(t test_codex test_tool_change test_status test_json test_ir test_modelmap test_sse test_chatcompletions test_anthropic test_responses test_jev test_gemini test_interactions test_vectors test_stream test_stream_corpus test_constants test_rawjson test_native_request test_native_tools test_fidelity_v2411 test_terminal_ir test_terminal_responses test_terminal_interactions test_terminal_chatcompletions test_terminal_anthropic test_terminal_gemini test_terminal_cross)
+foreach(t test_codex test_tool_change test_status test_json test_ir test_modelmap test_sse test_chatcompletions test_anthropic test_responses test_jev test_gemini test_interactions test_vectors test_stream test_stream_corpus test_constants test_rawjson test_native_request test_native_tools test_fidelity_v2411 test_terminal_ir test_terminal_responses test_terminal_interactions test_terminal_chatcompletions test_terminal_anthropic test_terminal_gemini test_terminal_cross test_signature_ir test_signature_gemini test_signature_anthropic test_signature_chatcompletions test_signature_interactions test_signature_fixtures)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE oxa oxa_vectest)
   add_test(NAME ${t} COMMAND ${t})

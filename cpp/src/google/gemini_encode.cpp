@@ -65,6 +65,7 @@ bool tool_choice_dropped(const ir::Request& req) {
 struct MergedMessage {
     ir::Message message;
     std::vector<std::string> paths;
+    std::vector<ir::SignatureRef> refs;
 };
 
 std::vector<MergedMessage> merge_same_role(const std::vector<ir::Message>& messages) {
@@ -72,14 +73,19 @@ std::vector<MergedMessage> merge_same_role(const std::vector<ir::Message>& messa
     for (std::size_t i = 0; i < messages.size(); ++i) {
         const auto& message = messages[i];
         std::vector<std::string> paths;
-        for (std::size_t j = 0; j < message.content.size(); ++j)
+        std::vector<ir::SignatureRef> refs;
+        for (std::size_t j = 0; j < message.content.size(); ++j) {
             paths.push_back("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]");
+            refs.push_back(ir::request_signature_ref(static_cast<std::int64_t>(i),
+                                                     static_cast<std::int64_t>(j)));
+        }
         if (!out.empty() && out.back().message.role == message.role &&
             !(out.back().message.role == "user" && has_tool_result(out.back().message.content))) {
             for (const auto& block : message.content) out.back().message.content.push_back(block);
             for (auto& path : paths) out.back().paths.push_back(std::move(path));
+            for (auto& ref : refs) out.back().refs.push_back(ref);
         } else {
-            out.push_back(MergedMessage{message, std::move(paths)});
+            out.push_back(MergedMessage{message, std::move(paths), std::move(refs)});
         }
     }
     return out;
@@ -122,7 +128,9 @@ StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
     std::vector<ir::Loss>* losses, bool allow_audio = false,
-    const std::vector<std::string>* original_paths = nullptr);
+    const std::vector<std::string>* original_paths = nullptr,
+    const ir::SignatureGate* signature_gate = nullptr,
+    const std::vector<ir::SignatureRef>* signature_refs = nullptr);
 
 std::vector<ir::Block> content_of(const ir::ToolResultBlock& result) {
     std::vector<ir::Block> content;
@@ -134,13 +142,28 @@ StatusOr<std::vector<json::Value>> encode_parts(
     const std::vector<ir::Block>& blocks, const std::string& path,
     const std::map<std::string, EncodedCall>& calls, const Options& opts, bool* saw_call,
     std::vector<ir::Loss>* losses, bool allow_audio,
-    const std::vector<std::string>* original_paths) {
+    const std::vector<std::string>* original_paths,
+    const ir::SignatureGate* signature_gate,
+    const std::vector<ir::SignatureRef>* signature_refs) {
     std::vector<json::Value> parts;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         const std::string loc = original_paths ? (*original_paths)[i] : path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
+        const auto gated_signature =
+            [&](const std::optional<std::string>& original) -> std::optional<std::string> {
+            if (signature_gate == nullptr || !signature_gate->active) return original;
+            const ir::SignatureRef ref =
+                signature_refs != nullptr && i < signature_refs->size()
+                    ? (*signature_refs)[i]
+                    : ir::request_signature_ref(-1, -1);
+            const auto resolved = signature_gate->resolve(ref, block, loc);
+            if (resolved.loss.has_value()) losses->push_back(*resolved.loss);
+            if (resolved.signature.empty()) return std::nullopt;
+            return resolved.signature;
+        };
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
-            if (blocks.size() > 1 && text->text.empty() && !text->signature.has_value() &&
+            const std::optional<std::string> signature = gated_signature(text->signature);
+            if (blocks.size() > 1 && text->text.empty() && !signature.has_value() &&
                 (!text->citations.has_value() || text->citations->empty()) && text->native.empty()) continue;
             if (text->citations.has_value() && !text->citations->empty()) {
                 losses->push_back(make_loss(loc + ".citations", "citations",
@@ -152,16 +175,17 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(text->text));
-            if (text->signature.has_value()) {
-                part.set("thoughtSignature", json::Value::string(*text->signature));
+            if (signature.has_value()) {
+                part.set("thoughtSignature", json::Value::string(*signature));
             }
             parts.push_back(std::move(part));
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&block)) {
+            const std::optional<std::string> signature = gated_signature(thinking->signature);
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(thinking->thinking));
             part.set("thought", json::Value::boolean(true));
-            if (thinking->signature.has_value()) {
-                part.set("thoughtSignature", json::Value::string(*thinking->signature));
+            if (signature.has_value()) {
+                part.set("thoughtSignature", json::Value::string(*signature));
             }
             parts.push_back(std::move(part));
         } else if (const auto* audio = std::get_if<ir::AudioBlock>(&block)) {
@@ -245,11 +269,12 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 return oxa::invalid_argument("gemini: " + loc +
                                              " functionCall requires non-empty id and name");
             }
-            if (!*saw_call && !call->signature.has_value()) {
+            if (!*saw_call && (!call->signature.has_value() || call->signature->empty())) {
                 losses->push_back(make_loss(loc, "signature", std::string(ir::LOSS_DEGRADED),
                                             "function call history carries no thought signature"));
             }
             *saw_call = true;
+            const std::optional<std::string> signature = gated_signature(call->signature);
             OXA_ASSIGN_OR_RETURN(auto args, parse_object_text(call->input, "functionCall args"));
             (void)args;
             json::Value function_call = json::Value::object();
@@ -261,8 +286,8 @@ StatusOr<std::vector<json::Value>> encode_parts(
             function_call.set("args", json::Value::raw(std::string(call->input)));
             json::Value part = json::Value::object();
             part.set("functionCall", std::move(function_call));
-            if (call->signature.has_value()) {
-                part.set("thoughtSignature", json::Value::string(*call->signature));
+            if (signature.has_value()) {
+                part.set("thoughtSignature", json::Value::string(*signature));
             }
             parts.push_back(std::move(part));
         } else if (const auto* result = std::get_if<ir::ToolResultBlock>(&block)) {
@@ -600,6 +625,9 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
 StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& req, const Options& opts,
                                                            const ir::StrictRequestPlan* schema_plan) {
     std::vector<ir::Loss> losses;
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                    "gemini", opts.signatures));
     OXA_ASSIGN_OR_RETURN(auto calls, index_calls(req, opts));
     json::Value contents = json::Value::array();
     const auto merged = merge_same_role(req.messages);
@@ -608,7 +636,8 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
         bool saw_call = false;
         OXA_ASSIGN_OR_RETURN(auto parts,
                              encode_parts(merged[i].message.content, "", calls,
-                                          opts, &saw_call, &losses, role == "user", &merged[i].paths));
+                                          opts, &saw_call, &losses, role == "user", &merged[i].paths,
+                                          &signature_gate, &merged[i].refs));
         json::Value content = json::Value::object();
         content.set("role", json::Value::string(role));
         json::Value array = json::Value::array();
