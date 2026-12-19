@@ -182,6 +182,144 @@ class ChatSignatureStreamTest(unittest.TestCase):
                     assert isinstance(tool_start.block, ToolUseBlock)
                     self.assertEqual(tool_start.block.signature, "SIG_TOOL")
 
+    def test_failed_batch_commits_nothing(self) -> None:
+        decoder = StreamDecoder(
+            signature_bindings=True,
+            expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT,
+        )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+            '"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",'
+            '"function":{"name":"weather","arguments":"{}"}}]}}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "conflicting IDs"):
+            decoder.feed_json(
+                '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+                '"delta":{"tool_calls":[{"index":0,"extra_content":{"google":'
+                '{"thought_signature":"SIG_TOOL"}}},{"index":0,"id":"other"}]}}]}'
+            )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+        )
+        events = decoder.flush()
+        tool_start = next(
+            event
+            for event in events
+            if isinstance(event, ContentBlockStart) and isinstance(event.block, ToolUseBlock)
+        )
+        assert isinstance(tool_start.block, ToolUseBlock)
+        self.assertIsNone(tool_start.block.signature)
+        self.assertEqual(decoder.signature_bindings(), [])
+        self.assertEqual(decoder.losses(), [])
+
+    def test_failed_batch_can_be_retried(self) -> None:
+        decoder = StreamDecoder(
+            signature_bindings=True,
+            expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT,
+        )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+            '"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",'
+            '"function":{"name":"weather","arguments":"{}"}}]}}]}'
+        )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate finish_reason"):
+            decoder.feed_json(
+                '{"id":"r","model":"m","choices":[{"index":0,'
+                '"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,'
+                '"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]}}]}'
+            )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+            '"delta":{"tool_calls":[{"index":0,"extra_content":{"google":'
+            '{"thought_signature":"SIG_TOOL"}}}]}}]}'
+        )
+        events = decoder.flush()
+        signed = [
+            event
+            for event in events
+            if isinstance(event, ContentBlockStart)
+            and isinstance(event.block, ToolUseBlock)
+            and event.block.signature == "SIG_TOOL"
+        ]
+        self.assertEqual(len(signed), 1)
+        self.assertEqual(len(decoder.signature_bindings()), 1)
+        self.assertEqual(decoder.losses(), [])
+
+    def test_failed_batch_leaves_no_ghost_loss(self) -> None:
+        for read_before in (True, False):
+            with self.subTest(read_before=read_before):
+                decoder = StreamDecoder(
+                    signature_bindings=True,
+                    expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                )
+                decoder.feed_json(
+                    '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+                    '"delta":{"tool_calls":[{"index":0,"id":"c","type":"function",'
+                    '"function":{"name":"f","arguments":"{}"}}]}}]}'
+                )
+                if read_before:
+                    self.assertEqual(decoder.losses(), [])
+                with self.assertRaisesRegex(ValueError, "consecutive"):
+                    decoder.feed_json(
+                        '{"id":"r","model":"m","choices":[{"index":0,'
+                        '"finish_reason":null,"delta":{"tool_calls":['
+                        '{"index":1,"type":"mystery"},{"index":5,"id":"x"}]}}]}'
+                    )
+                self.assertEqual(decoder.losses(), [])
+                self.assertEqual(decoder.losses_since(), [])
+                decoder.feed_json(
+                    '{"id":"r","model":"m","choices":[{"index":0,"delta":{},'
+                    '"finish_reason":"tool_calls"}]}'
+                )
+                events = decoder.flush()
+                self.assertTrue(
+                    any(
+                        isinstance(event, ContentBlockStart)
+                        and isinstance(event.block, ToolUseBlock)
+                        for event in events
+                    )
+                )
+                self.assertEqual(decoder.losses(), [])
+
+    def test_staged_extension_rolls_back_when_binding_chunk_fails(self) -> None:
+        decoder = StreamDecoder(
+            signature_bindings=True,
+            expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT,
+        )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+            '"delta":{"tool_calls":[{"index":0,"id":"c","extra_content":{"google":'
+            '{"thought_signature":"T"}}}]}}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "consecutive"):
+            decoder.feed_json(
+                '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+                '"delta":{"tool_calls":[{"index":0,"type":"function",'
+                '"function":{"name":"f","arguments":"{}"}},{"index":5,"id":"x"}]}}]}'
+            )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,'
+            '"delta":{"tool_calls":[{"index":0,"type":"function",'
+            '"function":{"name":"f","arguments":"{}"}}]}}]}'
+        )
+        decoder.feed_json(
+            '{"id":"r","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+        )
+        events = decoder.flush()
+        signed = [
+            event
+            for event in events
+            if isinstance(event, ContentBlockStart)
+            and isinstance(event.block, ToolUseBlock)
+            and event.block.signature == "T"
+        ]
+        self.assertEqual(len(signed), 1)
+        self.assertEqual(len(decoder.signature_bindings()), 1)
+
+
 class ChatSignatureEncodeTest(unittest.TestCase):
     def test_checked_compat_replays_or_rejects_by_origin(self) -> None:
         request = _request()
