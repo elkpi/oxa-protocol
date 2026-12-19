@@ -476,6 +476,15 @@ class GeminiSignatureEncodeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate signature binding"):
             encode_request(request, signature_bindings=[binding, binding])
 
+    def test_non_string_signature_under_a_gate_raises_the_face_error(self) -> None:
+        from oxa.google.gemini.encode import GeminiEncodeError
+
+        request = _request([_tool(signature=5)])
+        with self.assertRaisesRegex(GeminiEncodeError, "signature must be a string"):
+            encode_request(
+                request, expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

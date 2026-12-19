@@ -133,7 +133,10 @@ def _gate_signature(
     candidate = refs[index] if refs is not None and index < len(refs) else None
     if candidate is not None:
         ref = candidate
-    resolved, _rejected = resolve_signature(gate, ref, block, loc, losses)
+    try:
+        resolved, _rejected = resolve_signature(gate, ref, block, loc, losses)
+    except ValueError as error:
+        raise GeminiEncodeError(str(error)) from error
     return resolved if resolved else None
 
 
