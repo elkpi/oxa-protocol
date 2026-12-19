@@ -108,7 +108,7 @@ void stream_collector_tests() {
     CHECK(decoder.signature_bindings().size() == 1);
     CHECK(decoder.signature_bindings()[0].block_type == "text");
     CHECK(decoder.signature_bindings()[0].signature_fingerprint == signature_fingerprint("S"));
-    auto second = decoder.feed(std::string_view(R"({"candidates":[{"finishReason":"STOP"}]})"));
+    auto second = decoder.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]})"));
     CHECK_MSG(second.ok(), std::string(second.status().message()));
     CHECK(decoder.flush().ok());
     const auto bindings = decoder.signature_bindings();
@@ -148,16 +148,16 @@ void rollback_tests() {
         R"("parts":[{"text":"x"}]}}]})"));
     CHECK(head.ok());
     auto failed = decoder.feed(std::string_view(
-        R"({"candidates":[{"content":{"role":"model","parts":[)"
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[)"
         R"({"functionCall":{"id":"dup","name":"f","args":{}}},)"
         R"({"functionCall":{"id":"dup","name":"f","args":{}}}]}}]})"));
     CHECK(!failed.ok());
     CHECK(failed.status().message().find("duplicate function call id") != std::string_view::npos);
     auto retry = decoder.feed(std::string_view(
-        R"({"candidates":[{"content":{"role":"model","parts":[)"
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[)"
         R"({"functionCall":{"id":"dup","name":"f","args":{}},"thoughtSignature":"T"}]}}]})"));
     CHECK_MSG(retry.ok(), std::string(retry.status().message()));
-    auto finish = decoder.feed(std::string_view(R"({"candidates":[{"finishReason":"STOP"}]})"));
+    auto finish = decoder.feed(std::string_view(R"({"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]})"));
     CHECK_MSG(finish.ok(), std::string(finish.status().message()));
     CHECK(decoder.flush().ok());
     const auto bindings = decoder.signature_bindings();
@@ -168,7 +168,7 @@ void rollback_tests() {
     CHECK(decoder.losses().empty());
 
     auto bad_signature = decoder.feed(std::string_view(
-        R"({"candidates":[{"content":{"role":"model","parts":[)"
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[)"
         R"({"text":"a","thoughtSignature":5}]}}]})"));
     CHECK(!bad_signature.ok());
     CHECK(bad_signature.status().message().find("thoughtSignature must be a string") !=
