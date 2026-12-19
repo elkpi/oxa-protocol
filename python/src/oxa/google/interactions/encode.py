@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from oxa.ir.loss import Loss
+from oxa.ir.signature import (
+    SIGNATURE_ORIGIN_INTERACTIONS,
+    SignatureBinding,
+    SignatureGate,
+    SignatureOptions,
+    SignatureOrigin,
+    request_signature_ref,
+)
 from oxa.ir.types import (
     DocumentBlock,
     ImageBlock,
@@ -41,11 +50,22 @@ def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
         raise InteractionsError(str(exc)) from exc
 
 
-def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
+def encode_request_json(
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[str, list[Loss]]:
     """A tool schema keeps the serialization released in v4.0.0 — compact
     text with its tokens; the strict entry writes arrived bytes (spec/24
     §13, N-SC-13)."""
-    wire, losses = encode_request(req, table)
+    wire, losses = encode_request(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     return _dump_wire(wire), losses
 
 
@@ -54,8 +74,31 @@ def encode_response_json(resp: Response, table: Table | None = None) -> tuple[st
     return _dump_wire(wire), losses
 
 
+def _build_signature_gate(
+    req: Request,
+    signature_bindings: Sequence[SignatureBinding] | None,
+    expected_signature_origin: SignatureOrigin | None,
+) -> SignatureGate | None:
+    options = SignatureOptions(
+        bindings=None if signature_bindings is None else tuple(signature_bindings),
+        expected_origin=expected_signature_origin,
+    )
+    if not options.enabled:
+        return None
+    try:
+        return options.request_gate(
+            req, SIGNATURE_ORIGIN_INTERACTIONS, "interactions"
+        )
+    except ValueError as error:
+        raise InteractionsError(str(error)) from error
+
+
 def encode_request_strict_schema(
-    req: Request, table: Table | None = None
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """encode_request with strict schema handling (spec/24 N-SC-2).
 
@@ -63,33 +106,66 @@ def encode_request_strict_schema(
     """
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    encode_request(req, table)
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    _encode_request(req, table, gate)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=False,
     ))
     if plan.request is None:
         return None, list(plan.losses)
-    return encode_request(plan.request, table)
+    return _encode_request(plan.request, table, gate)
 
 
 def encode_request_json_strict_schema(
-    req: Request, table: Table | None = None
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[str | None, list[Loss]]:
     """[`encode_request_strict_schema`] rendered to JSON text. Every verified
     schema source keeps its bytes on the document (N-SC-13)."""
-    wire, losses = encode_request_strict_schema(req, table)
+    wire, losses = encode_request_strict_schema(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     if wire is None:
         return None, losses
     return _dump_wire(wire, verbatim=True), losses
 
 
 def encode_request(
-    req: Request, table: Table | None = None, strict_schema: bool = False
+    req: Request,
+    table: Table | None = None,
+    strict_schema: bool = False,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document."""
     if strict_schema:
-        return encode_request_strict_schema(req, table)
+        return encode_request_strict_schema(
+            req,
+            table,
+            signature_bindings=signature_bindings,
+            expected_signature_origin=expected_signature_origin,
+        )
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    return _encode_request(req, table, gate)
+
+
+def _encode_request(
+    req: Request,
+    table: Table | None,
+    signature_gate: SignatureGate | None = None,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
     if req.system:
@@ -99,7 +175,7 @@ def encode_request(
                 losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
             parts.append(block.text)
         out["system_instruction"] = "\n\n".join(parts)
-    steps = _request_steps(req.messages, losses)
+    steps = _request_steps(req.messages, losses, signature_gate=signature_gate)
     if not steps:
         raise InteractionsError("interactions: request has no encodable input")
     if steps[0]["type"] != "user_input":
@@ -215,7 +291,43 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
     return _encode_response_with_status(resp, None, table)
 
 
-def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
+def _request_thought(
+    block: ThinkingBlock,
+    path: str,
+    losses: list[Loss],
+    *,
+    signature_gate: SignatureGate,
+    message_index: int,
+    block_index: int,
+) -> dict[str, Any] | None:
+    signature = block.signature if block.signature else None
+    rejected = False
+    if signature is not None:
+        resolved, gate_loss = signature_gate.resolve(
+            request_signature_ref(message_index, block_index), block, path
+        )
+        if gate_loss is not None:
+            losses.append(gate_loss)
+            rejected = True
+        signature = resolved if resolved else None
+    if not block.thinking and signature is None:
+        if rejected:
+            return None
+        raise InteractionsError("interactions: thought is empty")
+    step: dict[str, Any] = {"type": "thought"}
+    if block.thinking:
+        step["summary"] = [{"type": "text", "text": block.thinking}]
+    if signature:
+        step["signature"] = signature
+    return step
+
+
+def _request_steps(
+    messages: list[Any],
+    losses: list[Loss],
+    *,
+    signature_gate: SignatureGate | None = None,
+) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     for i, message in enumerate(messages):
         if message.role == "user":
@@ -249,7 +361,19 @@ def _request_steps(messages: list[Any], losses: list[Loss]) -> list[dict[str, An
                         losses.append(_citation_loss(f"messages[{i}].content[{j}]"))
                     steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
                 elif isinstance(block, ThinkingBlock):
-                    steps.append(_thought(block))
+                    if signature_gate is None:
+                        steps.append(_thought(block))
+                    else:
+                        step = _request_thought(
+                            block,
+                            f"messages[{i}].content[{j}]",
+                            losses,
+                            signature_gate=signature_gate,
+                            message_index=i,
+                            block_index=j,
+                        )
+                        if step is not None:
+                            steps.append(step)
                 elif isinstance(block, ToolUseBlock):
                     if not block.id or not block.name:
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] tool_use requires id and name")

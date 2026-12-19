@@ -7,6 +7,11 @@ from typing import Any
 
 from oxa._wire import CarrierMode, RawDocument, RawJSONObject, parse_path
 from oxa.ir.loss import Loss
+from oxa.ir.signature import (
+    SIGNATURE_ORIGIN_INTERACTIONS,
+    SignatureBinding,
+    response_signature_bindings,
+)
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
     DocumentBlock,
@@ -578,3 +583,12 @@ def decode_response_with_terminal(
     category = _TERMINAL_STATUS.get(status) if isinstance(status, str) else None
     terminal = Terminal(category, status) if category is not None else None
     return resp, terminal, losses
+
+
+def decode_response_with_signature_bindings(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, list[SignatureBinding], list[Loss]]:
+    """``decode_response`` plus native Interactions thought bindings."""
+    response, losses = decode_response(wire, raw_text, table)
+    bindings = response_signature_bindings(response, SIGNATURE_ORIGIN_INTERACTIONS)
+    return response, bindings, losses
