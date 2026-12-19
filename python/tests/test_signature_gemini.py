@@ -125,6 +125,65 @@ class GeminiSignatureStreamTest(unittest.TestCase):
             bindings.clear()
             self.assertEqual(len(decoder.signature_bindings()), 2)
 
+    def test_failed_batch_commits_nothing(self) -> None:
+        decoder = StreamDecoder(signature_bindings=True)
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",'
+            '"parts":[{"text":"x"}]}}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            decoder.feed_json(
+                '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",'
+                '"parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},'
+                '{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}'
+            )
+        self.assertEqual(decoder.signature_bindings(), [])
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}'
+        )
+        decoder.flush()
+        self.assertFalse(
+            any(
+                isinstance(event, ContentBlockStart)
+                and isinstance(event.block, ToolUseBlock)
+                and event.block.signature
+                for event in events
+            )
+        )
+        self.assertEqual(decoder.signature_bindings(), [])
+        self.assertEqual(decoder.losses(), [])
+
+    def test_failed_batch_can_be_retried(self) -> None:
+        decoder = StreamDecoder(signature_bindings=True)
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",'
+            '"parts":[{"text":"x"}]}}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            decoder.feed_json(
+                '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",'
+                '"parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"},'
+                '{"functionCall":{"id":"c","name":"f","args":{}}}]}}]}'
+            )
+        decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",'
+            '"parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":"T"}]}}]}'
+        )
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"finishReason":"STOP"}]}'
+        )
+        decoder.flush()
+        calls = [
+            event.block
+            for event in events
+            if isinstance(event, ContentBlockStart) and isinstance(event.block, ToolUseBlock)
+        ]
+        self.assertEqual(len(calls), 1)
+        assert isinstance(calls[0], ToolUseBlock)
+        self.assertEqual(calls[0].signature, "T")
+        self.assertEqual(len(decoder.signature_bindings()), 1)
+        self.assertEqual(decoder.losses(), [])
+
 
 class GeminiSignatureEncodeTest(unittest.TestCase):
     def test_legacy_executes_without_options(self) -> None:
