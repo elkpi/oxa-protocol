@@ -23,6 +23,8 @@ from oxa.openai.chatcompletions.decode import (
     decode_request_json,
     decode_response,
     decode_response_json,
+    decode_response_json_with_signature_bindings,
+    decode_response_with_signature_bindings,
 )
 from oxa.openai.chatcompletions.encode import (
     encode_request,
@@ -57,6 +59,8 @@ __all__ = [
     "decode_request_json",
     "decode_response",
     "decode_response_json",
+    "decode_response_json_with_signature_bindings",
+    "decode_response_with_signature_bindings",
     "encode_request",
     "encode_request_json_strict_schema",
     "encode_request_strict_schema",
