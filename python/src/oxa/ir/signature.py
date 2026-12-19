@@ -297,6 +297,45 @@ class SignatureOptions:
         return SignatureGate(target, target_name, self.bindings, self.expected_origin)
 
 
+def checked_request_gate(
+    req: Request,
+    target: SignatureOrigin,
+    target_name: str,
+    bindings: Sequence[SignatureBinding] | None = None,
+    expected_origin: SignatureOrigin | None = None,
+) -> SignatureGate | None:
+    """Builds the shared checked-request gate, or ``None`` for legacy conversion.
+
+    ``bindings is None and expected_origin is None`` keeps the default path.
+    Structural gate errors raise ``ValueError``; faces wrap them in their own
+    error type where their contract requires one.
+    """
+    options = SignatureOptions(
+        bindings=None if bindings is None else tuple(bindings),
+        expected_origin=expected_origin,
+    )
+    if not options.enabled:
+        return None
+    return options.request_gate(req, target, target_name)
+
+
+def resolve_signature(
+    gate: SignatureGate,
+    ref: SignatureRef,
+    block: Block,
+    path: str,
+    losses: list[Loss],
+) -> tuple[str, bool]:
+    """Resolves one signature host through the gate, appending any rejection
+    loss to ``losses``. Returns ``(signature, rejected)``; a rejected
+    signature is ``""`` and the caller must not write a credential."""
+    resolved, gate_loss = gate.resolve(ref, block, path)
+    if gate_loss is not None:
+        losses.append(gate_loss)
+        return "", True
+    return resolved, False
+
+
 class SignatureGate:
     """Resolves checked request signatures at exact request positions only.
 
@@ -434,5 +473,7 @@ __all__ = [
     "block_signature",
     "bind_signature",
     "response_signature_bindings",
+    "checked_request_gate",
+    "resolve_signature",
     "validate_tool_pairs",
 ]

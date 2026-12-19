@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from oxa._metadata import encode_anthropic_metadata
+from oxa.ir.signature import checked_request_gate, resolve_signature
 from oxa.anthropic.messages.constants import (
     BLOCK_TYPE_DOCUMENT,
     BLOCK_TYPE_IMAGE,
@@ -75,7 +76,6 @@ from oxa.ir import (
     ResponseFormatJsonSchema,
     SignatureBinding,
     SignatureGate,
-    SignatureOptions,
     SignatureOrigin,
     TextBlock,
     ThinkingBlock,
@@ -124,14 +124,12 @@ def _build_signature_gate(
     signature_bindings: Sequence[SignatureBinding] | None,
     expected_signature_origin: SignatureOrigin | None,
 ) -> SignatureGate | None:
-    options = SignatureOptions(
-        bindings=None if signature_bindings is None else tuple(signature_bindings),
-        expected_origin=expected_signature_origin,
-    )
-    if not options.enabled:
-        return None
-    return options.request_gate(
-        req, SIGNATURE_ORIGIN_ANTHROPIC, "anthropic"
+    return checked_request_gate(
+        req,
+        SIGNATURE_ORIGIN_ANTHROPIC,
+        "anthropic",
+        signature_bindings,
+        expected_signature_origin,
     )
 
 
@@ -682,14 +680,13 @@ def encode_request_block(
         signature = block.signature if block.signature else None
         rejected = False
         if signature is not None and signature_gate is not None:
-            resolved, gate_loss = signature_gate.resolve(
+            resolved, rejected = resolve_signature(
+                signature_gate,
                 request_signature_ref(message_index, block_index),
                 block,
                 path,
+                losses,
             )
-            if gate_loss is not None:
-                losses.append(gate_loss)
-                rejected = True
             signature = resolved if resolved else None
         if signature is None and not rejected:
             losses.append(

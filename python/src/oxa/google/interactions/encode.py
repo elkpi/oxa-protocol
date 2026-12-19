@@ -8,10 +8,11 @@ from typing import Any
 
 from oxa.ir.loss import Loss
 from oxa.ir.signature import (
+    checked_request_gate,
+    resolve_signature,
     SIGNATURE_ORIGIN_INTERACTIONS,
     SignatureBinding,
     SignatureGate,
-    SignatureOptions,
     SignatureOrigin,
     request_signature_ref,
 )
@@ -79,15 +80,13 @@ def _build_signature_gate(
     signature_bindings: Sequence[SignatureBinding] | None,
     expected_signature_origin: SignatureOrigin | None,
 ) -> SignatureGate | None:
-    options = SignatureOptions(
-        bindings=None if signature_bindings is None else tuple(signature_bindings),
-        expected_origin=expected_signature_origin,
-    )
-    if not options.enabled:
-        return None
     try:
-        return options.request_gate(
-            req, SIGNATURE_ORIGIN_INTERACTIONS, "interactions"
+        return checked_request_gate(
+            req,
+            SIGNATURE_ORIGIN_INTERACTIONS,
+            "interactions",
+            signature_bindings,
+            expected_signature_origin,
         )
     except ValueError as error:
         raise InteractionsError(str(error)) from error
@@ -303,12 +302,13 @@ def _request_thought(
     signature = block.signature if block.signature else None
     rejected = False
     if signature is not None:
-        resolved, gate_loss = signature_gate.resolve(
-            request_signature_ref(message_index, block_index), block, path
+        resolved, rejected = resolve_signature(
+            signature_gate,
+            request_signature_ref(message_index, block_index),
+            block,
+            path,
+            losses,
         )
-        if gate_loss is not None:
-            losses.append(gate_loss)
-            rejected = True
         signature = resolved if resolved else None
     if not block.thinking and signature is None:
         if rejected:
