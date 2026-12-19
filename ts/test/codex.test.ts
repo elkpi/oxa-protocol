@@ -5,9 +5,17 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  CARRIER,
+  catalog,
+  classifyFlatKey,
+  classifyTurnKey,
   inspectRequest,
   inspectTurn,
+  type Field,
+  type FieldCatalog,
   type Options,
+  type TurnField,
+  type TurnKind,
 } from "../src/openai/codex/index.js";
 
 const cases: {
@@ -29,6 +37,212 @@ for (const c of cases) {
     assert.deepEqual(inspect(c.raw, c.options), c.expected);
   });
 }
+
+// 公开清单必须等于清单文件的推导结果；期望值不经过生成表。
+const catalogProbes: Record<TurnKind, string> = {
+  string: '"probe"',
+  number: "1",
+  boolean: "true",
+  object: "{}",
+  array: "[]",
+  null: "null",
+  any: '"probe"',
+};
+
+function expectedCatalog(): FieldCatalog {
+  const manifest = JSON.parse(
+    readFileSync(
+      new URL("../../../docs/codex-metadata-fields.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { groups?: unknown };
+  assert.ok(Array.isArray(manifest.groups));
+  const declaredFlat: string[] = [];
+  const declaredTurn: TurnField[] = [];
+  const observedTurn: string[] = [];
+  for (const rawGroup of manifest.groups as Record<string, unknown>[]) {
+    const path = rawGroup.path;
+    const classification = rawGroup.classification;
+    assert.ok(Array.isArray(path));
+    assert.equal(typeof classification, "string");
+    for (const [kind, bucket] of Object.entries(rawGroup)) {
+      if (kind === "path" || kind === "classification" || kind === "source")
+        continue;
+      assert.ok(Array.isArray(bucket));
+      const names = bucket as string[];
+      if (classification === "observed") observedTurn.push(...names);
+      else if (path.length === 1) declaredFlat.push(...names);
+      else
+        for (const key of names)
+          declaredTurn.push({ key, kind: kind as TurnKind });
+    }
+  }
+  declaredFlat.sort();
+  declaredTurn.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  observedTurn.sort();
+  return { declaredFlat, declaredTurn, observedTurn };
+}
+
+test("codex: catalog matches manifest", () => {
+  assert.deepEqual(catalog(), expectedCatalog());
+});
+
+test("codex: catalog is sorted and unique", () => {
+  const check = (name: string, keys: string[]) => {
+    for (let i = 1; i < keys.length; i++) {
+      const previous = keys[i - 1] ?? "";
+      const current = keys[i] ?? "";
+      assert.ok(previous < current, `${name}: ${current} after ${previous}`);
+    }
+  };
+  const c = catalog();
+  check("declaredFlat", [...c.declaredFlat]);
+  for (const field of c.declaredTurn)
+    assert.ok(field.kind in catalogProbes, `${field.key}: ${field.kind}`);
+  check(
+    "declaredTurn",
+    c.declaredTurn.map((field) => field.key),
+  );
+  check("observedTurn", [...c.observedTurn]);
+});
+
+function inspectTurnField(key: string, value: string): Field {
+  const report = inspectTurn(`{${JSON.stringify(key)}:${value}}`);
+  assert.equal(report.code, undefined, JSON.stringify(key));
+  assert.equal(report.fields.length, 1);
+  const field = report.fields[0];
+  assert.ok(field);
+  return field;
+}
+
+function inspectFlatField(key: string, value: string): Field {
+  const report = inspectRequest(
+    `{"client_metadata":{${JSON.stringify(key)}:${value}}}`,
+  );
+  assert.equal(report.code, undefined, JSON.stringify(key));
+  assert.ok(report.fields.length > 0);
+  const field = report.fields[0];
+  assert.ok(field);
+  return field;
+}
+
+test("codex: catalog classifications agree with inspector", () => {
+  const c = catalog();
+  for (const field of c.declaredTurn) {
+    const result = classifyTurnKey(field.key);
+    assert.equal(result.classification, "declared");
+    assert.equal(result.kind, field.kind);
+    assert.equal(result.listed, true);
+    const inspected = inspectTurnField(field.key, catalogProbes[field.kind]);
+    assert.equal(inspected.classification, "declared");
+    if (field.kind !== "any") assert.equal(inspected.type, field.kind);
+  }
+  for (const key of c.observedTurn) {
+    assert.deepEqual(classifyTurnKey(key), {
+      classification: "observed",
+      kind: undefined,
+      listed: true,
+    });
+    assert.equal(inspectTurnField(key, '"probe"').classification, "observed");
+  }
+  for (const key of c.declaredFlat) {
+    assert.deepEqual(classifyFlatKey(key), {
+      classification: "declared",
+      listed: true,
+    });
+    const value = key === CARRIER ? '"{}"' : '"probe"';
+    assert.equal(inspectFlatField(key, value).classification, "declared");
+  }
+  for (const key of [
+    "parent_response_id",
+    CARRIER,
+    "UI_locale",
+    "ui_locale.",
+    "a.b",
+    "",
+  ]) {
+    assert.deepEqual(classifyTurnKey(key), {
+      classification: "unknown",
+      kind: undefined,
+      listed: false,
+    });
+    assert.equal(inspectTurnField(key, '"probe"').classification, "unknown");
+  }
+  for (const key of [
+    "ui_locale",
+    "request_kind",
+    "workspaces",
+    "UI_locale",
+    "a.b",
+    "",
+  ]) {
+    assert.deepEqual(classifyFlatKey(key), {
+      classification: "unknown",
+      listed: false,
+    });
+    assert.equal(inspectFlatField(key, '"probe"').classification, "unknown");
+  }
+});
+
+test("codex: classifiers do not read or type-match payloads", () => {
+  assert.deepEqual(classifyTurnKey("workspaces"), {
+    classification: "declared",
+    kind: "object",
+    listed: true,
+  });
+  assert.equal(inspectTurn('{"workspaces":"wrong"}').code, "type_mismatch");
+  assert.deepEqual(classifyFlatKey(CARRIER), {
+    classification: "declared",
+    listed: true,
+  });
+  assert.equal(
+    inspectRequest('{"client_metadata":{"x-codex-turn-metadata":42}}').code,
+    "type_mismatch",
+  );
+});
+
+test("codex: catalog returns value copies", () => {
+  const expected = expectedCatalog();
+  const mutated = catalog() as {
+    declaredFlat: string[];
+    declaredTurn: TurnField[];
+    observedTurn: string[];
+  };
+  mutated.declaredFlat[0] = "tampered";
+  mutated.declaredTurn[0] = { key: "tampered", kind: "any" };
+  mutated.observedTurn[0] = "tampered";
+  assert.deepEqual(catalog(), expected);
+  const observedKey = expected.observedTurn[0];
+  assert.ok(observedKey !== undefined);
+  assert.equal(classifyTurnKey(observedKey).classification, "observed");
+  assert.equal(
+    inspectTurn(`{${JSON.stringify(observedKey)}:"probe"}`).fields[0]
+      ?.classification,
+    "observed",
+  );
+});
+
+test("codex: carrier constant and layers", () => {
+  assert.equal(CARRIER, "x-codex-turn-metadata");
+  const report = inspectRequest(
+    '{"client_metadata":{"x-codex-turn-metadata":"{\\"request_kind\\":\\"turn\\"}"}}',
+  );
+  assert.equal(report.code, undefined);
+  assert.deepEqual(report.fields[1]?.path, [
+    "client_metadata",
+    CARRIER,
+    "request_kind",
+  ]);
+  assert.deepEqual(classifyFlatKey(CARRIER), {
+    classification: "declared",
+    listed: true,
+  });
+  assert.deepEqual(classifyTurnKey(CARRIER), {
+    classification: "unknown",
+    kind: undefined,
+    listed: false,
+  });
+});
 
 test("codex: invalid UTF-16 in source text", () => {
   assert.equal(inspectTurn('{"ui_locale":"\ud800"}').code, "invalid_json");

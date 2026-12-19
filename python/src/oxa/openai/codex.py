@@ -10,6 +10,68 @@ from oxa.openai._codex_fields import FLAT as _FLAT
 from oxa.openai._codex_fields import OBSERVED_TURN as _OBSERVED_TURN
 from oxa.openai._codex_fields import TURN as _TURN
 
+CARRIER: str = _CARRIER
+
+
+@dataclass(frozen=True)
+class TurnField:
+    """内层已声明键及其声明类型。"""
+
+    key: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class FieldCatalog:
+    """本次发布内置的 Codex 字段清单（spec/23）；三个集合按键名升序。"""
+
+    declared_flat: tuple[str, ...]
+    declared_turn: tuple[TurnField, ...]
+    observed_turn: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TurnClassification:
+    """内层键的分类结果；kind 只在 declared 时存在。"""
+
+    classification: str
+    kind: str | None
+    listed: bool
+
+
+@dataclass(frozen=True)
+class FlatClassification:
+    """外层键的分类结果；外层没有 observed 分类。"""
+
+    classification: str
+    listed: bool
+
+
+def catalog() -> FieldCatalog:
+    """返回本次发布内置的字段清单；元组按值返回，调用方无法改写内部表。"""
+    return FieldCatalog(
+        declared_flat=tuple(sorted(_FLAT)),
+        declared_turn=tuple(TurnField(key, kind) for key, kind in sorted(_TURN.items())),
+        observed_turn=tuple(sorted(_OBSERVED_TURN)),
+    )
+
+
+def classify_turn_key(key: str) -> TurnClassification:
+    """按清单对内层 turn 键分类；不读取载荷，不做类型匹配，键名区分大小写。"""
+    kind = _TURN.get(key)
+    if kind is not None:
+        return TurnClassification("declared", kind, True)
+    if key in _OBSERVED_TURN:
+        return TurnClassification("observed", None, True)
+    return TurnClassification("unknown", None, False)
+
+
+def classify_flat_key(key: str) -> FlatClassification:
+    """按清单对外层 client_metadata 键分类；外层没有观测分类。"""
+    if key in _FLAT:
+        return FlatClassification("declared", True)
+    return FlatClassification("unknown", False)
+
 
 @dataclass(frozen=True)
 class Options:
@@ -462,14 +524,13 @@ def _turn(raw: str | bytes, options: Options, fields: list[Field]) -> str | None
         raise _InspectionError("field_limit")
     locale = None
     for name, kind, start, end in members:
-        expected = _TURN.get(name)
-        if expected not in (None, "any", kind):
+        classified = classify_turn_key(name)
+        if classified.classification == "declared" and classified.kind not in (None, "any", kind):
             raise _InspectionError("type_mismatch")
-        classification = (
-            "declared" if expected else "observed" if name in _OBSERVED_TURN else "unknown"
-        )
         _push_field(
-            fields, options, Field(("client_metadata", _CARRIER, name), classification, kind)
+            fields,
+            options,
+            Field(("client_metadata", _CARRIER, name), classified.classification, kind),
         )
         if name == "ui_locale" and options.include_ui_locale is True and kind == "string":
             locale = _decode_string_literal(text[start:end])
@@ -503,7 +564,7 @@ def _inspect(raw: str | bytes, options: Options, source: str) -> Report:
             for name, kind, start, end in members:
                 if kind != "string":
                     raise _InspectionError("type_mismatch")
-                classification = "declared" if name in _FLAT else "unknown"
+                classification = classify_flat_key(name).classification
                 _push_field(
                     fields, options, Field(("client_metadata", name), classification, "string")
                 )

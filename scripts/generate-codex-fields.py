@@ -91,7 +91,7 @@ def derive(catalog: object) -> tuple[int, list[str], dict[str, str], list[str]]:
     if any(kind != "string" for kind in outer.values()):
         raise CatalogError("client_metadata members must be strings")
     turn = {name: kind for name, kind in inner.items() if kind != "observed"}
-    observed = [name for name, kind in inner.items() if kind == "observed"]
+    observed = sorted(name for name, kind in inner.items() if kind == "observed")
     return profile, sorted(flat), {name: turn[name] for name in sorted(turn)}, observed
 
 
@@ -141,10 +141,10 @@ def render_rust(profile: int, flat: list[str], turn: dict[str, str], observed: l
     head = generated_header(profile)
     return (
         f"// {head}\n\n"
-        f"pub(crate) const CARRIER: &str = {quote(CARRIER)};\n\n"
+        f"pub(crate) const CARRIER_KEY: &str = {quote(CARRIER)};\n\n"
         "pub(crate) const FLAT: &[&str] = &[\n"
         + "".join(f"    {quote(name)},\n" for name in flat)
-        + "];\n\npub(crate) const TURN: &[(&str, &str)] = &[\n"
+        + f"];\n\npub(crate) const TURN: [(&str, &str); {len(turn)}] = [\n"
         + "".join(f"    ({quote(name)}, {quote(kind)}),\n" for name, kind in turn.items())
         + "];\n\npub(crate) const OBSERVED_TURN: &[&str] = &["
         + ", ".join(quote(name) for name in observed)
@@ -174,7 +174,6 @@ def render_cpp(profile: int, flat: list[str], turn: dict[str, str], observed: li
         f"// {head}\n#pragma once\n\n"
         "#include <array>\n#include <string_view>\n#include <utility>\n\n"
         "namespace oxa::openai::codex::fields {\n\n"
-        f"inline constexpr std::string_view kCarrier = {quote(CARRIER)};\n\n"
         f"inline constexpr std::array<std::string_view, {len(flat)}> kFlat = {{\n"
         + "".join(f"    {quote(name)},\n" for name in flat)
         + "};\n\n"
@@ -191,6 +190,17 @@ def render_cpp(profile: int, flat: list[str], turn: dict[str, str], observed: li
     )
 
 
+def render_cpp_carrier(profile: int) -> str:
+    head = generated_header(profile)
+    return (
+        f"// {head}\n#pragma once\n\n"
+        "#include <string_view>\n\n"
+        "namespace oxa::openai::codex {\n\n"
+        f"inline constexpr std::string_view CARRIER = {quote(CARRIER)};\n\n"
+        "}  // namespace oxa::openai::codex\n"
+    )
+
+
 def targets(root: pathlib.Path) -> dict[pathlib.Path, str]:
     profile, flat, turn, observed = derive(load_catalog(root / CATALOG))
     return {
@@ -203,6 +213,7 @@ def targets(root: pathlib.Path) -> dict[pathlib.Path, str]:
             profile, flat, turn, observed
         ),
         root / "cpp/src/openai/codex_fields.hpp": render_cpp(profile, flat, turn, observed),
+        root / "cpp/include/oxa/openai/codex_carrier.hpp": render_cpp_carrier(profile),
     }
 
 

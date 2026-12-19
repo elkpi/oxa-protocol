@@ -7,8 +7,6 @@
 
 namespace oxa::openai::codex::fields {
 
-inline constexpr std::string_view kCarrier = "x-codex-turn-metadata";
-
 inline constexpr std::array<std::string_view, 18> kFlat = {
     "guardian_credits_requested",
     "parent_response_id",

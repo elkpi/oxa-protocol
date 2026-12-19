@@ -6,6 +6,37 @@ import {
   type FieldKind,
 } from "./fields.generated.js";
 
+export { CARRIER };
+
+export type Classification = "declared" | "observed" | "unknown";
+export type TurnKind = FieldKind | "any";
+
+/** 内层已声明键及其声明类型。 */
+export interface TurnField {
+  readonly key: string;
+  readonly kind: TurnKind;
+}
+
+/** 本次发布内置的 Codex 字段清单（spec/23）；三个集合按键名升序。 */
+export interface FieldCatalog {
+  readonly declaredFlat: readonly string[];
+  readonly declaredTurn: readonly TurnField[];
+  readonly observedTurn: readonly string[];
+}
+
+/** 内层键的分类结果；kind 只在 declared 时存在。 */
+export interface TurnClassification {
+  readonly classification: Classification;
+  readonly kind: TurnKind | undefined;
+  readonly listed: boolean;
+}
+
+/** 外层键的分类结果；外层没有 observed 分类。 */
+export interface FlatClassification {
+  readonly classification: "declared" | "unknown";
+  readonly listed: boolean;
+}
+
 /** spec/23，max_fields 可调高到硬上限，其余本地预算只能收紧。 */
 export interface Options {
   include_ui_locale?: boolean;
@@ -17,7 +48,7 @@ export interface Options {
 }
 export interface Field {
   path: string[];
-  classification: "declared" | "observed" | "unknown";
+  classification: Classification;
   type: FieldKind;
 }
 type Kind = FieldKind;
@@ -476,17 +507,16 @@ function turnMembers(
   const scanned = scanObject(text, b.max_depth, b.max_keys, remaining);
   if (scanned.truncated) throw new Failure("field_limit");
   for (const m of scanned.members) {
-    const expected = TURN_TYPES.get(m.key);
-    if (expected && expected !== "any" && expected !== m.kind)
+    const classified = classifyTurnKey(m.key);
+    if (
+      classified.classification === "declared" &&
+      classified.kind !== "any" &&
+      classified.kind !== m.kind
+    )
       throw new Failure("type_mismatch");
-    const classification = expected
-      ? "declared"
-      : OBSERVED_TURN.has(m.key)
-        ? "observed"
-        : "unknown";
     pushField(report, b, {
       path: [...metaPath, m.key],
-      classification,
+      classification: classified.classification,
       type: m.kind,
     });
     if (m.key === "ui_locale" && b.include_ui_locale && m.kind === "string")
@@ -535,7 +565,7 @@ function inspect(
       if (m.kind !== "string") throw new Failure("type_mismatch");
       pushField(report, b, {
         path: ["client_metadata", m.key],
-        classification: FLAT.has(m.key) ? "declared" : "unknown",
+        classification: classifyFlatKey(m.key).classification,
         type: "string",
       });
       if (m.key === CARRIER) {
@@ -564,4 +594,38 @@ export function inspectRequest(raw: string, options: Options = {}): Report {
 /** 直接检查 turn JSON 文本，例如调用方提供的兼容头值。 */
 export function inspectTurn(raw: string, options: Options = {}): Report {
   return inspect(raw, "turn", options);
+}
+
+function compareKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 返回本次发布内置的字段清单值拷贝；每次调用返回新的数组与对象。 */
+export function catalog(): FieldCatalog {
+  const declaredTurn: TurnField[] = Array.from(TURN_TYPES, ([key, kind]) => ({
+    key,
+    kind,
+  }));
+  declaredTurn.sort((a, b) => compareKeys(a.key, b.key));
+  return {
+    declaredFlat: Array.from(FLAT).sort(compareKeys),
+    declaredTurn,
+    observedTurn: Array.from(OBSERVED_TURN).sort(compareKeys),
+  };
+}
+
+/** 按清单对内层 turn 键分类；不读取载荷，不做类型匹配，键名区分大小写。 */
+export function classifyTurnKey(key: string): TurnClassification {
+  const kind = TURN_TYPES.get(key);
+  if (kind !== undefined)
+    return { classification: "declared", kind, listed: true };
+  if (OBSERVED_TURN.has(key))
+    return { classification: "observed", kind: undefined, listed: true };
+  return { classification: "unknown", kind: undefined, listed: false };
+}
+
+/** 按清单对外层 client_metadata 键分类；外层没有观测分类。 */
+export function classifyFlatKey(key: string): FlatClassification {
+  if (FLAT.has(key)) return { classification: "declared", listed: true };
+  return { classification: "unknown", listed: false };
 }
