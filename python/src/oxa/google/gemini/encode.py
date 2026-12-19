@@ -116,7 +116,7 @@ def _validate_audio_source(source: Any, loc: str) -> None:
 
 def _gate_signature(
     gate: SignatureGate | None,
-    refs: Sequence[SignatureRef | None] | None,
+    refs: Sequence[SignatureRef] | None,
     index: int,
     block: TextBlock | ThinkingBlock | ToolUseBlock,
     loc: str,
@@ -129,12 +129,10 @@ def _gate_signature(
     """
     if gate is None:
         return block.signature
-    ref = request_signature_ref(-1, -1)
-    candidate = refs[index] if refs is not None and index < len(refs) else None
-    if candidate is not None:
-        ref = candidate
+    if refs is None or index >= len(refs):
+        raise GeminiEncodeError("gemini: missing original signature position")
     try:
-        resolved, _rejected = resolve_signature(gate, ref, block, loc, losses)
+        resolved, _rejected = resolve_signature(gate, refs[index], block, loc, losses)
     except ValueError as error:
         raise GeminiEncodeError(str(error)) from error
     return resolved if resolved else None
@@ -149,7 +147,7 @@ def _encode_parts(
     allow_audio: bool = False,
     original_paths: list[str] | None = None,
     signature_gate: SignatureGate | None = None,
-    signature_refs: Sequence[SignatureRef | None] | None = None,
+    signature_refs: Sequence[SignatureRef] | None = None,
 ) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for i, block in enumerate(blocks):
