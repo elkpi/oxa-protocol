@@ -467,3 +467,41 @@ test("two id-less native calls in one history keep their turn pairing", () => {
     "duplicate synthesized ids across turns must be structural",
   );
 });
+
+test("Gemini treats null thoughtSignature fields as absent", () => {
+  const raw =
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"answer","thoughtSignature":null},{"text":"plan","thought":true,"thoughtSignature":null},{"functionCall":{"name":"f","args":{}},"thoughtSignature":null}]},"finishReason":"STOP"}]}';
+  const decoded = decodeResponseJSONWithSignatureBindings(raw);
+  assert.equal(decoded.losses.length, 0);
+  assert.equal(decoded.bindings.length, 0);
+  assert.deepEqual(decoded.value.content, [
+    { type: "text", text: "answer" },
+    { type: "thinking", thinking: "plan" },
+    { type: "tool_use", id: "gemini_call_0_2", name: "f", input: "{}" },
+  ]);
+
+  const decoder = new GeminiStreamDecoder({ signatureBindings: true });
+  const events = decoder.feedJSON(
+    '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c","name":"f","args":{}},"thoughtSignature":null}]},"finishReason":"STOP"}]}',
+  );
+  decoder.Flush();
+  assert.equal(decoder.SignatureBindings().length, 0);
+  assert.equal(decoder.Losses().length, 0);
+  const calls = events.filter(
+    (event): event is Extract<Event, { type: "content_block_start" }> =>
+      event.type === "content_block_start" && event.block.type === "tool_use",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0]!.block.type,
+    "tool_use",
+    "unreachable: the filter above checked",
+  );
+  assert.equal(calls[0]!.block.signature, undefined);
+
+  assert.throws(() =>
+    decodeResponseJSONWithSignatureBindings(
+      '{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"x","thoughtSignature":5}]},"finishReason":"STOP"}]}',
+    ),
+  );
+});

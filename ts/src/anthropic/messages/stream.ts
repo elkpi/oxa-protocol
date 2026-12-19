@@ -190,9 +190,20 @@ export class AnthropicStreamDecoder {
       return [];
     }
     if (block.type === "thinking") {
+      const rawSignature: unknown = block.signature;
+      if (
+        rawSignature !== undefined &&
+        rawSignature !== null &&
+        typeof rawSignature !== "string"
+      )
+        this.#lifecycle(
+          `content_block_start[${nativeIndex}].content_block.signature must be a string`,
+        );
+      const signature =
+        typeof rawSignature === "string" ? rawSignature : undefined;
       this.#openKind = "thinking";
       this.#openIrIndex = this.#nextIrIndex++;
-      this.#thinkingStartSignature = block.signature;
+      this.#thinkingStartSignature = signature;
       this.#thinkingSignatureDeltaSeen = false;
       return [
         {
@@ -201,9 +212,7 @@ export class AnthropicStreamDecoder {
           block: {
             type: "thinking",
             thinking: block.thinking ?? "",
-            ...(block.signature === undefined
-              ? {}
-              : { signature: block.signature }),
+            ...(signature === undefined ? {} : { signature }),
           },
         },
       ];
@@ -294,7 +303,12 @@ export class AnthropicStreamDecoder {
       if (event.delta.type === "signature_delta") {
         if (this.#thinkingSignatureDeltaSeen)
           this.#lifecycle("duplicate signature_delta");
-        if (event.delta.signature === undefined)
+        const rawSignature: unknown = event.delta.signature;
+        if (
+          rawSignature === undefined ||
+          rawSignature === null ||
+          typeof rawSignature !== "string"
+        )
           this.#lifecycle("signature_delta without signature");
         this.#thinkingSignatureDeltaSeen = true;
         this.#thinkingStartSignature = undefined;
@@ -304,7 +318,7 @@ export class AnthropicStreamDecoder {
             index: this.#openIrIndex,
             delta: {
               type: "signature_delta",
-              signature: event.delta.signature,
+              signature: rawSignature,
             },
           },
         ];

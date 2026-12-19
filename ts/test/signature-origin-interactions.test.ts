@@ -232,3 +232,19 @@ test("Interactions rejection keeps the thought summary and drops the signature",
   );
   assert.equal(accepted.losses.length, 0);
 });
+
+test("Interactions treats a null thought signature as absent", () => {
+  const raw =
+    '{"id":"r","model":"m","status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":"plan"}],"signature":null}]}';
+  const decoded = decodeResponseJSONWithSignatureBindings(raw);
+  assert.equal(decoded.losses.length, 0);
+  assert.equal(decoded.bindings.length, 0);
+  assert.deepEqual(decoded.value.content, [
+    { type: "thinking", thinking: "plan" },
+  ]);
+  assert.throws(() =>
+    decodeResponseJSONWithSignatureBindings(
+      '{"id":"r","model":"m","status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":"plan"}],"signature":5}]}',
+    ),
+  );
+});

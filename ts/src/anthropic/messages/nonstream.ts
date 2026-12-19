@@ -1690,7 +1690,7 @@ function decodeContent(
       blocks.push({
         type: "thinking",
         thinking: string(block.thinking, `${path}[${index}].thinking`),
-        ...(block.signature === undefined
+        ...(block.signature === undefined || block.signature === null
           ? {}
           : {
               signature: nonEmptyString(

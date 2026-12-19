@@ -272,6 +272,7 @@ export class GeminiStreamDecoder {
         if (
           typeof part.text !== "string" ||
           (part.thoughtSignature !== undefined &&
+            part.thoughtSignature !== null &&
             typeof part.thoughtSignature !== "string")
         )
           this.#error("invalid text part");
