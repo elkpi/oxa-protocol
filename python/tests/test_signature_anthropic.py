@@ -364,6 +364,20 @@ class AnthropicSignatureEncodeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             encode_request_json(edited, expected_signature_origin=SIGNATURE_ORIGIN_ANTHROPIC)
 
+    def test_block_encoders_require_positions_with_a_gate(self) -> None:
+        from oxa.anthropic.messages.encode import (
+            encode_request_block,
+            encode_request_blocks,
+        )
+        from oxa.ir import SignatureGate
+
+        block = ThinkingBlock(thinking="Check", signature="ANTH_SIG")
+        gate = SignatureGate(SIGNATURE_ORIGIN_ANTHROPIC, "anthropic", [], None)
+        with self.assertRaisesRegex(ValueError, "original block position"):
+            encode_request_block(block, "messages[0].content[0]", signature_gate=gate)
+        with self.assertRaisesRegex(ValueError, "original message index"):
+            encode_request_blocks([block], "messages[0].content", signature_gate=gate)
+
 
 if __name__ == "__main__":
     unittest.main()

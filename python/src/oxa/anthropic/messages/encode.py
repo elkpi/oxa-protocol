@@ -583,6 +583,10 @@ def encode_request_blocks(
     signature_gate: SignatureGate | None = None,
     message_index: int = -1,
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
+    if signature_gate is not None and message_index < 0:
+        raise ValueError(
+            "anthropic: signature_gate requires the original message index"
+        )
     out: list[dict[str, Any]] = []
     losses: list[Loss] = []
     for index, block in enumerate(blocks):
@@ -611,6 +615,10 @@ def encode_request_block(
     message_index: int = -1,
     block_index: int = -1,
 ) -> tuple[dict[str, Any] | None, list[Loss], bool]:
+    if signature_gate is not None and (message_index < 0 or block_index < 0):
+        raise ValueError(
+            "anthropic: signature_gate requires the original block position"
+        )
     encoded: dict[str, Any] | None = None
     losses: list[Loss] = []
 
