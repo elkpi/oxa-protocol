@@ -465,7 +465,8 @@ pub fn decode_response_with_signature_bindings(
     Ok((response, bindings, losses))
 }
 
-/// [`decode_response_json_with_signature_bindings`] parses `raw` first.
+/// [`decode_response_json`] plus the non-document `generate_content` bindings
+/// of every signed block at its final IR position; parses `raw` first.
 pub fn decode_response_json_with_signature_bindings(
     raw: &str,
     config: &Config,

@@ -393,8 +393,6 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec
     Ok((response, losses))
 }
 
-/// Explicit decode entry returning the non-document terminal companion
-/// (spec/22 N-IX-13 extension).
 /// [`decode_response_json`] plus the non-document `interactions` bindings of
 /// every signed thought block at its final IR position (spec/01 §3.10). The
 /// IR response and losses are unchanged.
@@ -408,6 +406,8 @@ pub fn decode_response_json_with_signature_bindings(
     Ok((response, bindings, losses))
 }
 
+/// Explicit decode entry returning the non-document terminal companion
+/// (spec/22 N-IX-13 extension).
 pub fn decode_response_json_with_terminal(
     raw: &str,
     config: &Config,

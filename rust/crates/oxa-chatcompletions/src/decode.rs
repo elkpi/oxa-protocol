@@ -713,11 +713,6 @@ fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-/// Converts a Chat Completions wire response to the IR (face → IR). Envelope
-/// fields (object, created, choices[].index, message.role) are exempt from
-/// losses (vectors/README.md loss conventions); usage.total_tokens is
-/// derived. Unknown finish_reason values map to other plus an unmapped-value
-/// loss (spec/01 §4.1).
 /// [`decode_response`] plus non-document bindings at final response block
 /// positions (spec/01 §3.10). The compatibility channel has no native
 /// origin: without a declared `expected` the signatures stay unbound.
@@ -733,6 +728,11 @@ pub fn decode_response_with_signature_bindings(
     Ok((response, bindings, losses))
 }
 
+/// Converts a Chat Completions wire response to the IR (face → IR). Envelope
+/// fields (object, created, choices[].index, message.role) are exempt from
+/// losses (vectors/README.md loss conventions); usage.total_tokens is
+/// derived. Unknown finish_reason values map to other plus an unmapped-value
+/// loss (spec/01 §4.1).
 pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     if wire.choices.is_empty() {
         return Err(Error::new("chatcompletions: response carries no choices"));

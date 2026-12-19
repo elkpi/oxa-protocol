@@ -475,11 +475,6 @@ fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-/// Converts an Anthropic Messages wire response to the IR (face → IR). Text,
-/// image, and tool_use blocks map near-identically; stop_reason maps by value
-/// (stop_sequence also carries the matched sequence), and usage maps 1:1. The
-/// envelope fields type and role are exempt from losses
-/// (vectors/README.md loss conventions).
 /// [`decode_response`] plus the non-document `anthropic` bindings of every
 /// signed `thinking` block at its final IR position (spec/01 §3.10). The IR
 /// response and losses are unchanged.
@@ -493,6 +488,11 @@ pub fn decode_response_with_signature_bindings(
     Ok((response, bindings, losses))
 }
 
+/// Converts an Anthropic Messages wire response to the IR (face → IR). Text,
+/// image, and tool_use blocks map near-identically; stop_reason maps by value
+/// (stop_sequence also carries the matched sequence), and usage maps 1:1. The
+/// envelope fields type and role are exempt from losses
+/// (vectors/README.md loss conventions).
 pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, Vec<Loss>), Error> {
     let mut losses = Vec::new();
     let mut content = Vec::new();
