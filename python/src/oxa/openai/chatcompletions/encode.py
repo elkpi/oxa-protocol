@@ -47,7 +47,7 @@ from oxa.ir import (
     ROLE_USER as IR_ROLE_USER,
 )
 from oxa.modelmap import Table
-from oxa.ir.signature import checked_request_gate
+from oxa.ir import checked_request_gate
 from oxa.openai.chatcompletions.constants import (
     FINISH_REASON_CONTENT_FILTER,
     FINISH_REASON_LENGTH,

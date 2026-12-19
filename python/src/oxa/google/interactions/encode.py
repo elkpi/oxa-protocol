@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from oxa.ir.loss import Loss
-from oxa.ir.signature import (
+from oxa.ir import (
     checked_request_gate,
     resolve_signature,
     SIGNATURE_ORIGIN_INTERACTIONS,
