@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -53,6 +54,7 @@ from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
     LOSS_UNSUPPORTED_SEMANTIC,
+    SIGNATURE_ORIGIN_ANTHROPIC,
     STOP_END_TURN,
     STOP_MAX_TOKENS,
     STOP_REFUSAL,
@@ -71,6 +73,10 @@ from oxa.ir import (
     Request,
     Response,
     ResponseFormatJsonSchema,
+    SignatureBinding,
+    SignatureGate,
+    SignatureOptions,
+    SignatureOrigin,
     TextBlock,
     ThinkingBlock,
     RedactedThinkingBlock,
@@ -88,6 +94,7 @@ from oxa.ir import (
     terminal_not_encodable_loss,
     validate_terminal,
     validate_usage,
+    request_signature_ref,
 )
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -112,9 +119,28 @@ def _parse_definition_number(text: str) -> int | float:
     return float(text)
 
 
+def _build_signature_gate(
+    req: Request,
+    signature_bindings: Sequence[SignatureBinding] | None,
+    expected_signature_origin: SignatureOrigin | None,
+) -> SignatureGate | None:
+    options = SignatureOptions(
+        bindings=None if signature_bindings is None else tuple(signature_bindings),
+        expected_origin=expected_signature_origin,
+    )
+    if not options.enabled:
+        return None
+    return options.request_gate(
+        req, SIGNATURE_ORIGIN_ANTHROPIC, "anthropic"
+    )
+
+
 def encode_request_strict_schema(
     req: Request,
     table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """encode_request with strict schema handling (spec/24 N-SC-2).
 
@@ -122,18 +148,24 @@ def encode_request_strict_schema(
     """
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    encode_request(req, table)
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    _encode_request(req, table, gate)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=False,
     ))
     if plan.request is None:
         return None, list(plan.losses)
-    return encode_request(plan.request, table)
+    return _encode_request(plan.request, table, gate)
 
 
 def encode_request_json_strict_schema(
     req: Request,
     table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[str | None, list[Loss]]:
     """[`encode_request_strict_schema`] rendered to JSON text. Every verified
     schema source keeps its bytes on the document (N-SC-13)."""
@@ -141,7 +173,12 @@ def encode_request_json_strict_schema(
     from oxa._wire import dump_json
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    wire, losses = encode_request_strict_schema(req, table)
+    wire, losses = encode_request_strict_schema(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     if wire is None:
         return None, losses
     # The plan rewrites schemas and carries the rewritten text as schema_raw;
@@ -162,6 +199,9 @@ def encode_request(
     req: Request,
     table: Table | None = None,
     strict_schema: bool = False,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """Converts an IR request to an Anthropic Messages wire request (IR → face).
 
@@ -169,7 +209,23 @@ def encode_request(
     request and return no document.
     """
     if strict_schema:
-        return encode_request_strict_schema(req, table)
+        return encode_request_strict_schema(
+            req,
+            table,
+            signature_bindings=signature_bindings,
+            expected_signature_origin=expected_signature_origin,
+        )
+    gate = _build_signature_gate(
+        req, signature_bindings, expected_signature_origin
+    )
+    return _encode_request(req, table, gate)
+
+
+def _encode_request(
+    req: Request,
+    table: Table | None,
+    signature_gate: SignatureGate | None = None,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     validate_native_request(req)
@@ -408,7 +464,12 @@ def encode_request(
                 if isinstance(blk, TextBlock) and blk.citations:
                     raise ValueError(f"anthropic: messages[{index}].content[{b_idx}].citations: citations are not permitted on user text blocks")
         role = ROLE_USER if message.role == IR_ROLE_USER else ROLE_ASSISTANT
-        blocks_wire, b_losses = encode_request_blocks(message.content, f"messages[{index}].content")
+        blocks_wire, b_losses = encode_request_blocks(
+            message.content,
+            f"messages[{index}].content",
+            signature_gate=signature_gate,
+            message_index=index,
+        )
         losses.extend(b_losses)
 
         if shorthand:
@@ -488,7 +549,13 @@ def encode_request(
     return out, losses
 
 
-def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, list[Loss]]:
+def encode_request_json(
+    req: Request,
+    table: Table | None = None,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[str, list[Loss]]:
     """编码 Anthropic JSON 并保留响应格式 schema 的原始文本。
 
     A tool schema keeps the serialization released in v4.0.0 — compact text
@@ -499,7 +566,12 @@ def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, 
 
     from oxa._wire import dump_json
 
-    wire, losses = encode_request(req, table)
+    wire, losses = encode_request(
+        req,
+        table,
+        signature_bindings=signature_bindings,
+        expected_signature_origin=expected_signature_origin,
+    )
     fmt = req.params.response_format if req.params else None
     if isinstance(fmt, ResponseFormatJsonSchema):
         return serialize_json_with_schema(wire, ("output_config", "format", "schema"), fmt.schema, fmt.schema_raw), losses
@@ -509,11 +581,20 @@ def encode_request_json(req: Request, table: Table | None = None) -> tuple[str, 
 def encode_request_blocks(
     blocks: list[Block],
     path: str,
+    *,
+    signature_gate: SignatureGate | None = None,
+    message_index: int = -1,
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
     out: list[dict[str, Any]] = []
     losses: list[Loss] = []
     for index, block in enumerate(blocks):
-        encoded, b_losses, mapped = encode_request_block(block, f"{path}[{index}]")
+        encoded, b_losses, mapped = encode_request_block(
+            block,
+            f"{path}[{index}]",
+            signature_gate=signature_gate,
+            message_index=message_index,
+            block_index=index,
+        )
         if mapped and encoded is not None:
             out.append(encoded)
         losses.extend(b_losses)
@@ -527,6 +608,10 @@ def encode_request_blocks(
 def encode_request_block(
     block: Block,
     path: str,
+    *,
+    signature_gate: SignatureGate | None = None,
+    message_index: int = -1,
+    block_index: int = -1,
 ) -> tuple[dict[str, Any] | None, list[Loss], bool]:
     encoded: dict[str, Any] | None = None
     losses: list[Loss] = []
@@ -595,7 +680,18 @@ def encode_request_block(
 
     elif isinstance(block, ThinkingBlock):
         signature = block.signature if block.signature else None
-        if signature is None:
+        rejected = False
+        if signature is not None and signature_gate is not None:
+            resolved, gate_loss = signature_gate.resolve(
+                request_signature_ref(message_index, block_index),
+                block,
+                path,
+            )
+            if gate_loss is not None:
+                losses.append(gate_loss)
+                rejected = True
+            signature = resolved if resolved else None
+        if signature is None and not rejected:
             losses.append(
                 loss(
                     path,

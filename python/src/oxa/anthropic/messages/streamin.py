@@ -31,6 +31,7 @@ from oxa.anthropic.messages.normalize import (
 )
 from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
+    SIGNATURE_ORIGIN_ANTHROPIC,
     STOP_END_TURN,
     CitationDelta,
     ContentBlockDelta,
@@ -45,6 +46,8 @@ from oxa.ir import (
     MessageDone,
     MessageStart,
     RedactedThinkingBlock,
+    SignatureBinding,
+    SignatureCollector,
     SignatureDelta,
     TextBlock,
     TextDelta,
@@ -84,9 +87,12 @@ class StreamDecoder:
         "_usage",
         "_stopped",
         "_flushed",
+        "_signature_collector",
     )
 
-    def __init__(self, table: Table | None = None) -> None:
+    def __init__(
+        self, table: Table | None = None, *, signature_bindings: bool = False
+    ) -> None:
         self._table = table
         self._losses: list[Loss] = []
         self._started = False
@@ -111,9 +117,23 @@ class StreamDecoder:
         self._usage = Usage(input_tokens=0, output_tokens=0)
         self._stopped = False
         self._flushed = False
+        self._signature_collector = (
+            SignatureCollector(SIGNATURE_ORIGIN_ANTHROPIC)
+            if signature_bindings
+            else None
+        )
 
     def losses(self) -> list[Loss]:
         return list(self._losses)
+
+    def signature_bindings(self) -> list[SignatureBinding]:
+        if self._signature_collector is None:
+            return []
+        return self._signature_collector.bindings()
+
+    def _observe_feed(self, events: list[Event]) -> None:
+        if self._signature_collector is not None:
+            self._signature_collector.observe(events)
 
     def feed_json(self, raw_text: str) -> list[Event]:
         document = RawDocument(raw_text)
