@@ -96,6 +96,17 @@ void decode_tests() {
           std::string_view::npos);
     auto bad_explicit = anthropic::messages::decode_response_with_signature_bindings(bad);
     CHECK(!bad_explicit.ok());
+
+    // JSON null is treated as absent, matching the Go reference.
+    auto null_wire = parse_json(
+        R"({"id":"r","model":"m","content":[{"type":"thinking","thinking":"Check","signature":null}],)"
+        R"("stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}})");
+    auto null_res = anthropic::messages::decode_response_with_signature_bindings(null_wire);
+    CHECK_MSG(null_res.ok(), std::string(null_res.status().message()));
+    CHECK(null_res->bindings.empty());
+    const auto* null_block = std::get_if<ThinkingBlock>(&null_res->value.content[0]);
+    CHECK(null_block != nullptr);
+    CHECK(!null_block->signature.has_value());
 }
 
 void stream_tests() {
@@ -160,6 +171,18 @@ void stream_tests() {
     auto bad_delta = bad.feed(std::string_view(
         R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":{"a":1}}})"));
     CHECK(!bad_delta.ok());
+
+    // A null start signature is treated as absent.
+    StreamDecoder null_decoder(opts);
+    CHECK(null_decoder
+              .feed(std::string_view(
+                  R"({"type":"message_start","message":{"id":"r","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}})"))
+              .ok());
+    auto null_start = null_decoder.feed(std::string_view(
+        R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":null}})"));
+    CHECK_MSG(null_start.ok(), std::string(null_start.status().message()));
+    CHECK(null_decoder.feed(std::string_view(R"({"type":"content_block_stop","index":0})")).ok());
+    CHECK(null_decoder.signature_bindings().empty());
 }
 
 void encode_tests() {

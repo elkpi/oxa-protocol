@@ -328,6 +328,96 @@ void encode_tests() {
     CHECK(strict_rejected->value.has_value());
     CHECK(strict_rejected->losses.size() == 1);
     CHECK(json::serialize(*strict_rejected->value).find("SIG_CALL") == std::string::npos);
+
+    // A checked strict encode keeps only the refusal losses when the schema is
+    // refused.
+    Request refused_req;
+    refused_req.model = "m";
+    refused_req.messages.push_back(Message{"user", {Block{TextBlock{"q"}}}});
+    Tool bad_tool;
+    bad_tool.name = "t";
+    bad_tool.input_schema = parse_json(R"({"type":"banana"})");
+    refused_req.tools = std::vector<Tool>{bad_tool};
+    Options refused_opts;
+    refused_opts.gemini_compat_output = true;
+    refused_opts.signatures.bindings = std::vector<SignatureBinding>{};
+    auto refused = chatcompletions::encode_request_strict_schema(refused_req, refused_opts);
+    CHECK_MSG(refused.ok(), std::string(refused.status().message()));
+    CHECK(!refused->value.has_value());
+    CHECK(!refused->losses.empty());
+    CHECK(refused->losses[0].reason == "unsupported-semantic");
+}
+
+void staged_rollback_tests() {
+    Options opts;
+    opts.signatures.bindings = std::vector<SignatureBinding>{};
+    opts.signatures.expected_origin = std::string(SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    StreamDecoder decoder(opts);
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"c","extra_content":{"google":{"thought_signature":"T"}}}]}}]})"))
+              .ok());
+    auto failed = decoder.feed(std::string_view(
+        R"({"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}},{"index":5,"id":"x"}]}}]})"));
+    CHECK(!failed.ok());
+    CHECK(failed.status().message().find("consecutive") != std::string_view::npos);
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"f","arguments":"{}"}}]}}]})"))
+              .ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"id":"r","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})"))
+              .ok());
+    auto flushed = decoder.flush();
+    CHECK_MSG(flushed.ok(), std::string(flushed.status().message()));
+    const Block* tool_block = nullptr;
+    for (const auto& event : *flushed) {
+        if (const auto* start = std::get_if<ContentBlockStart>(&event)) {
+            if (std::holds_alternative<ToolUseBlock>(start->block)) tool_block = &start->block;
+        }
+    }
+    CHECK(tool_block != nullptr);
+    const auto* call = std::get_if<ToolUseBlock>(tool_block);
+    CHECK(call != nullptr);
+    CHECK(call->signature.has_value());
+    CHECK(*call->signature == "T");
+    const auto bindings = decoder.signature_bindings();
+    CHECK(bindings.size() == 1);
+    CHECK(bindings[0].signature_fingerprint == signature_fingerprint("T"));
+    CHECK(bindings[0].call_fingerprint == call_fingerprint("f", "{}"));
+    CHECK(decoder.losses().empty());
+}
+
+void duplicate_finish_rollback_tests() {
+    Options opts;
+    opts.signatures.bindings = std::vector<SignatureBinding>{};
+    opts.signatures.expected_origin = std::string(SIGNATURE_ORIGIN_GENERATE_CONTENT);
+    StreamDecoder decoder(opts);
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"id":"r","model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"weather","arguments":"{}"}}]}}]})"))
+              .ok());
+    CHECK(decoder
+              .feed(std::string_view(
+                  R"({"id":"r","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})"))
+              .ok());
+    auto failed = decoder.feed(std::string_view(
+        R"({"id":"r","model":"m","choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"SIG_TOOL"}}}]}}]})"));
+    CHECK(!failed.ok());
+    CHECK(failed.status().message().find("duplicate finish_reason") != std::string_view::npos);
+    auto flushed = decoder.flush();
+    CHECK_MSG(flushed.ok(), std::string(flushed.status().message()));
+    const Block* tool_block = nullptr;
+    for (const auto& event : *flushed) {
+        if (const auto* start = std::get_if<ContentBlockStart>(&event)) {
+            if (std::holds_alternative<ToolUseBlock>(start->block)) tool_block = &start->block;
+        }
+    }
+    CHECK(tool_block != nullptr);
+    CHECK(!std::get_if<ToolUseBlock>(tool_block)->signature.has_value());
+    CHECK(decoder.signature_bindings().empty());
+    CHECK(decoder.losses().empty());
 }
 
 }  // namespace
@@ -336,6 +426,8 @@ int main() {
     decode_tests();
     stream_tests();
     encode_tests();
+    staged_rollback_tests();
+    duplicate_finish_rollback_tests();
     std::printf("test_signature_chatcompletions: all checks passed\n");
     return 0;
 }

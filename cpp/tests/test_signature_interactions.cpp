@@ -74,6 +74,17 @@ void decode_tests() {
     auto unsigned_res = interactions::decode_response_with_signature_bindings(unsigned_wire);
     CHECK(unsigned_res.ok());
     CHECK(unsigned_res->bindings.empty());
+
+    // JSON null is treated as absent, matching the Go reference.
+    const auto null_wire = parse_json(
+        R"({"id":"r","model":"m","status":"completed","steps":[)"
+        R"({"type":"thought","summary":[{"type":"text","text":"Check"}],"signature":null}]})");
+    auto null_res = interactions::decode_response_with_signature_bindings(null_wire);
+    CHECK_MSG(null_res.ok(), std::string(null_res.status().message()));
+    CHECK(null_res->bindings.empty());
+    const auto* null_block = std::get_if<ThinkingBlock>(&null_res->value.content[0]);
+    CHECK(null_block != nullptr);
+    CHECK(!null_block->signature.has_value());
 }
 
 void stream_tests() {

@@ -290,6 +290,80 @@ void empty_signature_tests() {
     const auto* gated_part = first_tool_part(gated->value);
     CHECK(gated_part != nullptr);
     CHECK(gated_part->find("thoughtSignature") == nullptr);
+
+    // A later call with an empty signature keeps the loss-free mapping.
+    Request trailing;
+    trailing.model = "m";
+    trailing.messages.push_back(Message{"user", {Block{TextBlock{"Weather?"}}}});
+    trailing.messages.push_back(Message{
+        "assistant",
+        {Block{make_tool("call_1", "weather", "{}", std::string("SIG"))},
+         Block{make_tool("call_2", "weather", "{}", std::string(""))}}});
+    trailing.messages.push_back(Message{
+        "user",
+        {Block{ToolResultBlock{"call_1", {BlockHolder{Block{TextBlock{"1"}}}}}},
+         Block{ToolResultBlock{"call_2", {BlockHolder{Block{TextBlock{"2"}}}}}}}});
+    auto trailing_res = google::gemini::encode_request(trailing);
+    CHECK(trailing_res.ok());
+    CHECK(trailing_res->losses.empty());
+}
+
+void merge_position_tests() {
+    TextBlock text{"A"};
+    text.signature = std::string("TEXT");
+    ThinkingBlock thinking{"B"};
+    thinking.signature = std::string("THINK");
+    Request req;
+    req.model = "m";
+    req.messages.push_back(Message{"user", {Block{TextBlock{"Q"}}}});
+    req.messages.push_back(Message{"assistant", {Block{text}}});
+    req.messages.push_back(Message{"assistant", {Block{thinking}}});
+    auto binding = bind_signature(SIGNATURE_ORIGIN_GENERATE_CONTENT, request_signature_ref(2, 0),
+                                  req.messages[2].content[0]);
+    CHECK(binding.has_value());
+    Options opts;
+    opts.signatures.bindings = std::vector<SignatureBinding>{*binding};
+    auto out = google::gemini::encode_request(req, opts);
+    CHECK_MSG(out.ok(), std::string(out.status().message()));
+    CHECK(out->losses.size() == 1);
+    CHECK(out->losses[0].path == "messages[1].content[0].signature");
+    CHECK(out->losses[0].detail == "signature origin is not verified for target \"gemini\"");
+    const auto* contents = out->value.find("contents");
+    CHECK(contents != nullptr && contents->is_array());
+    CHECK(contents->as_array().size() == 2);
+    const auto* parts = contents->as_array()[1].find("parts");
+    CHECK(parts != nullptr && parts->is_array());
+    CHECK(parts->as_array().size() == 2);
+    CHECK(parts->as_array()[0].find("thoughtSignature") == nullptr);
+    CHECK(parts->as_array()[1].find("thoughtSignature") != nullptr);
+    CHECK(parts->as_array()[1].find("thoughtSignature")->as_string() == "THINK");
+}
+
+void null_signature_tests() {
+    auto decoded = google::gemini::decode_response(parse_json(
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",)"
+        R"("parts":[{"text":"answer","thoughtSignature":null},)"
+        R"({"functionCall":{"name":"f","args":{}},"thoughtSignature":null}]},"finishReason":"STOP"}]})"));
+    CHECK_MSG(decoded.ok(), std::string(decoded.status().message()));
+    CHECK(decoded->losses.empty());
+    CHECK(decoded->value.content.size() == 2);
+    const auto* text = std::get_if<TextBlock>(&decoded->value.content[0]);
+    CHECK(text != nullptr);
+    CHECK(!text->signature.has_value());
+    const auto* call = std::get_if<ToolUseBlock>(&decoded->value.content[1]);
+    CHECK(call != nullptr);
+    CHECK(!call->signature.has_value());
+
+    Options opts;
+    opts.signatures.bindings = std::vector<SignatureBinding>{};
+    StreamDecoder decoder(opts);
+    auto streamed = decoder.feed(std::string_view(
+        R"({"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model",)"
+        R"("parts":[{"text":"answer","thoughtSignature":null}]},"finishReason":"STOP"}]})"));
+    CHECK_MSG(streamed.ok(), std::string(streamed.status().message()));
+    CHECK(decoder.flush().ok());
+    CHECK(decoder.signature_bindings().empty());
+    CHECK(decoder.losses().empty());
 }
 
 }  // namespace
@@ -300,6 +374,8 @@ int main() {
     rollback_tests();
     encode_gate_tests();
     empty_signature_tests();
+    merge_position_tests();
+    null_signature_tests();
     std::printf("test_signature_gemini: all checks passed\n");
     return 0;
 }
