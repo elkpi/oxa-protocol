@@ -1,6 +1,6 @@
 """Gemini Interactions face."""
 
-from oxa.google.interactions.decode import InteractionsError, decode_request, decode_response, decode_response_with_terminal
+from oxa.google.interactions.decode import InteractionsError, decode_request, decode_response, decode_response_with_signature_bindings, decode_response_with_terminal
 from oxa.google.interactions.encode import (
     encode_request,
     encode_request_json,
@@ -24,6 +24,7 @@ __all__ = [
     "StreamEncoder",
     "decode_request",
     "decode_response",
+    "decode_response_with_signature_bindings",
     "decode_response_with_terminal",
     "encode_request",
     "encode_request_json",

@@ -12,6 +12,7 @@ from oxa.ir import (
     LOSS_UNMAPPED_FIELD,
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
+    SIGNATURE_ORIGIN_INTERACTIONS,
     STOP_END_TURN,
     STOP_OTHER,
     STOP_TOOL_USE,
@@ -31,6 +32,8 @@ from oxa.ir import (
     MessageDone,
     MessageStart,
     RedactedThinkingBlock,
+    SignatureBinding,
+    SignatureCollector,
     SignatureDelta,
     TextBlock,
     TextDelta,
@@ -121,7 +124,13 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
 class StreamDecoder:
     """Incrementally converts parsed Interactions events into IR events."""
 
-    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
+    def __init__(
+        self,
+        table: Table | None = None,
+        *,
+        terminal_facts: bool = False,
+        signature_bindings: bool = False,
+    ) -> None:
         self._table = table
         self._terminal_facts = terminal_facts
         self._terminal: Terminal | None = None
@@ -140,9 +149,19 @@ class StreamDecoder:
         self._calls = 0
         self._sig_seen = False
         self._losses: list[Loss] = []
+        self._signature_collector = (
+            SignatureCollector(SIGNATURE_ORIGIN_INTERACTIONS)
+            if signature_bindings
+            else None
+        )
 
     def losses(self) -> list[Loss]:
         return list(self._losses)
+
+    def signature_bindings(self) -> list[SignatureBinding]:
+        if self._signature_collector is None:
+            return []
+        return self._signature_collector.bindings()
 
     @property
     def terminal(self) -> Terminal | None:
@@ -169,6 +188,8 @@ class StreamDecoder:
             losses = self._losses[before:]
             _order_json_losses(document, losses)
             self._losses[before:] = losses
+        if self._signature_collector is not None:
+            self._signature_collector.observe(events)
         return events
 
     @staticmethod
