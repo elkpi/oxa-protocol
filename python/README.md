@@ -141,4 +141,4 @@ Chat 兼容流输出仍需 `encode_request(..., gemini_compat_output=True)`。�
 `extra_content.google.thought_signature` 无法证明来源。请求编码时的声明覆盖
 所有未绑定的签名宿主，混合历史建议只传逐块绑定。指纹用于发现编辑，不能鉴别
 伪造的绑定或验证提供方签名。完整示例见
-[跨回合测试](../python/tests/test_signature_fixtures.py)。
+[跨回合测试](tests/test_signature_fixtures.py)。
