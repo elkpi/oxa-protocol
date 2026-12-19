@@ -247,8 +247,10 @@ StatusOr<std::optional<ir::Block>> decode_part(const Value& part,
     }
     std::string signature;
     if (const Value* sig = member(part, "thoughtSignature")) {
-        if (!sig->is_string()) return err(loc + " thoughtSignature must be a string");
-        signature = sig->as_string();
+        if (!sig->is_null()) {
+            if (!sig->is_string()) return err(loc + " thoughtSignature must be a string");
+            signature = sig->as_string();
+        }
     }
     if (const Value* call_value = member(part, "functionCall")) {
         if (!call_value->is_object()) return err(loc + " functionCall must be an object");

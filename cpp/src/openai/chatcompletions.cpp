@@ -959,13 +959,18 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
     return decode_request(v, opts);
 }
 
-StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
-                                                 const Options& opts) {
+static StatusOr<Conversion<json::Value>> encode_request_with_gate(
+    const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
-    OXA_ASSIGN_OR_RETURN(auto signature_gate,
-                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
-                                                    "chatcompletions", opts.signatures));
+    ir::SignatureGate signature_gate;
+    if (prepared_gate != nullptr) {
+        signature_gate = *prepared_gate;
+    } else {
+        OXA_ASSIGN_OR_RETURN(signature_gate,
+                             ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                        "chatcompletions", opts.signatures));
+    }
     std::vector<ir::Loss> losses;
     for (std::size_t ci = 0; ci < req.compaction_items.size(); ++ci) {
         losses.push_back(make_cc_loss("compaction_items[" + std::to_string(ci) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
@@ -1862,19 +1867,28 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     return Conversion<ir::Response>{std::move(resp), std::move(losses)};
 }
 
+StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
+                                                 const Options& opts) {
+    return encode_request_with_gate(req, opts, nullptr);
+}
+
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
                                                      std::string_view schema_fallback_name) {
     ir::StrictOptions strict;
     strict.response_format_name_required = true;
     strict.schema_fallback_name = std::string(schema_fallback_name);
     strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
-    auto probe = encode_request(req, opts);
+    OXA_ASSIGN_OR_RETURN(auto signature_gate,
+                         ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
+                                                    "chatcompletions", opts.signatures));
+    auto probe = encode_request_with_gate(req, opts, &signature_gate);
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
     if (!plan.request) {
         if (!probe.ok()) return probe.status();
         return ir::StrictWire{std::nullopt, std::move(plan.losses)};
     }
-    OXA_ASSIGN_OR_RETURN(auto encoded, encode_request(*plan.request, opts));
+    OXA_ASSIGN_OR_RETURN(auto encoded,
+                         encode_request_with_gate(*plan.request, opts, &signature_gate));
     return ir::StrictWire{std::move(encoded.value), std::move(encoded.losses)};
 }
 
