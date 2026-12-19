@@ -295,6 +295,10 @@ class StreamDecoder:
             raise InteractionsStreamError("interactions: step.start requires a non-negative index")
         step = _object(event.get("step"), "step")
         kind = _string(step.get("type"), "step.type")
+        tool_id = tool_name = ""
+        if kind == "function_call":
+            tool_id = _string(step.get("id"), "function_call.id")
+            tool_name = _string(step.get("name"), "function_call.name")
         # Commit state only after the event fully validates: a failed step.start
         # leaves the decoder untouched, so the caller can correct and retry.
         self._native_index = index
@@ -306,8 +310,8 @@ class StreamDecoder:
             self._open = "thinking"
             return [ContentBlockStart(index=self._next, block=ThinkingBlock(thinking=""))]
         if kind == "function_call":
-            self._tool_id = _string(step.get("id"), "function_call.id")
-            self._tool_name = _string(step.get("name"), "function_call.name")
+            self._tool_id = tool_id
+            self._tool_name = tool_name
             self._open = "tool"
             self._args = []
             self._pending = []
