@@ -26,7 +26,7 @@ This document defines **strict-schema encoding**: an explicit way to encode a
 request in which each schema is either carried verbatim, rewritten only by a
 documented equivalence, or refused together with a precise loss. The facts
 behind the keyword tables are recorded in
-`docs/research/2026-12-08-schema-dialect-compatibility.md`.
+`docs/research/schema-dialect.md`.
 
 ## 1. Scope and non-goals
 

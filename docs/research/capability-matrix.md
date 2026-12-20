@@ -1,3 +1,9 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # 2026-11-08 控制面向量覆盖盘点（v3.1.0 实测）
 
 背景：一份外部 interoperability 提议请求 OXA 提供显式的 control-plane

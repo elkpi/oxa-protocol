@@ -1,6 +1,12 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # Schema 方言兼容：事实核对记录
 
-检索日期：2026-12-08。本文只记录实现 `spec/24` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/24-schema-dialect-compatibility.md`，设计见 `docs/superpowers/specs/2026-12-08-v3.8.0-protocol-fidelity-design.md`。
+检索日期：2026-12-08。本文只记录实现 `spec/24` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/24-schema-dialect-compatibility.md`，设计决策见 `docs/decisions/schema-dialect.md`。
 
 ## 1. 结论
 
@@ -80,5 +86,5 @@
 - Gemini OpenAPI 宿主是否接受小写 `type`。Vertex AI 的 REST 参考历史上写有 "lowercase values are also accepted"，本次无法抓取该页面核对现行措辞。
 - `additionalProperties`、`$defs`、`$ref` 是否属于 REST 的 `Schema` 对象：只在 SDK 的 `SchemaDict` 里看到，S1 的摘录未列出。因此它们不计入 OpenAPI 宿主的可接受表。
 - OpenAI 非严格模式下未知关键字是被忽略还是被拒绝；Anthropic 非严格工具的 `input_schema` 是否适用 S4 的清单。
-- Interactions 的 `parameters` 与 `schema` 的确切支持清单。`docs/research/gemini-interactions-wire-contract.md` 只记录了「JSON Schema 子集、若干关键字不被强制」。
+- Interactions 的 `parameters` 与 `schema` 的确切支持清单。`docs/research/docs/research/google-interactions.md` 只记录了「JSON Schema 子集、若干关键字不被强制」。
 - 整数 `format`（如 `int32`、`int64`）在各目标宿主上的行为。当前按「未核实即报损」处理。

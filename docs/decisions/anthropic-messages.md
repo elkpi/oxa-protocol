@@ -1,0 +1,58 @@
+<!--
+NON-NORMATIVE DESIGN DECISION RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+对应规范：spec/12-mapping-anthropic-messages.md
+-->
+
+# Anthropic Messages 设计决策
+
+## 当前设计
+
+Anthropic Messages face 支持请求/响应、流式、原生请求配置保真、原生工具声明、会话中间 system 消息、thinking/citations 与 Custom Tools 的结构化包装。规范正文见 `spec/12`（以及 `spec/15`、`spec/16` 的宿主规则）；行为由 `vectors/anthropic/` 锁定。
+
+## 决策记录
+
+### 请求配置保真（v2.4.0）
+
+- 日期：2026-10-18
+- 问题：Anthropic 的 `thinking`、`output_config.effort`、`cache_control`、`context_management` 在进入 IR 时被提前丢弃，跨面或同面回转无法恢复。
+- 选定方案：在 IR 增加受限 `NativeAnnotation` 承载（来源、kind、opaque value），支持 `thinking.type` 的 `enabled`/`disabled`/`adaptive`、`budget_tokens`、`display`、五档 effort（新增 `xhigh`/`max`）、缓存断点与两类 context edits；显式 IR 编辑优先于旧来源投影；无法保留时按字段报损。
+- 放弃方案：任意未知字段透传；把整个原始请求保存在 IR；解析 Anthropic wire 的通用 side table。
+- 规范落点：`spec/15 §2–§7`、`spec/12 N-AN-14`、`spec/01`。
+- 验证与发布：v2.4.0 minor。
+
+### 原生工具声明保真（v2.4.5）
+
+- 日期：2026-10-21
+- 问题：合法的 Anthropic 原生工具（无 function `input_schema`）会导致整个请求失败。
+- 选定方案：`Tool.Type=native`，字段 `name`、`source`、`definition`；`definition` 是声明边界的 opaque 原始 JSON 对象文本；同来源完整回转，跨来源逐声明省略并报 `unsupported-semantic`，被省略声明的强制 choice 同步省略。
+- 放弃方案：把原生工具伪装成 function；把 `definition` 当作通用未知字段逃生舱。
+- 规范落点：`spec/16`、`spec/01 §3.5`。
+- 验证与发布：v2.4.5。
+
+### 会话中间 System 消息（v2.4.6）
+
+- 日期：2026-10-22
+- 问题：Anthropic 主流模型支持 `messages[]` 中的 `role:"system"`，oxa 各语言直接以未知角色拒绝。
+- 选定方案：把文本内容折叠到请求级 `Request.System[]`，保留 `cache_control`；每条折叠消息记录一条 `degraded` loss，位置无法保留；`messages[0]` 出现 system、非文本内容、后接 user 等非法位置仍为结构错误。
+- 放弃方案：新增 IR system 消息角色；把 system 消息当作 user 文本。
+- 规范落点：`spec/12 N-AN-15`、`spec/02`。
+- 验证与发布：v2.4.6。
+
+### Thinking 历史、请求控制与文本引文（v2.4.11）
+
+- 日期：2026-10-25
+- 问题：`redacted_thinking`、`between_tools`、`top_k`、`disable_parallel_tool_use` 与五类文本 `citations` 在同面转换中丢失。
+- 选定方案：新增 `RedactedThinkingBlock`、`TextCitation`、`CitationDelta`；请求控制使用 `NativeAnnotation`；`citations` 在响应与 assistant 历史保留，转 OpenAI 时按块报 `unsupported-semantic`；`top_k` 支持非负安全整数；`disable_parallel_tool_use` 保留显式 true/false。
+- 放弃方案：把输出引文塞进 request Native；把 Anthropic 引文近似转换为 OpenAI annotations。
+- 规范落点：`spec/12 N-AN-17/N-AN-18/N-AN-19`、`spec/01`、`spec/15`、`spec/20 §11`。
+- 验证与发布：v2.4.11。
+
+### 结构化 Custom Tools 包装（v2.3.1）
+
+- 日期：2026-10-16
+- 问题：Anthropic 工具输入必须是 JSON Schema 对象，无法直接承载 opaque custom 文本。
+- 选定方案：声明生成单属性 `input_schema: {input: string}`；调用包装为 `{"input": "<raw_text>"}`；流式缓冲 `input_json_delta`，在 `content_block_stop` 解包；结果按普通 `tool_result` 回转。
+- 放弃方案：把 custom 工具伪装成普通 function 并把文本当 JSON。
+- 规范落点：`spec/12 N-AN-13`、`spec/13 §6`、`spec/20`。
+- 验证与发布：v2.3.1。

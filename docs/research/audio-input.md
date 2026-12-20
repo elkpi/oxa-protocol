@@ -1,9 +1,15 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # 音频输入内容块设计方案
 
 **日期：**2026-11-30  
 **状态：**已批准并实现（规范 3.5.0，IR 契约 0.3.0）；已在 `feat/audio-input` 分支提交并推送 PR #97，未调用厂商 API 实测。
 **范围：**oxa 的请求侧音频输入；五语言实现；Chat Completions、Codex 已实现的 Responses 音频形态、Gemini `generateContent`。本文假设各语言同步交付。  
-**关联研究：**[音频内容块可行性与成本评估](2026-11-30-audio-content-block-feasibility.md)。
+**关联决策：**`docs/decisions/audio-input.md`；规范见 `spec/19`。
 
 ## 1. 目标与结论
 

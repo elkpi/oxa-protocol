@@ -1,3 +1,9 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # Gemini face 可行性评估
 
 **调查日期：** 2026-11-26
@@ -423,7 +429,7 @@ spec/01 §5.2 放宽：`TextBlock` 与 `ToolUseBlock` 在各自 delta 之后接�
 - `spec/16-native-tool-declarations.md` — N-NT-1 至 N-NT-4（Responses 侧的回写规则在 spec/11 的 N-R-15）
 - `spec/20-streaming-semantics.md` — N-S-1 至 N-S-11、M7 缓冲
 - `spec/21-capability-matrix.md` — 定级词汇与格级向量锁定
-- `docs/research/2026-11-07-systemone-jev-face-feasibility.md` — 新增 face 的先例
+- `docs/research/docs/research/systemone-jev.md` — 新增 face 的先例
 - `go/openai/chatcompletions/streamout.go`、`go/anthropic/messages/encode.go` — 停止原因编码的现行行为
 - `python/tests/test_vectest.py`、`ts/test/vectest.test.ts` — 硬编码的向量总数 646
 

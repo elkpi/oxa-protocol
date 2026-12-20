@@ -1,3 +1,9 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # Gemini Interactions wire 契约与 IR 可表达性
 
 读取日期：2026-12-02。状态：研究记录，不是规范。
