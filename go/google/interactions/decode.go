@@ -522,15 +522,9 @@ func (d *decoder) contentSide(raw json.RawMessage, path string, request, user bo
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
 			return nil, false, nil
 		}
-		data, _, err := jsonString(fields["data"])
-		if err != nil {
-			return nil, false, fmt.Errorf("interactions: %s data must be a string", path)
-		}
-		mime, _, err := jsonString(fields["mime_type"])
-		if err != nil {
-			return nil, false, fmt.Errorf("interactions: %s mime_type must be a string", path)
-		}
-		if mime != "application/pdf" || data == "" {
+		data, _, dataErr := jsonString(fields["data"])
+		mime, _, mimeErr := jsonString(fields["mime_type"])
+		if dataErr != nil || mimeErr != nil || mime != "application/pdf" || data == "" {
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
 			return nil, false, nil
 		}
