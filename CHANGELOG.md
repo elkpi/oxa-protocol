@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 1029 vectors.
+  suite is 1031 vectors.
 
 - Interactions request input audio (spec/19 N-AUD-5, spec/22 N-IX-4/15):
   the opt-in input-audio option (Go `WithInputAudio`, TypeScript `inputAudio`,
@@ -72,7 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TypeScript's default Interactions request encode anchors an unsupported
   assistant block at its block path (`messages[i].content[j]`), matching the
   Go reference and the other implementations; the default loss path was
-  previously `messages[i]`.
+  previously `messages[i]`. Callers matching the old anchor must update
+  their loss policies before the next coordinated release (spec/21 §8).
+- Interactions `image` and `document` items treat a JSON-`null` `uri` member
+  as present, matching the `annotations` rule in spec/22 N-IX-4 and the
+  TypeScript, Rust, and C++ behavior: the item is dropped with its
+  `unsupported-semantic` loss. Go and Python previously kept such items;
+  callers relying on that absence must update their loss policies.
 
 ### Changed
 
