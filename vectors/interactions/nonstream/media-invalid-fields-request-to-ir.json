@@ -35,6 +35,11 @@
         "type": "document",
         "data": "QQ==",
         "mime_type": 5
+      },
+      {
+        "type": "document",
+        "data": 5,
+        "mime_type": "application/pdf"
       }
     ]
   },
@@ -74,6 +79,12 @@
     },
     {
       "path": "input[4]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions document has no supported IR representation"
+    },
+    {
+      "path": "input[5]",
       "field": "type",
       "reason": "unsupported-semantic",
       "detail": "Interactions document has no supported IR representation"
