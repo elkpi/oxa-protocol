@@ -9,6 +9,7 @@ use oxa_ir::{
     Loss, LossReason, Request, Response, ResponseFormat, Terminal, TerminalCategory, Usage,
     classify_tool_calls, terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
+use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -1205,13 +1206,17 @@ fn request_steps(
                             (is_audio_mime(media) && !data.is_empty()).then_some((media, data))
                         });
                     if let Some((media, data)) = inline {
-                        if let Ok(typed) = serde_json::from_value::<oxa_ir::Block>(block.clone()) {
-                            losses.extend(oxa_ir::audio_native_omission_losses(
-                                &typed,
-                                &path,
-                                "interactions",
-                            ));
-                        }
+                        // Borrowed typed view: the audio payload is not copied,
+                        // and an invalid IR shape is a structural error instead
+                        // of a silently skipped annotation audit.
+                        let typed = oxa_ir::Block::deserialize(block).map_err(|err| {
+                            Error::new(format!("interactions: {path}: invalid audio block: {err}"))
+                        })?;
+                        losses.extend(oxa_ir::audio_native_omission_losses(
+                            &typed,
+                            &path,
+                            "interactions",
+                        ));
                         content.push(json!({"type":"audio","mime_type":media,"data":data}));
                     } else {
                         losses.push(loss(
