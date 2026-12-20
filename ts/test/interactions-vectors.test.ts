@@ -29,6 +29,7 @@ import {
   decodeRequest,
   decodeResponse,
   encodeRequest,
+  encodeRequestStrictSchema,
   encodeResponse,
 } from "../src/google/interactions/convert.js";
 import {
@@ -313,14 +314,49 @@ test("input audio is opt-in and preserves inline data and order", () => {
     "audio input has no representation on the target face",
   );
 
+  const step = decodeRequest(
+    object(
+      parseJson(
+        '{"model":"m","input":[{"type":"user_input","content":[{"type":"audio","data":"QUJD","mime_type":"audio/ogg","channels":2,"sample_rate":16000}]}]}',
+      ),
+      "step",
+    ),
+    { inputAudio: true },
+  );
+  assert.deepEqual(step.value.messages[0]!.content, [
+    {
+      type: "audio",
+      source: { type: "inline", media_type: "audio/ogg", data: "QUJD" },
+    },
+  ]);
+  assert.deepEqual(
+    step.losses.map(({ path, field, reason }) => ({ path, field, reason })),
+    [
+      {
+        path: "input[0].content[0].channels",
+        field: "channels",
+        reason: "unmapped-field",
+      },
+      {
+        path: "input[0].content[0].sample_rate",
+        field: "sample_rate",
+        reason: "unmapped-field",
+      },
+    ],
+  );
+
   for (const item of [
     '{"type":"audio"}',
     '{"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":"https://x"}',
     '{"type":"audio","data":"","mime_type":"audio/wav"}',
     '{"type":"audio","data":5,"mime_type":"audio/wav"}',
     '{"type":"audio","data":"QQ=="}',
+    '{"type":"audio","data":"QQ==","mime_type":""}',
+    '{"type":"audio","data":"QQ==","mime_type":5}',
     '{"type":"audio","data":"QQ==","mime_type":"audio/"}',
     '{"type":"audio","data":"QQ==","mime_type":"image/png"}',
+    '{"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":null}',
+    '{"type":"audio","data":null,"mime_type":"audio/wav"}',
     '{"type":"audio","uri":5}',
     '{"type":"audio","uri":""}',
     '{"type":"audio","uri":"https://x","mime_type":"image/png"}',
@@ -507,6 +543,50 @@ test("input audio option maps inline AudioBlock and omits unsupported sources", 
     ],
   );
   assert.throws(() => encodeRequest(toolTurn));
+
+  // The default assistant-audio loss anchors at the block path like the other
+  // faces, and strict schema composes with the audio option.
+  const assistantOnly: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "hi" }, inlineAudio],
+      },
+    ],
+  };
+  const legacyAssistant = encodeRequest(assistantOnly);
+  assert.deepEqual(
+    legacyAssistant.losses.map(({ path, field, detail }) => ({
+      path,
+      field,
+      detail,
+    })),
+    [
+      {
+        path: "messages[1].content[1]",
+        field: "type",
+        detail: "Interactions has no representation for this block",
+      },
+    ],
+  );
+  const strictAudio = encodeRequestStrictSchema(request, { inputAudio: true });
+  assert.deepEqual(strictAudio.losses, []);
+  assert.equal(stringifyJson(strictAudio.value!).includes('"audio"'), true);
+  const audioOnlyResult: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "c", content: [inlineAudio] },
+        ],
+      },
+    ],
+  };
+  assert.throws(() => encodeRequest(audioOnlyResult, { inputAudio: true }));
 });
 
 test("runs all nonstream Interactions vectors", () => {
@@ -515,7 +595,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 58);
+  assert.equal(vectors.length, 61);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const tags = strings(vector.document.tags, vector.name);
