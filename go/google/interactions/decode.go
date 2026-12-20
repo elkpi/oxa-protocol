@@ -498,11 +498,9 @@ func (d *decoder) contentSide(raw json.RawMessage, path string, request, user bo
 		d.auditUnknown(fields, keySet("type", "text", "annotations"), path)
 		return ir.TextBlock{Text: text}, true, nil
 	case "image":
-		uri, _, err := jsonString(fields["uri"])
-		if err != nil {
-			return nil, false, fmt.Errorf("interactions: %s uri must be a string", path)
-		}
-		if uri != "" {
+		// A uri member counts as present including an explicit null (the same
+		// rule as text annotations, spec/22 N-IX-4).
+		if _, has := fields["uri"]; has {
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions image URI has no supported IR representation")
 			return nil, false, nil
 		}
@@ -520,9 +518,9 @@ func (d *decoder) contentSide(raw json.RawMessage, path string, request, user bo
 		d.auditUnknown(fields, keySet("type", "data", "mime_type", "uri"), path)
 		return ir.ImageBlock{MediaType: mime, Data: data}, true, nil
 	case "document":
-		uri, _, err := jsonString(fields["uri"])
-		if err != nil {
-			return nil, false, fmt.Errorf("interactions: %s uri must be a string", path)
+		if _, has := fields["uri"]; has {
+			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
+			return nil, false, nil
 		}
 		data, _, err := jsonString(fields["data"])
 		if err != nil {
@@ -532,7 +530,7 @@ func (d *decoder) contentSide(raw json.RawMessage, path string, request, user bo
 		if err != nil {
 			return nil, false, fmt.Errorf("interactions: %s mime_type must be a string", path)
 		}
-		if uri != "" || mime != "application/pdf" || data == "" {
+		if mime != "application/pdf" || data == "" {
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported IR representation")
 			return nil, false, nil
 		}
