@@ -408,7 +408,9 @@ def _content(
         _audit_unknown(value, {"type", "text", "annotations"}, path, losses)
         return text_block
     if kind == "image":
-        if value.get("uri"):
+        # A uri member counts as present including an explicit null (the same
+        # rule as text annotations, spec/22 N-IX-4).
+        if "uri" in value:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image URI has no supported IR representation"))
             return None
         mime = _string(value.get("mime_type"), f"{path}.mime_type")
@@ -419,7 +421,7 @@ def _content(
         return ImageBlock(media_type=mime, data=data)
     if kind == "document":
         mime, data = value.get("mime_type"), value.get("data")
-        if value.get("uri") or mime != "application/pdf" or not isinstance(data, str) or not data:
+        if "uri" in value or mime != "application/pdf" or not isinstance(data, str) or not data:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported IR representation"))
             return None
         _audit_unknown(value, {"type", "data", "mime_type", "uri"}, path, losses)
