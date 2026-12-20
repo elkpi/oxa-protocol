@@ -23,7 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 1012 vectors.
+  suite is 1022 vectors.
+
+- Interactions request input audio (spec/19 N-AUD-5, spec/22 N-IX-4/15):
+  the opt-in input-audio option (Go `WithInputAudio`, TypeScript `inputAudio`,
+  Rust `Config::input_audio`, Python `input_audio`, C++ `Options::input_audio`;
+  vector tag `input-audio`) maps user-content inline `audio` items to
+  `AudioBlock` across Interactions, Gemini, Chat Completions, and Responses,
+  preserving MIME, opaque base64, and content order. Audio URIs, references,
+  tool-result audio, and the default entries keep their existing
+  `unsupported-semantic` losses; malformed shapes and multiple audio sources
+  are structural errors.
 
 - Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript,
   Rust, Python, and C++ provide explicit entries that carry a non-document
