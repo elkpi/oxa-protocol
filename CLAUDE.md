@@ -19,6 +19,34 @@ When a behavior changes, update **specification → golden vectors →
 implementation** in that order. `vectors/manifest.json` is generated and must
 be refreshed when vectors change.
 
+## Documentation model
+
+The only normative sources are `vectors/`, `spec/schema/`, and `spec/*.md`,
+in that precedence order. Everything under `docs/` is non-normative.
+
+- `docs/decisions/<module>.md` records why a design was chosen. It MUST NOT
+  be used as a requirement source. If it conflicts with `spec/` or `vectors/`,
+  the normative source wins and the decision record MUST be corrected.
+- `docs/research/<module>.md` records external protocol evidence and
+  time-stamped snapshots. It is non-normative and MUST NOT define behavior.
+- Do not create date-prefixed files in `docs/decisions/` or `docs/research/`.
+  Put dates and version baselines inside the document as entry metadata.
+- Implementation plans are session artifacts: keep them in `.superpowers/`
+  or session scratch, never commit them under `docs/`.
+- New documentation must be registered in `docs/README.md`, the relevant
+  directory README, and `spec/README.md` when it is normative.
+
+Change size decides the required artifacts:
+
+| Size | Examples | Required artifacts |
+|---|---|---|
+| Small | wording clarification, loss detail, edge case already covered by a rule | update the matching `spec/` section and `vectors/` |
+| Medium | new optional field or mapping within one face | `spec/` section + `vectors/` + a decision entry |
+| Large | new face, IR variant/event/loss reason, cross-face capability, streaming semantics change, or multi-language wave | a normative spec document committed under `spec/` first, `spec/CHANGELOG.md`, then `vectors/` and implementation |
+
+A plan is not a spec. Large work MUST write its normative contract into
+`spec/` and archive it there before implementation starts.
+
 ## Common commands
 
 The Go reference implementation is a separate module at
@@ -32,6 +60,7 @@ make lint                 # go vet ./... in go/
 make fmt                  # list files that gofmt would change
 make vectors              # validate vector schema, naming, and manifest
 make check-modulepath     # reject module-path placeholders
+make check-docs           # validate the documentation hierarchy and links
 
 # Go module (go/)
 go test -count=1 ./...    # uncached full test suite
