@@ -89,14 +89,15 @@ N-IX-4.
 - `text` becomes `TextBlock`. `annotations`, whenever the member is
   present (including an explicit `null`), report one `unmapped-field`
   loss per item and do not enter the IR.
-- `image` with base64 `data` and `mime_type` becomes `ImageBlock`. A `uri`
-  member counts as present including an explicit `null` (the same rule as
-  `annotations` above); an image with `uri` reports one `unsupported-semantic`
-  loss and is dropped.
-- `document` with base64 `data` and MIME `application/pdf` becomes
+- `image` with non-empty base64 `data` and non-empty `mime_type` becomes
+  `ImageBlock`; a missing, empty, or non-string `data` or `mime_type` is a
+  structural error. A `uri` member counts as present including an explicit
+  `null` (the same rule as `annotations` above); an image with `uri` reports
+  one `unsupported-semantic` loss and is dropped.
+- `document` with non-empty base64 `data` and MIME `application/pdf` becomes
   `DocumentBlock`. Any other document form — including a present `null`
-  `uri`, by the same rule — reports one `unsupported-semantic` loss and is
-  dropped.
+  `uri`, by the same rule, or an empty or non-string `data` or `mime_type` —
+  reports one `unsupported-semantic` loss and is dropped.
 - `audio` and `video` report one `unsupported-semantic` loss and are
   dropped. With the input-audio option enabled, a user-content `audio` item
   follows spec/19 N-AUD-5 instead; `video` and response-side media are
