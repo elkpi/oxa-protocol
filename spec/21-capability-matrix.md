@@ -14,7 +14,7 @@ Status: normative (since 3.2.0). 扩展 [02](02-loss-policy.md)、[10](10-mappin
 
 **非目标**：识别任何客户端或产品、检查提示词或会话标识、选择模型或提供方、实现路由/回退/限流、判定工具动作安全性、合成任何 verdict。这些是网关或客户端的职责；oxa 提供的是本矩阵所述的协议保真度。
 
-音频输入的来源、工具结果和跨面报损规则见 [19](19-audio-input.md)；它不是本控制面矩阵中的无条件 P 项，依格式和文件引用来源决定能否映射。
+音频输入的来源、工具结果和跨面报损规则见 [19](19-audio-input.md)；它不是本控制面矩阵中的无条件 P 项，依格式和文件引用来源决定能否映射。Interactions 的请求音频仅在显式输入音频选项启用时可用，见 §4.1 的显式输入音频检查。
 
 ## 2. 定级词汇
 
@@ -127,6 +127,21 @@ Gemini 流式只接受 `text`、`thinking` 与普通 `tool_use` 块；custom 或
 | Interactions | Interactions | thought，流式 text 和 function_call 的签名在请求侧无宿主 |
 
 Chat 扩展没有原生来源证明。受控通道须由调用方声明来源或携带留存的绑定。异源、未核验或失效的签名按块省略并报损（spec/02 §4.3），包括两个 Google 协议之间的转换。
+
+### 显式输入音频检查（spec/19 N-AUD-5；Go 参考实现；TypeScript、Rust、Python 与 C++ 已对齐）
+
+Interactions 的请求音频仅在调用方启用 `input_audio` 选项时映射（Go `WithInputAudio`、TypeScript `inputAudio`、Rust `Config::input_audio`、Python `input_audio`、C++ `Options::input_audio`；向量 tag `input-audio`）。默认入口保留原 `unsupported-semantic` loss，不进入 IR。启用后只映射请求 user 内容中的 inline `audio`（`data` 与 `audio/*` `mime_type`，值原样保留）；URI 引用、非 user 位置和 IR reference 仍报损。
+
+| 来源 | 目标请求 | 已验证子集 |
+|---|---|---|
+| Interactions inline audio | Interactions | user 内容 inline `audio/*`；URI 报损 |
+| Interactions inline audio | Gemini | 任意 `audio/*` inline，经 IR 保留 MIME 与数据 |
+| Gemini inline audio | Interactions | 仅 inline；`fileData` reference 报损 |
+| Interactions inline audio | Chat Completions | 仅 wav/mp3 别名；其他 MIME 报损 |
+| Chat Completions inline audio | Interactions | wav/mp3 映射为 `audio/wav` / `audio/mpeg` |
+| Interactions inline audio | Responses | inline 映射为 data URL（N-AUD-2） |
+| Responses inline audio | Interactions | 嵌套或 data URL inline；`file_id` reference 报损 |
+| Interactions audio | Anthropic | 无音频输入块，报损（N-AUD-4） |
 
 ## 5. 响应转换矩阵（4×4）
 
