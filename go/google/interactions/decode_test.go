@@ -527,7 +527,7 @@ func TestResponseStepAndFormatUnknownMembersAreAudited(t *testing.T) {
 	}
 }
 
-func TestDecodeMediaFieldsFollowNIx4(t *testing.T) {
+func TestDecodeMediaFieldsFollowNIX4(t *testing.T) {
 	for _, item := range []string{
 		`{"type":"image","data":"QQ==","mime_type":"image/png","uri":""}`,
 		`{"type":"image","data":"QQ==","mime_type":"image/png","uri":5}`,
