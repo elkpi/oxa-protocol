@@ -75,7 +75,7 @@ spec/      Protocol-conversion specification
 vectors/   Golden test vectors generated from the spec
 go/        Go reference implementation (v4.1.1)
 ts/        TypeScript implementation (v4.1.1)
-docs/      Design docs and the release checklist
+docs/      Non-normative design decisions, research, and release docs
 rust/      Rust implementation (v4.1.1)
 python/    Python implementation (v4.1.1)
 cpp/       C++ implementation (v4.1.1)
@@ -189,6 +189,8 @@ npm install @elkpi/oxa
   source-of-truth rules
 - [vectors/README.md](vectors/README.md) — golden vectors and the
   normative comparison rules
+- [docs/README.md](docs/README.md) — documentation map: design decisions,
+  research records, guides, and their non-normative status
 - [CHANGELOG.md](CHANGELOG.md) — notable changes
 - [docs/release-checklist.md](docs/release-checklist.md) — release
   preconditions

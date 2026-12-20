@@ -55,9 +55,24 @@ The version series are tied to the implementation roadmap:
 | 0.3.0 | The C++ implementation |
 | 1.0.0 | All supported languages — Go, Rust, Python, and C++ — implement the same spec and vector set |
 | 1.0.x | The TypeScript implementation — added after 1.0.0 with no spec change, validated against the identical vector set |
-| 2.0.0 | Reasoning content and usage granularity across all faces (Go Wave 1; TypeScript Wave 2; Rust Wave 3; Python Wave 4; C++ Wave 5) |
-| 2.1.0 | Structured-output format mapping via `Params.ResponseFormat` across all faces; additive optional IR field, contract remains `0.2.0` |
-| 2.2.0 | Custom tools support across OpenAI Responses; contract remains `0.2.0` |
+| 2.0.0 | Reasoning content and usage granularity across all faces; IR contract `0.2.0` |
+| 2.1.0 | Structured-output format mapping via `Params.ResponseFormat`; additive optional IR field |
+| 2.2.0 | Custom tools support across OpenAI Responses |
+| 2.3.0 | Apply Patch support |
+| 2.4.0 | Native request options and Anthropic request-configuration fidelity |
+| 2.4.5 | Native tool declarations |
+| 2.4.8 | DocumentBlock |
+| 3.0.0 | Positional tool availability; IR contract `0.3.0` |
+| 3.1.0 | SystemOne Jev face |
+| 3.4.0 | Google Gemini face |
+| 3.5.0 | Request-side audio input |
+| 3.6.0 | Gemini Interactions face |
+| 4.0.0 | Official Responses audio-input shape |
+| 4.1.0 | Codex metadata inspector |
+| 4.1.1 | Codex metadata field catalog |
+
+The authoritative release-by-release scope is recorded in
+[CHANGELOG.md](CHANGELOG.md); this table lists only framing milestones.
 
 Post-1.0 evolution ladder:
 
@@ -89,32 +104,55 @@ Read the documents in this order:
 8. [24 — schema dialect compatibility](24-schema-dialect-compatibility.md)
 9. [90 — glossary](90-glossary.md)
 
+### Core semantics
+
 | Document | Scope | Status |
 |----------|-------|--------|
 | [00](00-scope-and-architecture.md) | scope, non-goals, architecture | ready |
 | [01](01-intermediate-representation.md) | the IR: types and invariants | ready |
 | [02](02-loss-policy.md) | loss reporting | ready |
 | [03](03-model-handling.md) | model handling | ready |
+| [20](20-streaming-semantics.md) | streaming semantics | ready |
+| [21](21-capability-matrix.md) | 控制面保真度矩阵：3×3 定级、流生命周期摘要、loss 稳定性承诺 | ready |
+| [90](90-glossary.md) | glossary | ready |
+
+### Protocol faces
+
+| Document | Scope | Status |
+|----------|-------|--------|
 | [10](10-mapping-openai-chat-completions.md) | Chat Completions face mapping | ready |
 | [11](11-mapping-openai-responses.md) | Responses face mapping | ready |
 | [12](12-mapping-anthropic-messages.md) | Anthropic Messages face mapping | ready |
+| [17](17-systemone-jev.md) | SystemOne Jev face：评估协议到对话 IR 的投影、schema 合成与 answers 解析 | ready |
+| [18](18-mapping-google-gemini.md) | Google Gemini `generateContent` 映射：part、签名、工具循环、参数、原生 kinds 与流式 | ready |
+| [22](22-mapping-gemini-interactions.md) | Gemini Interactions `steps` 映射：独立 face、非流式与流式核心规则 | ready |
+
+### Cross-face features
+
+| Document | Scope | Status |
+|----------|-------|--------|
 | [13](13-custom-tools.md) | Custom Tools：IR、Responses、流式与降级 | ready |
 | [14](14-apply-patch.md) | Apply Patch：专用类型、Operation 联合体、流式与目标降级 | ready |
 | [15](15-native-request-options.md) | 原生请求配置受限保留、分阶段报损与回转保真 | ready |
 | [16](16-native-tool-declarations.md) | 原生命名工具声明保真与跨面损失；不扩展 Advisor 内容块 | ready |
-| [17](17-systemone-jev.md) | SystemOne Jev face：评估协议到对话 IR 的投影、schema 合成与 answers 解析 | ready |
-| [18](18-mapping-google-gemini.md) | Google Gemini `generateContent` 映射：part、签名、工具循环、参数、原生 kinds 与流式 | ready |
 | [19](19-audio-input.md) | request-side audio input：JSON 形状、MIME、工具结果位置、跨面报损 | ready |
-| [22](22-mapping-gemini-interactions.md) | Gemini Interactions `steps` 映射：独立 face、非流式与流式核心规则 | ready |
-| [20](20-streaming-semantics.md) | streaming semantics | ready |
-| [21](21-capability-matrix.md) | 控制面保真度矩阵：3×3 定级、流生命周期摘要、loss 稳定性承诺 | ready |
 | [23](23-codex-metadata.md) | Codex 客户端元数据只读检查与公开字段清单，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
-| [23](23-codex-metadata.md) | Codex 客户端元数据只读检查，独立于协议转换和 IR；[共享检查语料](../testdata/codex-metadata.json) | ready |
 | [24](24-schema-dialect-compatibility.md) | schema 方言兼容：严格 schema 编码入口、关键字表、等价改写与拒绝规则 | ready |
-| [90](90-glossary.md) | glossary | ready |
+
+### Schemas
+
+| Document | Scope | Status |
+|----------|-------|--------|
+| [`schema/ir.schema.json`](schema/ir.schema.json) | IR document structure and `specVersion` | ready |
+| [`schema/loss.schema.json`](schema/loss.schema.json) | loss record structure | ready |
+| [`schema/vector.schema.json`](schema/vector.schema.json) | golden vector structure | ready |
+| [`schema/codex-report.schema.json`](schema/codex-report.schema.json) | Codex inspection report structure | ready |
 
 Documents marked planned are intentionally not created yet; each arrives with
 its milestone. Documents marked ready are complete for their stated scope.
+Files under `docs/` are non-normative design decisions, research records, and
+guides; they MUST NOT override this specification (see
+[`docs/README.md`](../docs/README.md)).
 
 ## Source-of-truth precedence
 
