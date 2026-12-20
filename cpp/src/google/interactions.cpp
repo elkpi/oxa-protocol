@@ -140,12 +140,17 @@ StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const 
             losses.push_back(make_loss(path, "type", "unsupported-semantic", "Interactions image URI has no supported IR representation"));
             return std::optional<ir::Block>{};
         }
-        if (item.get("data") == nullptr || !item.get("data")->is_string() || item.get("mime_type") == nullptr || !item.get("mime_type")->is_string()) return invalid("interactions: " + path + " image requires data and mime_type");
+        const auto* image_data = item.get("data");
+        const auto* image_mime = item.get("mime_type");
+        if (image_data == nullptr || !image_data->is_string() || image_data->as_string().empty() ||
+            image_mime == nullptr || !image_mime->is_string() || image_mime->as_string().empty()) {
+            return invalid("interactions: " + path + " image requires data and mime_type");
+        }
         audit_unknown(item, {"type", "data", "mime_type", "uri"}, path, losses);
-        return std::optional<ir::Block>{ir::ImageBlock{item.get("mime_type")->as_string(), item.get("data")->as_string(), std::nullopt}};
+        return std::optional<ir::Block>{ir::ImageBlock{image_mime->as_string(), image_data->as_string(), std::nullopt}};
     }
     if (kind == "document") {
-        if (item.get("uri") != nullptr || item.get("mime_type") == nullptr || !item.get("mime_type")->is_string() || item.get("mime_type")->as_string() != "application/pdf" || item.get("data") == nullptr || !item.get("data")->is_string()) {
+        if (item.get("uri") != nullptr || item.get("mime_type") == nullptr || !item.get("mime_type")->is_string() || item.get("mime_type")->as_string() != "application/pdf" || item.get("data") == nullptr || !item.get("data")->is_string() || item.get("data")->as_string().empty()) {
             losses.push_back(make_loss(path, "type", "unsupported-semantic", "Interactions document has no supported IR representation"));
             return std::optional<ir::Block>{};
         }
