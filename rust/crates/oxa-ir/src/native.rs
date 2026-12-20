@@ -805,6 +805,7 @@ fn audio_retained_on_target(source: &AudioSource, target: &str) -> bool {
                 ..
             } => provider == "google" && reference_type == "file_uri",
         },
+        "interactions" => matches!(source, AudioSource::Inline { .. }),
         "chatcompletions" => match source {
             AudioSource::Inline { media_type, .. } => matches!(
                 media_type.to_ascii_lowercase().as_str(),
@@ -909,7 +910,8 @@ fn collect_block_omissions(
     if let Some(ch) = children {
         for (k, child) in ch.iter().enumerate() {
             if matches!(child, Block::Document { .. })
-                || (target == "chatcompletions" && matches!(child, Block::Audio { .. }))
+                || ((target == "chatcompletions" || target == "interactions")
+                    && matches!(child, Block::Audio { .. }))
             {
                 continue;
             }

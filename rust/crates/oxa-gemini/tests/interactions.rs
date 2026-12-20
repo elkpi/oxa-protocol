@@ -1,5 +1,6 @@
 //! Interactions non-streaming behavior at the public converter boundary.
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use oxa_gemini::{Config, interactions};
@@ -434,29 +435,44 @@ fn request_generation_parameters_map_to_ir() {
     assert!(losses.is_empty());
 }
 
-struct InteractionsConverter;
+struct InteractionsConverter {
+    config: Config,
+    live: RefCell<Config>,
+}
+
+impl InteractionsConverter {
+    fn new(config: Config) -> Self {
+        let live = RefCell::new(config.clone());
+        Self { config, live }
+    }
+}
 
 impl oxa_vectest::Converter for InteractionsConverter {
     fn face(&self) -> &'static str {
         "interactions"
     }
+    fn set_vector_tags(&self, tags: &[String]) {
+        let mut config = self.config.clone();
+        config.input_audio = tags.iter().any(|tag| tag == "input-audio");
+        *self.live.borrow_mut() = config;
+    }
     fn decode_request_wire(
         &self,
         wire: &str,
     ) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
-        interactions::decode_request_json(wire, &Config::default()).map_err(|err| err.to_string())
+        interactions::decode_request_json(wire, &self.live.borrow()).map_err(|err| err.to_string())
     }
     fn decode_response_wire(
         &self,
         wire: &str,
     ) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
-        interactions::decode_response_json(wire, &Config::default()).map_err(|err| err.to_string())
+        interactions::decode_response_json(wire, &self.live.borrow()).map_err(|err| err.to_string())
     }
     fn encode_request_ir(
         &self,
         request: &oxa_ir::Request,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        interactions::encode_request_json(request, &Config::default())
+        interactions::encode_request_json(request, &self.live.borrow())
             .map_err(|err| err.to_string())
     }
     fn encode_request_ir_strict(
@@ -464,7 +480,7 @@ impl oxa_vectest::Converter for InteractionsConverter {
         request: &oxa_ir::Request,
         _fallback_name: &str,
     ) -> Result<oxa_vectest::StrictEncode, String> {
-        match interactions::encode_request_json_strict_schema(request, &Config::default())
+        match interactions::encode_request_json_strict_schema(request, &self.live.borrow())
             .map_err(|err| err.to_string())?
         {
             (None, losses) => Ok(oxa_vectest::StrictEncode::Refused(losses)),
@@ -475,7 +491,7 @@ impl oxa_vectest::Converter for InteractionsConverter {
         &self,
         response: &oxa_ir::Response,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        interactions::encode_response_json(response, &Config::default())
+        interactions::encode_response_json(response, &self.live.borrow())
             .map_err(|err| err.to_string())
     }
 }
@@ -527,10 +543,8 @@ fn shared_stream_vectors_match_the_public_converter() {
 
 #[test]
 fn shared_nonstream_vectors_match_the_public_converter() {
-    match oxa_vectest::run_in(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        &InteractionsConverter,
-    ) {
+    let converter = InteractionsConverter::new(Config::default());
+    match oxa_vectest::run_in(Path::new(env!("CARGO_MANIFEST_DIR")), &converter) {
         Ok(oxa_vectest::Outcome::Ran(report)) => {
             assert!(report.failures.is_empty(), "{:#?}", report.failures)
         }

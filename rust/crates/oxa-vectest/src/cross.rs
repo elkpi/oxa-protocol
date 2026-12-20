@@ -46,13 +46,12 @@ pub fn run_cross_in(
     let executed = matched.len();
     let mut report = Report::default();
     for vector in &matched {
-        // A vector's tags carry the target encoder's encode options: the
-        // target turns on the options it recognizes (the N-CC-18
-        // "gemini-compat-encode" tag on a Chat target, the N-AUD-2
-        // "official-audio-encode" tag on a Responses target) and ignores the
-        // rest.
+        // A vector's tags carry its decode and encode options: each adapter
+        // turns on the options it recognizes and ignores the rest.
+        source.set_vector_tags(&vector.tags);
         target.set_vector_tags(&vector.tags);
         run_cross_vector(source, target, vector, &mut report);
+        source.set_vector_tags(&[]);
         target.set_vector_tags(&[]);
     }
     source.set_vector_tags(&[]);

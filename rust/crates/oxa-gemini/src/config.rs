@@ -13,6 +13,9 @@ pub struct Config {
     pub request_model: String,
     /// Prefix of synthetic tool-call IDs; the encoder omits IDs that carry it.
     pub tool_id_prefix: String,
+    /// Opts Interactions request decode and encode into input audio
+    /// (spec/19 N-AUD-5). Off by default.
+    pub input_audio: bool,
 }
 
 impl Config {
