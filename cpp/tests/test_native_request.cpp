@@ -339,6 +339,8 @@ void test_audio_native_omission_follows_target_support() {
         {"chatcompletions", reference_source("openai", "file_id"), 0},
         {"gemini", inline_source("audio/wav"), 1},
         {"gemini", reference_source("google", "file_uri"), 1},
+        {"interactions", inline_source("audio/wav"), 1},
+        {"interactions", reference_source("openai", "file_id"), 0},
         {"anthropic", inline_source("audio/wav"), 0},
     };
     for (const auto& item : cases) {

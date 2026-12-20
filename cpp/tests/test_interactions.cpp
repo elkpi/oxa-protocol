@@ -6,6 +6,7 @@
 #include "oxa/openai/responses.hpp"
 #include "oxa/vectest.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <iostream>
 #include <optional>
@@ -18,18 +19,29 @@ namespace {
 class InteractionsConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "interactions"; }
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        input_audio_ = std::find(tags.begin(), tags.end(), "input-audio") != tags.end();
+    }
+    oxa::google::interactions::Options options() const {
+        oxa::google::interactions::Options opts;
+        opts.input_audio = input_audio_;
+        return opts;
+    }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
-        return oxa::google::interactions::decode_request(wire);
+        return oxa::google::interactions::decode_request(wire, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
-        return oxa::google::interactions::decode_response(wire);
+        return oxa::google::interactions::decode_response(wire, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& request) const override {
-        return oxa::google::interactions::encode_request(request);
+        return oxa::google::interactions::encode_request(request, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& response) const override {
-        return oxa::google::interactions::encode_response(response);
+        return oxa::google::interactions::encode_response(response, options());
     }
+
+private:
+    mutable bool input_audio_ = false;
 };
 
 }  // namespace
@@ -54,7 +66,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 53) return 7;
+    if (!report->failures.empty() || report->executed != 58) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -814,6 +826,165 @@ int main() {
         auto huge_target = oxa::anthropic::messages::encode_request_json(huge_req->value);
         if (!huge_target.ok() || huge_target->value.find("1e400") == std::string::npos ||
             !oxa::anthropic::messages::decode_request(std::string_view(huge_target->value)).ok()) return 72;
+    }
+
+    {
+        const auto wire = oxa::json::parse(
+            R"({"model":"m","input":[{"type":"text","text":"Listen"},{"type":"audio","data":"QUJD","mime_type":"audio/OGG","channels":2,"sample_rate":16000},{"type":"text","text":"after"}]})");
+        if (!wire.ok()) return 100;
+        auto legacy = oxa::google::interactions::decode_request(*wire);
+        if (!legacy.ok() || legacy->value.messages[0].content.size() != 2 ||
+            legacy->losses.size() != 1 || legacy->losses[0].path != "input[1]") return 101;
+        oxa::google::interactions::Options enabled;
+        enabled.input_audio = true;
+        auto decoded = oxa::google::interactions::decode_request(*wire, enabled);
+        if (!decoded.ok() || decoded->value.messages[0].content.size() != 3 ||
+            decoded->losses.size() != 2) return 102;
+        const auto* audio = std::get_if<oxa::ir::AudioBlock>(&decoded->value.messages[0].content[1]);
+        if (audio == nullptr || audio->source.type != "inline" ||
+            !audio->source.media_type.has_value() || *audio->source.media_type != "audio/OGG" ||
+            !audio->source.data.has_value() || *audio->source.data != "QUJD") return 103;
+        if (!std::holds_alternative<oxa::ir::TextBlock>(decoded->value.messages[0].content[2])) return 104;
+        bool saw_channels = false;
+        bool saw_sample_rate = false;
+        for (const auto& loss : decoded->losses) {
+            if (loss.reason != "unmapped-field") return 105;
+            if (loss.path == "input[1].channels") saw_channels = true;
+            else if (loss.path == "input[1].sample_rate") saw_sample_rate = true;
+            else return 105;
+        }
+        if (!saw_channels || !saw_sample_rate) return 105;
+
+        const auto uri_wire = oxa::json::parse(
+            R"({"model":"m","input":[{"type":"text","text":"Listen"},{"type":"audio","uri":"https://example.test/a.wav","mime_type":"audio/wav","channels":2}]})");
+        if (!uri_wire.ok()) return 106;
+        auto uri = oxa::google::interactions::decode_request(*uri_wire, enabled);
+        if (!uri.ok() || uri->value.messages[0].content.size() != 1 || uri->losses.size() != 1 ||
+            uri->losses[0].path != "input[1]" ||
+            uri->losses[0].detail != "audio input has no representation on the target face") return 106;
+
+        for (const char* item : {
+                 R"({"type":"audio"})",
+                 R"({"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":"https://x"})",
+                 R"({"type":"audio","data":"","mime_type":"audio/wav"})",
+                 R"({"type":"audio","data":5,"mime_type":"audio/wav"})",
+                 R"({"type":"audio","data":"QQ=="})",
+                 R"({"type":"audio","data":"QQ==","mime_type":"audio/"})",
+                 R"({"type":"audio","data":"QQ==","mime_type":"image/png"})",
+                 R"({"type":"audio","uri":5})",
+                 R"({"type":"audio","uri":""})",
+                 R"({"type":"audio","uri":"https://x","mime_type":"image/png"})"}) {
+            const std::string raw = std::string(R"({"model":"m","input":[{"type":"text","text":"hi"},)") + item + "]}";
+            auto bad = oxa::json::parse(raw);
+            if (!bad.ok() || oxa::google::interactions::decode_request(*bad, enabled).ok()) return 107;
+        }
+
+        const auto assistant_wire = oxa::json::parse(
+            R"({"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"model_output","content":[{"type":"audio","data":5,"uri":null}]}]})");
+        if (!assistant_wire.ok()) return 108;
+        auto assistant = oxa::google::interactions::decode_request(*assistant_wire, enabled);
+        if (!assistant.ok() || assistant->value.messages.size() != 1 || assistant->losses.size() != 1 ||
+            assistant->losses[0].path != "input[1].content[0]") return 108;
+
+        const auto response_wire = oxa::json::parse(
+            R"({"id":"r","model":"m","status":"completed","steps":[{"type":"model_output","content":[{"type":"audio","data":5}]}]})");
+        if (!response_wire.ok()) return 109;
+        auto response = oxa::google::interactions::decode_response(*response_wire, enabled);
+        if (!response.ok() || !response->value.content.empty() || response->losses.size() != 1 ||
+            response->losses[0].path != "steps[0].content[0]") return 109;
+
+        oxa::ir::Request audio_request;
+        audio_request.model = "m";
+        oxa::ir::AudioSource source;
+        source.type = "inline";
+        source.media_type = "audio/ogg";
+        source.data = "QUJD";
+        oxa::ir::AudioBlock audio_block{std::move(source)};
+        audio_request.messages = {{"user",
+                                   {oxa::ir::Block{oxa::ir::TextBlock{"Listen"}},
+                                    oxa::ir::Block{audio_block},
+                                    oxa::ir::Block{oxa::ir::TextBlock{"after"}}}}};
+        auto legacy_encode = oxa::google::interactions::encode_request(audio_request);
+        if (!legacy_encode.ok() || legacy_encode->losses.size() != 1 ||
+            legacy_encode->losses[0].path != "messages[0].content[1]" ||
+            oxa::json::serialize(legacy_encode->value).find("\"audio\"") != std::string::npos) return 110;
+        auto encoded = oxa::google::interactions::encode_request(audio_request, enabled);
+        if (!encoded.ok() || !encoded->losses.empty()) return 111;
+        const std::string encoded_text = oxa::json::serialize(encoded->value);
+        if (encoded_text.find(R"("type":"audio")") == std::string::npos ||
+            encoded_text.find(R"("mime_type":"audio/ogg")") == std::string::npos ||
+            encoded_text.find(R"("data":"QUJD")") == std::string::npos) return 112;
+
+        auto& typed_audio = std::get<oxa::ir::AudioBlock>(audio_request.messages[0].content[1]);
+        oxa::ir::NativeAnnotation marker;
+        marker.source = "future_provider";
+        marker.kind = "marker";
+        marker.value = "true";
+        typed_audio.native.push_back(marker);
+        auto annotated = oxa::google::interactions::encode_request(audio_request, enabled);
+        if (!annotated.ok() || annotated->losses.size() != 1 ||
+            annotated->losses[0].path != "messages[0].content[1].native[0]" ||
+            annotated->losses[0].field != "source") return 113;
+
+        oxa::ir::Request unsupported;
+        unsupported.model = "m";
+        oxa::ir::AudioSource reference_source;
+        reference_source.type = "reference";
+        reference_source.provider = "google";
+        reference_source.reference_type = "file_uri";
+        reference_source.value = "https://x";
+        reference_source.media_type = "audio/ogg";
+        oxa::ir::AudioSource bad_mime_source;
+        bad_mime_source.type = "inline";
+        bad_mime_source.media_type = "image/png";
+        bad_mime_source.data = "QQ==";
+        oxa::ir::AudioSource empty_data_source;
+        empty_data_source.type = "inline";
+        empty_data_source.media_type = "audio/wav";
+        empty_data_source.data = "";
+        unsupported.messages = {{"user",
+                                 {oxa::ir::Block{oxa::ir::TextBlock{"Keep"}},
+                                  oxa::ir::Block{oxa::ir::AudioBlock{std::move(reference_source)}},
+                                  oxa::ir::Block{oxa::ir::AudioBlock{std::move(bad_mime_source)}},
+                                  oxa::ir::Block{oxa::ir::AudioBlock{std::move(empty_data_source)}}}}};
+        auto omitted = oxa::google::interactions::encode_request(unsupported, enabled);
+        if (!omitted.ok() || omitted->losses.size() != 3 ||
+            oxa::json::serialize(omitted->value).find("\"audio\"") != std::string::npos) return 114;
+        for (std::size_t index = 0; index < 3; ++index) {
+            const auto& loss = omitted->losses[index];
+            if (loss.path != "messages[0].content[" + std::to_string(index + 1) + "]" ||
+                loss.field != "type" || loss.reason != "unsupported-semantic" ||
+                loss.detail != "audio input has no representation on the target face") return 115;
+        }
+
+        oxa::ir::AudioSource inline_source;
+        inline_source.type = "inline";
+        inline_source.media_type = "audio/wav";
+        inline_source.data = "QQ==";
+        oxa::ir::AudioBlock tool_audio{inline_source};
+        oxa::ir::Request tool_turn;
+        tool_turn.model = "m";
+        tool_turn.messages = {
+            {"user", {oxa::ir::Block{oxa::ir::TextBlock{"go"}}}},
+            {"assistant",
+             {oxa::ir::Block{oxa::ir::ToolUseBlock{"c", "f", "{}"}},
+              oxa::ir::Block{tool_audio}}},
+            {"user",
+             {oxa::ir::Block{oxa::ir::ToolResultBlock{
+                 "c",
+                 {oxa::ir::BlockHolder{oxa::ir::Block{oxa::ir::TextBlock{"a"}}},
+                  oxa::ir::BlockHolder{oxa::ir::Block{tool_audio}},
+                  oxa::ir::BlockHolder{oxa::ir::Block{oxa::ir::TextBlock{"b"}}}}}}}}};
+        auto tool_encoded = oxa::google::interactions::encode_request(tool_turn, enabled);
+        if (!tool_encoded.ok() || tool_encoded->losses.size() != 2 ||
+            oxa::json::serialize(tool_encoded->value).find(R"("result":"ab")") == std::string::npos ||
+            tool_encoded->losses[0].path != "messages[1].content[1]" ||
+            tool_encoded->losses[1].path != "messages[2].content[0].content[1]") return 116;
+        if (oxa::google::interactions::encode_request(tool_turn).ok()) return 117;
+
+        auto strict = oxa::google::interactions::encode_request_strict_schema(audio_request, enabled);
+        if (!strict.ok() || !strict->value.has_value() ||
+            oxa::json::serialize(*strict->value).find("\"audio\"") == std::string::npos) return 118;
     }
 
     std::cout << "ok\n";

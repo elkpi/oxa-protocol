@@ -17,21 +17,32 @@
 class InteractionsConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "interactions"; }
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        input_audio_ = std::find(tags.begin(), tags.end(), "input-audio") != tags.end();
+    }
+    oxa::google::interactions::Options options() const {
+        oxa::google::interactions::Options opts;
+        opts.input_audio = input_audio_;
+        return opts;
+    }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
-        return oxa::google::interactions::decode_request(wire);
+        return oxa::google::interactions::decode_request(wire, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
-        return oxa::google::interactions::decode_response(wire);
+        return oxa::google::interactions::decode_response(wire, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
-        return oxa::google::interactions::encode_request(req);
+        return oxa::google::interactions::encode_request(req, options());
     }
     oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view) const override {
-        return oxa::google::interactions::encode_request_strict_schema(req);
+        return oxa::google::interactions::encode_request_strict_schema(req, options());
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
-        return oxa::google::interactions::encode_response(resp);
+        return oxa::google::interactions::encode_response(resp, options());
     }
+
+private:
+    mutable bool input_audio_ = false;
 };
 
 class ChatCompletionsConverter : public oxa::vectest::Converter {

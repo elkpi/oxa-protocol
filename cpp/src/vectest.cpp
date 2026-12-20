@@ -591,11 +591,11 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
     for (const auto& vec : vectors) {
         const Converter* src = find_conv(vec.source_protocol);
         const Converter* tgt = find_conv(vec.target_protocol);
-        TagReset<Converter> reset_tags{tgt};
-        // A vector's tags carry the target encoder's encode options: the target
-        // turns on the options it recognizes (the N-CC-18 "gemini-compat-encode"
-        // tag on a Chat target, the N-AUD-2 "official-audio-encode" tag on a
-        // Responses target) and ignores the rest.
+        TagReset<Converter> reset_source{src};
+        TagReset<Converter> reset_target{tgt};
+        // A vector's tags carry its decode and encode options: each adapter
+        // turns on the options it recognizes and ignores the rest.
+        if (src) src->set_vector_tags(vec.tags);
         if (tgt) tgt->set_vector_tags(vec.tags);
         if (vec.is_request() && has_tag(vec, "strict-schema")) {
             if (!src || !tgt) {
