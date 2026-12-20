@@ -12,6 +12,8 @@ use oxa_ir::{
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
+const AUDIO_UNSUPPORTED_DETAIL: &str = "audio input has no representation on the target face";
+
 /// Decode an Interactions request containing a single text input.
 pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
     oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
@@ -29,7 +31,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         .ok_or_else(|| Error::new("interactions: input is required"))?;
     let mut losses = Vec::new();
     let raw_arguments = raw_step_arguments(raw, "input")?;
-    let messages = decode_input(input, &mut losses, &raw_arguments)?;
+    let messages = decode_input(input, &mut losses, &raw_arguments, config.input_audio)?;
     // INV-2: the projection must start with a user message. Interactions has
     // no web-search history exception, so an assistant-first projection is
     // invalid.
@@ -461,6 +463,8 @@ fn decode_response_json_impl(
                         &format!("{path}.content"),
                         &mut losses,
                         true,
+                        false,
+                        false,
                     )?;
                     audit_unknown(step, &["type", "content"], &path, &mut losses);
                     content.extend(blocks);
@@ -798,6 +802,7 @@ fn encode_request_json_impl(
         &mut losses,
         &mut raw_arguments,
         signature_gate,
+        config.input_audio,
     )?;
     if steps.is_empty() {
         return Err(Error::new("interactions: request has no encodable input"));
@@ -1166,6 +1171,7 @@ fn request_steps(
     losses: &mut Vec<Loss>,
     raw_arguments: &mut Vec<String>,
     signature_gate: Option<&oxa_ir::SignatureGate>,
+    input_audio: bool,
 ) -> Result<Vec<Value>, Error> {
     let mut steps = Vec::new();
     for (i, message) in messages.iter().enumerate() {
@@ -1185,7 +1191,44 @@ fn request_steps(
                         steps.push(json!({"type":"user_input","content":content}));
                         content = Vec::new();
                     }
-                    steps.push(function_result(block, &path, losses)?);
+                    steps.push(function_result(block, &path, losses, input_audio)?);
+                }
+                Some("audio") if role == "user" && input_audio => {
+                    let source = block.get("source");
+                    let inline = source
+                        .filter(|source| {
+                            source.get("type").and_then(Value::as_str) == Some("inline")
+                        })
+                        .and_then(|source| {
+                            let media = source.get("media_type").and_then(Value::as_str)?;
+                            let data = source.get("data").and_then(Value::as_str)?;
+                            (is_audio_mime(media) && !data.is_empty()).then_some((media, data))
+                        });
+                    if let Some((media, data)) = inline {
+                        if let Ok(typed) = serde_json::from_value::<oxa_ir::Block>(block.clone()) {
+                            losses.extend(oxa_ir::audio_native_omission_losses(
+                                &typed,
+                                &path,
+                                "interactions",
+                            ));
+                        }
+                        content.push(json!({"type":"audio","mime_type":media,"data":data}));
+                    } else {
+                        losses.push(loss(
+                            &path,
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            AUDIO_UNSUPPORTED_DETAIL,
+                        ));
+                    }
+                }
+                Some("audio") if input_audio => {
+                    losses.push(loss(
+                        &path,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        AUDIO_UNSUPPORTED_DETAIL,
+                    ));
                 }
                 Some("text") if role == "user" => {
                     if block
@@ -1492,7 +1535,12 @@ fn function_call(block: &Value, path: &str) -> Result<Value, Error> {
     Ok(json!({"type":"function_call","id":id,"name":name,"arguments":arguments}))
 }
 
-fn function_result(block: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<Value, Error> {
+fn function_result(
+    block: &Value,
+    path: &str,
+    losses: &mut Vec<Loss>,
+    input_audio: bool,
+) -> Result<Value, Error> {
     let content = block
         .get("content")
         .and_then(Value::as_array)
@@ -1507,7 +1555,17 @@ fn function_result(block: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<
         )));
     }
     let mut result_text = String::new();
+    let mut kept = 0;
     for (index, part) in content.iter().enumerate() {
+        if part.get("type").and_then(Value::as_str) == Some("audio") && input_audio {
+            losses.push(loss(
+                &format!("{path}.content[{index}]"),
+                "type",
+                LossReason::UnsupportedSemantic,
+                AUDIO_UNSUPPORTED_DETAIL,
+            ));
+            continue;
+        }
         let text = part
             .get("text")
             .and_then(Value::as_str)
@@ -1525,6 +1583,12 @@ fn function_result(block: &Value, path: &str, losses: &mut Vec<Loss>) -> Result<
             losses.push(citation_loss_at(&format!("{path}.content[{index}]")));
         }
         result_text.push_str(text);
+        kept += 1;
+    }
+    if kept == 0 {
+        return Err(Error::new(format!(
+            "interactions: {path}: function result requires one content block"
+        )));
     }
     let mut step =
         json!({"type":"function_result","call_id":block["tool_use_id"],"result":result_text});
@@ -1836,11 +1900,84 @@ fn step_like(value: &Value) -> bool {
     !kind.is_empty() && (is_step_kind(kind) || !is_content_kind(kind))
 }
 
+fn is_audio_mime(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("audio/") && lower.len() > "audio/".len()
+}
+
+fn decode_audio_content(
+    item: &Value,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) -> Result<Option<Value>, Error> {
+    let has_data = item.get("data").is_some();
+    let has_uri = item.get("uri").is_some();
+    if has_data && has_uri {
+        return Err(Error::new(format!(
+            "interactions: {path} audio requires exactly one of data or uri"
+        )));
+    }
+    if !has_data && !has_uri {
+        return Err(Error::new(format!(
+            "interactions: {path} audio requires data or uri"
+        )));
+    }
+    if has_data {
+        let data = item
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "interactions: {path} audio data must be a non-empty string"
+                ))
+            })?;
+        let mime = item
+            .get("mime_type")
+            .and_then(Value::as_str)
+            .filter(|value| is_audio_mime(value))
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "interactions: {path} audio mime_type must be a non-empty audio/* string"
+                ))
+            })?;
+        audit_unknown(item, &["type", "data", "mime_type", "uri"], path, losses);
+        return Ok(Some(
+            json!({"type":"audio","source":{"type":"inline","media_type":mime,"data":data}}),
+        ));
+    }
+    if !item
+        .get("uri")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Err(Error::new(format!(
+            "interactions: {path} audio uri must be a non-empty string"
+        )));
+    }
+    if let Some(mime) = item.get("mime_type")
+        && !mime.as_str().is_some_and(is_audio_mime)
+    {
+        return Err(Error::new(format!(
+            "interactions: {path} audio mime_type must be a non-empty audio/* string"
+        )));
+    }
+    losses.push(loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        AUDIO_UNSUPPORTED_DETAIL,
+    ));
+    Ok(None)
+}
+
 fn decode_content_item(
     item: &Value,
     path: &str,
     losses: &mut Vec<Loss>,
     response: bool,
+    input_audio: bool,
+    user: bool,
 ) -> Result<Option<Value>, Error> {
     let kind = item
         .get("type")
@@ -1855,6 +1992,18 @@ fn decode_content_item(
             "Interactions media is request-side only and has no response representation",
         ));
         return Ok(None);
+    }
+    if kind == "audio" && input_audio {
+        if !user {
+            losses.push(loss(
+                path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                AUDIO_UNSUPPORTED_DETAIL,
+            ));
+            return Ok(None);
+        }
+        return decode_audio_content(item, path, losses);
     }
     match kind {
         "text" => {
@@ -1941,6 +2090,8 @@ fn decode_content_list(
     path: &str,
     losses: &mut Vec<Loss>,
     response: bool,
+    input_audio: bool,
+    user: bool,
 ) -> Result<Vec<Value>, Error> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -1950,9 +2101,14 @@ fn decode_content_list(
     }
     let mut blocks = Vec::new();
     for (index, item) in value.as_array().unwrap_or(&Vec::new()).iter().enumerate() {
-        if let Some(block) =
-            decode_content_item(item, &format!("{path}[{index}]"), losses, response)?
-        {
+        if let Some(block) = decode_content_item(
+            item,
+            &format!("{path}[{index}]"),
+            losses,
+            response,
+            input_audio,
+            user,
+        )? {
             blocks.push(block);
         }
     }
@@ -1963,6 +2119,7 @@ fn decode_input(
     input: &Value,
     losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
+    input_audio: bool,
 ) -> Result<Vec<Value>, Error> {
     if let Some(text) = input.as_str() {
         return Ok(vec![
@@ -1971,10 +2128,16 @@ fn decode_input(
     }
     if let Some(_object) = input.as_object() {
         if step_like(input) {
-            return decode_steps(std::slice::from_ref(input), losses, raw_arguments);
+            return decode_steps(
+                std::slice::from_ref(input),
+                losses,
+                raw_arguments,
+                input_audio,
+            );
         }
         let mut blocks = Vec::new();
-        if let Some(block) = decode_content_item(input, "input", losses, false)? {
+        if let Some(block) = decode_content_item(input, "input", losses, false, input_audio, true)?
+        {
             blocks.push(block);
         }
         if blocks.is_empty() {
@@ -1991,11 +2154,18 @@ fn decode_input(
         return Err(Error::new("interactions: input is empty"));
     }
     if items.first().is_some_and(step_like) {
-        return decode_steps(items, losses, raw_arguments);
+        return decode_steps(items, losses, raw_arguments, input_audio);
     }
     let mut blocks = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        if let Some(block) = decode_content_item(item, &format!("input[{index}]"), losses, false)? {
+        if let Some(block) = decode_content_item(
+            item,
+            &format!("input[{index}]"),
+            losses,
+            false,
+            input_audio,
+            true,
+        )? {
             blocks.push(block);
         }
     }
@@ -2011,6 +2181,7 @@ fn decode_steps(
     items: &[Value],
     losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
+    input_audio: bool,
 ) -> Result<Vec<Value>, Error> {
     let mut messages: Vec<Value> = Vec::new();
     let mut prev_kind = "";
@@ -2028,6 +2199,8 @@ fn decode_steps(
                     &format!("{path}.content"),
                     losses,
                     false,
+                    input_audio,
+                    kind == "user_input",
                 )?;
                 if !blocks.is_empty() {
                     projected = true;

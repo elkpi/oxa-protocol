@@ -312,19 +312,21 @@ fn nonstream_cross_vectors() {
 
     let interactions = Interactions {
         config: gemini::Config::default(),
+        live: std::cell::RefCell::new(gemini::Config::default()),
     };
-    assert_cross(&interactions, &chatcompletions, 6);
-    assert_cross(&chatcompletions, &interactions, 4);
+    assert_cross(&interactions, &chatcompletions, 8);
+    assert_cross(&chatcompletions, &interactions, 5);
     assert_cross(&interactions, &anthropic, 6);
     assert_cross(&anthropic, &interactions, 5);
     assert_cross(&interactions, &responses, 6);
     assert_cross(&responses, &interactions, 4);
-    assert_cross(&interactions, &gemini, 7);
-    assert_cross(&gemini, &interactions, 6);
+    assert_cross(&interactions, &gemini, 8);
+    assert_cross(&gemini, &interactions, 7);
 }
 
 struct Interactions {
     config: gemini::Config,
+    live: std::cell::RefCell<gemini::Config>,
 }
 
 impl Converter for Interactions {
@@ -332,18 +334,25 @@ impl Converter for Interactions {
         "interactions"
     }
 
+    fn set_vector_tags(&self, tags: &[String]) {
+        let mut config = self.config.clone();
+        config.input_audio = tags.iter().any(|tag| tag == "input-audio");
+        *self.live.borrow_mut() = config;
+    }
+
     fn decode_request_wire(
         &self,
         wire: &str,
     ) -> Result<(oxa_ir::Request, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::decode_request_json(wire, &self.config).map_err(|err| err.to_string())
+        gemini::interactions::decode_request_json(wire, &self.live.borrow())
+            .map_err(|err| err.to_string())
     }
 
     fn decode_response_wire(
         &self,
         wire: &str,
     ) -> Result<(oxa_ir::Response, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::decode_response_json(wire, &self.config)
+        gemini::interactions::decode_response_json(wire, &self.live.borrow())
             .map_err(|err| err.to_string())
     }
 
@@ -351,7 +360,7 @@ impl Converter for Interactions {
         &self,
         request: &oxa_ir::Request,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::encode_request_json(request, &self.config)
+        gemini::interactions::encode_request_json(request, &self.live.borrow())
             .map_err(|err| err.to_string())
     }
 
@@ -362,7 +371,7 @@ impl Converter for Interactions {
     ) -> Result<oxa_vectest::StrictEncode, String> {
         strict_document(gemini::interactions::encode_request_json_strict_schema(
             request,
-            &self.config,
+            &self.live.borrow(),
         ))
     }
 
@@ -370,7 +379,7 @@ impl Converter for Interactions {
         &self,
         response: &oxa_ir::Response,
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
-        gemini::interactions::encode_response_json(response, &self.config)
+        gemini::interactions::encode_response_json(response, &self.live.borrow())
             .map_err(|err| err.to_string())
     }
 }

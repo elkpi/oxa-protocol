@@ -647,6 +647,8 @@ fn audio_native_omission_follows_target_support() {
         ("chatcompletions", openai, 0),
         ("gemini", inline, 1),
         ("gemini", google, 1),
+        ("interactions", inline, 1),
+        ("interactions", openai, 0),
         ("anthropic", inline, 0),
     ];
     for (target, source, want) in cases {
