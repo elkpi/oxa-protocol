@@ -69,6 +69,6 @@ func (crossGemini) EncodeRequestIRStrictSchema(req *ir.Request, _ StrictSchemaOp
 	return strictEncode(gemini.EncodeRequestJSONStrictSchema(req))
 }
 
-func (crossInteractions) EncodeRequestIRStrictSchema(req *ir.Request, _ StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
-	return strictEncode(interactions.EncodeRequestJSONStrictSchema(req))
+func (c *crossInteractions) EncodeRequestIRStrictSchema(req *ir.Request, _ StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
+	return strictEncode(interactions.EncodeRequestJSONStrictSchema(req, c.requestOptions()...))
 }

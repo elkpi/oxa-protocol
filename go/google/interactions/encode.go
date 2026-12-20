@@ -42,7 +42,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 	if err != nil {
 		return nil, nil, err
 	}
-	enc := &encoder{}
+	enc := &encoder{inputAudio: o.inputAudio}
 	out := map[string]any{"model": o.models.Map(req.Model)}
 	if len(req.System) > 0 {
 		parts := make([]string, len(req.System))
@@ -241,7 +241,10 @@ func marshalWire(value any) ([]byte, error) {
 	}
 }
 
-type encoder struct{ losses []ir.Loss }
+type encoder struct {
+	losses     []ir.Loss
+	inputAudio bool
+}
 
 func (e *encoder) loss(path, field string, reason ir.LossReason, detail string) {
 	e.losses = append(e.losses, ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail})
@@ -320,6 +323,12 @@ func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions function_call steps have no signature field")
 				}
 				steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
+			case ir.AudioBlock:
+				if e.inputAudio {
+					e.loss(path, "type", ir.LossUnsupportedSemantic, audioUnsupportedDetail)
+				} else {
+					e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
+				}
 			default:
 				e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 			}
@@ -400,6 +409,17 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 			return nil, false, nil
 		}
 		return map[string]any{"type": "document", "mime_type": block.MediaType, "data": block.Data}, true, nil
+	case ir.AudioBlock:
+		if !e.inputAudio {
+			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
+			return nil, false, nil
+		}
+		if block.Source.Type != "inline" || block.Source.Data == "" || !audioMIMEValue(block.Source.MediaType) {
+			e.loss(path, "type", ir.LossUnsupportedSemantic, audioUnsupportedDetail)
+			return nil, false, nil
+		}
+		e.losses = append(e.losses, ir.AudioNativeOmissionLosses(block, path, "interactions")...)
+		return map[string]any{"type": "audio", "mime_type": block.Source.MediaType, "data": block.Source.Data}, true, nil
 	default:
 		e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 		return nil, false, nil
@@ -496,15 +516,26 @@ func functionResult(result ir.ToolResultBlock, path string, e *encoder) (map[str
 		return nil, fmt.Errorf("function result requires one content block")
 	}
 	var text strings.Builder
+	kept := 0
 	for index, block := range result.Content {
-		textBlock, ok := block.(ir.TextBlock)
-		if !ok {
+		switch value := block.(type) {
+		case ir.TextBlock:
+			if len(value.Citations) > 0 {
+				e.citationLoss(fmt.Sprintf("%s.content[%d]", path, index))
+			}
+			text.WriteString(value.Text)
+			kept++
+		case ir.AudioBlock:
+			if !e.inputAudio {
+				return nil, fmt.Errorf("function result content must be text")
+			}
+			e.loss(fmt.Sprintf("%s.content[%d]", path, index), "type", ir.LossUnsupportedSemantic, audioUnsupportedDetail)
+		default:
 			return nil, fmt.Errorf("function result content must be text")
 		}
-		if len(textBlock.Citations) > 0 {
-			e.citationLoss(fmt.Sprintf("%s.content[%d]", path, index))
-		}
-		text.WriteString(textBlock.Text)
+	}
+	if kept == 0 {
+		return nil, fmt.Errorf("function result requires one content block")
 	}
 	out := map[string]any{"type": "function_result", "call_id": result.ToolUseID, "result": text.String()}
 	if result.IsError {

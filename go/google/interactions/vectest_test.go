@@ -13,20 +13,39 @@ type vectorConverter struct {
 	decoderDone bool
 	encoder     *StreamEncoder
 	encoderDone bool
+	inputAudio  bool
 }
 
 func (vectorConverter) Face() string { return "interactions" }
 
-func (vectorConverter) DecodeRequestWire(raw json.RawMessage) (*ir.Request, []ir.Loss, error) {
-	return DecodeRequestJSON(raw)
+// SetVectorTags enables spec/19 N-AUD-5 request audio for the
+// "input-audio" tag.
+func (c *vectorConverter) SetVectorTags(tags []string) {
+	c.inputAudio = false
+	for _, tag := range tags {
+		if tag == "input-audio" {
+			c.inputAudio = true
+		}
+	}
+}
+
+func (c vectorConverter) requestOptions() []Option {
+	if c.inputAudio {
+		return []Option{WithInputAudio()}
+	}
+	return nil
+}
+
+func (c vectorConverter) DecodeRequestWire(raw json.RawMessage) (*ir.Request, []ir.Loss, error) {
+	return DecodeRequestJSON(raw, c.requestOptions()...)
 }
 
 func (vectorConverter) DecodeResponseWire(raw json.RawMessage) (*ir.Response, []ir.Loss, error) {
 	return DecodeResponseJSON(raw)
 }
 
-func (vectorConverter) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
-	return EncodeRequestJSON(req)
+func (c vectorConverter) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	return EncodeRequestJSON(req, c.requestOptions()...)
 }
 
 func (vectorConverter) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
@@ -82,6 +101,7 @@ func (c *vectorConverter) ApplyIREvent(event ir.Event) ([]json.RawMessage, []ir.
 }
 
 func TestInteractionsVectors(t *testing.T) {
-	vectest.Run(t, vectorConverter{})
-	vectest.RunStream(t, &vectorConverter{})
+	conv := &vectorConverter{}
+	vectest.Run(t, conv)
+	vectest.RunStream(t, conv)
 }

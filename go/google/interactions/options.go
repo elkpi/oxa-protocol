@@ -16,6 +16,9 @@ type options struct {
 	// terminalFacts enables the non-document terminal companion on streaming
 	// entries (spec/22 N-IX-13 extension).
 	terminalFacts bool
+	// inputAudio opts request conversion into Interactions input audio
+	// (spec/19 N-AUD-5). Off by default.
+	inputAudio bool
 }
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 §2). It
@@ -29,6 +32,12 @@ func WithModelMap(t modelmap.Table) Option {
 // serialized field and is off by default.
 func WithTerminalFacts() Option {
 	return func(o *options) { o.terminalFacts = true }
+}
+
+// WithInputAudio opts Interactions request decoding and encoding into
+// spec/19 N-AUD-5 input audio. It is off by default.
+func WithInputAudio() Option {
+	return func(o *options) { o.inputAudio = true }
 }
 
 // mapModel applies the configured table, tolerating a nil receiver so a
