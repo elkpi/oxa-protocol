@@ -6,11 +6,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
-type decoder struct{ losses []ir.Loss }
+const audioUnsupportedDetail = "audio input has no representation on the target face"
+
+type decoder struct {
+	losses     []ir.Loss
+	inputAudio bool
+}
 
 func (d *decoder) loss(path, field string, reason ir.LossReason, detail string) {
 	d.losses = append(d.losses, ir.Loss{Path: path, Field: field, Reason: reason, Detail: detail})
@@ -25,8 +31,8 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, nil, fmt.Errorf("interactions: request: %w", err)
 	}
-	d := &decoder{}
 	o := newOptions(opts...)
+	d := &decoder{inputAudio: o.inputAudio}
 	model, ok, err := jsonString(obj["model"])
 	if err != nil || !ok || model == "" {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
@@ -291,7 +297,7 @@ func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path 
 	}
 	switch kind {
 	case "user_input", "model_output":
-		blocks, err := d.contents(obj["content"], path+".content")
+		blocks, err := d.contentList(obj["content"], path+".content", true, kind == "user_input")
 		if err != nil || len(blocks) == 0 {
 			return false, err
 		}
@@ -377,18 +383,14 @@ func (d *decoder) responseStep(raw json.RawMessage, path string) ([]ir.Block, in
 	}
 }
 
-func (d *decoder) contents(raw json.RawMessage, path string) ([]ir.Block, error) {
-	return d.contentList(raw, path, true)
-}
-
 // responseContents decodes one step's content items on the response side.
 func (d *decoder) responseContents(raw json.RawMessage, path string) ([]ir.Block, error) {
-	return d.contentList(raw, path, false)
+	return d.contentList(raw, path, false, false)
 }
 
 // contentList decodes an array of content items. The request side maps media
 // into the IR; the response side drops media with a loss (see contentSide).
-func (d *decoder) contentList(raw json.RawMessage, path string, request bool) ([]ir.Block, error) {
+func (d *decoder) contentList(raw json.RawMessage, path string, request, user bool) ([]ir.Block, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
@@ -398,7 +400,7 @@ func (d *decoder) contentList(raw json.RawMessage, path string, request bool) ([
 	}
 	var blocks []ir.Block
 	for i, item := range items {
-		block, ok, err := d.contentSide(item, fmt.Sprintf("%s[%d]", path, i), request)
+		block, ok, err := d.contentSide(item, fmt.Sprintf("%s[%d]", path, i), request, user)
 		if err != nil {
 			return nil, err
 		}
@@ -410,13 +412,58 @@ func (d *decoder) contentList(raw json.RawMessage, path string, request bool) ([
 }
 
 func (d *decoder) content(raw json.RawMessage, path string) (ir.Block, bool, error) {
-	return d.contentSide(raw, path, true)
+	return d.contentSide(raw, path, true, true)
+}
+
+func audioMIMEValue(value string) bool {
+	return len(value) > len("audio/") && strings.EqualFold(value[:len("audio/")], "audio/")
+}
+
+// audioContent decodes one request-side user audio content item when the
+// input-audio option is enabled (spec/19 N-AUD-5).
+func (d *decoder) audioContent(fields map[string]json.RawMessage, path string) (ir.Block, bool, error) {
+	_, hasData := fields["data"]
+	_, hasURI := fields["uri"]
+	if hasData && hasURI {
+		return nil, false, fmt.Errorf("interactions: %s audio requires exactly one of data or uri", path)
+	}
+	if !hasData && !hasURI {
+		return nil, false, fmt.Errorf("interactions: %s audio requires data or uri", path)
+	}
+	if hasData {
+		data, present, err := jsonString(fields["data"])
+		if err != nil || !present || data == "" {
+			return nil, false, fmt.Errorf("interactions: %s audio data must be a non-empty string", path)
+		}
+		mimeRaw, ok := fields["mime_type"]
+		if !ok {
+			return nil, false, fmt.Errorf("interactions: %s audio mime_type is required", path)
+		}
+		mime, present, err := jsonString(mimeRaw)
+		if err != nil || !present || !audioMIMEValue(mime) {
+			return nil, false, fmt.Errorf("interactions: %s audio mime_type must be a non-empty audio/* string", path)
+		}
+		d.auditUnknown(fields, keySet("type", "data", "mime_type", "uri"), path)
+		return ir.AudioBlock{Source: ir.AudioSource{Type: "inline", MediaType: mime, Data: data}}, true, nil
+	}
+	uri, present, err := jsonString(fields["uri"])
+	if err != nil || !present || uri == "" {
+		return nil, false, fmt.Errorf("interactions: %s audio uri must be a non-empty string", path)
+	}
+	if mimeRaw, ok := fields["mime_type"]; ok {
+		mime, present, err := jsonString(mimeRaw)
+		if err != nil || !present || !audioMIMEValue(mime) {
+			return nil, false, fmt.Errorf("interactions: %s audio mime_type must be a non-empty audio/* string", path)
+		}
+	}
+	d.loss(path, "type", ir.LossUnsupportedSemantic, audioUnsupportedDetail)
+	return nil, false, nil
 }
 
 // contentSide decodes one content item. Request side maps base64 images and
 // PDFs into the IR; response side reports them as unsupported-semantic
 // losses, because Interactions media is request-side only in this face.
-func (d *decoder) contentSide(raw json.RawMessage, path string, request bool) (ir.Block, bool, error) {
+func (d *decoder) contentSide(raw json.RawMessage, path string, request, user bool) (ir.Block, bool, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, false, fmt.Errorf("interactions: %s content type is required", path)
@@ -431,6 +478,13 @@ func (d *decoder) contentSide(raw json.RawMessage, path string, request bool) (i
 			d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions media is request-side only and has no response representation")
 			return nil, false, nil
 		}
+	}
+	if kind == "audio" && request && d.inputAudio {
+		if !user {
+			d.loss(path, "type", ir.LossUnsupportedSemantic, audioUnsupportedDetail)
+			return nil, false, nil
+		}
+		return d.audioContent(fields, path)
 	}
 	switch kind {
 	case "text":

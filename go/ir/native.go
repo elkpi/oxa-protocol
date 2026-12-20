@@ -760,6 +760,8 @@ func audioRetainedOnTarget(source AudioSource, target string) bool {
 		return source.Type == "inline" || isOpenAIFileReference(source)
 	case "gemini":
 		return source.Type == "inline" || isGeminiFileReference(source)
+	case "interactions":
+		return source.Type == "inline"
 	case "chatcompletions":
 		if source.Type != "inline" {
 			return false
@@ -842,8 +844,8 @@ func collectBlockOmissionLosses(losses []Loss, b Block, path string, target stri
 		if _, ok := child.(DocumentBlock); ok {
 			continue
 		}
-		if _, ok := child.(AudioBlock); ok && target == "chatcompletions" {
-			continue // Chat drops all tool-result audio regardless of MIME.
+		if _, ok := child.(AudioBlock); ok && (target == "chatcompletions" || target == "interactions") {
+			continue // These faces drop tool-result audio regardless of MIME.
 		}
 		childPath := fmt.Sprintf("%s.content[%d]", path, k)
 		if _, ok := b.(CustomToolResultBlock); ok {

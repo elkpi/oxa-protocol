@@ -698,6 +698,8 @@ func TestAudioNativeOmissionLossesFollowTargetSupport(t *testing.T) {
 		{"chatcompletions reference", openaiRef, "chatcompletions", 0},
 		{"gemini inline", inlineWav, "gemini", 1},
 		{"gemini google reference", googleRef, "gemini", 1},
+		{"interactions inline", inlineWav, "interactions", 1},
+		{"interactions reference", openaiRef, "interactions", 0},
 		{"anthropic", inlineWav, "anthropic", 0},
 	}
 	for _, tc := range cases {

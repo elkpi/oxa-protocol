@@ -407,7 +407,7 @@ func TestCrossVectors(t *testing.T) {
 		"anthropic":       crossAnthropic{},
 		"jev":             crossJev{},
 		"gemini":          crossGemini{},
-		"interactions":    crossInteractions{},
+		"interactions":    &crossInteractions{},
 	}
 	for _, pair := range [][2]string{
 		{"chatcompletions", "responses"},
@@ -687,20 +687,38 @@ func (crossGemini) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Lo
 	return gemini.EncodeResponseJSON(resp)
 }
 
-type crossInteractions struct{}
+type crossInteractions struct {
+	inputAudio bool
+}
+
+func (c *crossInteractions) SetVectorTags(tags []string) {
+	c.inputAudio = false
+	for _, tag := range tags {
+		if tag == "input-audio" {
+			c.inputAudio = true
+		}
+	}
+}
+
+func (c crossInteractions) requestOptions() []interactions.Option {
+	if c.inputAudio {
+		return []interactions.Option{interactions.WithInputAudio()}
+	}
+	return nil
+}
 
 func (crossInteractions) Face() string { return "interactions" }
 
-func (crossInteractions) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
-	return interactions.DecodeRequestJSON(w)
+func (c crossInteractions) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss, error) {
+	return interactions.DecodeRequestJSON(w, c.requestOptions()...)
 }
 
 func (crossInteractions) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
 	return interactions.DecodeResponseJSON(w)
 }
 
-func (crossInteractions) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
-	return interactions.EncodeRequestJSON(req)
+func (c crossInteractions) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {
+	return interactions.EncodeRequestJSON(req, c.requestOptions()...)
 }
 
 func (crossInteractions) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []ir.Loss, error) {
