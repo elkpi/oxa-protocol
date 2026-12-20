@@ -2346,3 +2346,28 @@ fn decode_steps(
     }
     Ok(messages)
 }
+
+#[cfg(test)]
+mod audio_native_tests {
+    use super::*;
+
+    #[test]
+    fn non_array_audio_native_is_a_structural_error() {
+        let messages = vec![json!({
+            "role": "user",
+            "content": [{
+                "type": "audio",
+                "source": {"type": "inline", "media_type": "audio/wav", "data": "QQ=="},
+                "native": "not-an-array"
+            }]
+        })];
+        let mut losses = Vec::new();
+        let mut raw_arguments = Vec::new();
+        let error = request_steps(&messages, &mut losses, &mut raw_arguments, None, true)
+            .expect_err("a non-array native member must fail");
+        assert!(
+            error.to_string().contains("native must be an array"),
+            "{error}"
+        );
+    }
+}
