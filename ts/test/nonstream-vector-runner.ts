@@ -26,14 +26,21 @@ import {
 export interface NonstreamEncodeOptions {
   readonly geminiCompatOutput?: boolean;
   readonly officialAudioOutput?: boolean;
+  readonly inputAudio?: boolean;
   // Record-typed so face-specific option unions (which carry disjoint extra
   // fields) stay assignable across adapters.
   readonly [key: string]: unknown;
 }
 
 export interface NonstreamVectorAdapter {
-  decodeRequest(input: JsonObject): ConversionResult<Request>;
-  decodeResponse(input: JsonObject): ConversionResult<Response>;
+  decodeRequest(
+    input: JsonObject,
+    options?: Record<string, unknown>,
+  ): ConversionResult<Request>;
+  decodeResponse(
+    input: JsonObject,
+    options?: Record<string, unknown>,
+  ): ConversionResult<Response>;
   encodeRequest(
     input: Request,
     options?: Record<string, unknown>,
@@ -58,7 +65,14 @@ const TAGGED_ENCODE_OPTIONS: ReadonlyArray<
   ["gemini-compat-encode", { geminiCompatOutput: true }],
   // spec/19 N-AUD-2
   ["official-audio-encode", { officialAudioOutput: true }],
+  // spec/19 N-AUD-5
+  ["input-audio", { inputAudio: true }],
 ];
+
+// Decode options implied by a vector's tags.
+const TAGGED_DECODE_OPTIONS: ReadonlyArray<
+  readonly [tag: string, option: NonstreamEncodeOptions]
+> = [["input-audio", { inputAudio: true }]];
 
 function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
   const tags = strings(document.tags ?? [], "tags");
@@ -68,6 +82,14 @@ function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
   const fallback = tags.find((tag) => tag.startsWith("schema-fallback-name:"));
   if (fallback !== undefined)
     options.schemaFallbackName = fallback.slice("schema-fallback-name:".length);
+  return options;
+}
+
+function decodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
+  const tags = strings(document.tags ?? [], "tags");
+  const options: Record<string, unknown> = {};
+  for (const [tag, option] of TAGGED_DECODE_OPTIONS)
+    if (tags.includes(tag)) Object.assign(options, option);
   return options;
 }
 
@@ -101,7 +123,10 @@ export function runNonstreamVectors(
     let actualLosses: readonly Loss[];
     if (conversion === "to-ir") {
       if (isRequest) {
-        const result = adapter.decodeRequest(input);
+        const result = adapter.decodeRequest(
+          input,
+          decodeOptionsFor(vector.document),
+        );
         actual = encodeIrRequest(result.value);
         actualLosses = result.losses;
       } else {
@@ -186,7 +211,10 @@ export function runCrossRequestVectors(
         string(object(document.target, "target").protocol, "target.protocol")
       ];
     assert.ok(target !== undefined, vector.name);
-    const decoded = source.decodeRequest(object(document.input, "input"));
+    const decoded = source.decodeRequest(
+      object(document.input, "input"),
+      decodeOptionsFor(document),
+    );
     const strict = strictSchemaVector(document);
     const encoded = strict
       ? target.encodeRequestStrictSchema!(

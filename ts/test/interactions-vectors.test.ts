@@ -5,6 +5,7 @@ import {
   decodeResponse as decodeIrResponse,
   encodeRequest as encodeIrRequest,
   encodeResponse as encodeIrResponse,
+  type Request,
 } from "../src/ir/index.js";
 import {
   integer,
@@ -251,18 +252,277 @@ test("rejects mismatched native step indexes and tool fragments", () => {
   assert.throws(() => encoder.Apply({ type: "content_block_stop", index: 0 }));
 });
 
+test("input audio is opt-in and preserves inline data and order", () => {
+  const wire = object(
+    parseJson(
+      '{"model":"m","input":[{"type":"text","text":"Listen"},{"type":"audio","data":"QUJD","mime_type":"audio/OGG","channels":2,"sample_rate":16000},{"type":"text","text":"after"}]}',
+    ),
+    "wire",
+  );
+  const legacy = decodeRequest(wire);
+  assert.deepEqual(legacy.value.messages[0]!.content, [
+    { type: "text", text: "Listen" },
+    { type: "text", text: "after" },
+  ]);
+  assert.deepEqual(
+    legacy.losses.map(({ path, field, reason }) => ({ path, field, reason })),
+    [{ path: "input[1]", field: "type", reason: "unsupported-semantic" }],
+  );
+
+  const enabled = decodeRequest(wire, { inputAudio: true });
+  assert.deepEqual(enabled.value.messages[0]!.content, [
+    { type: "text", text: "Listen" },
+    {
+      type: "audio",
+      source: { type: "inline", media_type: "audio/OGG", data: "QUJD" },
+    },
+    { type: "text", text: "after" },
+  ]);
+  assert.deepEqual(
+    enabled.losses.map(({ path, field, reason }) => ({ path, field, reason })),
+    [
+      {
+        path: "input[1].channels",
+        field: "channels",
+        reason: "unmapped-field",
+      },
+      {
+        path: "input[1].sample_rate",
+        field: "sample_rate",
+        reason: "unmapped-field",
+      },
+    ],
+  );
+
+  const uri = decodeRequest(
+    object(
+      parseJson(
+        '{"model":"m","input":[{"type":"text","text":"Listen"},{"type":"audio","uri":"https://example.test/a.wav","mime_type":"audio/wav","channels":2}]}',
+      ),
+      "uri",
+    ),
+    { inputAudio: true },
+  );
+  assert.deepEqual(uri.value.messages[0]!.content, [
+    { type: "text", text: "Listen" },
+  ]);
+  assert.equal(uri.losses.length, 1);
+  assert.equal(uri.losses[0]!.path, "input[1]");
+  assert.equal(
+    uri.losses[0]!.detail,
+    "audio input has no representation on the target face",
+  );
+
+  for (const item of [
+    '{"type":"audio"}',
+    '{"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":"https://x"}',
+    '{"type":"audio","data":"","mime_type":"audio/wav"}',
+    '{"type":"audio","data":5,"mime_type":"audio/wav"}',
+    '{"type":"audio","data":"QQ=="}',
+    '{"type":"audio","data":"QQ==","mime_type":"audio/"}',
+    '{"type":"audio","data":"QQ==","mime_type":"image/png"}',
+    '{"type":"audio","uri":5}',
+    '{"type":"audio","uri":""}',
+    '{"type":"audio","uri":"https://x","mime_type":"image/png"}',
+  ])
+    assert.throws(() =>
+      decodeRequest(
+        object(
+          parseJson(
+            `{"model":"m","input":[{"type":"text","text":"hi"},${item}]}`,
+          ),
+          "wire",
+        ),
+        { inputAudio: true },
+      ),
+    );
+  // Without the option a malformed audio payload is absorbed by the old loss.
+  const malformedDefault = decodeRequest(
+    object(
+      parseJson(
+        '{"model":"m","input":[{"type":"text","text":"hi"},{"type":"audio","data":5,"mime_type":"image/png"}]}',
+      ),
+      "wire",
+    ),
+  );
+  assert.equal(malformedDefault.losses.length, 1);
+
+  const assistantAudio = decodeRequest(
+    object(
+      parseJson(
+        '{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"q"}]},{"type":"model_output","content":[{"type":"audio","data":5,"uri":null}]}]}',
+      ),
+      "wire",
+    ),
+    { inputAudio: true },
+  );
+  assert.equal(assistantAudio.value.messages.length, 1);
+  assert.equal(assistantAudio.losses[0]!.path, "input[1].content[0]");
+});
+
+test("input audio option maps inline AudioBlock and omits unsupported sources", () => {
+  const ir = (content: string) =>
+    decodeIrRequest(
+      object(
+        parseJson(
+          `{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":${content}}]}`,
+        ),
+        "ir",
+      ),
+    );
+  const request = ir(
+    '[{"type":"text","text":"Listen"},{"type":"audio","source":{"type":"inline","media_type":"audio/ogg","data":"QUJD"}},{"type":"text","text":"after"}]',
+  );
+  const legacy = encodeRequest(request);
+  assert.equal(stringifyJson(legacy.value).includes('"audio"'), false);
+  assert.deepEqual(
+    legacy.losses.map(({ path, field, reason }) => ({ path, field, reason })),
+    [
+      {
+        path: "messages[0].content[1]",
+        field: "type",
+        reason: "unsupported-semantic",
+      },
+    ],
+  );
+  const enabled = encodeRequest(request, { inputAudio: true });
+  assert.equal(
+    stringifyJson(enabled.value),
+    '{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"Listen"},{"type":"audio","mime_type":"audio/ogg","data":"QUJD"},{"type":"text","text":"after"}]}]}',
+  );
+  assert.equal(enabled.losses.length, 0);
+
+  const unsupportedRequest: Request = {
+    model: "m",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Keep" },
+          {
+            type: "audio",
+            source: {
+              type: "reference",
+              provider: "google",
+              reference_type: "file_uri",
+              value: "https://x",
+              media_type: "audio/ogg",
+            },
+          },
+          {
+            type: "audio",
+            source: { type: "inline", media_type: "image/png", data: "QQ==" },
+          },
+          {
+            type: "audio",
+            source: { type: "inline", media_type: "audio/wav", data: "" },
+          },
+        ],
+      },
+    ],
+  };
+  const unsupported = encodeRequest(unsupportedRequest, { inputAudio: true });
+  assert.equal(JSON.stringify(unsupported.value).includes('"audio"'), false);
+  assert.deepEqual(
+    unsupported.losses.map(({ path, field, reason }) => ({
+      path,
+      field,
+      reason,
+    })),
+    [
+      {
+        path: "messages[0].content[1]",
+        field: "type",
+        reason: "unsupported-semantic",
+      },
+      {
+        path: "messages[0].content[2]",
+        field: "type",
+        reason: "unsupported-semantic",
+      },
+      {
+        path: "messages[0].content[3]",
+        field: "type",
+        reason: "unsupported-semantic",
+      },
+    ],
+  );
+
+  const annotated = encodeRequest(
+    ir(
+      '[{"type":"audio","source":{"type":"inline","media_type":"audio/wav","data":"QQ=="},"native":[{"source":"future_provider","kind":"marker","value":"true"}]}]',
+    ),
+    { inputAudio: true },
+  );
+  assert.deepEqual(
+    annotated.losses.map(({ path, field }) => ({ path, field })),
+    [{ path: "messages[0].content[0].native[0]", field: "source" }],
+  );
+
+  const inlineAudio = {
+    type: "audio" as const,
+    source: {
+      type: "inline" as const,
+      media_type: "audio/wav",
+      data: "QQ==",
+    },
+  };
+  const toolTurn: Request = {
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "c", name: "f", input: jsonText("{}") },
+          inlineAudio,
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "c",
+            content: [
+              { type: "text", text: "a" },
+              inlineAudio,
+              { type: "text", text: "b" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const toolEncoded = encodeRequest(toolTurn, { inputAudio: true });
+  assert.equal(
+    stringifyJson(toolEncoded.value).includes('"result":"ab"'),
+    true,
+  );
+  assert.deepEqual(
+    toolEncoded.losses.map(({ path, field }) => ({ path, field })),
+    [
+      { path: "messages[1].content[1]", field: "type" },
+      { path: "messages[2].content[0].content[1]", field: "type" },
+    ],
+  );
+  assert.throws(() => encodeRequest(toolTurn));
+});
+
 test("runs all nonstream Interactions vectors", () => {
   const root = findRepoRoot(process.cwd());
   assert.ok(root);
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 53);
+  assert.equal(vectors.length, 58);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
-    const isResponse = strings(vector.document.tags, vector.name).includes(
-      "response",
-    );
+    const tags = strings(vector.document.tags, vector.name);
+    const isResponse = tags.includes("response");
+    const options = tags.includes("input-audio")
+      ? { inputAudio: true }
+      : undefined;
     const expected = object(
       vector.document.conversion === "to-ir"
         ? vector.document.expected_ir
@@ -273,19 +533,19 @@ test("runs all nonstream Interactions vectors", () => {
       vector.document.conversion === "to-ir"
         ? isResponse
           ? decodeResponse(input)
-          : decodeRequest(input)
+          : decodeRequest(input, options)
         : undefined;
     const result =
       vector.document.conversion === "to-ir"
         ? {
             value: isResponse
               ? encodeIrResponse(decodeResponse(input).value)
-              : encodeIrRequest(decodeRequest(input).value),
+              : encodeIrRequest(decodeRequest(input, options).value),
             losses: decoded!.losses,
           }
         : isResponse
           ? encodeResponse(decodeIrResponse(input))
-          : encodeRequest(decodeIrRequest(input));
+          : encodeRequest(decodeIrRequest(input), options);
     assert.equal(compareJson(expected, result.value), undefined, vector.name);
     assert.equal(
       compareLosses(
