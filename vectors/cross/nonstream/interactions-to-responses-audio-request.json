@@ -1,0 +1,54 @@
+{
+  "name": "cross.nonstream.interactions-to-responses-audio-request",
+  "description": "An Interactions inline audio item crosses to a Responses input_audio data URL preserving MIME, payload, and order.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "data": "QQ==",
+        "mime_type": "audio/wav"
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "audio_url": "data:audio/wav;base64,QQ=="
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-2",
+    "n-aud-5"
+  ]
+}

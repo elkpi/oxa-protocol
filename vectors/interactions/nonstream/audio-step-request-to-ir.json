@@ -1,0 +1,75 @@
+{
+  "name": "interactions.nonstream.audio-step-request-to-ir",
+  "description": "With input audio enabled, a user_input step's inline audio item maps to an AudioBlock and its unknown members report unmapped-field losses.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "data": "QUJD",
+            "mime_type": "audio/ogg",
+            "channels": 2,
+            "sample_rate": 16000
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "source": {
+              "type": "inline",
+              "media_type": "audio/ogg",
+              "data": "QUJD"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[0].content[1].channels",
+      "field": "channels",
+      "reason": "unmapped-field",
+      "detail": "Interactions channels has no IR equivalent"
+    },
+    {
+      "path": "input[0].content[1].sample_rate",
+      "field": "sample_rate",
+      "reason": "unmapped-field",
+      "detail": "Interactions sample_rate has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "input-audio",
+    "n-aud-5"
+  ]
+}

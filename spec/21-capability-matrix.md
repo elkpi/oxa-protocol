@@ -227,6 +227,12 @@ golden vectors 是本矩阵的可执行形式。自 3.2.0 起：
 - §5.1 的 D/U 锚点：`gemini.nonstream.response-refusal-to-ir`（被拦提示）、`gemini.nonstream.response-text-to-ir`（usage 与签名）、`responses-to-gemini-tool-response`（refusal 渲染为文本）；
 - Gemini 流的 6 个有序对：`vectors/cross/stream/` 中 `*-to-gemini-*` 与 `gemini-to-*-*` 的 text/tool/thinking 向量（N-S-12）。
 
+spec/19 N-AUD-5 落地的 Interactions 输入音频锁定集合（五语言已全数执行通过）：
+
+- 输入形态：`interactions.nonstream.audio-step-request-to-ir`（`user_input` step 内容与 `channels`/`sample_rate` 的 `unmapped-field` 锚点）、`interactions.nonstream.audio-single-item-request-to-ir`（单个 content item 即整个 `input`）；
+- 选项开启的不支持位置：`interactions.nonstream.audio-tool-result-request-from-ir`（工具结果文本保留、音频省略锚点）、`interactions.nonstream.audio-reference-loss-from-ir`（IR reference 省略）；assistant 音频的位置按 spec/19 §1 由 IR 解码拒绝，只能由程序化构造的各语言单测锁定，不进入向量化；
+- 显式输入音频检查表的跨面行：`cross.nonstream.interactions-to-responses-audio-request`、`cross.nonstream.responses-to-interactions-audio-request`、`cross.nonstream.interactions-to-anthropic-audio-request`（N-AUD-4 报损）、`cross.nonstream.interactions-to-chatcompletions-audio-schema-request`（与 `strict-schema` 标签组合）。
+
 ## 10. 参考
 
 - [02 — Loss Policy](02-loss-policy.md)：loss 记录结构、顺序、约定。

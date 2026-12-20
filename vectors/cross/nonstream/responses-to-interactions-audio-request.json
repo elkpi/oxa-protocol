@@ -1,0 +1,62 @@
+{
+  "name": "cross.nonstream.responses-to-interactions-audio-request",
+  "description": "A Responses nested input_audio part crosses to an Interactions audio content item when the input-audio option is enabled.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "input_audio": {
+              "format": "wav",
+              "data": "QQ=="
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "mime_type": "audio/wav",
+            "data": "QQ=="
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-2",
+    "n-aud-5"
+  ]
+}
