@@ -49,6 +49,22 @@ TAGGED_ENCODE_OPTIONS: dict[str, tuple[str, bool, dict[str, Any]]] = {
         True,
         {"official_audio_output": True},
     ),
+    # spec/19 N-AUD-5
+    "input-audio": (
+        "interactions",
+        True,
+        {"input_audio": True},
+    ),
+}
+
+# Decode options implied by a vector's tags, keyed to the source protocol.
+TAGGED_DECODE_OPTIONS: dict[str, tuple[str, bool, dict[str, Any]]] = {
+    # spec/19 N-AUD-5
+    "input-audio": (
+        "interactions",
+        True,
+        {"input_audio": True},
+    ),
 }
 
 
@@ -66,6 +82,20 @@ def _tagged_encode_options(
     return options
 
 
+def _tagged_decode_options(
+    tags: Sequence[str], source_protocol: str | None, is_request: bool
+) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    for tag, (protocol, request_only, option) in TAGGED_DECODE_OPTIONS.items():
+        if (
+            tag in tags
+            and source_protocol == protocol
+            and (not request_only or is_request)
+        ):
+            options.update(option)
+    return options
+
+
 def run_nonstream_vector(
     vector: Vector,
     decode_request: Callable[[Any, str, Table | None], tuple[Request, list[Loss]]],
@@ -77,7 +107,14 @@ def run_nonstream_vector(
     """Executes a nonstream vector through the appropriate converter direction."""
     if vector.conversion == "to-ir":
         if vector.is_request():
-            req, losses = decode_request(vector.input, vector.input_raw, table)
+            decode_options = _tagged_decode_options(
+                vector.tags,
+                vector.source.protocol if vector.source else None,
+                True,
+            )
+            req, losses = decode_request(
+                vector.input, vector.input_raw, table, **decode_options
+            )
             actual_ir = dump_request(req)
         else:
             resp, losses = decode_response(vector.input, vector.input_raw, table)
@@ -140,7 +177,14 @@ def run_cross_vector(
         vector.is_request(),
     )
     if vector.is_request():
-        ir_req, dec_losses = source_decode_request(vector.input, vector.input_raw, table)
+        decode_options = _tagged_decode_options(
+            vector.tags,
+            vector.source.protocol if vector.source else None,
+            True,
+        )
+        ir_req, dec_losses = source_decode_request(
+            vector.input, vector.input_raw, table, **decode_options
+        )
         if "strict-schema" in vector.tags:
             # spec/24: the target's strict-schema entry point.
             actual_wire, enc_losses = target_encode_request(

@@ -14,6 +14,8 @@ from oxa.ir import (
 )
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
+    AudioBlock,
+    AudioSource,
     DocumentBlock,
     ImageBlock,
     Message,
@@ -43,6 +45,7 @@ _SERVER = {
 }
 _STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "function_result"}
 _CONTENT = {"text", "image", "document", "audio", "video"}
+AUDIO_UNSUPPORTED_DETAIL = "audio input has no representation on the target face"
 
 
 def _step_like(value: Any) -> bool:
@@ -72,7 +75,9 @@ class InteractionsError(ValueError):
     """A structural Interactions conversion error."""
 
 
-def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None = None) -> tuple[Request, list[Loss]]:
+def decode_request(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None, *, input_audio: bool = False
+) -> tuple[Request, list[Loss]]:
     document = _source_document(wire, raw_text)
     losses: list[Loss] = []
     model = wire.get("model")
@@ -87,7 +92,7 @@ def decode_request(wire: dict[str, Any], raw_text: str = "", table: Table | None
         system.append(TextBlock(text=wire["system_instruction"]))
     if "input" not in wire:
         raise InteractionsError("interactions: input is required")
-    messages = _input(wire["input"], losses, document)
+    messages = _input(wire["input"], losses, document, input_audio)
     # INV-2: the projection must start with a user message. Interactions has no
     # web-search history exception, so an assistant-first projection is invalid.
     if not messages or messages[0].role != "user":
@@ -218,15 +223,15 @@ def _integer(value: Any, path: str) -> int:
     return value
 
 
-def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list[Message]:
+def _input(value: Any, losses: list[Loss], document: RawDocument | None, input_audio: bool = False) -> list[Message]:
     if isinstance(value, str):
         return [Message("user", [TextBlock(text=value)])]
     if isinstance(value, dict):
         if _step_like(value):
             messages: list[Message] = []
-            _request_step(value, "input", messages, losses, document, "")
+            _request_step(value, "input", messages, losses, document, "", input_audio)
             return messages or (_raise("interactions: input has no representable content"))
-        block = _content(value, "input", losses)
+        block = _content(value, "input", losses, False, input_audio, True)
         if block is None:
             raise InteractionsError("interactions: input has no representable content")
         return [Message("user", [block])]
@@ -236,7 +241,7 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
             messages = []
             prev_kind = ""
             for index, step in enumerate(value):
-                projected = _request_step(step, f"input[{index}]", messages, losses, document, prev_kind)
+                projected = _request_step(step, f"input[{index}]", messages, losses, document, prev_kind, input_audio)
                 # Only a step that projected IR content advances the joining
                 # history. Dropped (unknown/server) steps and steps whose content
                 # was entirely dropped stay transparent to the same-side run.
@@ -245,7 +250,7 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None) -> list
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
             return messages
-        blocks = [block for index, item in enumerate(value) if (block := _content(item, f"input[{index}]", losses)) is not None]
+        blocks = [block for index, item in enumerate(value) if (block := _content(item, f"input[{index}]", losses, False, input_audio, True)) is not None]
         if not blocks:
             raise InteractionsError("interactions: input has no representable content")
         return [Message("user", blocks)]
@@ -258,7 +263,7 @@ def _raise(message: str) -> list[Message]:
 
 def _request_step(
     step: Any, path: str, messages: list[Message], losses: list[Loss],
-    document: RawDocument | None, prev_kind: str,
+    document: RawDocument | None, prev_kind: str, input_audio: bool = False,
 ) -> bool:
     """Project one step; return True when it contributed IR content."""
     step = _object(step, path)
@@ -266,7 +271,7 @@ def _request_step(
     if not isinstance(kind, str) or not kind:
         raise InteractionsError(f"interactions: {path} step type is required")
     if kind == "model_output":
-        blocks = _content_list(step.get("content"), f"{path}.content", losses)
+        blocks = _content_list(step.get("content"), f"{path}.content", losses, False, input_audio, False)
         if blocks:
             _audit_unknown(step, {"type", "content"}, path, losses)
             if messages and messages[-1].role == "assistant":
@@ -276,7 +281,7 @@ def _request_step(
             return True
         return False
     elif kind == "user_input":
-        blocks = _content_list(step.get("content"), f"{path}.content", losses)
+        blocks = _content_list(step.get("content"), f"{path}.content", losses, False, input_audio, True)
         if blocks:
             _audit_unknown(step, {"type", "content"}, path, losses)
             # A user_input step joins the open user message only inside a tool
@@ -340,15 +345,50 @@ def _response_step(
     return [], 0
 
 
-def _content_list(value: Any, path: str, losses: list[Loss], response: bool = False) -> list[Any]:
+def _content_list(
+    value: Any, path: str, losses: list[Loss], response: bool = False,
+    input_audio: bool = False, user: bool = True,
+) -> list[Any]:
     if value is None:
         return []
     if not isinstance(value, list):
         raise InteractionsError(f"interactions: {path} must be an array")
-    return [block for index, item in enumerate(value) if (block := _content(item, f"{path}[{index}]", losses, response)) is not None]
+    return [block for index, item in enumerate(value) if (block := _content(item, f"{path}[{index}]", losses, response, input_audio, user)) is not None]
 
 
-def _content(value: Any, path: str, losses: list[Loss], response: bool = False) -> Any | None:
+def _is_audio_mime(value: Any) -> bool:
+    return isinstance(value, str) and len(value) > len("audio/") and value.lower().startswith("audio/")
+
+
+def _audio_content(value: dict[str, Any], path: str, losses: list[Loss]) -> AudioBlock | None:
+    has_data = "data" in value
+    has_uri = "uri" in value
+    if has_data and has_uri:
+        raise InteractionsError(f"interactions: {path} audio requires exactly one of data or uri")
+    if not has_data and not has_uri:
+        raise InteractionsError(f"interactions: {path} audio requires data or uri")
+    if has_data:
+        data = value["data"]
+        if not isinstance(data, str) or not data:
+            raise InteractionsError(f"interactions: {path} audio data must be a non-empty string")
+        mime = value.get("mime_type")
+        if not _is_audio_mime(mime):
+            raise InteractionsError(f"interactions: {path} audio mime_type must be a non-empty audio/* string")
+        _audit_unknown(value, {"type", "data", "mime_type", "uri"}, path, losses)
+        return AudioBlock(source=AudioSource(type="inline", media_type=mime, data=data))
+    uri = value["uri"]
+    if not isinstance(uri, str) or not uri:
+        raise InteractionsError(f"interactions: {path} audio uri must be a non-empty string")
+    if "mime_type" in value and not _is_audio_mime(value["mime_type"]):
+        raise InteractionsError(f"interactions: {path} audio mime_type must be a non-empty audio/* string")
+    losses.append(Loss(path, "type", "unsupported-semantic", AUDIO_UNSUPPORTED_DETAIL))
+    return None
+
+
+def _content(
+    value: Any, path: str, losses: list[Loss], response: bool = False,
+    input_audio: bool = False, user: bool = True,
+) -> Any | None:
     if not isinstance(value, dict) or not isinstance(value.get("type"), str):
         raise InteractionsError(f"interactions: {path} content type is required")
     kind = value["type"]
@@ -356,6 +396,11 @@ def _content(value: Any, path: str, losses: list[Loss], response: bool = False) 
         # Interactions media is request-side only in this face.
         losses.append(Loss(path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"))
         return None
+    if kind == "audio" and input_audio:
+        if not user:
+            losses.append(Loss(path, "type", "unsupported-semantic", AUDIO_UNSUPPORTED_DETAIL))
+            return None
+        return _audio_content(value, path, losses)
     if kind == "text":
         if "annotations" in value:
             losses.append(Loss(f"{path}.annotations", "annotations", "unmapped-field", "Interactions text annotations have no IR equivalent"))

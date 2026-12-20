@@ -14,6 +14,8 @@ from oxa.google.interactions import (
     encode_response,
 )
 from oxa.ir import (
+    AudioBlock,
+    AudioSource,
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
@@ -565,13 +567,270 @@ class InteractionsVectorsTest(unittest.TestCase):
         self.assertEqual(result.messages[1].content[0].input, '{ "count": 1 }')
         self.assertEqual(losses, [])
 
+    def test_input_audio_opt_in_decode_preserves_order_and_audits_fields(self) -> None:
+        wire = {
+            "model": "m",
+            "input": [
+                {"type": "text", "text": "Listen"},
+                {"type": "audio", "data": "QUJD", "mime_type": "audio/OGG", "channels": 2, "sample_rate": 16000},
+                {"type": "text", "text": "after"},
+            ],
+        }
+        legacy, legacy_losses = decode_request(wire)
+        self.assertEqual(
+            [type(block) for block in legacy.messages[0].content],
+            [TextBlock, TextBlock],
+        )
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in legacy_losses],
+            [("input[1]", "type", "unsupported-semantic")],
+        )
+
+        request, losses = decode_request(wire, input_audio=True)
+        content = request.messages[0].content
+        self.assertEqual([type(block) for block in content], [TextBlock, AudioBlock, TextBlock])
+        self.assertEqual(content[1].source.type, "inline")
+        self.assertEqual(content[1].source.media_type, "audio/OGG")
+        self.assertEqual(content[1].source.data, "QUJD")
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in losses],
+            [
+                ("input[1].channels", "channels", "unmapped-field"),
+                ("input[1].sample_rate", "sample_rate", "unmapped-field"),
+            ],
+        )
+
+        uri_request, uri_losses = decode_request(
+            {
+                "model": "m",
+                "input": [
+                    {"type": "text", "text": "Listen"},
+                    {"type": "audio", "uri": "https://example.test/a.wav", "mime_type": "audio/wav", "channels": 2},
+                ],
+            },
+            input_audio=True,
+        )
+        self.assertEqual([type(block) for block in uri_request.messages[0].content], [TextBlock])
+        self.assertEqual(len(uri_losses), 1)
+        self.assertEqual(uri_losses[0].path, "input[1]")
+        self.assertEqual(
+            uri_losses[0].detail,
+            "audio input has no representation on the target face",
+        )
+
+        assistant, assistant_losses = decode_request(
+            {
+                "model": "m",
+                "input": [
+                    {"type": "user_input", "content": [{"type": "text", "text": "q"}]},
+                    {"type": "model_output", "content": [{"type": "audio", "data": 5, "uri": None}]},
+                ],
+            },
+            input_audio=True,
+        )
+        self.assertEqual(len(assistant.messages), 1)
+        self.assertEqual(assistant_losses[0].path, "input[1].content[0]")
+
+        _, response_losses = decode_response(
+            {
+                "id": "r",
+                "model": "m",
+                "status": "completed",
+                "steps": [{"type": "model_output", "content": [{"type": "audio", "data": 5}]}],
+            }
+        )
+        self.assertEqual(response_losses[0].path, "steps[0].content[0]")
+
+    def test_input_audio_shape_errors_are_structural(self) -> None:
+        bad_items = [
+            {"type": "audio"},
+            {"type": "audio", "data": "QQ==", "mime_type": "audio/wav", "uri": "https://x"},
+            {"type": "audio", "data": "", "mime_type": "audio/wav"},
+            {"type": "audio", "data": 5, "mime_type": "audio/wav"},
+            {"type": "audio", "data": "QQ=="},
+            {"type": "audio", "data": "QQ==", "mime_type": "audio/"},
+            {"type": "audio", "data": "QQ==", "mime_type": "image/png"},
+            {"type": "audio", "uri": 5},
+            {"type": "audio", "uri": ""},
+            {"type": "audio", "uri": "https://x", "mime_type": "image/png"},
+        ]
+        for item in bad_items:
+            with self.subTest(item=item):
+                with self.assertRaises(interactions.InteractionsError):
+                    decode_request(
+                        {"model": "m", "input": [{"type": "text", "text": "hi"}, item]},
+                        input_audio=True,
+                    )
+        _, losses = decode_request(
+            {
+                "model": "m",
+                "input": [
+                    {"type": "text", "text": "hi"},
+                    {"type": "audio", "data": 5, "mime_type": "image/png"},
+                ],
+            }
+        )
+        self.assertEqual(len(losses), 1)
+
+    def test_input_audio_opt_in_encode_preserves_inline_blocks(self) -> None:
+        from oxa.ir.native import NativeAnnotation
+
+        inline = AudioBlock(
+            source=AudioSource(type="inline", media_type="audio/ogg", data="QUJD")
+        )
+        request = Request(
+            model="m",
+            messages=[
+                Message(
+                    "user",
+                    [TextBlock(text="Listen"), inline, TextBlock(text="after")],
+                )
+            ],
+        )
+        legacy, legacy_losses = encode_request(request)
+        self.assertNotIn("audio", json.dumps(legacy))
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in legacy_losses],
+            [("messages[0].content[1]", "type", "unsupported-semantic")],
+        )
+        wire, losses = encode_request(request, input_audio=True)
+        self.assertEqual(
+            wire,
+            {
+                "model": "m",
+                "input": [
+                    {
+                        "type": "user_input",
+                        "content": [
+                            {"type": "text", "text": "Listen"},
+                            {"type": "audio", "mime_type": "audio/ogg", "data": "QUJD"},
+                            {"type": "text", "text": "after"},
+                        ],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(losses, [])
+        strict_wire, strict_losses = encode_request(request, strict_schema=True, input_audio=True)
+        self.assertEqual(strict_losses, [])
+        self.assertIn("audio", json.dumps(strict_wire))
+
+        annotated = AudioBlock(
+            source=AudioSource(type="inline", media_type="audio/wav", data="QQ=="),
+            native=(NativeAnnotation(source="future_provider", kind="marker", value="true"),),
+        )
+        _, annotated_losses = encode_request(
+            Request(model="m", messages=[Message("user", [annotated])]),
+            input_audio=True,
+        )
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in annotated_losses],
+            [("messages[0].content[0].native[0]", "source")],
+        )
+
+    def test_input_audio_encode_omits_references_and_tool_result_audio(self) -> None:
+        reference = Request(
+            model="m",
+            messages=[
+                Message(
+                    "user",
+                    [
+                        AudioBlock(
+                            source=AudioSource(
+                                type="reference",
+                                provider="google",
+                                reference_type="file_uri",
+                                value="https://x",
+                                media_type="audio/ogg",
+                            )
+                        ),
+                        TextBlock(text="Keep"),
+                    ],
+                )
+            ],
+        )
+        wire, losses = encode_request(reference, input_audio=True)
+        self.assertNotIn('"audio"', json.dumps(wire))
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in losses],
+            [("messages[0].content[0]", "type")],
+        )
+        self.assertEqual(
+            losses[0].detail,
+            "audio input has no representation on the target face",
+        )
+
+        invalid_sources = Request(
+            model="m",
+            messages=[
+                Message(
+                    "user",
+                    [
+                        TextBlock(text="Keep"),
+                        AudioBlock(
+                            source=AudioSource(type="inline", media_type="image/png", data="QQ==")
+                        ),
+                        AudioBlock(
+                            source=AudioSource(type="inline", media_type="audio/wav", data="")
+                        ),
+                    ],
+                )
+            ],
+        )
+        _, invalid_losses = encode_request(invalid_sources, input_audio=True)
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in invalid_losses],
+            [
+                ("messages[0].content[1]", "type"),
+                ("messages[0].content[2]", "type"),
+            ],
+        )
+
+        inline = AudioBlock(
+            source=AudioSource(type="inline", media_type="audio/ogg", data="QUJD")
+        )
+        tool_turn = Request(
+            model="m",
+            messages=[
+                Message("user", [TextBlock(text="go")]),
+                Message("assistant", [ToolUseBlock(id="c", name="f", input="{}"), inline]),
+                Message(
+                    "user",
+                    [
+                        ToolResultBlock(
+                            tool_use_id="c",
+                            content=[
+                                TextBlock(text="a"),
+                                inline,
+                                TextBlock(text="b"),
+                            ],
+                        )
+                    ],
+                ),
+            ],
+        )
+        tool_wire, tool_losses = encode_request(tool_turn, input_audio=True)
+        self.assertEqual(
+            tool_wire["input"][-1],
+            {"type": "function_result", "call_id": "c", "result": "ab"},
+        )
+        self.assertEqual(
+            [(loss.path, loss.field) for loss in tool_losses],
+            [
+                ("messages[1].content[1]", "type"),
+                ("messages[2].content[0].content[1]", "type"),
+            ],
+        )
+        with self.assertRaises(interactions.InteractionsError):
+            encode_request(tool_turn)
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 53)
+        self.assertEqual(len(vectors), 58)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(
