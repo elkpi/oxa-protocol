@@ -1,0 +1,63 @@
+{
+  "name": "interactions.nonstream.audio-inline-request-to-ir",
+  "description": "With input audio enabled, user inline audio preserves MIME, opaque data, and text order.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "data": "QUJD",
+        "mime_type": "audio/ogg"
+      },
+      {
+        "type": "text",
+        "text": "after"
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "source": {
+              "type": "inline",
+              "media_type": "audio/ogg",
+              "data": "QUJD"
+            }
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "input-audio",
+    "n-aud-5"
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "name": "interactions.nonstream.audio-request-from-ir",
+  "description": "Without the input audio option, an AudioBlock keeps the pre-audio omission loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "source": {
+              "type": "inline",
+              "media_type": "audio/wav",
+              "data": "QQ=="
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions has no representation for this block"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "n-ix-15"
+  ]
+}

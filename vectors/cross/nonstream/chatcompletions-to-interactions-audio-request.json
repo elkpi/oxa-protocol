@@ -1,0 +1,62 @@
+{
+  "name": "cross.nonstream.chatcompletions-to-interactions-audio-request",
+  "description": "Chat Completions WAV input_audio crosses to an Interactions audio content item.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "chatcompletions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "input_audio": {
+              "format": "wav",
+              "data": "QQ=="
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "mime_type": "audio/wav",
+            "data": "QQ=="
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-1",
+    "n-aud-5"
+  ]
+}

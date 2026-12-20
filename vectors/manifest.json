@@ -4305,6 +4305,19 @@
       "sha256": "aa8622589e57648d13e18b426e0ecf14cae7586f0a52786797de7731918e1bf2"
     },
     {
+      "name": "cross.nonstream.chatcompletions-to-interactions-audio-request",
+      "file": "cross/nonstream/chatcompletions-to-interactions-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-1",
+        "n-aud-5"
+      ],
+      "sha256": "879789d323bebf1a252c6d8e938299cc14d2b8e860e2081b6e78798d23d33456"
+    },
+    {
       "name": "cross.nonstream.chatcompletions-to-interactions-text",
       "file": "cross/nonstream/chatcompletions-to-interactions-text.json",
       "tags": [
@@ -4668,6 +4681,19 @@
       "sha256": "0b8c86fc4e239ce3f72bf91000b7f5adb8a61baebd2843b1988910a4071d9fc2"
     },
     {
+      "name": "cross.nonstream.gemini-to-interactions-audio-request",
+      "file": "cross/nonstream/gemini-to-interactions-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-3",
+        "n-aud-5"
+      ],
+      "sha256": "8a6cecdfd737a2f6ed203415bb95d0fd93ac2a4ed5fd5a91e517bd35b005e8ff"
+    },
+    {
       "name": "cross.nonstream.gemini-to-interactions-strict-schema-request",
       "file": "cross/nonstream/gemini-to-interactions-strict-schema-request.json",
       "tags": [
@@ -4865,6 +4891,33 @@
       "sha256": "4d816dd01c4957af5cc5149b188244b21b776f64e79e13f95efa961b795a3854"
     },
     {
+      "name": "cross.nonstream.interactions-to-chatcompletions-audio-mime-loss",
+      "file": "cross/nonstream/interactions-to-chatcompletions-audio-mime-loss.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "loss",
+        "input-audio",
+        "n-aud-1",
+        "n-aud-5"
+      ],
+      "sha256": "d88985f8a43fe82498c0dd26da6ea50f850e0ffd78e25f9b36ba5f96ae442f96"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-chatcompletions-audio-request",
+      "file": "cross/nonstream/interactions-to-chatcompletions-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-1",
+        "n-aud-5"
+      ],
+      "sha256": "22765e1669f705ec2486c51bd43b1c90348ae0317814771ec73f098ae08cc1fa"
+    },
+    {
       "name": "cross.nonstream.interactions-to-chatcompletions-text",
       "file": "cross/nonstream/interactions-to-chatcompletions-text.json",
       "tags": [
@@ -4923,6 +4976,19 @@
         "tools"
       ],
       "sha256": "b5b22707cff9f585ed3faf03d37d3949347763e040870e5a2d9e20d165886aab"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-gemini-audio-request",
+      "file": "cross/nonstream/interactions-to-gemini-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-3",
+        "n-aud-5"
+      ],
+      "sha256": "c13555f1d19c7d09daf124015b092a5506eb7ba1dbfa29cd4b8b5b14d0d82b28"
     },
     {
       "name": "cross.nonstream.interactions-to-gemini-strict-schema-request",
@@ -7179,6 +7245,53 @@
       "sha256": "1c2d46117748e04b0da5d3682c67a6e944898f1c1a7276bdb59d165a049dadb7"
     },
     {
+      "name": "interactions.nonstream.audio-inline-request-from-ir",
+      "file": "interactions/nonstream/audio-inline-request-from-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "204c45a9d85fbea566c6156289b090736c8b622f23edc55f72c02a441474f82c"
+    },
+    {
+      "name": "interactions.nonstream.audio-inline-request-to-ir",
+      "file": "interactions/nonstream/audio-inline-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "fdc22aa04f8ce12d210faef35e7dae3001600126fe064c885ba6d8189b969111"
+    },
+    {
+      "name": "interactions.nonstream.audio-reference-loss-from-ir",
+      "file": "interactions/nonstream/audio-reference-loss-from-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "83d459697117fab2e6f14e19ae6326949ccb0683d02037f752ff7154314f1af8"
+    },
+    {
+      "name": "interactions.nonstream.audio-request-from-ir",
+      "file": "interactions/nonstream/audio-request-from-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "n-ix-15"
+      ],
+      "sha256": "66dfd265093406bd4421a2002fc56e12e0c7f258211179bdb861d5facf0b1bd6"
+    },
+    {
       "name": "interactions.nonstream.audio-request-to-ir",
       "file": "interactions/nonstream/audio-request-to-ir.json",
       "tags": [
@@ -7187,6 +7300,18 @@
         "n-ix-4"
       ],
       "sha256": "e90d23c8e0c6a7e69a411d55bc71dc9c87ab8ca95bb9696838ac065581306307"
+    },
+    {
+      "name": "interactions.nonstream.audio-uri-request-to-ir",
+      "file": "interactions/nonstream/audio-uri-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "9e5b4fcbc7935f97816fb70fdf0df3d271670b2ba4b3d6a5d5a1791dc15accc5"
     },
     {
       "name": "interactions.nonstream.citations-response-from-ir",

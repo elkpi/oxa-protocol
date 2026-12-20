@@ -1,0 +1,67 @@
+{
+  "name": "interactions.nonstream.audio-reference-loss-from-ir",
+  "description": "With input audio enabled, an AudioBlock reference is omitted with one loss while surrounding text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "audio",
+            "source": {
+              "type": "reference",
+              "provider": "google",
+              "reference_type": "file_uri",
+              "value": "https://example.test/a",
+              "media_type": "audio/ogg"
+            }
+          },
+          {
+            "type": "text",
+            "text": "Keep"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Keep"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "input-audio",
+    "n-aud-5"
+  ]
+}

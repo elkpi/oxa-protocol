@@ -1,0 +1,57 @@
+{
+  "name": "cross.nonstream.interactions-to-chatcompletions-audio-request",
+  "description": "Interactions MP3 audio crosses to a Chat Completions input_audio part.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "mime_type": "audio/mpeg",
+        "data": "QQ=="
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "input_audio": {
+              "format": "mp3",
+              "data": "QQ=="
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-1",
+    "n-aud-5"
+  ]
+}
