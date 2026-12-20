@@ -31,7 +31,7 @@ test("preserves Responses instructions and composed losses across faces", () => 
       interactions,
       responses,
     }),
-    48,
+    49,
   );
 });
 
@@ -100,7 +100,7 @@ test("runs Interactions requests across the other conversational faces", () => {
       chatcompletions,
       responses,
     }),
-    11,
+    14,
   );
 });
 

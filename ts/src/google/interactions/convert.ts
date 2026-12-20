@@ -1540,21 +1540,19 @@ function requestSteps(
             name: block.name,
             arguments: parsedObject(block.input),
           });
-        } else if (block.type === "audio") {
+        } else if (block.type === "audio" && inputAudio) {
           losses.push(
             loss(
-              inputAudio ? `messages[${i}].content[${j}]` : `messages[${i}]`,
+              `messages[${i}].content[${j}]`,
               "type",
               "unsupported-semantic",
-              inputAudio
-                ? INTERACTIONS_AUDIO_LOSS_DETAIL
-                : "Interactions has no representation for this block",
+              INTERACTIONS_AUDIO_LOSS_DETAIL,
             ),
           );
         } else
           losses.push(
             loss(
-              `messages[${i}]`,
+              `messages[${i}].content[${j}]`,
               "type",
               "unsupported-semantic",
               "Interactions has no representation for this block",
