@@ -1,5 +1,5 @@
 {
-  "name": "cross.nonstream.interactions-to-chatcompletions-audio-schema-request",
+  "name": "cross.nonstream.interactions-to-chatcompletions-audio-strict-schema-request",
   "description": "With input audio and strict schema enabled, an Interactions audio item and a function tool schema cross to Chat Completions in one strict encode without loss.",
   "spec_version": "0.3.0",
   "mode": "nonstream",
