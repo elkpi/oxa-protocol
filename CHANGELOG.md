@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 1031 vectors.
+  suite is 1034 vectors.
 
 - Interactions request input audio (spec/19 N-AUD-5, spec/22 N-IX-4/15):
   the opt-in input-audio option (Go `WithInputAudio`, TypeScript `inputAudio`,
@@ -73,12 +73,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assistant block at its block path (`messages[i].content[j]`), matching the
   Go reference and the other implementations; the default loss path was
   previously `messages[i]`. Callers matching the old anchor must update
-  their loss policies before the next coordinated release (spec/21 §8).
-- Interactions `image` and `document` items treat a JSON-`null` `uri` member
-  as present, matching the `annotations` rule in spec/22 N-IX-4 and the
-  TypeScript, Rust, and C++ behavior: the item is dropped with its
-  `unsupported-semantic` loss. Go and Python previously kept such items;
-  callers relying on that absence must update their loss policies.
+  their loss policies; this is a breaking loss-anchor change under spec/21 §8
+  and requires a major release.
+- Interactions `image` and `document` decoding follows spec/22 N-IX-4 across
+  all five implementations: a present `uri` member (including an explicit
+  `null`, an empty string, or a non-string value) drops the item with its
+  `unsupported-semantic` loss (Go and Python previously kept `null` or empty
+  `uri` items; Go previously raised a structural error for a non-string
+  `uri`). An `image` with a missing, empty, or non-string `data` or
+  `mime_type` is a structural error (TypeScript, Rust, and C++ previously
+  accepted empty strings), and a `document` with an empty or non-string
+  `data` or `mime_type` is dropped with its loss (Go previously raised a
+  structural error for non-string document fields; TypeScript, Rust, and C++
+  previously accepted an empty `data`). Callers relying on the previous
+  default behavior must update their loss policies.
 
 ### Changed
 
