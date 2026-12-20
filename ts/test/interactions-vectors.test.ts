@@ -595,7 +595,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 62);
+  assert.equal(vectors.length, 63);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const tags = strings(vector.document.tags, vector.name);
@@ -710,6 +710,8 @@ test("rejects malformed field types on every Interactions input", () => {
     `{"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]}`,
     `{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]}`,
     `{"model":"m","input":[{"type":"image","mime_type":"image/png"}]}`,
+    `{"model":"m","input":[{"type":"image","mime_type":"image/png","data":""}]}`,
+    `{"model":"m","input":[{"type":"image","mime_type":"","data":"QQ=="}]}`,
   ];
   for (const wire of requestCases)
     assert.throws(() => decodeRequest(object(parseJson(wire), wire)), wire);

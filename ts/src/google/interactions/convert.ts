@@ -1022,19 +1022,22 @@ function contentBlock(
       );
       return undefined;
     }
-    const image = {
+    const img = {
       type: "image" as const,
       media_type: text(item.mime_type, `${path}.mime_type`),
       data: text(item.data, `${path}.data`),
     };
+    if (!img.media_type || !img.data)
+      fail(`interactions: ${path} image requires data and mime_type`);
     auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
-    return image;
+    return img;
   }
   if (kind === "document") {
     if (
       item.uri !== undefined ||
       item.mime_type !== "application/pdf" ||
-      typeof item.data !== "string"
+      typeof item.data !== "string" ||
+      item.data === ""
     ) {
       losses.push(
         loss(
