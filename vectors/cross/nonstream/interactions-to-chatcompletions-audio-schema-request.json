@@ -1,0 +1,98 @@
+{
+  "name": "cross.nonstream.interactions-to-chatcompletions-audio-schema-request",
+  "description": "With input audio and strict schema enabled, an Interactions audio item and a function tool schema cross to Chat Completions in one strict encode without loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "data": "QQ==",
+        "mime_type": "audio/wav"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "lookup",
+        "description": "Find the clip",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "input_audio": {
+              "format": "wav",
+              "data": "QQ=="
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Find the clip",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "strict-schema",
+    "n-aud-1",
+    "n-aud-5"
+  ]
+}

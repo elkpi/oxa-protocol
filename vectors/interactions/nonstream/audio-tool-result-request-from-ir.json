@@ -1,0 +1,106 @@
+{
+  "name": "interactions.nonstream.audio-tool-result-request-from-ir",
+  "description": "With input audio enabled, audio inside an ordinary tool result is omitted with one loss while the tool result text and the function call stay.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "go"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "c",
+            "name": "f",
+            "input": "{}"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c",
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              },
+              {
+                "type": "audio",
+                "source": {
+                  "type": "inline",
+                  "media_type": "audio/wav",
+                  "data": "QQ=="
+                }
+              },
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "go"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "id": "c",
+        "name": "f",
+        "arguments": {}
+      },
+      {
+        "type": "function_result",
+        "call_id": "c",
+        "result": "ab"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[2].content[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "input-audio",
+    "n-aud-5"
+  ]
+}

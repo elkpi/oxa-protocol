@@ -4831,6 +4831,19 @@
       "sha256": "c69352b490924c6ee4aa52c94f6eb70647f60d4deb054e6fab975a315d6c8201"
     },
     {
+      "name": "cross.nonstream.interactions-to-anthropic-audio-request",
+      "file": "cross/nonstream/interactions-to-anthropic-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-4",
+        "n-aud-5"
+      ],
+      "sha256": "bf4338a0db5905b76c1aff885ed440be07f7ffac364788e16ab31236d5afc48b"
+    },
+    {
       "name": "cross.nonstream.interactions-to-anthropic-text-request",
       "file": "cross/nonstream/interactions-to-anthropic-text-request.json",
       "tags": [
@@ -4916,6 +4929,20 @@
         "n-aud-5"
       ],
       "sha256": "22765e1669f705ec2486c51bd43b1c90348ae0317814771ec73f098ae08cc1fa"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-chatcompletions-audio-schema-request",
+      "file": "cross/nonstream/interactions-to-chatcompletions-audio-schema-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "strict-schema",
+        "n-aud-1",
+        "n-aud-5"
+      ],
+      "sha256": "b57e0c760173125c36fdb6d8b8c3d3f9fb408be660ff4a2eb9f93be634fef832"
     },
     {
       "name": "cross.nonstream.interactions-to-chatcompletions-text",
@@ -5062,6 +5089,19 @@
         "tools"
       ],
       "sha256": "aa4740f252c6782a362f40180094bb480dde5517a44b261e7fee70187695a049"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-responses-audio-request",
+      "file": "cross/nonstream/interactions-to-responses-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-2",
+        "n-aud-5"
+      ],
+      "sha256": "38ab52e683d8eb0179eb0fa5f99c2bfc45331f21d0715112bfe70f468c0837ce"
     },
     {
       "name": "cross.nonstream.interactions-to-responses-text-request",
@@ -5858,6 +5898,19 @@
         "n-gm-27"
       ],
       "sha256": "437e1726211d5ab9a6bc6716f87b36e925231fe07a124486c28309384f3d0e87"
+    },
+    {
+      "name": "cross.nonstream.responses-to-interactions-audio-request",
+      "file": "cross/nonstream/responses-to-interactions-audio-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-2",
+        "n-aud-5"
+      ],
+      "sha256": "b2f0219525cb1db41793573bdce6693b75188e533409433c2784dfcfcf1a67d5"
     },
     {
       "name": "cross.nonstream.responses-to-interactions-text-request",
@@ -7300,6 +7353,42 @@
         "n-ix-4"
       ],
       "sha256": "e90d23c8e0c6a7e69a411d55bc71dc9c87ab8ca95bb9696838ac065581306307"
+    },
+    {
+      "name": "interactions.nonstream.audio-single-item-request-to-ir",
+      "file": "interactions/nonstream/audio-single-item-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "a581951549841bd9c077d6af168d320a6d26371db8f6082bc32d0ba03232987f"
+    },
+    {
+      "name": "interactions.nonstream.audio-step-request-to-ir",
+      "file": "interactions/nonstream/audio-step-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "100b65ecd13c773072b778e16986b4ac6b04adb4e7de4022d1bd8916ca5f251f"
+    },
+    {
+      "name": "interactions.nonstream.audio-tool-result-request-from-ir",
+      "file": "interactions/nonstream/audio-tool-result-request-from-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "audio",
+        "input-audio",
+        "n-aud-5"
+      ],
+      "sha256": "ce901e1d812ae0ec6ef4649c4beee83efab5e3d85337035812d799b22aa0bf71"
     },
     {
       "name": "interactions.nonstream.audio-uri-request-to-ir",

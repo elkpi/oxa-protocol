@@ -1,0 +1,61 @@
+{
+  "name": "cross.nonstream.interactions-to-anthropic-audio-request",
+  "description": "An Interactions inline audio item crosses to Anthropic Messages with the N-AUD-4 unsupported-destination loss while the neighboring text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "m",
+    "generation_config": {
+      "max_output_tokens": 64
+    },
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "data": "QQ==",
+        "mime_type": "audio/wav"
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-4",
+    "n-aud-5"
+  ]
+}
