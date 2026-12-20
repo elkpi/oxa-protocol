@@ -24,6 +24,7 @@ Included in the first profile:
 - `system_instruction` as one string.
 - `input` as a string, one content item, a content array, or a step array.
 - Text, request-side base64 images, and request-side base64 PDFs.
+- Request-side inline audio in user content when the input-audio option is enabled (spec/19 N-AUD-5).
 - Function tool declarations, `function_call`, and `function_result`.
 - Thought summaries and thought signatures.
 - `generation_config` temperature, top_p, max output tokens, and stop
@@ -94,7 +95,9 @@ N-IX-4.
   `DocumentBlock`. Any other document form reports one
   `unsupported-semantic` loss and is dropped.
 - `audio` and `video` report one `unsupported-semantic` loss and are
-  dropped.
+  dropped. With the input-audio option enabled, a user-content `audio` item
+  follows spec/19 N-AUD-5 instead; `video` and response-side media are
+  unchanged.
 
 **N-IX-5.** `user_input` becomes a user message. `model_output` text
 becomes an assistant message. Thought and function steps use N-IX-6 and
@@ -248,7 +251,12 @@ use and result become `function_call` and `function_result`. A
 `ToolResultBlock` whose content is one or more text blocks writes their
 concatenation, in order, as the `function_result` string; content that is
 empty or contains a non-text block is a structural error, because
-Interactions carries only a string result. A
+Interactions carries only a string result. With the input-audio option
+enabled (spec/19 N-AUD-5), an inline user-content `AudioBlock` writes an
+`audio` content item and an unsupported `AudioBlock` is omitted with one
+`unsupported-semantic` loss at its block path (but other text in an ordinary
+tool result is kept; an empty result remains a structural error); without
+the option `AudioBlock` keeps the pre-audio omission loss. A
 `ThinkingBlock` with neither text nor a signature is a structural error
 on encode. A `ToolUseBlock` requires a non-empty id and name and an
 object-valued `input`, and a function `Tool` requires a non-empty name
