@@ -92,8 +92,9 @@ N-IX-4.
 - `image` with non-empty base64 `data` and non-empty `mime_type` becomes
   `ImageBlock`; a missing, empty, or non-string `data` or `mime_type` is a
   structural error. A `uri` member counts as present including an explicit
-  `null` (the same rule as `annotations` above); an image with `uri` reports
-  one `unsupported-semantic` loss and is dropped.
+  `null` (the same rule as `annotations` above) and is checked before the
+  payload: an image with `uri` reports one `unsupported-semantic` loss and is
+  dropped, even when `data` or `mime_type` is missing or malformed.
 - `document` with non-empty base64 `data` and MIME `application/pdf` becomes
   `DocumentBlock`. Any other document form — including a present `null`
   `uri`, by the same rule, or an empty or non-string `data` or `mime_type` —
