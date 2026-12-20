@@ -1206,17 +1206,27 @@ fn request_steps(
                             (is_audio_mime(media) && !data.is_empty()).then_some((media, data))
                         });
                     if let Some((media, data)) = inline {
-                        // Borrowed typed view: the audio payload is not copied,
-                        // and an invalid IR shape is a structural error instead
-                        // of a silently skipped annotation audit.
-                        let typed = oxa_ir::Block::deserialize(block).map_err(|err| {
-                            Error::new(format!("interactions: {path}: invalid audio block: {err}"))
-                        })?;
-                        losses.extend(oxa_ir::audio_native_omission_losses(
-                            &typed,
-                            &path,
-                            "interactions",
-                        ));
+                        // The typed view is needed only to audit native
+                        // annotations, and building it copies the payload, so
+                        // pay that cost only when annotations exist. An
+                        // invalid IR shape is a structural error instead of a
+                        // silently skipped audit.
+                        let has_native = block
+                            .get("native")
+                            .and_then(Value::as_array)
+                            .is_some_and(|native| !native.is_empty());
+                        if has_native {
+                            let typed = oxa_ir::Block::deserialize(block).map_err(|err| {
+                                Error::new(format!(
+                                    "interactions: {path}: invalid audio block: {err}"
+                                ))
+                            })?;
+                            losses.extend(oxa_ir::audio_native_omission_losses(
+                                &typed,
+                                &path,
+                                "interactions",
+                            ));
+                        }
                         content.push(json!({"type":"audio","mime_type":media,"data":data}));
                     } else {
                         losses.push(loss(
