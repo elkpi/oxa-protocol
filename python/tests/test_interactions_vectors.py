@@ -138,6 +138,8 @@ class InteractionsVectorsTest(unittest.TestCase):
             {"model": "m", "input": [{"type": "function_call", "id": "c", "name": "f", "arguments": {}}, {"type": "function_result", "call_id": "c", "result": "ok", "is_error": "false"}]},
             {"model": "m", "input": [{"type": "function_call", "id": "c", "name": "f", "arguments": {}}, {"type": "function_result", "call_id": "c", "result": "ok", "is_error": None}]},
             {"model": "m", "input": [{"type": "image", "mime_type": "image/png"}]},
+            {"model": "m", "input": [{"type": "image", "mime_type": "image/png", "data": ""}]},
+            {"model": "m", "input": [{"type": "image", "mime_type": "", "data": "QQ=="}]},
         ]
         for wire in wire_cases:
             with self.subTest(wire=wire):
@@ -874,7 +876,7 @@ class InteractionsVectorsTest(unittest.TestCase):
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 62)
+        self.assertEqual(len(vectors), 63)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(
