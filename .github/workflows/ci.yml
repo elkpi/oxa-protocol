@@ -61,6 +61,8 @@ jobs:
         run: python3 scripts/check-constants.py
       - name: Check generated Codex field tables
         run: python3 scripts/generate-codex-fields.py --check
+      - name: Check documentation hierarchy
+        run: python3 scripts/check-docs.py
 
   test:
     runs-on: ubuntu-latest

@@ -14,7 +14,7 @@ define go_target
 	fi
 endef
 
-.PHONY: test vectors lint fmt check-modulepath check-constants check-codex-fields test-python test-ts test-ts-architecture test-ts-node test-ts-web test-ts-package test-ts-consumer release-ts lint-ts fmt-ts
+.PHONY: test vectors lint fmt check-modulepath check-constants check-codex-fields check-docs test-python test-ts test-ts-architecture test-ts-node test-ts-web test-ts-package test-ts-consumer release-ts lint-ts fmt-ts
 
 test:
 	$(call go_target,go test ./...,$@,M3)
@@ -37,7 +37,10 @@ check-constants:
 check-codex-fields:
 	python3 scripts/generate-codex-fields.py --check
 
-lint: check-constants check-codex-fields
+check-docs:
+	python3 scripts/check-docs.py
+
+lint: check-constants check-codex-fields check-docs
 	$(call go_target,go vet ./...,$@,M3)
 
 fmt:
