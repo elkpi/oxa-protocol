@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A request schema is carried verbatim, rewritten by a documented Gemini
   OpenAPI-subset equivalence, or refused with one loss per unverifiable
   keyword. The strict entries change no default serialization. The shared
-  suite is 1022 vectors.
+  suite is 1029 vectors.
 
 - Interactions request input audio (spec/19 N-AUD-5, spec/22 N-IX-4/15):
   the opt-in input-audio option (Go `WithInputAudio`, TypeScript `inputAudio`,
@@ -31,9 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vector tag `input-audio`) maps user-content inline `audio` items to
   `AudioBlock` across Interactions, Gemini, Chat Completions, and Responses,
   preserving MIME, opaque base64, and content order. Audio URIs, references,
-  tool-result audio, and the default entries keep their existing
-  `unsupported-semantic` losses; malformed shapes and multiple audio sources
-  are structural errors.
+  assistant audio, and the default entries keep their existing
+  `unsupported-semantic` losses; tool-result audio becomes an omission loss
+  only under the option — without it, encoding tool-result audio remains the
+  pre-audio structural error. Malformed shapes and multiple audio sources are
+  structural errors, and a JSON-`null` `data`, `uri`, or `mime_type` member is
+  a structural error as an invalid value.
 
 - Response terminal states (spec/01, 02, 11, 20, 21, 22): Go, TypeScript,
   Rust, Python, and C++ provide explicit entries that carry a non-document
@@ -66,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Gemini part `thoughtSignature`, Interactions thought `signature`) is treated
   as absent on decode in TypeScript and C++, matching the Go reference; any
   other non-string value remains a structural error.
+- TypeScript's default Interactions request encode anchors an unsupported
+  assistant block at its block path (`messages[i].content[j]`), matching the
+  Go reference and the other implementations; the default loss path was
+  previously `messages[i]`.
 
 ### Changed
 
@@ -89,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return no wire; calling it without that flag still returns one.
 - Rust `oxa_ir::Tool` gains `input_schema_raw`. It is not part of the IR JSON.
   A struct literal needs the field, or `..Tool::default()`.
+- Rust `oxa_gemini::Config` gains `input_audio` (spec/19 N-AUD-5). A
+  downstream struct literal must list the new field or end with
+  `..Default::default()`.
 
 ## [v4.1.1] - 2026-12-19
 
