@@ -527,6 +527,33 @@ func TestResponseStepAndFormatUnknownMembersAreAudited(t *testing.T) {
 	}
 }
 
+func TestDecodeMediaFieldsFollowNIx4(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"image","data":"QQ==","mime_type":"image/png","uri":""}`,
+		`{"type":"image","data":"QQ==","mime_type":"image/png","uri":5}`,
+		`{"type":"document","data":"","mime_type":"application/pdf"}`,
+		`{"type":"document","data":"QQ==","mime_type":5}`,
+		`{"type":"document","data":5,"mime_type":"application/pdf"}`,
+	} {
+		req, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"text","text":"hi"},` + item + `]}`))
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", item, err)
+		}
+		if len(req.Messages[0].Content) != 1 || len(losses) != 1 ||
+			losses[0].Path != "input[1]" || losses[0].Field != "type" || losses[0].Reason != ir.LossUnsupportedSemantic {
+			t.Fatalf("%s: content = %+v, losses = %+v", item, req.Messages[0].Content, losses)
+		}
+	}
+	for _, item := range []string{
+		`{"type":"image","data":"","mime_type":"image/png"}`,
+		`{"type":"image","data":"QQ==","mime_type":""}`,
+	} {
+		if _, _, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"text","text":"hi"},` + item + `]}`)); err == nil {
+			t.Fatalf("%s: expected a structural error", item)
+		}
+	}
+}
+
 func TestDroppedSummaryEntryAbsorbsMembers(t *testing.T) {
 	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]},{"type":"thought","summary":[{"type":"image","data":"AAA","future":1}],"signature":"S"}]}`))
 	if err != nil {
