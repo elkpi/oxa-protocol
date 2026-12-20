@@ -243,4 +243,4 @@ Interactions 面的 `image`/`document` 成员语义由 `interactions.nonstream.i
 - [10](10-mapping-openai-chat-completions.md) / [11](11-mapping-openai-responses.md) / [12](12-mapping-anthropic-messages.md)：各面映射规则与 loss catalog（N-CC-*、N-R-*、N-AN-*）。
 - [15](15-native-request-options.md)：native annotation 与传输标志保留（N-NAT-*）。
 - [20](20-streaming-semantics.md)：流契约（N-S-*）。
-- 向量盘点依据：`docs/research/2026-11-08-control-plane-vector-inventory.md`（v3.1.0 实测记录）。
+- 向量盘点依据：`docs/research/capability-matrix.md`（v3.1.0 实测记录）。

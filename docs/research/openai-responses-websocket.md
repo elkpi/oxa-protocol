@@ -1,3 +1,9 @@
+<!--
+NON-NORMATIVE RESEARCH RECORD.
+规范唯一来源：spec/ 与 vectors/。本文件不得作为需求依据。
+调查日期与版本基线见正文。
+-->
+
 # OpenAI Responses WebSocket 接入与 oxa 边界
 
 **调查日期：** 2026-10-25
@@ -55,4 +61,4 @@
 
 - 官方 WebSocket mode guide 与 HTTP streaming guide 可直接读取，分别确认 `/v1/responses` 持久 WebSocket / response event model，以及 `stream=true` 的 HTTP+SSE。
 - 官方 `client.responses.connect()` Python reference 可读取并确认它是 persistent Responses API WebSocket，但其页面摘录未展示完整 URL。resource-level `responses/methods/connect` reference 的直接抓取返回 404；OpenAI 官方 reference 搜索索引显示完整地址 `wss://api.openai.com/v1/responses`。因此完整 scheme/host 是按该一手 API reference 索引加上可直接读取 guide 的 `/v1/responses` path 记录；guide **没有**给出 WebSocket 原始 frame / message batching 细节。未用二手文章补足这些边界。
-- `docs/research/` 现有调研文档采用日期前缀（例如 [`2026-09-04-next-stage-review.md`](2026-09-04-next-stage-review.md#L1-L5)），故本报告沿用该命名方式。
+- `docs/research/` 现按模块命名，文件名不带日期前缀；本文正文保留调查日期，便于追溯外部事实的时效。

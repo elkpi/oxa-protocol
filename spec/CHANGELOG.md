@@ -102,7 +102,7 @@ precedence between spec, vectors, and schemas is defined in
   major with a migration note). No new IR structure, loss reason, or
   conversion behavior: every grade anchors to existing rules in spec/02,
   10, 11, 12, 15, and 20. Grading evidence from v3.1.0 probes lives in
-  `docs/research/2026-11-08-control-plane-vector-inventory.md`.
+  `docs/research/capability-matrix.md`.
 - The matrix requires vector locking for every degraded/unsupported cell
   and introduces `cross/stream` vectors (source native events → IR →
   target native events). All five implementations execute them through

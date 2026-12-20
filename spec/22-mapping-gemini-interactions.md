@@ -13,7 +13,7 @@ accepted. Losses follow [02](02-loss-policy.md).
 
 The field inventory comes from the Google migration and streaming guides
 and from `googleapis/python-genai` v2.33.0 generated types, recorded in
-`docs/research/gemini-interactions-wire-contract.md`. A rule marked
+`docs/research/google-interactions.md`. A rule marked
 **pending** has no authoritative field evidence yet and MUST NOT be
 implemented.
 
