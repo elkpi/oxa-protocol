@@ -1,0 +1,67 @@
+{
+  "name": "cross.nonstream.gemini-to-interactions-audio-request",
+  "description": "A Gemini inline audio part crosses to an Interactions audio content item.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Listen"
+          },
+          {
+            "inlineData": {
+              "mimeType": "audio/mpeg",
+              "data": "QUJD"
+            }
+          },
+          {
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "mime_type": "audio/mpeg",
+            "data": "QUJD"
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "input-audio",
+    "n-aud-3",
+    "n-aud-5"
+  ]
+}

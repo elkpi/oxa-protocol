@@ -1,0 +1,53 @@
+{
+  "name": "cross.nonstream.interactions-to-chatcompletions-audio-mime-loss",
+  "description": "Interactions audio with a MIME Chat Completions cannot carry is omitted with one audio loss while text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "Listen"
+      },
+      {
+        "type": "audio",
+        "mime_type": "audio/ogg",
+        "data": "QQ=="
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Listen"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "loss",
+    "input-audio",
+    "n-aud-1",
+    "n-aud-5"
+  ]
+}

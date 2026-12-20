@@ -1,0 +1,71 @@
+{
+  "name": "interactions.nonstream.audio-inline-request-from-ir",
+  "description": "With input audio enabled, an inline AudioBlock encodes as an Interactions audio content item in order.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "source": {
+              "type": "inline",
+              "media_type": "audio/wav",
+              "data": "QQ=="
+            }
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "audio",
+            "mime_type": "audio/wav",
+            "data": "QQ=="
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "media",
+    "audio",
+    "input-audio",
+    "n-aud-5"
+  ]
+}
