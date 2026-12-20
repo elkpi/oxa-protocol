@@ -66,7 +66,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 62) return 7;
+    if (!report->failures.empty() || report->executed != 63) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -228,6 +228,8 @@ int main() {
         R"({"model":"m","input":[{"type":"thought","summary":[{"type":"text","text":"t"}],"signature":5}]})",
         R"({"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]})",
         R"({"model":"m","input":[{"type":"image","mime_type":"image/png"}]})",
+        R"({"model":"m","input":[{"type":"image","mime_type":"image/png","data":""}]})",
+        R"({"model":"m","input":[{"type":"image","mime_type":"","data":"QQ=="}]})",
     };
     for (const auto& wire : malformed_requests) {
         auto parsed_case = oxa::json::parse(wire);
