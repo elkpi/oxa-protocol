@@ -618,6 +618,31 @@ class InteractionsVectorsTest(unittest.TestCase):
             "audio input has no representation on the target face",
         )
 
+        step_request, step_losses = decode_request(
+            {
+                "model": "m",
+                "input": [
+                    {
+                        "type": "user_input",
+                        "content": [
+                            {"type": "audio", "data": "QUJD", "mime_type": "audio/ogg", "channels": 2, "sample_rate": 16000},
+                        ],
+                    },
+                ],
+            },
+            input_audio=True,
+        )
+        step_content = step_request.messages[0].content
+        self.assertEqual([type(block) for block in step_content], [AudioBlock])
+        self.assertEqual(step_content[0].source.media_type, "audio/ogg")
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in step_losses],
+            [
+                ("input[0].content[0].channels", "channels", "unmapped-field"),
+                ("input[0].content[0].sample_rate", "sample_rate", "unmapped-field"),
+            ],
+        )
+
         assistant, assistant_losses = decode_request(
             {
                 "model": "m",
@@ -645,9 +670,13 @@ class InteractionsVectorsTest(unittest.TestCase):
         bad_items = [
             {"type": "audio"},
             {"type": "audio", "data": "QQ==", "mime_type": "audio/wav", "uri": "https://x"},
+            {"type": "audio", "data": "QQ==", "mime_type": "audio/wav", "uri": None},
+            {"type": "audio", "data": None, "mime_type": "audio/wav"},
             {"type": "audio", "data": "", "mime_type": "audio/wav"},
             {"type": "audio", "data": 5, "mime_type": "audio/wav"},
             {"type": "audio", "data": "QQ=="},
+            {"type": "audio", "data": "QQ==", "mime_type": ""},
+            {"type": "audio", "data": "QQ==", "mime_type": 5},
             {"type": "audio", "data": "QQ==", "mime_type": "audio/"},
             {"type": "audio", "data": "QQ==", "mime_type": "image/png"},
             {"type": "audio", "uri": 5},
@@ -824,13 +853,28 @@ class InteractionsVectorsTest(unittest.TestCase):
         with self.assertRaises(interactions.InteractionsError):
             encode_request(tool_turn)
 
+        # A tool result left with no text after the audio drop is a structural
+        # error even with the option enabled.
+        audio_only_result = Request(
+            model="m",
+            messages=[
+                Message("user", [TextBlock(text="go")]),
+                Message(
+                    "user",
+                    [ToolResultBlock(tool_use_id="c", content=[inline])],
+                ),
+            ],
+        )
+        with self.assertRaises(interactions.InteractionsError):
+            encode_request(audio_only_result, input_audio=True)
+
     def test_nonstream_vectors(self) -> None:
         root = find_repo_root()
         if root is None:
             self.skipTest("repository root not found")
             return
         vectors = load_vectors(root, "interactions", "nonstream")
-        self.assertEqual(len(vectors), 58)
+        self.assertEqual(len(vectors), 61)
         for vector in vectors:
             with self.subTest(vector=vector.name):
                 run_nonstream_vector(
