@@ -42,7 +42,7 @@ test("runs Chat Completions cross request vectors across faces", () => {
       interactions,
       responses,
     }),
-    29,
+    30,
   );
 });
 
@@ -100,7 +100,7 @@ test("runs Interactions requests across the other conversational faces", () => {
       chatcompletions,
       responses,
     }),
-    9,
+    11,
   );
 });
 

@@ -42,6 +42,7 @@ import {
   type Terminal,
 } from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
+import { audioNativeOmissionLosses } from "../../ir/native.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 
 export interface InteractionsOptions {
@@ -51,6 +52,9 @@ export interface InteractionsOptions {
   readonly terminalFacts?: boolean;
   /** Declares the protocol of unbound request signatures. */
   readonly expectedSignatureOrigin?: SignatureOrigin;
+  /** Opts request decode and encode into Interactions input audio
+   * (spec/19 N-AUD-5). Off by default. */
+  readonly inputAudio?: boolean;
 }
 
 export interface InteractionsEncodeOptions extends InteractionsOptions {
@@ -188,7 +192,7 @@ export function decodeRequest(
   if (typeof wire.model !== "string" || !wire.model)
     fail("interactions: request model is required");
   if (wire.input === undefined) fail("interactions: input is required");
-  const messages = decodeInput(wire.input, losses);
+  const messages = decodeInput(wire.input, losses, options.inputAudio === true);
   // INV-2: the projection must start with a user message. Interactions has no
   // web-search history exception, so an assistant-first projection is invalid.
   if (!messages.length || messages[0]!.role !== "user")
@@ -481,7 +485,12 @@ export function encodeRequest(
         return block.text;
       })
       .join("\n\n");
-  const requestStepValues = requestSteps(request.messages, losses, gate);
+  const requestStepValues = requestSteps(
+    request.messages,
+    losses,
+    gate,
+    options.inputAudio === true,
+  );
   if (!requestStepValues.length)
     fail("interactions: request has no encodable input");
   if ((requestStepValues[0] as JsonObject).type !== "user_input")
@@ -696,7 +705,11 @@ export function encodeResponseWithTerminal(
   }
 }
 
-function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
+function decodeInput(
+  value: JsonValue,
+  losses: Loss[],
+  inputAudio: boolean,
+): Message[] {
   if (typeof value === "string")
     return [{ role: "user", content: [{ type: "text", text: value }] }];
   if (isJsonArray(value)) {
@@ -711,6 +724,7 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
           messages,
           losses,
           prevKind,
+          inputAudio,
         );
         // Only a step that projected IR content advances the joining history.
         if (projected) prevKind = (step as JsonObject).type as string;
@@ -720,7 +734,14 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
       return messages;
     }
     const content = value.flatMap((item, index) => {
-      const block = contentBlock(item, `input[${index}]`, losses);
+      const block = contentBlock(
+        item,
+        `input[${index}]`,
+        losses,
+        false,
+        inputAudio,
+        true,
+      );
       return block ? [block] : [];
     });
     if (!content.length)
@@ -730,12 +751,12 @@ function decodeInput(value: JsonValue, losses: Loss[]): Message[] {
   const single = obj(value, "input");
   if (stepLike(single)) {
     const messages: Message[] = [];
-    requestStep(single, "input", messages, losses, "");
+    requestStep(single, "input", messages, losses, "", inputAudio);
     if (!messages.length)
       fail("interactions: input has no representable content");
     return messages;
   }
-  const block = contentBlock(single, "input", losses);
+  const block = contentBlock(single, "input", losses, false, inputAudio, true);
   if (!block) fail("interactions: input has no representable content");
   return [{ role: "user", content: [block] }];
 }
@@ -745,6 +766,7 @@ function requestStep(
   messages: Message[],
   losses: Loss[],
   prevKind: string,
+  inputAudio: boolean,
 ): boolean {
   const kind = text(step.type, `${path}.type`);
   // The message content arrays we build here are mutable even though the
@@ -764,7 +786,14 @@ function requestStep(
     } else messages.push({ role, content: [...blocks] });
   };
   if (kind === "model_output") {
-    const content = contentList(step.content, `${path}.content`, losses);
+    const content = contentList(
+      step.content,
+      `${path}.content`,
+      losses,
+      false,
+      inputAudio,
+      false,
+    );
     if (content.length) {
       auditUnknown(step, ["type", "content"], path, losses);
       appendToOpen("assistant", content);
@@ -773,7 +802,14 @@ function requestStep(
     return false;
   }
   if (kind === "user_input") {
-    const content = contentList(step.content, `${path}.content`, losses);
+    const content = contentList(
+      step.content,
+      `${path}.content`,
+      losses,
+      false,
+      inputAudio,
+      true,
+    );
     if (content.length) {
       auditUnknown(step, ["type", "content"], path, losses);
       // Join the open user message only inside a tool turn (previous step was
@@ -847,19 +883,81 @@ function contentList(
   path: string,
   losses: Loss[],
   response = false,
+  inputAudio = false,
+  user = !response,
 ): Block[] {
   return value === undefined
     ? []
     : list(value, path).flatMap((item, index) => {
-        const block = contentBlock(item, `${path}[${index}]`, losses, response);
+        const block = contentBlock(
+          item,
+          `${path}[${index}]`,
+          losses,
+          response,
+          inputAudio,
+          user,
+        );
         return block ? [block] : [];
       });
 }
+
+const INTERACTIONS_AUDIO_LOSS_DETAIL =
+  "audio input has no representation on the target face";
+
+function isAudioMime(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower.startsWith("audio/") && lower.length > "audio/".length;
+}
+
+function audioContent(
+  item: JsonObject,
+  path: string,
+  losses: Loss[],
+): Block | undefined {
+  const hasData = item.data !== undefined;
+  const hasURI = item.uri !== undefined;
+  if (hasData && hasURI)
+    fail(`interactions: ${path} audio requires exactly one of data or uri`);
+  if (!hasData && !hasURI)
+    fail(`interactions: ${path} audio requires data or uri`);
+  if (hasData) {
+    const data = item.data;
+    if (typeof data !== "string" || data === "")
+      fail(`interactions: ${path} audio data must be a non-empty string`);
+    const mime = item.mime_type;
+    if (typeof mime !== "string" || !isAudioMime(mime))
+      fail(
+        `interactions: ${path} audio mime_type must be a non-empty audio/* string`,
+      );
+    auditUnknown(item, ["type", "data", "mime_type", "uri"], path, losses);
+    return {
+      type: "audio",
+      source: { type: "inline", media_type: mime, data },
+    };
+  }
+  const uri = item.uri;
+  if (typeof uri !== "string" || uri === "")
+    fail(`interactions: ${path} audio uri must be a non-empty string`);
+  if (item.mime_type !== undefined) {
+    const mime = item.mime_type;
+    if (typeof mime !== "string" || !isAudioMime(mime))
+      fail(
+        `interactions: ${path} audio mime_type must be a non-empty audio/* string`,
+      );
+  }
+  losses.push(
+    loss(path, "type", "unsupported-semantic", INTERACTIONS_AUDIO_LOSS_DETAIL),
+  );
+  return undefined;
+}
+
 function contentBlock(
   value: JsonValue,
   path: string,
   losses: Loss[],
   response = false,
+  inputAudio = false,
+  user = true,
 ): Block | undefined {
   const item = obj(value, path);
   const kind = text(item.type, `${path}.type`);
@@ -880,6 +978,20 @@ function contentBlock(
       ),
     );
     return undefined;
+  }
+  if (kind === "audio" && inputAudio) {
+    if (!user) {
+      losses.push(
+        loss(
+          path,
+          "type",
+          "unsupported-semantic",
+          INTERACTIONS_AUDIO_LOSS_DETAIL,
+        ),
+      );
+      return undefined;
+    }
+    return audioContent(item, path, losses);
   }
   if (kind === "text") {
     if (item.annotations !== undefined)
@@ -1316,6 +1428,7 @@ function requestSteps(
   messages: readonly Message[],
   losses: Loss[],
   gate?: SignatureGate,
+  inputAudio = false,
 ): JsonValue[] {
   const stepsOut: JsonValue[] = [];
   messages.forEach((message, i) => {
@@ -1328,15 +1441,27 @@ function requestSteps(
           if (!block.content.length)
             fail("interactions: function result content must be text");
           let resultText = "";
+          let kept = 0;
           block.content.forEach((part, k) => {
-            if (part.type !== "text")
-              fail("interactions: function result content must be text");
-            if (part.citations?.length)
+            if (part.type === "text") {
+              if (part.citations?.length)
+                losses.push(
+                  citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
+                );
+              resultText += part.text;
+              kept++;
+            } else if (part.type === "audio" && inputAudio) {
               losses.push(
-                citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
+                loss(
+                  `messages[${i}].content[${j}].content[${k}]`,
+                  "type",
+                  "unsupported-semantic",
+                  INTERACTIONS_AUDIO_LOSS_DETAIL,
+                ),
               );
-            resultText += part.text;
+            } else fail("interactions: function result content must be text");
           });
+          if (!kept) fail("interactions: function result content must be text");
           stepsOut.push({
             type: "function_result",
             call_id: block.tool_use_id,
@@ -1348,6 +1473,7 @@ function requestSteps(
             block,
             losses,
             `messages[${i}].content[${j}]`,
+            inputAudio,
           );
           if (item) content.push(item);
         }
@@ -1414,6 +1540,17 @@ function requestSteps(
             name: block.name,
             arguments: parsedObject(block.input),
           });
+        } else if (block.type === "audio") {
+          losses.push(
+            loss(
+              inputAudio ? `messages[${i}].content[${j}]` : `messages[${i}]`,
+              "type",
+              "unsupported-semantic",
+              inputAudio
+                ? INTERACTIONS_AUDIO_LOSS_DETAIL
+                : "Interactions has no representation for this block",
+            ),
+          );
         } else
           losses.push(
             loss(
@@ -1496,6 +1633,7 @@ function encodeContent(
   block: Block,
   losses: Loss[],
   path: string,
+  inputAudio = false,
 ): JsonObject | undefined {
   if (block.type === "text") {
     if (block.signature)
@@ -1518,6 +1656,32 @@ function encodeContent(
     block.media_type === "application/pdf"
   )
     return { type: "document", mime_type: block.media_type, data: block.data };
+  if (block.type === "audio") {
+    if (
+      inputAudio &&
+      block.source.type === "inline" &&
+      isAudioMime(block.source.media_type) &&
+      block.source.data.length > 0
+    ) {
+      losses.push(...audioNativeOmissionLosses(block, path, "interactions"));
+      return {
+        type: "audio",
+        mime_type: block.source.media_type,
+        data: block.source.data,
+      };
+    }
+    losses.push(
+      loss(
+        path,
+        "type",
+        "unsupported-semantic",
+        inputAudio
+          ? INTERACTIONS_AUDIO_LOSS_DETAIL
+          : "Interactions has no representation for this block",
+      ),
+    );
+    return undefined;
+  }
   losses.push(
     loss(
       path,

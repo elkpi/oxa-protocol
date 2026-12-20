@@ -885,6 +885,7 @@ function audioRetainedOnTarget(
       source.type === "inline" ||
       (source.provider === "google" && source.reference_type === "file_uri")
     );
+  if (target === "interactions") return source.type === "inline";
   if (target === "chatcompletions")
     return (
       source.type === "inline" &&
@@ -933,7 +934,8 @@ function collectBlockOmissions(
     (blk as ToolResultBlock).content.forEach((child, k) => {
       if (
         child.type === "document" ||
-        (child.type === "audio" && target === "chatcompletions")
+        (child.type === "audio" &&
+          (target === "chatcompletions" || target === "interactions"))
       )
         return;
       collectBlockOmissions(
@@ -948,7 +950,11 @@ function collectBlockOmissions(
     const out = (blk as CustomToolResultBlock).output;
     if (Array.isArray(out)) {
       out.forEach((child, k) => {
-        if (child.type === "audio" && target === "chatcompletions") return;
+        if (
+          child.type === "audio" &&
+          (target === "chatcompletions" || target === "interactions")
+        )
+          return;
         collectBlockOmissions(
           losses,
           child,

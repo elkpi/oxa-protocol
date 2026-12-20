@@ -77,11 +77,13 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     const fallback = tags
       .find((tag) => tag.startsWith("schema-fallback-name:"))
       ?.slice("schema-fallback-name:".length);
+    const inputAudio = tags.includes("input-audio");
     const encodeOptions = {
       ...((vector.document.target as JsonObject).protocol ===
         "chatcompletions" && tags.includes("gemini-compat-encode")
         ? { geminiCompatOutput: true }
         : {}),
+      ...(inputAudio ? { inputAudio: true } : {}),
       ...(fallback === undefined ? {} : { schemaFallbackName: fallback }),
     };
     const strict = tags.includes("strict-schema");
@@ -89,7 +91,14 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     try {
       decoded = isResponse
         ? source.decodeResponse(vector.document.input as JsonObject)
-        : source.decodeRequest(vector.document.input as JsonObject);
+        : inputAudio
+          ? (
+              source.decodeRequest as unknown as (
+                value: JsonObject,
+                options?: Record<string, unknown>,
+              ) => ReturnType<typeof decodeRequest>
+            )(vector.document.input as JsonObject, { inputAudio: true })
+          : source.decodeRequest(vector.document.input as JsonObject);
       encoded = (
         isResponse
           ? (target.encodeResponse as unknown as (
