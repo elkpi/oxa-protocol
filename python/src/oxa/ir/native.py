@@ -513,6 +513,8 @@ def _audio_retained_on_target(blk: Any, target: str) -> bool:
         return source_type == "inline" or (
             provider == "google" and reference_type == "file_uri"
         )
+    if target == "interactions":
+        return source_type == "inline"
     if target == "chatcompletions":
         if source_type != "inline":
             return False
@@ -553,7 +555,7 @@ def _collect_block_omissions(
     if isinstance(content, list):
         for k, child in enumerate(content):
             if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
-                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+                target in ("chatcompletions", "interactions") and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
             ):
                 continue
             _collect_block_omissions(
@@ -564,7 +566,7 @@ def _collect_block_omissions(
     if isinstance(output, list):
         for k, child in enumerate(output):
             if getattr(child, "type", "") == BLOCK_TYPE_DOCUMENT or (
-                target == "chatcompletions" and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
+                target in ("chatcompletions", "interactions") and getattr(child, "type", "") == BLOCK_TYPE_AUDIO
             ):
                 continue
             _collect_block_omissions(

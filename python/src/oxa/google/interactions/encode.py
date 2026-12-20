@@ -17,6 +17,7 @@ from oxa.ir import (
     request_signature_ref,
 )
 from oxa.ir.types import (
+    AudioBlock,
     DocumentBlock,
     ImageBlock,
     Request,
@@ -39,9 +40,15 @@ from oxa.ir.terminal import (
 )
 from oxa.modelmap import Table
 
+from oxa.ir.native import audio_native_omission_losses
 from oxa._raw_schema import _same_value
 from oxa._wire import _reject_constant, dump_json
-from oxa.google.interactions.decode import InteractionsError, _RawObject
+from oxa.google.interactions.decode import (
+    AUDIO_UNSUPPORTED_DETAIL,
+    InteractionsError,
+    _RawObject,
+    _is_audio_mime,
+)
 
 
 def _dump_wire(value: Any, *, verbatim: bool = False) -> str:
@@ -57,6 +64,7 @@ def encode_request_json(
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
+    input_audio: bool = False,
 ) -> tuple[str, list[Loss]]:
     """A tool schema keeps the serialization released in v4.0.0 — compact
     text with its tokens; the strict entry writes arrived bytes (spec/24
@@ -66,6 +74,7 @@ def encode_request_json(
         table,
         signature_bindings=signature_bindings,
         expected_signature_origin=expected_signature_origin,
+        input_audio=input_audio,
     )
     return _dump_wire(wire), losses
 
@@ -98,6 +107,7 @@ def encode_request_strict_schema(
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
+    input_audio: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """encode_request with strict schema handling (spec/24 N-SC-2).
 
@@ -108,13 +118,13 @@ def encode_request_strict_schema(
     gate = _build_signature_gate(
         req, signature_bindings, expected_signature_origin
     )
-    _encode_request(req, table, gate)
+    _encode_request(req, table, gate, input_audio=input_audio)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=False,
     ))
     if plan.request is None:
         return None, list(plan.losses)
-    return _encode_request(plan.request, table, gate)
+    return _encode_request(plan.request, table, gate, input_audio=input_audio)
 
 
 def encode_request_json_strict_schema(
@@ -123,6 +133,7 @@ def encode_request_json_strict_schema(
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
+    input_audio: bool = False,
 ) -> tuple[str | None, list[Loss]]:
     """[`encode_request_strict_schema`] rendered to JSON text. Every verified
     schema source keeps its bytes on the document (N-SC-13)."""
@@ -131,6 +142,7 @@ def encode_request_json_strict_schema(
         table,
         signature_bindings=signature_bindings,
         expected_signature_origin=expected_signature_origin,
+        input_audio=input_audio,
     )
     if wire is None:
         return None, losses
@@ -144,6 +156,7 @@ def encode_request(
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
+    input_audio: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """strict_schema selects the spec/24 entry point, which may refuse the
     request and return no document."""
@@ -153,17 +166,19 @@ def encode_request(
             table,
             signature_bindings=signature_bindings,
             expected_signature_origin=expected_signature_origin,
+            input_audio=input_audio,
         )
     gate = _build_signature_gate(
         req, signature_bindings, expected_signature_origin
     )
-    return _encode_request(req, table, gate)
+    return _encode_request(req, table, gate, input_audio=input_audio)
 
 
 def _encode_request(
     req: Request,
     table: Table | None,
     signature_gate: SignatureGate | None = None,
+    input_audio: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
@@ -174,7 +189,7 @@ def _encode_request(
                 losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
             parts.append(block.text)
         out["system_instruction"] = "\n\n".join(parts)
-    steps = _request_steps(req.messages, losses, signature_gate=signature_gate)
+    steps = _request_steps(req.messages, losses, signature_gate=signature_gate, input_audio=input_audio)
     if not steps:
         raise InteractionsError("interactions: request has no encodable input")
     if steps[0]["type"] != "user_input":
@@ -327,6 +342,7 @@ def _request_steps(
     losses: list[Loss],
     *,
     signature_gate: SignatureGate | None = None,
+    input_audio: bool = False,
 ) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     for i, message in enumerate(messages):
@@ -337,17 +353,28 @@ def _request_steps(
                     if content:
                         steps.append({"type": "user_input", "content": content})
                         content = []
-                    if not block.content or not all(isinstance(part, TextBlock) for part in block.content):
+                    if not block.content:
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    result_text = ""
+                    kept = 0
                     for k, part in enumerate(block.content):
-                        if part.citations:
-                            losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
-                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": "".join(part.text for part in block.content)}
+                        if isinstance(part, TextBlock):
+                            if part.citations:
+                                losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
+                            result_text += part.text
+                            kept += 1
+                        elif isinstance(part, AudioBlock) and input_audio:
+                            losses.append(Loss(f"messages[{i}].content[{j}].content[{k}]", "type", "unsupported-semantic", AUDIO_UNSUPPORTED_DETAIL))
+                        else:
+                            raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    if not kept:
+                        raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
+                    item = {"type": "function_result", "call_id": block.tool_use_id, "result": result_text}
                     if block.is_error:
                         item["is_error"] = True
                     steps.append(item)
                 else:
-                    encoded = _content(block, f"messages[{i}].content[{j}]", losses)
+                    encoded = _content(block, f"messages[{i}].content[{j}]", losses, input_audio=input_audio)
                     if encoded:
                         content.append(encoded)
             if content:
@@ -380,6 +407,13 @@ def _request_steps(
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
                     steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
+                elif isinstance(block, AudioBlock):
+                    losses.append(Loss(
+                        f"messages[{i}].content[{j}]",
+                        "type",
+                        "unsupported-semantic",
+                        AUDIO_UNSUPPORTED_DETAIL if input_audio else "Interactions has no representation for this block",
+                    ))
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return steps
@@ -418,7 +452,7 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
     return steps
 
 
-def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None:
+def _content(block: Any, path: str, losses: list[Loss], input_audio: bool = False) -> dict[str, Any] | None:
     if isinstance(block, TextBlock):
         if block.signature:
             losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
@@ -435,6 +469,24 @@ def _content(block: Any, path: str, losses: list[Loss]) -> dict[str, Any] | None
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported representation"))
             return None
         return {"type": "document", "mime_type": block.media_type, "data": block.data}
+    if isinstance(block, AudioBlock):
+        source = block.source
+        if (
+            input_audio
+            and source.type == "inline"
+            and isinstance(source.data, str)
+            and source.data
+            and _is_audio_mime(source.media_type)
+        ):
+            losses.extend(audio_native_omission_losses(block, path, "interactions"))
+            return {"type": "audio", "mime_type": source.media_type, "data": source.data}
+        losses.append(Loss(
+            path,
+            "type",
+            "unsupported-semantic",
+            AUDIO_UNSUPPORTED_DETAIL if input_audio else "Interactions has no representation for this block",
+        ))
+        return None
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return None
 
