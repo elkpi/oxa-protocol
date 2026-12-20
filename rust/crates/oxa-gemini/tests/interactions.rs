@@ -581,6 +581,8 @@ fn malformed_field_types_are_structural_errors() {
         r#"{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":"false"}]}"#,
         r#"{"model":"m","input":[{"type":"function_call","id":"c","name":"f","arguments":{}},{"type":"function_result","call_id":"c","result":"ok","is_error":null}]}"#,
         r#"{"model":"m","input":[{"type":"image","mime_type":"image/png"}]}"#,
+        r#"{"model":"m","input":[{"type":"image","mime_type":"image/png","data":""}]}"#,
+        r#"{"model":"m","input":[{"type":"image","mime_type":"","data":"QQ=="}]}"#,
     ];
     for wire in request_cases {
         assert!(

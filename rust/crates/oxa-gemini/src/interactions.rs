@@ -1211,10 +1211,15 @@ fn request_steps(
                         // pay that cost only when annotations exist. An
                         // invalid IR shape is a structural error instead of a
                         // silently skipped audit.
-                        let has_native = block
-                            .get("native")
-                            .and_then(Value::as_array)
-                            .is_some_and(|native| !native.is_empty());
+                        let has_native = match block.get("native") {
+                            None => false,
+                            Some(Value::Array(native)) => !native.is_empty(),
+                            Some(_) => {
+                                return Err(Error::new(format!(
+                                    "interactions: {path}: invalid audio block: native must be an array"
+                                )));
+                            }
+                        };
                         if has_native {
                             let typed = oxa_ir::Block::deserialize(block).map_err(|err| {
                                 Error::new(format!(
@@ -2056,6 +2061,11 @@ fn decode_content_item(
             let data = item.get("data").and_then(Value::as_str).ok_or_else(|| {
                 Error::new(format!("interactions: {path} image data is required"))
             })?;
+            if media_type.is_empty() || data.is_empty() {
+                return Err(Error::new(format!(
+                    "interactions: {path} image requires data and mime_type"
+                )));
+            }
             audit_unknown(item, &["type", "data", "mime_type", "uri"], path, losses);
             Ok(Some(
                 json!({"type":"image","media_type":media_type,"data":data}),
@@ -2064,7 +2074,10 @@ fn decode_content_item(
         "document" => {
             if item.get("uri").is_some()
                 || item.get("mime_type").and_then(Value::as_str) != Some("application/pdf")
-                || item.get("data").and_then(Value::as_str).is_none()
+                || item
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
             {
                 losses.push(loss(
                     path,
