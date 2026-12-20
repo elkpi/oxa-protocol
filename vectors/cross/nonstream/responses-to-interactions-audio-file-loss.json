@@ -1,0 +1,62 @@
+{
+  "name": "cross.nonstream.responses-to-interactions-audio-file-loss",
+  "description": "A Responses input_audio file_id reference has no Interactions reference mapping; with input audio enabled it is omitted with one audio loss while the text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Listen"
+          },
+          {
+            "type": "input_audio",
+            "file_id": "file-1"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "loss",
+    "input-audio",
+    "n-aud-2",
+    "n-aud-5"
+  ]
+}
