@@ -4681,6 +4681,20 @@
       "sha256": "0b8c86fc4e239ce3f72bf91000b7f5adb8a61baebd2843b1988910a4071d9fc2"
     },
     {
+      "name": "cross.nonstream.gemini-to-interactions-audio-file-loss",
+      "file": "cross/nonstream/gemini-to-interactions-audio-file-loss.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "loss",
+        "input-audio",
+        "n-aud-3",
+        "n-aud-5"
+      ],
+      "sha256": "cfdc9004199c1f210474bced5076583c10b0f2c0f0615ca71552f38339ef21e6"
+    },
+    {
       "name": "cross.nonstream.gemini-to-interactions-audio-request",
       "file": "cross/nonstream/gemini-to-interactions-audio-request.json",
       "tags": [
@@ -5898,6 +5912,20 @@
         "n-gm-27"
       ],
       "sha256": "437e1726211d5ab9a6bc6716f87b36e925231fe07a124486c28309384f3d0e87"
+    },
+    {
+      "name": "cross.nonstream.responses-to-interactions-audio-file-loss",
+      "file": "cross/nonstream/responses-to-interactions-audio-file-loss.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "loss",
+        "input-audio",
+        "n-aud-2",
+        "n-aud-5"
+      ],
+      "sha256": "396e2a08510e46c840f2183ca77b600dae82cf2799c8df55940627e87d19ea3f"
     },
     {
       "name": "cross.nonstream.responses-to-interactions-audio-request",
@@ -7510,6 +7538,16 @@
         "n-ix-17"
       ],
       "sha256": "208a6cc969298f665140bc5cdf530dda1dab53366aed24f1bfd4e679c4d755b5"
+    },
+    {
+      "name": "interactions.nonstream.media-invalid-fields-request-to-ir",
+      "file": "interactions/nonstream/media-invalid-fields-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "n-ix-4"
+      ],
+      "sha256": "da74b12d2b40f50933944e0180e5c57233c3285b34a87aa9513ca0c58a5a4ca2"
     },
     {
       "name": "interactions.nonstream.named-tool-choice-from-ir",

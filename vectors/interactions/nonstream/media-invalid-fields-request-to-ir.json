@@ -1,0 +1,87 @@
+{
+  "name": "interactions.nonstream.media-invalid-fields-request-to-ir",
+  "description": "Interactions image/document items with a present empty or non-string uri, or a document with empty or non-string fields, are dropped with one unsupported-semantic loss each while the text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "hi"
+      },
+      {
+        "type": "image",
+        "data": "QQ==",
+        "mime_type": "image/png",
+        "uri": ""
+      },
+      {
+        "type": "image",
+        "data": "QQ==",
+        "mime_type": "image/png",
+        "uri": 5
+      },
+      {
+        "type": "document",
+        "data": "",
+        "mime_type": "application/pdf"
+      },
+      {
+        "type": "document",
+        "data": "QQ==",
+        "mime_type": 5
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions image URI has no supported IR representation"
+    },
+    {
+      "path": "input[2]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions image URI has no supported IR representation"
+    },
+    {
+      "path": "input[3]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions document has no supported IR representation"
+    },
+    {
+      "path": "input[4]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions document has no supported IR representation"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "n-ix-4"
+  ]
+}

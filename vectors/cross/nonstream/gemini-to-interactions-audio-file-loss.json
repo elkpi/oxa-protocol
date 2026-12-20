@@ -1,0 +1,70 @@
+{
+  "name": "cross.nonstream.gemini-to-interactions-audio-file-loss",
+  "description": "A Gemini fileData audio reference has no Interactions reference mapping; with input audio enabled it is omitted with one audio loss while surrounding text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Listen"
+          },
+          {
+            "fileData": {
+              "mimeType": "audio/wav",
+              "fileUri": "https://example.test/a.wav"
+            }
+          },
+          {
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Listen"
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "audio input has no representation on the target face"
+    }
+  ],
+  "tags": [
+    "audio",
+    "request",
+    "cross",
+    "loss",
+    "input-audio",
+    "n-aud-3",
+    "n-aud-5"
+  ]
+}
