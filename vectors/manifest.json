@@ -4931,8 +4931,8 @@
       "sha256": "22765e1669f705ec2486c51bd43b1c90348ae0317814771ec73f098ae08cc1fa"
     },
     {
-      "name": "cross.nonstream.interactions-to-chatcompletions-audio-schema-request",
-      "file": "cross/nonstream/interactions-to-chatcompletions-audio-schema-request.json",
+      "name": "cross.nonstream.interactions-to-chatcompletions-audio-strict-schema-request",
+      "file": "cross/nonstream/interactions-to-chatcompletions-audio-strict-schema-request.json",
       "tags": [
         "audio",
         "request",
@@ -4942,7 +4942,7 @@
         "n-aud-1",
         "n-aud-5"
       ],
-      "sha256": "b57e0c760173125c36fdb6d8b8c3d3f9fb408be660ff4a2eb9f93be634fef832"
+      "sha256": "79bcc6048f62f0a0b969d98b991c977f5e5d1290a970471e1e9fd74c708cfc80"
     },
     {
       "name": "cross.nonstream.interactions-to-chatcompletions-text",
@@ -5911,6 +5911,19 @@
         "n-aud-5"
       ],
       "sha256": "b2f0219525cb1db41793573bdce6693b75188e533409433c2784dfcfcf1a67d5"
+    },
+    {
+      "name": "cross.nonstream.responses-to-interactions-audio-url-request",
+      "file": "cross/nonstream/responses-to-interactions-audio-url-request.json",
+      "tags": [
+        "audio",
+        "request",
+        "cross",
+        "input-audio",
+        "n-aud-2",
+        "n-aud-5"
+      ],
+      "sha256": "00c300b8886ceaf1bd73b54e739247fc7da6186cad1548fbd193b0d0bb597cde"
     },
     {
       "name": "cross.nonstream.responses-to-interactions-text-request",
@@ -7445,6 +7458,16 @@
         "n-ix-4"
       ],
       "sha256": "c9e09cd1b2078f3390e191f12d6c722564ec931849cb71d6f6a1bf22462a3351"
+    },
+    {
+      "name": "interactions.nonstream.image-document-null-uri-request-to-ir",
+      "file": "interactions/nonstream/image-document-null-uri-request-to-ir.json",
+      "tags": [
+        "request",
+        "media",
+        "n-ix-4"
+      ],
+      "sha256": "4f00057b870a65090ae48b34254cfa21c5285e6994c42f8a5c25cb7cbacb758a"
     },
     {
       "name": "interactions.nonstream.image-request-to-ir",

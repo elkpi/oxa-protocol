@@ -595,7 +595,7 @@ test("runs all nonstream Interactions vectors", () => {
   const vectors = loadVectors(root).filter((vector) =>
     vector.name.startsWith("interactions.nonstream."),
   );
-  assert.equal(vectors.length, 61);
+  assert.equal(vectors.length, 62);
   for (const vector of vectors) {
     const input = object(vector.document.input, vector.name);
     const tags = strings(vector.document.tags, vector.name);

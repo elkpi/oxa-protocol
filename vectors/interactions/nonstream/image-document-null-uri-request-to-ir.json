@@ -1,0 +1,65 @@
+{
+  "name": "interactions.nonstream.image-document-null-uri-request-to-ir",
+  "description": "An explicit null uri on an Interactions image or document counts as present: each item is dropped with its unsupported-semantic loss while the neighboring text stays.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "text",
+        "text": "hi"
+      },
+      {
+        "type": "image",
+        "data": "QQ==",
+        "mime_type": "image/png",
+        "uri": null
+      },
+      {
+        "type": "document",
+        "data": "QUJD",
+        "mime_type": "application/pdf",
+        "uri": null
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions image URI has no supported IR representation"
+    },
+    {
+      "path": "input[2]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions document has no supported IR representation"
+    }
+  ],
+  "tags": [
+    "request",
+    "media",
+    "n-ix-4"
+  ]
+}

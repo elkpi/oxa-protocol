@@ -319,7 +319,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&interactions, &anthropic, 7);
     assert_cross(&anthropic, &interactions, 5);
     assert_cross(&interactions, &responses, 7);
-    assert_cross(&responses, &interactions, 5);
+    assert_cross(&responses, &interactions, 6);
     assert_cross(&interactions, &gemini, 8);
     assert_cross(&gemini, &interactions, 7);
 }

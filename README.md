@@ -8,7 +8,7 @@ in-process libraries.
 
 **Latest coordinated release: v4.1.1** (976 shared golden vectors). The source tree
 targets Spec **4.1.1** across Go, TypeScript, Rust, Python, and C++, and currently
-carries 1029 shared golden vectors including unreleased work. The Google Gemini
+carries 1031 shared golden vectors including unreleased work. The Google Gemini
 face, the Gemini Interactions face, and request-side audio input
 ship in all five implementations; see [spec/18](spec/18-mapping-google-gemini.md),
 [spec/19](spec/19-audio-input.md), and
