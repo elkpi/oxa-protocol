@@ -24,6 +24,20 @@ ir::Loss citation_loss_at(std::string path) {
     return make_loss(std::move(path), "citations", "unsupported-semantic", "Interactions has no text citation representation");
 }
 
+constexpr std::string_view AUDIO_UNSUPPORTED_DETAIL =
+    "audio input has no representation on the target face";
+
+bool audio_mime(std::string_view value) {
+    static constexpr std::string_view prefix = "audio/";
+    if (value.size() <= prefix.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        char c = value[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != prefix[i]) return false;
+    }
+    return true;
+}
+
 using detail::audit_unknown;
 
 bool server_step(std::string_view kind) {
@@ -72,13 +86,48 @@ bool object_like(const json::Value& value) {
     return false;
 }
 
-StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses, bool response = false) {
+StatusOr<std::optional<ir::Block>> audio_content(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
+    const json::Value* data = item.get("data");
+    const json::Value* uri = item.get("uri");
+    if (data != nullptr && uri != nullptr) return invalid("interactions: " + path + " audio requires exactly one of data or uri");
+    if (data == nullptr && uri == nullptr) return invalid("interactions: " + path + " audio requires data or uri");
+    if (data != nullptr) {
+        if (!data->is_string() || data->as_string().empty()) return invalid("interactions: " + path + " audio data must be a non-empty string");
+        const json::Value* mime = item.get("mime_type");
+        if (mime == nullptr || !mime->is_string() || !audio_mime(mime->as_string())) {
+            return invalid("interactions: " + path + " audio mime_type must be a non-empty audio/* string");
+        }
+        audit_unknown(item, {"type", "data", "mime_type", "uri"}, path, losses);
+        ir::AudioSource source;
+        source.type = "inline";
+        source.media_type = mime->as_string();
+        source.data = data->as_string();
+        return std::optional<ir::Block>{ir::Block{ir::AudioBlock{std::move(source)}}};
+    }
+    if (!uri->is_string() || uri->as_string().empty()) return invalid("interactions: " + path + " audio uri must be a non-empty string");
+    if (const json::Value* mime = item.get("mime_type")) {
+        if (!mime->is_string() || !audio_mime(mime->as_string())) {
+            return invalid("interactions: " + path + " audio mime_type must be a non-empty audio/* string");
+        }
+    }
+    losses.push_back(make_loss(path, "type", "unsupported-semantic", std::string(AUDIO_UNSUPPORTED_DETAIL)));
+    return std::optional<ir::Block>{};
+}
+
+StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses, bool response = false, bool input_audio = false, bool user = true) {
     if (!item.is_object() || item.get("type") == nullptr || !item.get("type")->is_string()) return invalid("interactions: " + path + " content type is required");
     const std::string& kind = item.get("type")->as_string();
     if (response && (kind == "image" || kind == "document" || kind == "audio" || kind == "video")) {
         // Interactions media is request-side only in this face.
         losses.push_back(make_loss(path, "type", "unsupported-semantic", "Interactions media is request-side only and has no response representation"));
         return std::optional<ir::Block>{};
+    }
+    if (kind == "audio" && input_audio) {
+        if (!user) {
+            losses.push_back(make_loss(path, "type", "unsupported-semantic", std::string(AUDIO_UNSUPPORTED_DETAIL)));
+            return std::optional<ir::Block>{};
+        }
+        return audio_content(item, path, losses);
     }
     if (kind == "text") {
         if (item.get("text") == nullptr || !item.get("text")->is_string()) return invalid("interactions: " + path + " text is required");
@@ -107,12 +156,12 @@ StatusOr<std::optional<ir::Block>> content_block(const json::Value& item, const 
     return std::optional<ir::Block>{};
 }
 
-StatusOr<std::vector<ir::Block>> content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses, bool response = false) {
+StatusOr<std::vector<ir::Block>> content_list(const json::Value* value, const std::string& path, std::vector<ir::Loss>& losses, bool response = false, bool input_audio = false, bool user = true) {
     std::vector<ir::Block> blocks;
     if (value == nullptr) return blocks;
     if (!value->is_array()) return invalid("interactions: " + path + " must be an array");
     for (std::size_t i = 0; i < value->as_array().size(); ++i) {
-        auto block = content_block(value->as_array()[i], path + "[" + std::to_string(i) + "]", losses, response);
+        auto block = content_block(value->as_array()[i], path + "[" + std::to_string(i) + "]", losses, response, input_audio, user);
         if (!block.ok()) return block.status();
         if (block->has_value()) blocks.push_back(std::move(**block));
     }
@@ -185,12 +234,12 @@ void append_blocks(std::vector<ir::Message>& messages, const std::string& role, 
     messages.push_back(std::move(message));
 }
 
-Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, bool& projected, std::string_view prev_kind = "") {
+Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, bool& projected, bool input_audio = false, std::string_view prev_kind = "") {
     projected = false;
     if (!step.is_object() || step.get("type") == nullptr || !step.get("type")->is_string()) return invalid("interactions: " + path + " step type is required");
     const std::string& kind = step.get("type")->as_string();
     if (kind == "user_input" || kind == "model_output") {
-        auto blocks = content_list(step.get("content"), path + ".content", losses);
+        auto blocks = content_list(step.get("content"), path + ".content", losses, false, input_audio, kind == "user_input");
         if (!blocks.ok()) return blocks.status();
         if (!blocks->empty()) {
             projected = true;
@@ -272,7 +321,7 @@ Status validate_pairs(const std::vector<ir::Message>& messages) {
     }
     return Status();
 }
-StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::vector<ir::Loss>& losses) {
+StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::vector<ir::Loss>& losses, bool input_audio = false) {
     if (input.is_string()) {
         ir::Message message;
         message.role = "user";
@@ -283,11 +332,11 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
         if (step_like(input)) {
             std::vector<ir::Message> messages;
             bool projected = false;
-            if (Status status = apply_step(input, "input", messages, losses, projected); !status.ok()) return status;
+            if (Status status = apply_step(input, "input", messages, losses, projected, input_audio); !status.ok()) return status;
             if (messages.empty()) return invalid("interactions: input has no representable content");
             return messages;
         }
-        auto block = content_block(input, "input", losses);
+        auto block = content_block(input, "input", losses, false, input_audio, true);
         if (!block.ok()) return block.status();
         if (!block->has_value()) return invalid("interactions: input has no representable content");
         ir::Message message;
@@ -302,7 +351,7 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
         for (std::size_t i = 0; i < input.as_array().size(); ++i) {
             const json::Value& item = input.as_array()[i];
             bool projected = false;
-            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, projected, prev_kind); !status.ok()) return status;
+            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, projected, input_audio, prev_kind); !status.ok()) return status;
             const json::Value* type = item.get("type");
             // Only a step that projected IR content advances the joining
             // history; dropped steps stay transparent to the same-side run.
@@ -311,7 +360,7 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
         if (messages.empty()) return invalid("interactions: input has no representable content");
         return messages;
     }
-    auto blocks = content_list(&input, "input", losses);
+    auto blocks = content_list(&input, "input", losses, false, input_audio, true);
     if (!blocks.ok()) return blocks.status();
     if (blocks->empty()) return invalid("interactions: input has no representable content");
     ir::Message message;
@@ -338,7 +387,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
     if (model == nullptr || !model->is_string() || model->as_string().empty()) return invalid("interactions: request model is required");
     if (input == nullptr) return invalid("interactions: input is required");
     std::vector<ir::Loss> losses;
-    auto messages = decode_input(*input, losses);
+    auto messages = decode_input(*input, losses, opts.input_audio);
     if (!messages.ok()) return messages.status();
     // INV-2: the projection must start with a user message. Interactions has
     // no web-search history exception, so an assistant-first projection is invalid.
@@ -629,15 +678,22 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     step.set("call_id", json::Value::string(result->tool_use_id));
                     if (result->content.empty()) return invalid("interactions: function result requires one text block");
                     std::string result_text;
+                    std::size_t kept = 0;
                     for (std::size_t k = 0; k < result->content.size(); ++k) {
                         const auto& part = result->content[k];
-                        const auto* text_result = std::get_if<ir::TextBlock>(&part.block);
-                        if (text_result == nullptr) return invalid("interactions: function result content must be text");
-                        if (text_result->citations.has_value() && !text_result->citations->empty()) {
-                            losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]"));
+                        if (const auto* text_result = std::get_if<ir::TextBlock>(&part.block)) {
+                            if (text_result->citations.has_value() && !text_result->citations->empty()) {
+                                losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]"));
+                            }
+                            result_text += text_result->text;
+                            ++kept;
+                        } else if (std::holds_alternative<ir::AudioBlock>(part.block) && opts.input_audio) {
+                            losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]", "type", "unsupported-semantic", std::string(AUDIO_UNSUPPORTED_DETAIL)));
+                        } else {
+                            return invalid("interactions: function result content must be text");
                         }
-                        result_text += text_result->text;
                     }
+                    if (kept == 0) return invalid("interactions: function result requires one text block");
                     step.set("result", json::Value::string(std::move(result_text)));
                     if (result->is_error) step.set("is_error", json::Value::boolean(true));
                     input.push_back(std::move(step));
@@ -656,6 +712,23 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions document has no supported representation"));
                     } else {
                         json::Value item = json::Value::object(); item.set("type", json::Value::string("document")); item.set("mime_type", json::Value::string(*document->media_type)); item.set("data", json::Value::string(*document->data)); content.push_back(std::move(item));
+                    }
+                } else if (const auto* audio = std::get_if<ir::AudioBlock>(&block)) {
+                    const std::string block_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]";
+                    if (!opts.input_audio) {
+                        losses.push_back(make_loss(block_path, "type", "unsupported-semantic", "Interactions has no representation for this block"));
+                    } else {
+                        const auto& source = audio->source;
+                        const bool inline_valid = source.type == "inline" && source.data.has_value() &&
+                                                  !source.data->empty() && source.media_type.has_value() &&
+                                                  audio_mime(*source.media_type);
+                        if (inline_valid) {
+                            auto native_losses = ir::audio_native_omission_losses(*audio, block_path, "interactions");
+                            losses.insert(losses.end(), std::make_move_iterator(native_losses.begin()), std::make_move_iterator(native_losses.end()));
+                            json::Value item = json::Value::object(); item.set("type", json::Value::string("audio")); item.set("mime_type", json::Value::string(*source.media_type)); item.set("data", json::Value::string(*source.data)); content.push_back(std::move(item));
+                        } else {
+                            losses.push_back(make_loss(block_path, "type", "unsupported-semantic", std::string(AUDIO_UNSUPPORTED_DETAIL)));
+                        }
                     }
                 } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
@@ -687,6 +760,12 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                 auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status();
                 if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object");
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); input.push_back(std::move(step));
+            } else if (std::holds_alternative<ir::AudioBlock>(block)) {
+                losses.push_back(make_loss(
+                    "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]",
+                    "type", "unsupported-semantic",
+                    opts.input_audio ? std::string(AUDIO_UNSUPPORTED_DETAIL)
+                                     : std::string("Interactions has no representation for this block")));
             } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
         }
         flush();

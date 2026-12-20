@@ -697,6 +697,9 @@ bool audio_retained_on_target(const AudioBlock& block, std::string_view target) 
     if (target == "gemini") {
         return inline_source || (provider == "google" && reference_type == "file_uri");
     }
+    if (target == "interactions") {
+        return inline_source;
+    }
     if (target == "chatcompletions") {
         if (!inline_source) return false;
         const auto media = source.media_type.value_or("");
@@ -812,7 +815,8 @@ struct BlockOmissionCollector {
         }
         for (std::size_t k = 0; k < b.content.size(); ++k) {
             if (std::holds_alternative<DocumentBlock>(b.content[k].block) ||
-                (target == "chatcompletions" && std::holds_alternative<AudioBlock>(b.content[k].block))) {
+                ((target == "chatcompletions" || target == "interactions") &&
+                 std::holds_alternative<AudioBlock>(b.content[k].block))) {
                 continue;
             }
             collect_block_omissions(losses, b.content[k].block, std::string(path) + ".content[" + std::to_string(k) + "]", target, false);
@@ -825,7 +829,8 @@ struct BlockOmissionCollector {
         if (const auto* vec = std::get_if<std::vector<BlockHolder>>(&b.output)) {
             for (std::size_t k = 0; k < vec->size(); ++k) {
                 if (std::holds_alternative<DocumentBlock>((*vec)[k].block) ||
-                    (target == "chatcompletions" && std::holds_alternative<AudioBlock>((*vec)[k].block))) {
+                    ((target == "chatcompletions" || target == "interactions") &&
+                     std::holds_alternative<AudioBlock>((*vec)[k].block))) {
                     continue;
                 }
                 collect_block_omissions(losses, (*vec)[k].block, std::string(path) + ".output[" + std::to_string(k) + "]", target, false);

@@ -12,8 +12,8 @@
 
 namespace oxa::google::interactions {
 
-// Face configuration. The only setting is the caller-supplied model table
-// (spec/03 §2), applied on both directions.
+// Face configuration. The caller-supplied model table (spec/03 §2) applies on
+// both directions; the remaining options select explicit behavior.
 struct Options {
     modelmap::Table model_map;
     // spec/20 §2.2: opt streaming entries into the non-document terminal
@@ -22,6 +22,9 @@ struct Options {
     // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
     // declaration. Off by default; legacy entries are unchanged.
     ir::SignatureOptions signatures;
+    // spec/19 N-AUD-5: opt request decode and encode into Interactions input
+    // audio. Off by default.
+    bool input_audio = false;
 };
 
 StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const Options& opts = {});
