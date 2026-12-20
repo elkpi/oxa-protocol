@@ -66,7 +66,7 @@ int main() {
     for (const auto& failure : report->failures) {
         std::fprintf(stderr, "%s: %s\n", failure.vector_name.c_str(), failure.message.c_str());
     }
-    if (!report->failures.empty() || report->executed != 58) return 7;
+    if (!report->failures.empty() || report->executed != 61) return 7;
 
     const std::string arguments = R"({ "city": "P\u0061ris", "n": 1e+01 })";
     const std::string call = R"({"type":"function_call","id":"c1","name":"weather","arguments":)" + arguments + "}";
@@ -866,9 +866,13 @@ int main() {
         for (const char* item : {
                  R"({"type":"audio"})",
                  R"({"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":"https://x"})",
+                 R"({"type":"audio","data":"QQ==","mime_type":"audio/wav","uri":null})",
+                 R"({"type":"audio","data":null,"mime_type":"audio/wav"})",
                  R"({"type":"audio","data":"","mime_type":"audio/wav"})",
                  R"({"type":"audio","data":5,"mime_type":"audio/wav"})",
                  R"({"type":"audio","data":"QQ=="})",
+                 R"({"type":"audio","data":"QQ==","mime_type":""})",
+                 R"({"type":"audio","data":"QQ==","mime_type":5})",
                  R"({"type":"audio","data":"QQ==","mime_type":"audio/"})",
                  R"({"type":"audio","data":"QQ==","mime_type":"image/png"})",
                  R"({"type":"audio","uri":5})",
@@ -877,6 +881,21 @@ int main() {
             const std::string raw = std::string(R"({"model":"m","input":[{"type":"text","text":"hi"},)") + item + "]}";
             auto bad = oxa::json::parse(raw);
             if (!bad.ok() || oxa::google::interactions::decode_request(*bad, enabled).ok()) return 107;
+        }
+
+        const auto step_wire = oxa::json::parse(
+            R"({"model":"m","input":[{"type":"user_input","content":[{"type":"audio","data":"QUJD","mime_type":"audio/ogg","channels":2,"sample_rate":16000}]}]})");
+        if (!step_wire.ok()) return 126;
+        auto step = oxa::google::interactions::decode_request(*step_wire, enabled);
+        if (!step.ok() || step->value.messages.size() != 1 ||
+            step->value.messages[0].content.size() != 1 || step->losses.size() != 2) return 126;
+        const auto* step_audio = std::get_if<oxa::ir::AudioBlock>(&step->value.messages[0].content[0]);
+        if (step_audio == nullptr || !step_audio->source.media_type.has_value() ||
+            *step_audio->source.media_type != "audio/ogg") return 126;
+        for (const auto& loss : step->losses) {
+            if (loss.reason != "unmapped-field") return 126;
+            if (loss.path != "input[0].content[0].channels" &&
+                loss.path != "input[0].content[0].sample_rate") return 126;
         }
 
         const auto assistant_wire = oxa::json::parse(
@@ -981,6 +1000,18 @@ int main() {
             tool_encoded->losses[0].path != "messages[1].content[1]" ||
             tool_encoded->losses[1].path != "messages[2].content[0].content[1]") return 116;
         if (oxa::google::interactions::encode_request(tool_turn).ok()) return 117;
+
+        // A tool result left with no text after the audio drop is a structural
+        // error even with the option enabled.
+        oxa::ir::Request audio_only_result;
+        audio_only_result.model = "m";
+        audio_only_result.messages = {
+            {"user", {oxa::ir::Block{oxa::ir::TextBlock{"go"}}}},
+            {"user",
+             {oxa::ir::Block{oxa::ir::ToolResultBlock{
+                 "c",
+                 {oxa::ir::BlockHolder{oxa::ir::Block{tool_audio}}}}}}}};
+        if (oxa::google::interactions::encode_request(audio_only_result, enabled).ok()) return 127;
 
         auto strict = oxa::google::interactions::encode_request_strict_schema(audio_request, enabled);
         if (!strict.ok() || !strict->value.has_value() ||
