@@ -1,5 +1,11 @@
 export { assertEventSequence } from "./checker.js";
 export {
+  validateWebCitation,
+  validateWebCitations,
+  type ConversionResultWithCitations,
+  type WebCitation,
+} from "./citation.js";
+export {
   classifyToolCalls,
   terminalNotEncodableLoss,
   validateTerminal,

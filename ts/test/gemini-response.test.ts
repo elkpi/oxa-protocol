@@ -60,3 +60,41 @@ test("Gemini extra candidates report one loss while keeping candidate zero", () 
     [{ path: "candidates[1]", field: "type", reason: "unsupported-semantic" }],
   );
 });
+
+test("Gemini candidate field types and int64 ranges are structural errors", () => {
+  const fields: readonly [string, RegExp][] = [
+    ['"index":"0"', /candidates\[0\]\.index must be an integer/],
+    [
+      '"index":9223372036854775808',
+      /candidates\[0\]\.index must be an integer/,
+    ],
+    ['"finishMessage":5', /candidates\[0\]\.finishMessage must be a string/],
+    [
+      '"continuationToken":[]',
+      /candidates\[0\]\.continuationToken must be a string/,
+    ],
+    ['"avgLogprobs":"x"', /candidates\[0\]\.avgLogprobs must be a number/],
+    ['"avgLogprobs":1e400', /candidates\[0\]\.avgLogprobs must be a number/],
+    ['"tokenCount":1.5', /candidates\[0\]\.tokenCount must be an integer/],
+    [
+      '"tokenCount":9223372036854775808',
+      /candidates\[0\]\.tokenCount must be an integer/,
+    ],
+  ];
+  for (const [member, message] of fields)
+    assert.throws(
+      () =>
+        decodeResponse(
+          parseJson(
+            `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP",${member}}]}`,
+          ) as JsonObject,
+        ),
+      message,
+    );
+  const nulls = decodeResponse(
+    parseJson(
+      '{"candidates":[{"index":null,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP","finishMessage":null,"continuationToken":null,"avgLogprobs":null,"tokenCount":null}]}',
+    ) as JsonObject,
+  );
+  assert.deepEqual(nulls.losses, []);
+});

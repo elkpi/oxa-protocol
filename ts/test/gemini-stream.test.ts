@@ -345,3 +345,40 @@ test("Gemini stream classifies unsupported and unrecognized parts", () => {
   );
   assert.deepEqual(unknown.Losses(), []);
 });
+
+test("Gemini stream decoder validates retained candidate fields and rolls back", () => {
+  const fields: readonly [string, RegExp][] = [
+    ['"index":"0"', /candidates\[0\]\.index must be an integer/],
+    [
+      '"index":9223372036854775808',
+      /candidates\[0\]\.index must be an integer/,
+    ],
+    ['"finishMessage":5', /candidates\[0\]\.finishMessage must be a string/],
+    [
+      '"continuationToken":[]',
+      /candidates\[0\]\.continuationToken must be a string/,
+    ],
+    ['"avgLogprobs":"x"', /candidates\[0\]\.avgLogprobs must be a number/],
+    ['"avgLogprobs":1e400', /candidates\[0\]\.avgLogprobs must be a number/],
+    ['"tokenCount":1.5', /candidates\[0\]\.tokenCount must be an integer/],
+    [
+      '"tokenCount":9223372036854775808',
+      /candidates\[0\]\.tokenCount must be an integer/,
+    ],
+  ];
+  for (const [member, message] of fields) {
+    const decoder = new GeminiStreamDecoder();
+    assert.throws(
+      () =>
+        decoder.feedJSON(
+          `{"responseId":"r","modelVersion":"m","candidates":[{"content":{"parts":[{"text":"ok"}]},${member}}]}`,
+        ),
+      message,
+    );
+    const events = decoder.feedJSON(
+      '{"responseId":"r","modelVersion":"m","candidates":[{"index":0,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP","finishMessage":null}]}',
+    );
+    assert.equal(events.at(-1)?.type, "message_done");
+    assert.deepEqual(decoder.Losses(), []);
+  }
+});

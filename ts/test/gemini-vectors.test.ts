@@ -12,7 +12,10 @@ import {
   loadVectors,
 } from "../src/vectest/index.js";
 import { decodeRequest } from "../src/google/gemini/request.js";
-import { decodeResponse } from "../src/google/gemini/response.js";
+import {
+  decodeResponse,
+  decodeResponseWithCitations,
+} from "../src/google/gemini/response.js";
 import { GeminiStreamEncoder } from "../src/google/gemini/streamout.js";
 import { decodeEventStream, encodeEventStream } from "../src/ir/index.js";
 import { GeminiStreamDecoder } from "../src/google/gemini/streamin.js";
@@ -88,6 +91,39 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
     };
     const strict = tags.includes("strict-schema");
     const omitted = vector.document.expected_omitted === true;
+    if (isResponse && tags.includes("grounding-citations")) {
+      assert.equal(
+        (vector.document.source as JsonObject).protocol,
+        "gemini",
+        vector.name,
+      );
+      assert.equal(
+        (vector.document.target as JsonObject).protocol,
+        "responses",
+        vector.name,
+      );
+      const decodedCitations = decodeResponseWithCitations(
+        vector.document.input as JsonObject,
+      );
+      const encodedCitations = responses.encodeResponseWithCitations(
+        decodedCitations.value,
+        decodedCitations.citations,
+      );
+      assert.equal(
+        compareJson(vector.document.expected_output!, encodedCitations.value),
+        undefined,
+        vector.name,
+      );
+      assert.equal(
+        compareLosses(
+          vector.document.expected_losses as unknown as readonly Loss[],
+          [...decodedCitations.losses, ...encodedCitations.losses],
+        ),
+        undefined,
+        vector.name,
+      );
+      continue;
+    }
     try {
       decoded = isResponse
         ? source.decodeResponse(vector.document.input as JsonObject)

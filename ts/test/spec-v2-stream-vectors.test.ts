@@ -51,12 +51,12 @@ const NATIVE_NUMBER_FIELDS = new Set([
   "sequence_number",
 ]);
 
-function hydratePositions(value: unknown): unknown {
+function hydratePositions(value: unknown, preserveIndex = false): unknown {
   if (isJsonNumber(value)) return value;
   if (isJsonArray(value)) {
     let changed = false;
     const result = value.map((child) => {
-      const hydrated = hydratePositions(child);
+      const hydrated = hydratePositions(child, preserveIndex);
       if (hydrated !== child) changed = true;
       return hydrated;
     });
@@ -68,7 +68,14 @@ function hydratePositions(value: unknown): unknown {
     for (const [key, child] of Object.entries(value)) {
       if (key === "input") {
         result[key] = child;
+      } else if (key === "candidates") {
+        // Gemini stream chunks are lossless wire JSON; keep candidate index
+        // tokens for N-GM-17 validation instead of hydrating them.
+        const hydrated = hydratePositions(child, true);
+        result[key] = hydrated;
+        if (hydrated !== child) changed = true;
       } else if (
+        !(preserveIndex && key === "index") &&
         NATIVE_NUMBER_FIELDS.has(key) &&
         isJsonNumber(child) &&
         child.isInteger
@@ -76,7 +83,7 @@ function hydratePositions(value: unknown): unknown {
         result[key] = Number(child.token);
         changed = true;
       } else {
-        const hydrated = hydratePositions(child);
+        const hydrated = hydratePositions(child, preserveIndex);
         result[key] = hydrated;
         if (hydrated !== child) changed = true;
       }
@@ -100,12 +107,20 @@ interface StreamFaceHarness {
 
 const harnesses: Record<string, () => StreamFaceHarness> = {
   gemini: () => {
-    const decoder = new GeminiStreamDecoder();
+    let citations = false;
+    let decoder: GeminiStreamDecoder | undefined;
+    const activeDecoder = (): GeminiStreamDecoder => {
+      decoder ??= new GeminiStreamDecoder({ citations });
+      return decoder;
+    };
     const encoder = new GeminiStreamEncoder();
     return {
-      decodeFeed: (event) => decoder.Feed(event as JsonObject),
-      decodeFlush: () => decoder.Flush(),
-      decodeLosses: () => decoder.Losses(),
+      setVectorTags: (tags) => {
+        citations = tags.includes("grounding-citations");
+      },
+      decodeFeed: (event) => activeDecoder().Feed(event as JsonObject),
+      decodeFlush: () => activeDecoder().Flush(),
+      decodeLosses: () => activeDecoder().Losses(),
       encodeApply: (event) => encoder.Apply(event),
     };
   },
@@ -278,8 +293,8 @@ test("runs every stream golden vector through the public converters", () => {
             : [],
         );
 
-        const nativeEvents = (input.events as readonly unknown[]).map(
-          hydratePositions,
+        const nativeEvents = (input.events as readonly unknown[]).map((event) =>
+          hydratePositions(event),
         );
         const irEvents: Event[] = [];
         for (const event of nativeEvents)
@@ -311,8 +326,11 @@ test("runs every stream golden vector through the public converters", () => {
         );
       } else if (conversion === "to-ir") {
         const harness = streamHarnesses[faceOf(vector.name)]!();
-        const nativeEvents = (input.events as readonly unknown[]).map(
-          hydratePositions,
+        harness.setVectorTags?.(
+          (vector.document.tags as readonly string[]) ?? [],
+        );
+        const nativeEvents = (input.events as readonly unknown[]).map((event) =>
+          hydratePositions(event),
         );
         const actual: Event[] = [];
         for (const event of nativeEvents)
@@ -328,6 +346,27 @@ test("runs every stream golden vector through the public converters", () => {
           undefined,
           vector.name,
         );
+        if (vector.document.expected_citations !== undefined) {
+          const citations = actual.flatMap((event) =>
+            event.type === "message_delta" && event.citations !== undefined
+              ? event.citations.map((citation) => ({
+                  block_index: citation.blockIndex,
+                  url: citation.url,
+                  title: citation.title,
+                  start_index: citation.startIndex,
+                  end_index: citation.endIndex,
+                }))
+              : [],
+          );
+          assert.deepEqual(
+            compareJson(
+              vector.document.expected_citations as JsonObject,
+              fromValue(citations as never),
+            ),
+            undefined,
+            vector.name,
+          );
+        }
       } else if (conversion === "from-ir") {
         const harness = streamHarnesses[faceOf(vector.name)]!();
         harness.setVectorTags?.(
