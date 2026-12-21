@@ -276,6 +276,87 @@ private:
         return encode_utf8(cp);
     }
 
+    // Classifies a double token that std::from_chars rejected as out of
+    // range. A JSON number whose correctly rounded value is zero (true
+    // underflow, below ~4.9e-324) parses as signed zero like the other
+    // language parsers; anything else (overflow to infinity) stays a
+    // structural error. Returns false when the token is not underflow.
+    static bool token_underflows_to_zero(std::string_view tok, double* out) {
+        std::size_t pos = 0;
+        bool negative = false;
+        if (!tok.empty() && (tok[0] == '+' || tok[0] == '-')) {
+            negative = tok[0] == '-';
+            pos = 1;
+        }
+        const std::size_t int_begin = pos;
+        while (pos < tok.size() && tok[pos] >= '0' && tok[pos] <= '9') ++pos;
+        const std::size_t int_end = pos;
+        std::size_t frac_count = 0;
+        if (pos < tok.size() && tok[pos] == '.') {
+            ++pos;
+            const std::size_t frac_begin = pos;
+            while (pos < tok.size() && tok[pos] >= '0' && tok[pos] <= '9') ++pos;
+            frac_count = pos - frac_begin;
+        }
+        long long exponent = 0;
+        if (pos < tok.size() && (tok[pos] == 'e' || tok[pos] == 'E')) {
+            ++pos;
+            bool exp_negative = false;
+            if (pos < tok.size() && (tok[pos] == '+' || tok[pos] == '-')) {
+                exp_negative = tok[pos] == '-';
+                ++pos;
+            }
+            long long parsed_exp = 0;
+            std::size_t exp_digits = 0;
+            while (pos < tok.size() && tok[pos] >= '0' && tok[pos] <= '9') {
+                if (parsed_exp < 1000000) parsed_exp = parsed_exp * 10 + (tok[pos] - '0');
+                ++pos;
+                ++exp_digits;
+            }
+            if (exp_digits == 0) return false;
+            exponent = exp_negative ? -parsed_exp : parsed_exp;
+        }
+        if (pos != tok.size()) return false;
+        const long long int_len = static_cast<long long>(int_end - int_begin);
+        // Find the first significant digit within the mantissa.
+        bool found = false;
+        long long sig = 0;
+        for (long long i = 0; i < int_len && !found; ++i) {
+            if (tok[static_cast<std::size_t>(int_begin + i)] != '0') {
+                sig = i;
+                found = true;
+            }
+        }
+        if (!found) {
+            for (long long i = 0; i < static_cast<long long>(frac_count) && !found; ++i) {
+                if (tok[static_cast<std::size_t>(int_end + i)] != '0') {
+                    sig = int_len + i;
+                    found = true;
+                }
+            }
+        }
+        if (!found) return false;  // Exact zero; from_chars never rejects it.
+        // The value is d.ddd x 10^effective with the first significant digit
+        // as the leading digit of the mantissa.
+        const long long effective = int_len - 1 - sig + exponent;
+        if (effective <= -325) {
+            *out = negative ? -0.0 : 0.0;
+            return true;
+        }
+        if (effective == -324) {
+            const std::size_t first_index = sig < int_len
+                                                ? static_cast<std::size_t>(int_begin + sig)
+                                                : static_cast<std::size_t>(int_end + (sig - int_len));
+            const char digit = tok[first_index];
+            if (digit >= '1' && digit <= '4') {
+                // Below the ~4.94e-324 round-to-subnormal boundary.
+                *out = negative ? -0.0 : 0.0;
+                return true;
+            }
+        }
+        return false;
+    }
+
     StatusOr<Value> parse_number() {
         const std::size_t start = pos_;
         if (peek() == '-') ++pos_;
@@ -334,7 +415,10 @@ private:
         double d = 0;
         auto [ptr2, ec2] = std::from_chars(tok.data(), tok.data() + tok.size(), d);
         if (ec2 != std::errc()) {
-            if (ec2 == std::errc::result_out_of_range && raw_number_allowed()) return finish(Value::raw(std::string(tok)), start);
+            if (ec2 == std::errc::result_out_of_range) {
+                if (raw_number_allowed()) return finish(Value::raw(std::string(tok)), start);
+                if (token_underflows_to_zero(tok, &d)) return finish(Value::real(d), start);
+            }
             return invalid_argument("json: invalid number");
         }
         return finish(Value::real(d), start);

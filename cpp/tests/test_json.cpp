@@ -89,6 +89,23 @@ int main() {
         CHECK(!oxa::json::structurally_equal(*b_true, *i_val));
     }
 
+    // A double token too small for binary64 underflows to signed zero like
+    // the other language parsers; overflow to infinity stays an error.
+    {
+        auto under = oxa::json::parse("1e-400");
+        CHECK(under.ok() && under->is_double() && under->as_double() == 0.0);
+        auto under_neg = oxa::json::parse("-2e-400");
+        CHECK(under_neg.ok() && under_neg->is_double() && under_neg->as_double() == 0.0);
+        auto under_sub = oxa::json::parse("5e-324");
+        CHECK(under_sub.ok() && under_sub->is_double() && under_sub->as_double() != 0.0);
+        CHECK(!oxa::json::parse("1e400").ok());
+        CHECK(!oxa::json::parse("-1e400").ok());
+        CHECK(!oxa::json::parse("5e400").ok());
+        auto lossless_under = oxa::json::parse_lossless("1e-400");
+        CHECK(lossless_under.ok() && lossless_under->is_raw() &&
+              lossless_under->as_raw_text() == "1e-400");
+    }
+
     // Replacing a number with another token that rounds to the same double must
     // invalidate a container's raw source without changing structural equality.
     {

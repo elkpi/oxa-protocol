@@ -93,6 +93,10 @@ struct Options {
     // companion and refusal-content terminal facts; ignored by non-streaming
     // entries.
     bool terminal_facts = false;
+    // spec/11 N-R-25: opt the streaming encoder into reporting the target
+    // encoding gap for the non-document WebCitation companion on MessageDelta.
+    // Off by default.
+    bool citations = false;
 };
 
 // Non-streaming converters (spec/11 §4).
@@ -121,6 +125,12 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+
+// Explicit encode entry accepting the non-document WebCitation companion
+// (spec/11 N-R-25). Default encode reads no companion.
+StatusOr<Conversion<json::Value>> encode_response_with_citations(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts = {});
 
 // Explicit encode entry with a non-document terminal companion; a category
 // Responses cannot represent returns std::nullopt plus one response.status

@@ -1,4 +1,6 @@
 #include "oxa/google/gemini.hpp"
+#include "gemini_candidate.hpp"
+#include "gemini_citations.hpp"
 #include "gemini_internal.hpp"
 
 #include <map>
@@ -79,8 +81,6 @@ std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
 
 StreamDecoder::Snapshot StreamDecoder::take_snapshot() const {
     Snapshot snap;
-    snap.id = id_;
-    snap.model = model_;
     snap.started = started_;
     snap.done = done_;
     snap.next_index = next_index_;
@@ -90,12 +90,13 @@ StreamDecoder::Snapshot StreamDecoder::take_snapshot() const {
     snap.usage = usage_;
     snap.losses_len = losses_.size();
     snap.loss_seen_len = loss_seen_.size();
+    snap.pending_metadata_len = pending_metadata_.size();
+    snap.text_block_seen = text_block_seen_;
+    snap.stream_text_len = stream_text_.size();
     return snap;
 }
 
 void StreamDecoder::restore(const Snapshot& snap) {
-    id_ = snap.id;
-    model_ = snap.model;
     started_ = snap.started;
     done_ = snap.done;
     next_index_ = snap.next_index;
@@ -105,6 +106,15 @@ void StreamDecoder::restore(const Snapshot& snap) {
     usage_ = snap.usage;
     losses_.resize(snap.losses_len);
     loss_seen_.resize(snap.loss_seen_len);
+    pending_metadata_.resize(snap.pending_metadata_len);
+    text_block_seen_ = snap.text_block_seen;
+    stream_text_.resize(snap.stream_text_len);
+    // Only the first chunk assigns the identity; later chunks cannot change
+    // it because an identity change is rejected before processing.
+    if (!snap.started) {
+        id_.clear();
+        model_.clear();
+    }
     for (const auto& key : feed_added_skipped_) skipped_calls_.erase(key);
     for (const auto& key : feed_added_used_ids_) used_call_ids_.erase(key);
     feed_added_skipped_.clear();
@@ -112,7 +122,9 @@ void StreamDecoder::restore(const Snapshot& snap) {
 }
 
 void StreamDecoder::add(const ir::Loss& loss) {
-    const std::string key = dedupe_path(loss.path) + "|" + loss.reason;
+    // spec/20 §5, N-GM-60: repeated-field absorption keys on the
+    // index-free path, field name, and reason together.
+    const std::string key = dedupe_path(loss.path) + "|" + loss.field + "|" + loss.reason;
     for (const auto& seen : loss_seen_) {
         if (seen == key) return;
     }
@@ -146,11 +158,62 @@ std::vector<ir::Event> StreamDecoder::replay_calls() {
     return events;
 }
 
+StreamDecoder::PendingMetadata StreamDecoder::copy_citation_metadata(const json::Value& chunk) const {
+    PendingMetadata metadata;
+    if (!opts_.citations) return metadata;
+    const json::Value* candidates = member(chunk, "candidates");
+    if (candidates == nullptr || !candidates->is_array() || candidates->as_array().empty()) {
+        return metadata;
+    }
+    const json::Value& candidate = candidates->as_array()[0];
+    if (!candidate.is_object()) return metadata;
+    if (const json::Value* value = candidate.find("groundingMetadata")) metadata.first = *value;
+    if (const json::Value* value = candidate.find("citationMetadata")) metadata.second = *value;
+    return metadata;
+}
+
+StreamDecoder::PendingMetadata StreamDecoder::take_citation_metadata(json::Value& chunk) {
+    PendingMetadata metadata;
+    if (!opts_.citations) return metadata;
+    json::Value* candidates = chunk.find("candidates");
+    if (candidates == nullptr || !candidates->is_array() || candidates->as_array().empty()) {
+        return metadata;
+    }
+    json::Value& candidate = candidates->as_array().front();
+    if (!candidate.is_object()) return metadata;
+    // Moving a member out leaves its key behind with a null value on the
+    // local chunk. The stream profile audits no candidate extra fields, so
+    // the kept key is never observed; the chunk itself is discarded after
+    // this feed.
+    if (json::Value* value = candidate.find("groundingMetadata")) {
+        metadata.first = std::move(*value);
+        *value = json::Value();
+    }
+    if (json::Value* value = candidate.find("citationMetadata")) {
+        metadata.second = std::move(*value);
+        *value = json::Value();
+    }
+    return metadata;
+}
+
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& chunk) {
+    // The chunk is borrowed, so the retained metadata is copied; the owned
+    // feed(std::string_view) path moves it instead.
+    return feed_with_metadata(chunk, copy_citation_metadata(chunk));
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed(std::string_view wire_json) {
+    OXA_ASSIGN_OR_RETURN(auto chunk, json::parse(wire_json));
+    PendingMetadata metadata = take_citation_metadata(chunk);
+    return feed_with_metadata(chunk, std::move(metadata));
+}
+
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed_with_metadata(const json::Value& chunk,
+                                                                   PendingMetadata metadata) {
     const Snapshot snap = take_snapshot();
     feed_added_skipped_.clear();
     feed_added_used_ids_.clear();
-    auto result = feed_unchecked(chunk);
+    auto result = feed_unchecked(chunk, std::move(metadata));
     if (!result.ok()) {
         restore(snap);
         return result;
@@ -161,7 +224,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& chunk) {
     return result;
 }
 
-StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value& chunk) {
+StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value& chunk,
+                                                               PendingMetadata metadata) {
     if (done_) return oxa::invalid_argument("gemini: chunk after message_done");
     if (flushed_) return oxa::invalid_argument("gemini: chunk after flush");
     if (!chunk.is_object()) return oxa::invalid_argument("gemini: chunk must be an object");
@@ -184,12 +248,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
     } else if (response_id != id_ || opts_.model_map.map(model_version) != model_) {
         return oxa::invalid_argument("gemini: chunk identity changed");
     }
-    OXA_ASSIGN_OR_RETURN(auto produced, process(chunk));
+    OXA_ASSIGN_OR_RETURN(auto produced, process(chunk, std::move(metadata)));
     for (auto& event : produced) events.push_back(std::move(event));
     return events;
 }
 
-StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk) {
+StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk,
+                                                        PendingMetadata metadata) {
     std::vector<ir::Event> events;
     if (const json::Value* meta = member(chunk, "usageMetadata")) {
         if (!meta->is_object()) return oxa::invalid_argument("gemini: usageMetadata must be an object");
@@ -244,6 +309,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
     }
     const json::Value& candidate = candidates->as_array()[0];
     if (!candidate.is_object()) return oxa::invalid_argument("gemini: candidates[0] must be an object");
+    OXA_RETURN_IF_ERROR(detail::validate_candidate_fields(candidate));
+    if (metadata.first.has_value() || metadata.second.has_value()) {
+        pending_metadata_.push_back(std::move(metadata));
+    }
     if (const json::Value* content = member(candidate, "content")) {
         if (!content->is_object()) return oxa::invalid_argument("gemini: candidate content must be an object");
         const json::Value* parts = member(*content, "parts");
@@ -348,6 +417,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 open_kind_ = "text";
                 open_index_ = next_index_;
                 ++next_index_;
+                text_block_seen_ = true;
             }
             if (!text.empty()) {
                 if (thought) {
@@ -356,6 +426,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                 } else {
                     events.push_back(ir::Event{ir::ContentBlockDelta{
                         open_index_, ir::Delta{ir::TextDelta{text}}}});
+                    if (opts_.citations) stream_text_ += text;
                 }
             }
             if (!signature.empty()) {
@@ -395,20 +466,34 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::process(const json::Value& chunk
                           std::string(ir::LOSS_UNMAPPED_VALUE),
                           "unmapped finish reason " + finish));
         }
+        std::vector<ir::WebCitation> citations;
+        if (opts_.citations) {
+            std::vector<detail::CitationPart> parts;
+            if (text_block_seen_ && next_index_ == 1 && buffered_.empty()) {
+                parts.push_back(detail::CitationPart{0, std::string_view(stream_text_), true});
+            }
+            std::vector<detail::CitationMetadataView> docs;
+            docs.reserve(pending_metadata_.size());
+            for (const auto& [grounding, citation] : pending_metadata_) {
+                docs.push_back(detail::CitationMetadataView{
+                    grounding.has_value() ? &*grounding : nullptr,
+                    citation.has_value() ? &*citation : nullptr});
+            }
+            OXA_ASSIGN_OR_RETURN(auto extracted,
+                                 detail::extract_web_citations(docs, parts));
+            for (const auto& loss : extracted.losses) add(loss);
+            citations = std::move(extracted.citations);
+        }
         auto closed = close_open();
         for (auto& event : closed) events.push_back(std::move(event));
         auto calls = replay_calls();
         for (auto& event : calls) events.push_back(std::move(event));
-        events.push_back(ir::Event{ir::MessageDelta{std::move(stop), std::nullopt, usage_}});
+        events.push_back(ir::Event{ir::MessageDelta{std::move(stop), std::nullopt, usage_,
+                                                    std::nullopt, std::move(citations)}});
         events.push_back(ir::Event{ir::MessageDone{}});
         done_ = true;
     }
     return events;
-}
-
-StatusOr<std::vector<ir::Event>> StreamDecoder::feed(std::string_view wire_json) {
-    OXA_ASSIGN_OR_RETURN(auto chunk, json::parse(wire_json));
-    return feed(chunk);
 }
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {

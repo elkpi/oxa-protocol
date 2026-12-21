@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <unordered_set>
 
 namespace oxa::openai::responses {
@@ -208,6 +209,47 @@ void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<st
         losses.push_back(make_resp_loss(path + ".signature", "signature", ir::LOSS_UNMAPPED_FIELD,
                                        "Responses carries no signature on message content parts or function_call items"));
     }
+}
+
+std::int64_t utf8_scalar_count(std::string_view text) {
+    std::int64_t count = 0;
+    for (const unsigned char byte : text) {
+        if ((byte & 0xC0) != 0x80) ++count;
+    }
+    return count;
+}
+
+std::int64_t utf16_offset(std::string_view text, std::int64_t code_point_offset) {
+    std::int64_t index = 0;
+    std::int64_t units = 0;
+    for (std::size_t i = 0; i < text.size();) {
+        if (index == code_point_offset) return units;
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2
+                                          : (lead & 0xF0) == 0xE0 ? 3 : 4;
+        if (i + length > text.size()) length = text.size() - i;
+        units += length == 4 ? 2 : 1;
+        i += length;
+        ++index;
+    }
+    return units;
+}
+
+StatusOr<json::Value> web_citation_annotation(std::string_view text,
+                                              const ir::WebCitation& citation) {
+    OXA_RETURN_IF_ERROR(ir::validate_web_citation(citation));
+    if (citation.end_index > utf8_scalar_count(text)) {
+        return invalid_argument("responses: web citation range is out of bounds for block " +
+                                std::to_string(citation.block_index));
+    }
+    json::Value annotation = json::Value::object();
+    annotation.set("type", json::Value::string("url_citation"));
+    annotation.set("url", json::Value::string(citation.url));
+    annotation.set("title", json::Value::string(citation.title));
+    annotation.set("start_index",
+                   json::Value::integer(utf16_offset(text, citation.start_index)));
+    annotation.set("end_index", json::Value::integer(utf16_offset(text, citation.end_index)));
+    return annotation;
 }
 
 StatusOr<ir::Block> decode_web_search_item(const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
@@ -3492,10 +3534,15 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
     return decode_response_with_terminal(v, opts);
 }
 
-StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
-                                                  const Options& opts) {
+static StatusOr<Conversion<json::Value>> encode_response_internal(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts) {
     OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     std::vector<ir::Loss> losses;
+    std::map<std::int64_t, std::vector<ir::WebCitation>> citations_by_block;
+    for (const auto& citation : citations) {
+        citations_by_block[citation.block_index].push_back(citation);
+    }
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(resp.id));
     out.set("object", json::Value::string("response"));
@@ -3550,6 +3597,14 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                         "content[" + std::to_string(i) + "].citations", "citations",
                         ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "anthropic text citations; the target face cannot preserve source locations and replay metadata"));
+                }
+            }
+            if (auto it = citations_by_block.find(static_cast<std::int64_t>(i));
+                it != citations_by_block.end()) {
+                for (const auto& citation : it->second) {
+                    OXA_ASSIGN_OR_RETURN(auto annotation,
+                                         web_citation_annotation(tb->text, citation));
+                    part_annotations.push_back(std::move(annotation));
                 }
             }
             json::Value op = json::Value::object();
@@ -3763,6 +3818,18 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
+                                                  const Options& opts) {
+    return encode_response_internal(resp, {}, opts);
+}
+
+StatusOr<Conversion<json::Value>> encode_response_with_citations(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_web_citations(resp.content, citations));
+    return encode_response_internal(resp, citations, opts);
 }
 
 StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(
@@ -6122,6 +6189,16 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return invalid_argument("responses: MessageDelta out of grammar order");
             }
             OXA_ASSIGN_OR_RETURN(auto terminal_result, terminal(*md));
+            if (opts_.citations && !md->citations.empty()) {
+                for (std::size_t k = 0; k < md->citations.size(); ++k) {
+                    OXA_RETURN_IF_ERROR(ir::validate_web_citation(md->citations[k]));
+                    terminal_result.second.push_back(make_resp_loss(
+                        "events[" + std::to_string(ordinal) + "].delta.citations[" +
+                            std::to_string(k) + "]",
+                        "citations", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                        "Responses streaming cannot attach citations after the text block closed"));
+                }
+            }
             if (!terminal_result.first.has_value()) {
                 delta_ = true;
                 return Conversion<std::vector<json::Value>>{
