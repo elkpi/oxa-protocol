@@ -257,11 +257,15 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			})
 		}
 	}
+	usage := ir.Usage{InputTokens: wire.Usage.InputTokens, OutputTokens: wire.Usage.OutputTokens}
+	if err := ir.ValidateUsage(usage); err != nil {
+		return nil, nil, fmt.Errorf("jev: %w", err)
+	}
 	return &ir.Response{
 		Model:      o.models.Map(wire.Model),
 		ID:         synthesizedID,
 		Content:    []ir.Block{ir.TextBlock{Text: text}},
 		StopReason: ir.StopEndTurn,
-		Usage:      ir.Usage{InputTokens: wire.Usage.InputTokens, OutputTokens: wire.Usage.OutputTokens},
+		Usage:      usage,
 	}, losses, nil
 }

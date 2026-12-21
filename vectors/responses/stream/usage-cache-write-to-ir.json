@@ -1,0 +1,19 @@
+{
+  "name": "responses.stream.usage-cache-write-to-ir",
+  "description": "Terminal stream usage decodes cache-write token counts and TTL details into IR usage (spec/20 s2.2, spec/11 s4, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.completed","sequence_number":1,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}},"output_tokens_details":{"reasoning_tokens":1}}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}},"output_tokens_details":{"reasoning_tokens":1}}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "usage"]
+}

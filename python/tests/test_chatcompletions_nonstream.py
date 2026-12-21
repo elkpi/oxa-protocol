@@ -8,6 +8,8 @@ from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
     STOP_OTHER,
     STOP_STOP_SEQUENCE,
+    CacheWriteTokensDetails,
+    InputTokensDetails,
     Response,
     TextBlock,
     Usage,
@@ -177,6 +179,77 @@ class ChatCompletionsNonstreamTest(unittest.TestCase):
                 ValueError, "duplicate object key"
             ):
                 decode(raw)
+
+    def test_cache_write_tokens_round_trip_and_details_loss(self) -> None:
+        wire = {
+            "id": "c",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "OK"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 3,
+                "total_tokens": 13,
+                "prompt_tokens_details": {
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+            },
+        }
+        response, losses = decode_response(wire)
+        self.assertEqual(losses, [])
+        details = response.usage.input_tokens_details
+        self.assertIsNotNone(details)
+        assert details is not None
+        self.assertEqual(details.cached_tokens, 0)
+        self.assertEqual(details.cache_write_tokens, 0)
+
+        for bad in (-1, True, "4"):
+            wire["usage"]["prompt_tokens_details"]["cache_write_tokens"] = bad
+            with self.subTest(cache_write_tokens=bad), self.assertRaises(ValueError):
+                decode_response(wire)
+
+        encoded, losses = encode_response(
+            Response(
+                id="c",
+                model="m",
+                content=[TextBlock(text="OK")],
+                stop_reason="end_turn",
+                usage=Usage(
+                    input_tokens=10,
+                    output_tokens=3,
+                    input_tokens_details=InputTokensDetails(
+                        cached_tokens=4,
+                        cache_write_tokens=0,
+                        cache_write_tokens_details=CacheWriteTokensDetails(
+                            ttl_12h_tokens=2
+                        ),
+                    ),
+                ),
+            )
+        )
+        self.assertEqual(
+            encoded["usage"]["prompt_tokens_details"],
+            {"cached_tokens": 4, "cache_write_tokens": 0},
+        )
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason) for loss in losses],
+            [
+                (
+                    "usage.input_tokens_details.cache_write_tokens_details",
+                    "cache_write_tokens_details",
+                    "unmapped-field",
+                )
+            ],
+        )
+
 
 def test_literal_root_key_and_dropped_audio_keep_source_order() -> None:
         from oxa.openai.chatcompletions import decode_request_json

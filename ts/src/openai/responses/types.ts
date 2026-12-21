@@ -7,10 +7,20 @@ export interface ResponsesUsage {
   /** The protocol's spelling (spec/11 §4). */
   readonly input_tokens_details?: {
     readonly cached_tokens: bigint | JsonNumber;
+    readonly cache_write_tokens?: bigint | JsonNumber;
+    readonly cache_write_tokens_details?: {
+      readonly ttl_30m_tokens?: bigint | JsonNumber;
+      readonly ttl_12h_tokens?: bigint | JsonNumber;
+    };
   };
   /** The earlier spelling this mapping once used; still decoded. */
   readonly input_token_details?: {
     readonly cached_tokens: bigint | JsonNumber;
+    readonly cache_write_tokens?: bigint | JsonNumber;
+    readonly cache_write_tokens_details?: {
+      readonly ttl_30m_tokens?: bigint | JsonNumber;
+      readonly ttl_12h_tokens?: bigint | JsonNumber;
+    };
   };
   readonly output_tokens_details?: {
     readonly reasoning_tokens: bigint | JsonNumber;
@@ -29,6 +39,10 @@ export interface ResponsesSummaryTextPart {
   readonly type: "summary_text";
   readonly text: string;
   readonly annotations?: readonly unknown[];
+}
+export interface ResponsesReasoningTextPart {
+  readonly type: "reasoning_text";
+  readonly text: string;
 }
 export interface ResponsesInputTextPart {
   readonly type: "input_text";
@@ -49,6 +63,7 @@ export interface ResponsesUnknownContentPart {
 export type ResponsesOutputContentPart =
   | ResponsesOutputTextPart
   | ResponsesSummaryTextPart
+  | ResponsesReasoningTextPart
   | ResponsesInputTextPart
   | ResponsesInputImagePart
   | ResponsesUnknownContentPart;
@@ -64,6 +79,7 @@ export interface ResponsesOutputItem {
   readonly id?: string;
   readonly status?: string;
   readonly role?: string;
+  readonly phase?: string | null;
   readonly content?: readonly ResponsesOutputContentPart[];
   /** Summary text parts for reasoning output items (N-R-13). */
   readonly summary?: readonly ResponsesOutputContentPart[];

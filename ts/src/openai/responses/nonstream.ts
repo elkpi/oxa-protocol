@@ -1,5 +1,4 @@
 import { OxaError } from "../../error.js";
-import { validateUsage } from "../../ir/usage.js";
 import {
   inspectWebSearchCall,
   validateWebSearchExtra,
@@ -34,6 +33,7 @@ import {
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
+  encodeCacheWriteTokensDetails,
   encodeUsageInteger,
   parseUsageInteger,
   validateCitation,
@@ -45,6 +45,11 @@ import {
   PROMPT_CACHE_OPTIONS_LOSS_DETAIL,
   PROMPT_CACHE_BREAKPOINT_LOSS_DETAIL,
   RESPONSES_CONTEXT_MANAGEMENT_LOSS_DETAIL,
+  phaseOmissions,
+  presentMessagePhase,
+  thinkingKindOmissions,
+  validateBlockStandardFields,
+  validateUsage,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   NATIVE_KIND_PROMPT_CACHE_OPTIONS,
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
@@ -57,12 +62,19 @@ import {
 } from "../../json/wire-audit.js";
 import { stringMetadata } from "../../json/metadata.js";
 import { RESPONSES_REQUEST, RESPONSES_RESPONSE } from "./audit.js";
+import {
+  applyPhaseToBlocks,
+  decodeCacheWriteTokensDetails,
+  decodeMessagePhase,
+  messagePhaseNoCarrierLoss,
+} from "./standard-fields.js";
 import type {
   ApplyPatchOperation,
   Block,
   ConversionResultWithTerminal,
   ImageBlock,
   Message,
+  MessagePhase,
   ReasoningEffort,
   Request,
   Response,
@@ -368,6 +380,19 @@ function decodeRequestObject(
               if (text !== "")
                 thinking.push({ type: "thinking", thinking: text });
             }
+            if (current.content !== undefined && current.content !== null) {
+              const contentParts = array(
+                current.content,
+                `input[${index}].content`,
+              );
+              thinking.push(
+                ...decodeReasoningContent(
+                  contentParts,
+                  `input[${index}].content`,
+                  losses,
+                ),
+              );
+            }
             if (
               current.encrypted_content !== undefined &&
               current.encrypted_content !== null
@@ -444,16 +469,24 @@ function decodeRequestObject(
             continue;
           }
           if (currentType !== "message" || current.role !== "assistant") break;
+          const phaseResult = decodeMessagePhase(
+            current.phase,
+            `input[${index}]`,
+          );
+          losses.push(...phaseResult.losses);
           const decoded = decodeContent(
             current.content,
             `input[${index}].content`,
             losses,
             false,
           );
+          const applied = applyPhaseToBlocks(decoded, phaseResult.phase);
+          if (phaseResult.phase !== undefined && !applied.applied)
+            losses.push(messagePhaseNoCarrierLoss(`input[${index}]`));
           texts.push(
-            ...(decoded.length === 0
+            ...(applied.blocks.length === 0
               ? [{ type: "text" as const, text: "" }]
-              : decoded),
+              : applied.blocks),
           );
           index += 1;
         }
@@ -545,6 +578,12 @@ function decodeRequestObject(
           role === "user",
         );
         if (role === "system" || role === "developer") {
+          const phaseResult = decodeMessagePhase(item.phase, `input[${index}]`);
+          losses.push(...phaseResult.losses);
+          if (phaseResult.phase !== undefined)
+            losses.push(
+              loss(`input[${index}].phase`, "phase", "unmapped-field"),
+            );
           for (let child = 0; child < content.length; child += 1) {
             const block = content[child]!;
             if (block.type === "text")
@@ -562,13 +601,18 @@ function decodeRequestObject(
                 ),
               );
           }
-        } else if (role === "user")
-          messages.push({
-            role,
-            content:
-              content.length === 0 ? [{ type: "text", text: "" }] : content,
-          });
-        else fail(`input[${index}]: unknown role ${role}`);
+        } else if (role === "user") {
+          const phaseResult = decodeMessagePhase(item.phase, `input[${index}]`);
+          losses.push(...phaseResult.losses);
+          const base =
+            content.length === 0
+              ? [{ type: "text" as const, text: "" }]
+              : content;
+          const applied = applyPhaseToBlocks(base, phaseResult.phase);
+          if (phaseResult.phase !== undefined && !applied.applied)
+            losses.push(messagePhaseNoCarrierLoss(`input[${index}]`));
+          messages.push({ role, content: applied.blocks });
+        } else fail(`input[${index}]: unknown role ${role}`);
         index += 1;
         continue;
       }
@@ -1134,6 +1178,9 @@ function decodeResponseObject(
       `output[${index}]`,
     );
     if (item.type === "message") {
+      const phaseResult = decodeMessagePhase(item.phase, `output[${index}]`);
+      losses.push(...phaseResult.losses);
+      let phaseApplied = false;
       const content = array(item.content, `output[${index}].content`);
       for (let child = 0; child < content.length; child += 1) {
         const part = object(
@@ -1141,12 +1188,16 @@ function decodeResponseObject(
           `output[${index}].content[${child}]`,
         );
         if (part.type === "refusal") {
+          if (phaseResult.phase !== undefined) phaseApplied = true;
           texts.push({
             type: "refusal",
             refusal: string(
               part.refusal,
               `output[${index}].content[${child}].refusal`,
             ),
+            ...(phaseResult.phase === undefined
+              ? {}
+              : { phase: phaseResult.phase }),
           });
           continue;
         }
@@ -1193,9 +1244,13 @@ function decodeResponseObject(
             });
           }
         }
+        if (phaseResult.phase !== undefined) phaseApplied = true;
         texts.push({
           type: "text",
           text: string(part.text, `output[${index}].content[${child}].text`),
+          ...(phaseResult.phase === undefined
+            ? {}
+            : { phase: phaseResult.phase }),
           ...(citations && citations.length > 0 ? { citations } : {}),
           ...(part.logprobs === undefined || part.logprobs === null
             ? {}
@@ -1204,6 +1259,8 @@ function decodeResponseObject(
               }),
         });
       }
+      if (phaseResult.phase !== undefined && !phaseApplied)
+        losses.push(messagePhaseNoCarrierLoss(`output[${index}]`));
     } else if (item.type === "reasoning") {
       const summary = item.summary;
       const parts =
@@ -1229,8 +1286,20 @@ function decodeResponseObject(
           thinking: string(part.text, `${partPath}.text`),
         });
       }
+      const contentParts =
+        item.content === undefined || item.content === null
+          ? []
+          : array(item.content, `output[${index}].content`);
+      texts.push(
+        ...decodeReasoningContent(
+          contentParts,
+          `output[${index}].content`,
+          losses,
+        ),
+      );
       if (
         parts.length === 0 &&
+        contentParts.length === 0 &&
         (item.encrypted_content === undefined ||
           item.encrypted_content === null)
       )
@@ -1435,7 +1504,7 @@ function decodeResponseObject(
             value.input_tokens_details ?? value.input_token_details;
           const outputDetails =
             value.output_tokens_details ?? value.output_token_details;
-          return {
+          const parsed: Response["usage"] = {
             // Totals share the detail counts' non-negative int64 range
             // (spec/01 §4.2).
             input_tokens: parseUsageInteger(
@@ -1453,16 +1522,9 @@ function decodeResponseObject(
             ...(inputDetails === undefined || inputDetails === null
               ? {}
               : {
-                  input_tokens_details: {
-                    cached_tokens: parseUsageInteger(
-                      whole(
-                        object(inputDetails, "usage.input_tokens_details")
-                          .cached_tokens,
-                        "usage.input_tokens_details.cached_tokens",
-                      ),
-                      "usage.input_tokens_details.cached_tokens",
-                    ),
-                  },
+                  input_tokens_details: decodeResponsesInputDetails(
+                    object(inputDetails, "usage.input_tokens_details"),
+                  ),
                 }),
             ...(outputDetails === undefined || outputDetails === null
               ? {}
@@ -1479,6 +1541,8 @@ function decodeResponseObject(
                   },
                 }),
           };
+          validateUsage(parsed);
+          return parsed;
         })();
   return {
     value: {
@@ -1546,6 +1610,17 @@ export function encodeRequest(
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
+  for (
+    let messageIndex = 0;
+    messageIndex < request.messages.length;
+    messageIndex += 1
+  )
+    request.messages[messageIndex]!.content.forEach((block, contentIndex) =>
+      validateBlockStandardFields(
+        block,
+        `messages[${messageIndex}].content[${contentIndex}]`,
+      ),
+    );
   const losses: Loss[] = [];
   const items: JsonValue[] = [];
   const officialAudioOutput = options.officialAudioOutput === true;
@@ -1658,16 +1733,35 @@ export function encodeRequest(
     const message = request.messages[index]!;
     if (message.role === "assistant") {
       const emitAssistantSegment = (start: number, end: number): void => {
-        let text = "";
-        let hasText = false;
-        let hasRefusal = false;
-        const parts: JsonValue[] = [];
+        const groups: {
+          phase: MessagePhase | undefined;
+          text: string;
+          hasText: boolean;
+          hasRefusal: boolean;
+          parts: JsonValue[];
+        }[] = [];
+        const groupFor = (rawPhase: MessagePhase | "" | undefined) => {
+          const phase = presentMessagePhase(rawPhase);
+          let group = groups[groups.length - 1];
+          if (group === undefined || group.phase !== phase) {
+            group = {
+              phase,
+              text: "",
+              hasText: false,
+              hasRefusal: false,
+              parts: [],
+            };
+            groups.push(group);
+          }
+          return group;
+        };
         const reasoning = new ReasoningBuilder();
         const calls: JsonValue[] = [];
         for (let child = start; child < end; child += 1) {
           const block = message.content[child]!;
           if (block.type === "refusal") {
-            hasRefusal = true;
+            const group = groupFor(block.phase);
+            group.hasRefusal = true;
             if (block.category) {
               losses.push({
                 path: `messages[${index}].content[${child}].category`,
@@ -1677,7 +1771,7 @@ export function encodeRequest(
                   "Anthropic refusal category has no Responses equivalent",
               });
             }
-            parts.push({
+            group.parts.push({
               type: "refusal",
               refusal: block.refusal,
             });
@@ -1690,9 +1784,10 @@ export function encodeRequest(
                   "unmapped-field",
                 ),
               );
-            text += block.text;
-            hasText = true;
-            parts.push({
+            const group = groupFor(block.phase);
+            group.text += block.text;
+            group.hasText = true;
+            group.parts.push({
               type: "output_text",
               text: block.text,
               ...(block.logprobs === undefined || block.logprobs === ""
@@ -1756,7 +1851,7 @@ export function encodeRequest(
               ),
             );
           } else if (block.type === "thinking") {
-            reasoning.addThinking(block.thinking);
+            reasoning.addThinking(block.thinking, block.kind);
             if (block.signature !== undefined)
               losses.push({
                 path: `messages[${index}].content[${child}].signature`,
@@ -1819,24 +1914,45 @@ export function encodeRequest(
         }
         for (const item of reasoning.items) {
           requestOrdinal += 1;
+          const summary = item.summary.map((entry) => ({
+            type: "output_text",
+            text: entry,
+            annotations: [],
+          }));
+          const content = item.content.map((entry) => ({
+            type: "reasoning_text",
+            text: entry,
+          }));
           items.push({
             type: "reasoning",
             id: `rs_abc${String(123 + 333 * (requestOrdinal - 1)).padStart(3, "0")}`,
-            summary: item.summary.map((entry) => ({
-              type: "output_text",
-              text: entry,
-              annotations: [],
-            })),
+            ...(summary.length > 0 ? { summary } : {}),
+            ...(content.length > 0 ? { content } : {}),
             ...(item.cipher !== undefined
               ? { encrypted_content: item.cipher }
               : {}),
           });
         }
-        if (hasRefusal) {
-          items.push({ role: "assistant", content: parts });
-        } else if (hasText || (start === end && reasoning.items.length === 0)) {
-          items.push({ role: "assistant", content: text });
+        for (const group of groups) {
+          if (group.hasRefusal)
+            items.push({
+              role: "assistant",
+              content: group.parts,
+              ...(group.phase === undefined ? {} : { phase: group.phase }),
+            });
+          else if (group.hasText)
+            items.push({
+              role: "assistant",
+              content: group.text,
+              ...(group.phase === undefined ? {} : { phase: group.phase }),
+            });
         }
+        if (
+          groups.length === 0 &&
+          start === end &&
+          reasoning.items.length === 0
+        )
+          items.push({ role: "assistant", content: "" });
         items.push(...calls);
       };
       const boundaries = [
@@ -1903,12 +2019,14 @@ export function encodeRequest(
   emitGroups(request.messages.length, -1, items);
   const systemPlan = encodeSystemPlan(request.system);
   if (systemPlan.items.length > 0) items.unshift(...systemPlan.items);
+  const firstItem =
+    items.length === 1 ? object(items[0], "input[0]") : undefined;
   const shorthand =
     (request.system === undefined || request.system.length === 0) &&
-    items.length === 1 &&
-    object(items[0], "input[0]").role === "user" &&
-    typeof object(items[0], "input[0]").content === "string"
-      ? object(items[0], "input[0]").content
+    firstItem?.role === "user" &&
+    (firstItem.phase === undefined || firstItem.phase === "") &&
+    typeof firstItem.content === "string"
+      ? firstItem.content
       : undefined;
   const tools = request.tools
     ? encodeResponsesGroupedTools(request.tools, losses)
@@ -2103,9 +2221,27 @@ export function encodeResponse(
   response: Response,
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
+  response.content.forEach((block, index) =>
+    validateBlockStandardFields(block, `content[${index}]`),
+  );
+  validateUsage(response.usage);
   const losses: Loss[] = [];
   const reasoning = new ReasoningBuilder();
-  const textParts: JsonValue[] = [];
+  const messageGroups: {
+    phase: MessagePhase | undefined;
+    parts: JsonValue[];
+  }[] = [];
+  const messageParts = (
+    rawPhase: MessagePhase | "" | undefined,
+  ): JsonValue[] => {
+    const phase = presentMessagePhase(rawPhase);
+    let group = messageGroups[messageGroups.length - 1];
+    if (group === undefined || group.phase !== phase) {
+      group = { phase, parts: [] };
+      messageGroups.push(group);
+    }
+    return group.parts;
+  };
   const calls: JsonValue[] = [];
   let apcIndex = 0;
   let apcoIndex = 0;
@@ -2122,7 +2258,7 @@ export function encodeResponse(
           detail: "Anthropic refusal category has no Responses equivalent",
         });
       }
-      textParts.push({
+      messageParts(block.phase).push({
         type: "refusal",
         refusal: block.refusal,
       });
@@ -2153,7 +2289,7 @@ export function encodeResponse(
           });
         }
       }
-      textParts.push({
+      messageParts(block.phase).push({
         type: "output_text",
         text: block.text,
         annotations: partAnnotations,
@@ -2182,7 +2318,7 @@ export function encodeResponse(
     } else if (block.type === "tool_reference") {
       losses.push(loss(`content[${index}]`, "type", "unsupported-semantic"));
     } else if (block.type === "thinking") {
-      reasoning.addThinking(block.thinking);
+      reasoning.addThinking(block.thinking, block.kind);
       if (block.signature !== undefined)
         losses.push({
           path: `content[${index}].signature`,
@@ -2272,31 +2408,43 @@ export function encodeResponse(
   const output: JsonValue[] = [];
   for (let n = reasoning.items.length - 1; n >= 0; n--) {
     const item = reasoning.items[n]!;
+    const summary = item.summary.map((entry) => ({
+      type: "output_text",
+      text: entry,
+      annotations: [],
+    }));
+    const content = item.content.map((entry) => ({
+      type: "reasoning_text",
+      text: entry,
+    }));
     output.unshift({
       type: "reasoning",
       id: `rs_abc${123 + n}`,
-      summary: item.summary.map((entry) => ({
-        type: "output_text",
-        text: entry,
-        annotations: [],
-      })),
+      ...(summary.length > 0 ? { summary } : {}),
+      ...(content.length > 0 ? { content } : {}),
       ...(item.cipher !== undefined ? { encrypted_content: item.cipher } : {}),
     });
   }
   if (
-    textParts.length > 0 ||
+    messageGroups.length > 0 ||
     (response.content.length === 0 && reasoning.items.length === 0)
-  )
-    output.push({
-      type: "message",
-      id: "msg_abc123",
-      status: "completed",
-      role: "assistant",
-      content:
-        textParts.length > 0
-          ? textParts
-          : [{ type: "output_text", text: "", annotations: [] }],
-    });
+  ) {
+    if (messageGroups.length === 0)
+      messageGroups.push({
+        phase: undefined,
+        parts: [{ type: "output_text", text: "", annotations: [] }],
+      });
+    for (const [n, group] of messageGroups.entries()) {
+      output.push({
+        type: "message",
+        id: `msg_abc${String(123 + 333 * n).padStart(3, "0")}`,
+        status: "completed",
+        role: "assistant",
+        ...(group.phase === undefined ? {} : { phase: group.phase }),
+        content: group.parts,
+      });
+    }
+  }
   output.push(...calls);
   output.unshift(...compactionOutput);
   let status = "completed";
@@ -2347,6 +2495,24 @@ export function encodeResponse(
                 cached_tokens: integer(
                   response.usage.input_tokens_details.cached_tokens,
                 ),
+                ...(response.usage.input_tokens_details.cache_write_tokens ===
+                undefined
+                  ? {}
+                  : {
+                      cache_write_tokens: integer(
+                        response.usage.input_tokens_details.cache_write_tokens,
+                      ),
+                    }),
+                ...(response.usage.input_tokens_details
+                  .cache_write_tokens_details === undefined
+                  ? {}
+                  : {
+                      cache_write_tokens_details: encodeCacheWriteTokensDetails(
+                        response.usage.input_tokens_details
+                          .cache_write_tokens_details,
+                        (value) => integer(value),
+                      ),
+                    }),
               },
             }),
         ...(response.usage.output_tokens_details === undefined
@@ -2507,6 +2673,13 @@ function encodeUserMessage(
               "unmapped-field",
             ),
           );
+        if (block.phase !== undefined)
+          losses.push(
+            ...phaseOmissions(
+              `messages[${messageIndex}].content[${result.index}].content[${index}].phase`,
+              block.phase,
+            ),
+          );
       } else if (block.type === "audio") {
         const encoded = encodeResponsesAudio(
           block,
@@ -2541,16 +2714,34 @@ function encodeUserMessage(
       output: hasNonText ? outputParts : output,
     });
   }
-  if (normal.length > 0 || results.length === 0)
-    items.push({
-      role: "user",
-      content: encodeUserContent(
-        normal,
-        `messages[${messageIndex}].content`,
-        losses,
-        officialAudioOutput,
-      ),
-    });
+  if (normal.length > 0 || results.length === 0) {
+    const groups: {
+      phase: MessagePhase | undefined;
+      blocks: { block: Block; index: number }[];
+    }[] = [];
+    for (const entry of normal) {
+      const phase =
+        entry.block.type === "text" || entry.block.type === "refusal"
+          ? presentMessagePhase(entry.block.phase)
+          : undefined;
+      const last = groups[groups.length - 1];
+      if (last === undefined || last.phase !== phase)
+        groups.push({ phase, blocks: [entry] });
+      else last.blocks.push(entry);
+    }
+    if (groups.length === 0) groups.push({ phase: undefined, blocks: [] });
+    for (const group of groups)
+      items.push({
+        role: "user",
+        content: encodeUserContent(
+          group.blocks,
+          `messages[${messageIndex}].content`,
+          losses,
+          officialAudioOutput,
+        ),
+        ...(group.phase === undefined ? {} : { phase: group.phase }),
+      });
+  }
 }
 
 function decodeCustomToolFormat(
@@ -2651,7 +2842,11 @@ function encodeCustomOutput(
 ): JsonValue {
   if (typeof value === "string") return value;
   return value.flatMap<JsonValue>((part, i) => {
-    if (part.type === "text") return [{ type: "input_text", text: part.text }];
+    if (part.type === "text") {
+      if (part.phase !== undefined)
+        losses.push(...phaseOmissions(`${path}[${i}].phase`, part.phase));
+      return [{ type: "input_text", text: part.text }];
+    }
     if (part.type === "audio" && allowAudio) {
       const encoded = encodeResponsesAudio(
         part,
@@ -2672,6 +2867,59 @@ function encodeCustomOutput(
     }
     return [{ type: "input_image", image_url: image }];
   });
+}
+
+function decodeResponsesInputDetails(
+  details: JsonObject,
+): NonNullable<Response["usage"]["input_tokens_details"]> {
+  const path = "usage.input_tokens_details";
+  const cachedTokens = parseUsageInteger(
+    whole(details.cached_tokens, `${path}.cached_tokens`),
+    `${path}.cached_tokens`,
+  );
+  const cacheWriteTokens =
+    details.cache_write_tokens === undefined ||
+    details.cache_write_tokens === null
+      ? undefined
+      : parseUsageInteger(
+          whole(details.cache_write_tokens, `${path}.cache_write_tokens`),
+          `${path}.cache_write_tokens`,
+        );
+  const cacheWriteDetails = decodeCacheWriteTokensDetails(
+    details.cache_write_tokens_details,
+    `${path}.cache_write_tokens_details`,
+  );
+  return {
+    cached_tokens: cachedTokens,
+    ...(cacheWriteTokens === undefined
+      ? {}
+      : { cache_write_tokens: cacheWriteTokens }),
+    ...(cacheWriteDetails === undefined
+      ? {}
+      : { cache_write_tokens_details: cacheWriteDetails }),
+  };
+}
+
+function decodeReasoningContent(
+  parts: readonly JsonValue[],
+  path: string,
+  losses: Loss[],
+): Block[] {
+  const blocks: Block[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const partPath = `${path}[${index}]`;
+    const part = object(parts[index], partPath);
+    if (part.type !== "reasoning_text") {
+      losses.push(loss(partPath, "type", "unsupported-semantic"));
+      continue;
+    }
+    blocks.push({
+      type: "thinking",
+      thinking: string(part.text, `${partPath}.text`),
+      kind: "reasoning_text",
+    });
+  }
+  return blocks;
 }
 
 function decodeContent(
@@ -3911,19 +4159,24 @@ function encodeTextFormat(format: ResponseFormat): JsonObject {
 }
 
 class ReasoningBuilder {
-  readonly items: { summary: string[]; cipher?: string }[] = [];
-  #cur: { summary: string[]; cipher?: string } | undefined;
+  readonly items: { summary: string[]; content: string[]; cipher?: string }[] =
+    [];
+  #cur: { summary: string[]; content: string[]; cipher?: string } | undefined;
 
-  addThinking(text: string): void {
+  addThinking(
+    text: string,
+    kind?: import("../../ir/index.js").ThinkingKind,
+  ): void {
     if (this.#cur !== undefined && this.#cur.cipher !== undefined) {
       this.#cur = undefined;
     }
     if (this.#cur === undefined) {
-      const item: { summary: string[]; cipher?: string } = { summary: [] };
+      const item = { summary: [], content: [] };
       this.items.push(item);
       this.#cur = item;
     }
-    this.#cur.summary.push(text);
+    if (kind === "reasoning_text") this.#cur.content.push(text);
+    else this.#cur.summary.push(text);
   }
 
   addCipher(cipher: string): void {
@@ -3931,7 +4184,7 @@ class ReasoningBuilder {
       this.#cur = undefined;
     }
     if (this.#cur === undefined) {
-      const item: { summary: string[]; cipher?: string } = { summary: [] };
+      const item = { summary: [], content: [] };
       this.items.push(item);
       this.#cur = item;
     }

@@ -175,6 +175,7 @@ fn load_loop() -> LoopFixture {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         },
         tool_result: Block::ToolResult {
             tool_use_id: result["tool_use_id"].as_str().expect("id").to_string(),
@@ -187,6 +188,7 @@ fn load_loop() -> LoopFixture {
                 logprobs: None,
                 signature: None,
                 native: Vec::new(),
+                phase: None,
             }],
             is_error: None,
             native: Vec::new(),

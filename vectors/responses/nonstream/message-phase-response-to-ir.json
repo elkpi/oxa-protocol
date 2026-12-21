@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.message-phase-response-to-ir",
+  "description": "Message item phases commentary, final_answer, and null decode onto TextBlocks; null and absent carry no phase and record no loss (spec/11 N-R-13 extension, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"m1","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"A","annotations":[]}]},{"type":"message","id":"m2","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"B","annotations":[]}]},{"type":"message","id":"m3","role":"assistant","phase":null,"content":[{"type":"output_text","text":"C","annotations":[]}]}]},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"A","phase":"commentary"},{"type":"text","text":"B","phase":"final_answer"},{"type":"text","text":"C"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+  "expected_losses": [],
+  "tags": ["response", "message-phase", "n-r-13"]
+}

@@ -164,6 +164,7 @@ func encodeCustomOutput(out ir.CustomToolOutput, path string, o *options) (any, 
 		switch b := block.(type) {
 		case ir.TextBlock:
 			parts = append(parts, map[string]any{"type": PartTypeInputText, "text": b.Text})
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("%s[%d].phase", path, i), b.Phase)...)
 		case ir.ImageBlock:
 			p, imageLoss := encodeImagePart(b, fmt.Sprintf("%s[%d]", path, i))
 			if imageLoss != nil {

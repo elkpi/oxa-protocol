@@ -480,10 +480,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			OutputTokens: wire.Usage.CompletionTokens,
 		}
 		if wire.Usage.PromptTokensDetails != nil {
-			cachedTokens := wire.Usage.PromptTokensDetails.CachedTokens
-			resp.Usage.InputTokensDetails = &ir.InputTokensDetails{
-				CachedTokens: &cachedTokens,
-			}
+			resp.Usage.InputTokensDetails = decodePromptTokensDetails(wire.Usage.PromptTokensDetails)
 		}
 		if wire.Usage.CompletionTokensDetails != nil {
 			reasoningTokens := wire.Usage.CompletionTokensDetails.ReasoningTokens
@@ -491,6 +488,9 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 				ReasoningTokens: &reasoningTokens,
 			}
 		}
+	}
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
+		return nil, nil, fmt.Errorf("chatcompletions: %w", err)
 	}
 	return resp, losses, nil
 }

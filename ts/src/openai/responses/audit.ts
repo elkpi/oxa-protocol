@@ -11,6 +11,10 @@ const SUMMARY_PART: WireAuditSpec = {
           logprobs: undefined,
         },
       };
+    if (part.type === "reasoning_text")
+      return { fields: { type: undefined, text: undefined } };
+    if (part.type === "refusal")
+      return { fields: { type: undefined, refusal: undefined } };
     return undefined;
   },
 };
@@ -158,6 +162,7 @@ const INPUT_ITEM: WireAuditSpec = {
             id: undefined,
             status: undefined,
             role: undefined,
+            phase: undefined,
             content: INPUT_CONTENT,
           },
         };
@@ -232,6 +237,7 @@ const INPUT_ITEM: WireAuditSpec = {
             id: undefined,
             status: undefined,
             summary: { items: SUMMARY_PART },
+            content: { items: SUMMARY_PART },
             encrypted_content: undefined,
           },
         };
@@ -417,6 +423,7 @@ const OUTPUT_ITEM: WireAuditSpec = {
             id: undefined,
             status: undefined,
             role: undefined,
+            phase: undefined,
             content: { items: RESPONSE_PART },
           },
         };
@@ -461,6 +468,7 @@ const OUTPUT_ITEM: WireAuditSpec = {
             id: undefined,
             status: undefined,
             summary: { items: SUMMARY_PART },
+            content: { items: SUMMARY_PART },
             encrypted_content: undefined,
           },
         };
@@ -488,9 +496,15 @@ const OUTPUT_ITEM: WireAuditSpec = {
   },
 };
 
+const CACHE_WRITE_DETAILS: WireAuditSpec = {
+  fields: { ttl_30m_tokens: undefined, ttl_12h_tokens: undefined },
+};
 const CACHED_DETAILS: WireAuditSpec = {
-  fields: { cached_tokens: undefined },
-  standard: ["cache_write_tokens", "cache_write_tokens_details"],
+  fields: {
+    cached_tokens: undefined,
+    cache_write_tokens: undefined,
+    cache_write_tokens_details: CACHE_WRITE_DETAILS,
+  },
 };
 const REASONING_DETAILS: WireAuditSpec = {
   fields: { reasoning_tokens: undefined },
@@ -503,7 +517,7 @@ const USAGE: WireAuditSpec = {
     total_tokens: undefined,
     // The protocol's spelling and the earlier one this mapping once used.
     input_tokens_details: CACHED_DETAILS,
-    input_token_details: { fields: { cached_tokens: undefined } },
+    input_token_details: CACHED_DETAILS,
     output_tokens_details: REASONING_DETAILS,
     output_token_details: REASONING_DETAILS,
   },
@@ -590,6 +604,7 @@ export const RESPONSES_STREAM_EVENT: WireAuditSpec = {
         };
       case "response.output_text.delta":
       case "response.reasoning_summary_text.delta":
+      case "response.reasoning_text.delta":
         return {
           fields: {
             ...INDEXED_FIELDS,
@@ -598,6 +613,7 @@ export const RESPONSES_STREAM_EVENT: WireAuditSpec = {
         };
       case "response.output_text.done":
       case "response.reasoning_summary_text.done":
+      case "response.reasoning_text.done":
         return {
           fields: {
             ...INDEXED_FIELDS,

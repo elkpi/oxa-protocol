@@ -258,6 +258,7 @@ struct TextBlock {
     std::optional<std::string> signature;
     std::vector<NativeAnnotation> native;
     std::string role;
+    std::optional<std::string> phase;
 
     TextBlock() = default;
     explicit TextBlock(std::string t, std::vector<NativeAnnotation> nat = {})
@@ -268,6 +269,7 @@ struct ThinkingBlock {
     std::string thinking;
     std::optional<std::string> signature;
     std::vector<NativeAnnotation> native;
+    std::optional<std::string> kind;
 
     ThinkingBlock() = default;
     ThinkingBlock(std::string th, std::optional<std::string> sig = std::nullopt, std::vector<NativeAnnotation> nat = {})
@@ -454,6 +456,7 @@ struct RefusalBlock {
     std::string refusal;
     std::optional<std::string> category;
     std::vector<NativeAnnotation> native;
+    std::optional<std::string> phase;
 
     RefusalBlock() = default;
     RefusalBlock(std::string ref, std::optional<std::string> cat = std::nullopt, std::vector<NativeAnnotation> nat = {})
@@ -553,8 +556,18 @@ struct Request {
 
 // ---- response (spec/01 §4) -------------------------------------------------
 
+struct CacheWriteTokensDetails {
+    std::optional<std::int64_t> ttl_30m_tokens;
+    std::optional<std::int64_t> ttl_12h_tokens;
+};
+
 struct InputTokensDetails {
     std::int64_t cached_tokens = 0;
+    std::optional<std::int64_t> cache_write_tokens;
+    std::optional<CacheWriteTokensDetails> cache_write_tokens_details;
+
+    InputTokensDetails() = default;
+    explicit InputTokensDetails(std::int64_t cached) : cached_tokens(cached) {}
 };
 
 struct OutputTokensDetails {
@@ -582,6 +595,14 @@ struct Usage {
           input_tokens_details(input_details),
           output_tokens_details(output_details) {}
 };
+
+// Shared structural validation and omission reporting for standard fields.
+Status validate_block_standard_fields(const Block& block, std::string_view path);
+Status validate_usage(const Usage& usage);
+std::vector<Loss> phase_omissions(std::string path, const std::optional<std::string>& phase);
+std::vector<Loss> thinking_kind_omissions(std::string path, const std::optional<std::string>& kind);
+std::vector<Loss> cache_write_details_omissions(const Usage& usage);
+std::vector<Loss> cache_write_usage_omissions(const Usage& usage);
 
 struct Response {
     std::string id;
@@ -631,7 +652,8 @@ struct ToolCallPresence {
 ToolCallPresence classify_tool_calls(const std::vector<Block>& blocks);
 Status validate_terminal(const Terminal& terminal, std::string_view stop_reason);
 Loss terminal_not_encodable_loss(const Terminal& terminal);
-Status validate_usage(const Usage& usage);
+// validate_usage is shared across the standard-fields and terminal sections;
+// its single declaration lives with the standard-field helpers above.
 StatusOr<std::int64_t> derived_usage_total(std::int64_t input_tokens,
                                            std::int64_t output_tokens);
 

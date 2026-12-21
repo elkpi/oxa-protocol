@@ -54,6 +54,7 @@ StatusOr<ir::Usage> usage_of(const json::Value* value, std::vector<ir::Loss>& lo
             losses.push_back(make_loss("interaction.usage." + key, key, "unmapped-field", "Interactions " + key + " has no IR equivalent"));
         }
     }
+    OXA_RETURN_IF_ERROR(ir::validate_usage(usage));
     return usage;
 }
 
@@ -361,6 +362,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::complete(const json::Value& raw)
 StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Event& event) {
     const bool is_start = std::holds_alternative<ir::MessageStart>(event);
     const bool is_done = std::holds_alternative<ir::MessageDone>(event);
+    const std::size_t ordinal = ordinal_++;
     if (done_ || (finished_ && !is_done)) return invalid("interactions: event after stream termination");
     if (!started_ && !is_start) return invalid("interactions: stream must start with message_start");
     std::vector<json::Value> events;
@@ -382,6 +384,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
     } else if (const auto* block_start = std::get_if<ir::ContentBlockStart>(&event)) {
         if (!open_.empty()) return invalid("interactions: content block started before the previous block stopped");
         if (block_start->index != next_) return invalid("interactions: content block index " + std::to_string(block_start->index) + ", want " + std::to_string(next_));
+        OXA_RETURN_IF_ERROR(
+            ir::validate_block_standard_fields(block_start->block, "events[" + std::to_string(ordinal) + "].block"));
         signature_seen_ = false;
         block_kind_ = stream_block_kind(block_start->block);
         citation_lossed_ = false;
@@ -390,6 +394,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (const auto* text = std::get_if<ir::TextBlock>(&block_start->block)) {
             open_ = "model_output";
             signature_ = text->signature.value_or("");
+            for (auto& loss : ir::phase_omissions(
+                     "events[" + std::to_string(ordinal) + "].block.phase", text->phase)) {
+                losses.push_back(std::move(loss));
+            }
             if (text->citations.has_value() && !text->citations->empty()) {
                 losses.push_back(citation_loss());
                 citation_lossed_ = true;
@@ -407,6 +415,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block_start->block)) {
             open_ = "thought";
             signature_ = thought->signature.value_or("");
+            for (auto& loss : ir::thinking_kind_omissions(
+                     "events[" + std::to_string(ordinal) + "].block.kind", thought->kind)) {
+                losses.push_back(std::move(loss));
+            }
             step.set("type", json::Value::string(open_));
             if (!thought->thinking.empty()) {
                 json::Value content = json::Value::object();
@@ -605,6 +617,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         } else {
             return invalid("interactions: stop reason " + message->stop_reason + " cannot be encoded");
         }
+        OXA_RETURN_IF_ERROR(ir::validate_usage(message->usage));
         json::Value usage = json::Value::object();
         usage.set("total_input_tokens", json::Value::integer(message->usage.input_tokens));
         usage.set("total_output_tokens", json::Value::integer(message->usage.output_tokens));

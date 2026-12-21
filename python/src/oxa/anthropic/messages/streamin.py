@@ -56,6 +56,7 @@ from oxa.ir import (
     ToolUseBlock,
     Usage,
 )
+from oxa.ir.standard_fields import validate_usage
 from oxa.modelmap import Table
 
 
@@ -493,14 +494,10 @@ class StreamDecoder:
                 raise ValueError("anthropic: message_delta without delta")
 
             stop, stop_loss = decode_stop_reason(delta.get("stop_reason", ""))
-            if stop_loss is not None:
-                self._losses.append(stop_loss)
-            self._stop = stop
-            self._stop_seq = delta.get("stop_sequence")
-
+            usage: Usage | None = None
             usage_raw = ev.get("usage")
             if isinstance(usage_raw, dict):
-                self._usage = Usage(
+                usage = Usage(
                     input_tokens=int(usage_raw.get("input_tokens", 0)),
                     output_tokens=int(usage_raw.get("output_tokens", 0)),
                     cache_read_input_tokens=(
@@ -514,6 +511,13 @@ class StreamDecoder:
                         else None
                     ),
                 )
+                validate_usage(usage)
+            if stop_loss is not None:
+                self._losses.append(stop_loss)
+            self._stop = stop
+            self._stop_seq = delta.get("stop_sequence")
+            if usage is not None:
+                self._usage = usage
             self._delta_seen = True
             return []
 

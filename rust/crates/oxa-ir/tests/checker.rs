@@ -82,6 +82,7 @@ fn text_block_start(index: i64, text: &str) -> Event {
             citations: None,
             native: Vec::new(),
             signature: None,
+            phase: None,
         },
     }
 }
@@ -179,6 +180,7 @@ fn accepts_m9_thinking_deltas_then_one_signature_delta() {
                 thinking: "".to_string(),
                 signature: Some("sig_start".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         },
         Event::ContentBlockDelta {
@@ -211,6 +213,7 @@ fn rejects_thinking_delta_after_signature_delta() {
                     thinking: "".to_string(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             },
             Event::ContentBlockDelta {
@@ -245,6 +248,7 @@ fn rejects_duplicate_signature_deltas() {
                     thinking: "".to_string(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             },
             Event::ContentBlockDelta {

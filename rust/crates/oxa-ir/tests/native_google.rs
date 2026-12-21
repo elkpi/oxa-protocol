@@ -23,6 +23,7 @@ fn bare_google_request(native: Vec<oxa_ir::NativeAnnotation>) -> Request {
                 logprobs: None,
                 signature: None,
                 native: vec![],
+                phase: None,
             }],
         }],
         tools: None,

@@ -1,7 +1,7 @@
 //! Non-document response terminal companion and terminal-time validation
 //! (spec/01 §4.1, spec/02 §4.2, spec/20 §2.2).
 
-use crate::{Block, Error, Loss, LossReason, StopReason, Usage};
+use crate::{Block, Error, Loss, LossReason, StopReason};
 
 /// Normalized class of a native response terminal state (spec/01 §4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,38 +123,4 @@ fn stop_as_str(stop: StopReason) -> &'static str {
         StopReason::Refusal => "refusal",
         StopReason::Other => "other",
     }
-}
-
-/// Validates every present usage count before a terminal event commits.
-pub fn validate_usage(usage: &Usage) -> Result<(), Error> {
-    let check = |value: i64, path: &str| -> Result<(), Error> {
-        if value < 0 {
-            Err(Error::Custom(format!(
-                "{path} must be a non-negative signed int64 integer"
-            )))
-        } else {
-            Ok(())
-        }
-    };
-    check(usage.input_tokens, "usage.input_tokens")?;
-    check(usage.output_tokens, "usage.output_tokens")?;
-    if let Some(value) = usage.cache_read_input_tokens {
-        check(value, "usage.cache_read_input_tokens")?;
-    }
-    if let Some(value) = usage.cache_creation_input_tokens {
-        check(value, "usage.cache_creation_input_tokens")?;
-    }
-    if let Some(details) = usage.input_tokens_details {
-        check(
-            details.cached_tokens,
-            "usage.input_tokens_details.cached_tokens",
-        )?;
-    }
-    if let Some(details) = usage.output_tokens_details {
-        check(
-            details.reasoning_tokens,
-            "usage.output_tokens_details.reasoning_tokens",
-        )?;
-    }
-    Ok(())
 }

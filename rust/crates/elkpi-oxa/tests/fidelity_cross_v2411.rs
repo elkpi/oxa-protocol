@@ -16,6 +16,7 @@ fn test_cross_face_redacted_losses() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
             oxa_ir::Message {
@@ -31,6 +32,7 @@ fn test_cross_face_redacted_losses() {
                         citations: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                 ],
             },
@@ -42,6 +44,7 @@ fn test_cross_face_redacted_losses() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
         ],

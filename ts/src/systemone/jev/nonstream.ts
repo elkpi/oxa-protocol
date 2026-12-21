@@ -12,12 +12,15 @@ import {
 import { sourceKeysOf } from "../../json/value.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
-import type {
-  Block,
-  Message,
-  Request,
-  Response,
-  TextBlock,
+import {
+  phaseOmissions,
+  validateBlockStandardFields,
+  validateUsage,
+  type Block,
+  type Message,
+  type Request,
+  type Response,
+  type TextBlock,
 } from "../../ir/index.js";
 
 /**
@@ -647,6 +650,7 @@ export function decodeResponse(
   if (!modelSeen || modelName === undefined || modelName === "")
     fail("response model is required");
   if (usage === undefined) usage = { input_tokens: 0n, output_tokens: 0n };
+  validateUsage(usage);
   if (answers === undefined || answers.size === 0)
     fail("response answers must not be empty");
 
@@ -693,6 +697,17 @@ export function encodeRequest(
   request: Request,
   options: JevOptions = {},
 ): ConversionResult<JsonObject> {
+  for (
+    let messageIndex = 0;
+    messageIndex < request.messages.length;
+    messageIndex += 1
+  )
+    request.messages[messageIndex]!.content.forEach((block, contentIndex) =>
+      validateBlockStandardFields(
+        block,
+        `messages[${messageIndex}].content[${contentIndex}]`,
+      ),
+    );
   const losses: Loss[] = [];
   const format = request.params?.response_format;
   if (
@@ -786,8 +801,17 @@ function stateFromIR(
     if (
       message.role === "user" &&
       isDerivedQuestionRendering(message, expected)
-    )
+    ) {
+      for (const [contentIndex, block] of message.content.entries())
+        if (block.type === "text")
+          losses.push(
+            ...phaseOmissions(
+              `messages[${index}].content[${contentIndex}].phase`,
+              block.phase,
+            ),
+          );
       continue;
+    }
     losses.push({
       path: `messages[${index}]`,
       field: "content",
@@ -1020,6 +1044,10 @@ export function encodeResponse(
   response: Response,
   options: JevOptions = {},
 ): ConversionResult<JsonObject> {
+  response.content.forEach((block, index) =>
+    validateBlockStandardFields(block, `content[${index}]`),
+  );
+  validateUsage(response.usage);
   const losses: Loss[] = [];
   const texts: string[] = [];
   response.content.forEach((block, index) => {
@@ -1031,6 +1059,7 @@ export function encodeResponse(
           reason: "unmapped-field",
           detail: "Jev answers carry no text signature",
         });
+      losses.push(...phaseOmissions(`content[${index}].phase`, block.phase));
       texts.push(block.text);
       return;
     }

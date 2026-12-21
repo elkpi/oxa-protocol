@@ -41,8 +41,17 @@ export interface NativeAnnotation {
   readonly projection?: NativeProjection;
 }
 
+export type ThinkingKind = "summary" | "reasoning_text";
+export type MessagePhase = "commentary" | "final_answer";
+
+export interface CacheWriteTokensDetails {
+  readonly ttl_30m_tokens?: bigint;
+  readonly ttl_12h_tokens?: bigint;
+}
 export interface InputTokensDetails {
   readonly cached_tokens: bigint;
+  readonly cache_write_tokens?: bigint;
+  readonly cache_write_tokens_details?: CacheWriteTokensDetails;
 }
 export interface OutputTokensDetails {
   readonly reasoning_tokens: bigint;
@@ -66,12 +75,14 @@ export interface TextBlock {
   readonly citations?: readonly TextCitation[];
   readonly logprobs?: string;
   readonly signature?: string;
+  readonly phase?: MessagePhase;
   readonly native?: readonly NativeAnnotation[];
 }
 export interface ThinkingBlock {
   readonly type: "thinking";
   readonly thinking: string;
   readonly signature?: string;
+  readonly kind?: ThinkingKind;
   readonly native?: readonly NativeAnnotation[];
 }
 export const ENCRYPTED_CONTENT_LOSS_DETAIL =
@@ -212,6 +223,7 @@ export interface RefusalBlock {
   readonly type: "refusal";
   readonly refusal: string;
   readonly category?: string;
+  readonly phase?: MessagePhase;
   readonly native?: readonly NativeAnnotation[];
 }
 

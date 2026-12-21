@@ -740,6 +740,7 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 			if value.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.signature", blockPath)))
 			}
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("%s.phase", blockPath), value.Phase)...)
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
 				hasOpenAI := false
@@ -884,6 +885,10 @@ func encodeAssistantMessage(blocks []ir.Block, messageIndex int, geminiCompatOut
 	hasText := false
 	var losses []ir.Loss
 	for i, block := range blocks {
+		blockPath := fmt.Sprintf("%s[%d]", path, i)
+		if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+			return Message{}, nil, fmt.Errorf("chatcompletions: %w", err)
+		}
 		switch value := block.(type) {
 		case ir.TextBlock:
 			text += value.Text
@@ -891,6 +896,7 @@ func encodeAssistantMessage(blocks []ir.Block, messageIndex int, geminiCompatOut
 			if value.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
 			}
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("%s[%d].phase", path, i), value.Phase)...)
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
 				hasOpenAI := false
@@ -921,6 +927,7 @@ func encodeAssistantMessage(blocks []ir.Block, messageIndex int, geminiCompatOut
 					"Chat Completions carries no signature field on reasoning_content",
 				))
 			}
+			losses = append(losses, ir.ThinkingKindOmissions(fmt.Sprintf("%s[%d].kind", path, i), value.Kind)...)
 		case ir.EncryptedContentBlock:
 			losses = append(losses, loss(
 				fmt.Sprintf("%s[%d]", path, i), "type", ir.LossUnsupportedSemantic,
@@ -993,6 +1000,7 @@ func encodeAssistantMessage(blocks []ir.Block, messageIndex int, geminiCompatOut
 				fmt.Sprintf("IR %T cannot be rendered in a Chat Completions assistant message", block),
 			))
 		case ir.RefusalBlock:
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("%s[%d].phase", path, i), value.Phase)...)
 			if out.Refusal == "" {
 				out.Refusal = value.Refusal
 				if value.Category != "" {
@@ -1039,6 +1047,7 @@ func encodeToolResult(result ir.ToolResultBlock, path string) (Message, []ir.Los
 			if value.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].signature", path, i)))
 			}
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("%s.content[%d].phase", path, i), value.Phase)...)
 		case ir.AudioBlock:
 			losses = append(losses, loss(fmt.Sprintf("%s.content[%d]", path, i), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
 		default:

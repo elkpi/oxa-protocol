@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 
@@ -264,6 +265,9 @@ func encodeMessage(o *options, msg *ir.Message, refs []ir.SignatureRef, calls ma
 
 func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[string]encodedCall, sawCall *bool, role ir.Role, keepSoleEmptyText bool) ([]Part, []ir.Loss, error) {
 	path := ref.BlockPath()
+	if err := ir.ValidateBlockStandardFields(block, path); err != nil {
+		return nil, nil, fmt.Errorf("gemini: %w", err)
+	}
 	var parts []Part
 	var losses []ir.Loss
 	signature, rejected := o.signatureGate.Resolve(ref, block, path)
@@ -280,12 +284,14 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 			losses = append(losses, loss(path+".citations", "citations",
 				ir.LossUnsupportedSemantic, "Gemini has no text citations field"))
 		}
+		losses = append(losses, ir.PhaseOmissions(path+".phase", b.Phase)...)
 		for _, ann := range b.Native {
 			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
 		}
 		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(signature)})
 	case ir.ThinkingBlock:
 		thought := true
+		losses = append(losses, ir.ThinkingKindOmissions(path+".kind", b.Kind)...)
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
 			ThoughtSignature: optString(signature)})
 	case ir.AudioBlock:
@@ -358,6 +364,7 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 	case ir.RefusalBlock:
 		losses = append(losses, loss(path, "type", ir.LossDegraded,
 			"refusal content is rendered as text"))
+		losses = append(losses, ir.PhaseOmissions(path+".phase", b.Phase)...)
 		parts = append(parts, Part{Text: stringPtr(b.Refusal)})
 	case ir.CustomToolUseBlock, ir.CustomToolResultBlock:
 		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
@@ -423,7 +430,8 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" {
 			if projected, isErr, err := decodeFunctionResponseText([]byte(raw)); err == nil &&
 				projected == text.Text && isErr == b.IsError {
-				return json.RawMessage(raw), nil, projected, nil, nil
+				losses := ir.PhaseOmissions(path+".content[0].phase", text.Phase)
+				return json.RawMessage(raw), nil, projected, losses, nil
 			}
 		}
 	}
@@ -437,6 +445,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		case ir.TextBlock:
 			text.WriteString(v.Text)
 			parts = append(parts, Part{Text: stringPtr(v.Text)})
+			losses = append(losses, ir.PhaseOmissions(innerPath+".phase", v.Phase)...)
 		case ir.AudioBlock:
 			allText = false
 			if err := v.Source.Validate(); err != nil {
@@ -486,7 +495,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		if err != nil {
 			return nil, nil, "", nil, err
 		}
-		return payload, nil, text.String(), nil, nil
+		return payload, nil, text.String(), losses, nil
 	}
 	// Multiple blocks or any non-text block travel in functionResponse.parts[];
 	// the required response object carries an empty projection.
@@ -1022,6 +1031,9 @@ func encodeFinishReason(stop ir.StopReason, sequence string) (string, []ir.Loss,
 }
 
 func encodeUsage(u ir.Usage) (*UsageMetadata, []ir.Loss, error) {
+	if err := ir.ValidateUsage(u); err != nil {
+		return nil, nil, fmt.Errorf("gemini: %w", err)
+	}
 	var reasoning int64
 	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens != nil {
 		reasoning = *u.OutputTokensDetails.ReasoningTokens
@@ -1041,7 +1053,10 @@ func encodeUsage(u ir.Usage) (*UsageMetadata, []ir.Loss, error) {
 		cached := *u.InputTokensDetails.CachedTokens
 		usage.CachedContentTokenCount = &cached
 	}
+	if u.InputTokens > math.MaxInt64-u.OutputTokens {
+		return nil, nil, fmt.Errorf("gemini: usage total exceeds int64")
+	}
 	total := u.InputTokens + u.OutputTokens
 	usage.TotalTokenCount = &total
-	return usage, nil, nil
+	return usage, ir.CacheWriteUsageOmissions(u), nil
 }

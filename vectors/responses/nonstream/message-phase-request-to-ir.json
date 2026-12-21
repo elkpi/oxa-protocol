@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.message-phase-request-to-ir",
+  "description": "An assistant request message phase maps onto its IR TextBlocks for replay (spec/11 N-R-13 extension, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"model":"m","input":[{"type":"message","role":"user","content":"q"},{"type":"message","role":"assistant","phase":"final_answer","content":"ack"}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"text","text":"ack","phase":"final_answer"}]}]},
+  "expected_losses": [],
+  "tags": ["request", "message-phase", "n-r-13"]
+}

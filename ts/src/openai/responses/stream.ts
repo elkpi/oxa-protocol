@@ -1,13 +1,17 @@
 import { OxaError } from "../../error.js";
 import {
+  encodeCacheWriteTokensDetails,
   encodeUsageInteger,
   parseUsageInteger,
+  presentMessagePhase,
+  validateBlockStandardFields,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
   type ApplyPatchOperation,
   type Block,
   type Event,
+  type MessagePhase,
   type StopReason,
   type Terminal,
   type Usage,
@@ -33,10 +37,15 @@ import {
   validateWebSearchExtra,
 } from "../../ir/web-search.js";
 import { decodeWebSearchCall, deriveTerminal } from "./nonstream.js";
+import {
+  decodeCacheWriteTokensDetails,
+  decodeMessagePhase,
+} from "./standard-fields.js";
 import type {
   ApplyPatchOperationWire,
   ResponsesOutputContentPart,
   ResponsesOutputItem,
+  ResponsesReasoningTextPart,
   ResponsesOutputTextPart,
   ResponsesResponse,
   ResponsesStreamEvent,
@@ -92,7 +101,40 @@ type SkippedUnit =
       readonly outputIndex: number;
       readonly itemId: string;
       readonly contentIndex: number;
+      readonly member: "content" | "summary";
     };
+
+interface MessagePhaseState {
+  phase: string;
+  set: boolean;
+  unknownReported: boolean;
+  lateReported: boolean;
+}
+
+function emptyMessagePhaseState(): MessagePhaseState {
+  return { phase: "", set: false, unknownReported: false, lateReported: false };
+}
+
+function contentPartText(part: ResponsesOutputContentPart): string {
+  return "text" in part && typeof part.text === "string" ? part.text : "";
+}
+
+function contentPartType(part: ResponsesOutputContentPart): string {
+  const type = (part as { readonly type?: unknown }).type;
+  return typeof type === "string" ? type : "";
+}
+
+interface ReasoningSnapshotPending {
+  readonly outputIndex: number;
+  readonly index: number;
+  readonly member: "content" | "summary";
+  readonly partType: string;
+}
+
+interface ReasoningSnapshotResult {
+  readonly losses: Loss[];
+  readonly pending: ReasoningSnapshotPending[];
+}
 
 /** Incrementally converts Responses event objects to IR stream events. */
 // A token count inside a usage detail object; a present value that is not an
@@ -127,19 +169,40 @@ export class ResponsesStreamDecoder {
   readonly #skippedParts = new Map<
     number,
     Map<
-      number,
-      { readonly member: "content" | "summary"; readonly partType: string }
+      string,
+      {
+        readonly member: "content" | "summary";
+        readonly partType: string;
+        readonly index: number;
+      }
+    >
+  >();
+  // Delivered recognized reasoning parts and their accumulated text, keyed by
+  // output index and member-local part index (spec/20 N-S-11).
+  readonly #reasoningParts = new Map<
+    number,
+    Map<
+      string,
+      {
+        readonly member: "content" | "summary";
+        readonly partType: string;
+        readonly index: number;
+        text: string;
+      }
     >
   >();
   #itemType = "";
   #itemId = "";
   #skippedCallId = "";
   #reasoningOpen = false;
-  #reasoningSummaryCount = 0;
-  #reasoningSkippedIndex: number | undefined;
+  #reasoningPartsSeen = false;
   #reasoningTextDoneSeen = false;
   #outputIndex = 0;
   #nextContentIndex = 0;
+  #nextSummaryIndex = 0;
+  #activeMember: "" | "content" | "summary" = "";
+  #itemPhase: MessagePhase | "" = "";
+  readonly #itemPhases = new Map<number, MessagePhaseState>();
   #functionCall: FunctionCallState | undefined;
   #customCall: CustomCallState | undefined;
   #applyPatchCall: ApplyPatchCallState | undefined;
@@ -187,7 +250,8 @@ export class ResponsesStreamDecoder {
       this.#customCall !== undefined &&
       (event.type.startsWith("response.content_part.") ||
         event.type.startsWith("response.output_text.") ||
-        event.type.startsWith("response.reasoning_summary_"))
+        event.type.startsWith("response.reasoning_summary_") ||
+        event.type.startsWith("response.reasoning_text."))
     ) {
       this.#lifecycle("content event on custom tool item");
     }
@@ -197,6 +261,7 @@ export class ResponsesStreamDecoder {
       (event.type.startsWith("response.content_part.") ||
         event.type.startsWith("response.output_text.") ||
         event.type.startsWith("response.reasoning_summary_") ||
+        event.type.startsWith("response.reasoning_text.") ||
         event.type.startsWith("response.function_call_arguments.") ||
         event.type.startsWith("response.custom_tool_call_input."))
     ) {
@@ -226,6 +291,10 @@ export class ResponsesStreamDecoder {
         return this.#reasoningTextDone(event);
       case "response.reasoning_summary_part.done":
         return this.#reasoningPartDone(event);
+      case "response.reasoning_text.delta":
+        return this.#reasoningContentDelta(event);
+      case "response.reasoning_text.done":
+        return this.#reasoningContentDone(event);
       case "response.custom_tool_call_input.delta":
         return this.#customInputDelta(event);
       case "response.custom_tool_call_input.done":
@@ -299,12 +368,27 @@ export class ResponsesStreamDecoder {
     this.#skipped = undefined;
     this.#skippedCallId = "";
     this.#nextContentIndex = 0;
+    this.#nextSummaryIndex = 0;
+    this.#reasoningPartsSeen = false;
+    this.#activeMember = "";
+    this.#itemPhase = "";
     this.#functionCall = undefined;
     this.#customCall = undefined;
     this.#applyPatchCall = undefined;
     this.#applyPatchResult = undefined;
-    if (event.item.type === "message" && event.item.role === "assistant")
+    if (event.item.type === "message" && event.item.role === "assistant") {
+      const state = emptyMessagePhaseState();
+      if (event.item.phase !== undefined && event.item.phase !== null) {
+        const result = decodeMessagePhase(event.item.phase, `output[${index}]`);
+        this.#losses.push(...result.losses);
+        this.#itemPhase = result.phase ?? "";
+        state.phase = result.phase ?? "";
+        state.set = result.phase !== undefined;
+        state.unknownReported = result.losses.length > 0;
+      }
+      this.#itemPhases.set(index, state);
       return [];
+    }
     if (event.item.type === "web_search_call") {
       return [];
     }
@@ -313,8 +397,7 @@ export class ResponsesStreamDecoder {
     }
     if (event.item.type === "reasoning") {
       this.#reasoningOpen = true;
-      this.#reasoningSummaryCount = 0;
-      this.#reasoningSkippedIndex = undefined;
+      this.#reasoningPartsSeen = false;
       return [];
     }
     if (event.item.type === "apply_patch_call") {
@@ -417,43 +500,51 @@ export class ResponsesStreamDecoder {
   #reasoningPartAdded(event: ResponsesStreamEvent): readonly Event[] {
     this.#requireReasoningItem(event);
     const contentIndex = this.#contentIndexOf(event);
-    if (
-      this.#blockOpen ||
-      this.#skipped?.kind === "part" ||
-      this.#reasoningSkippedIndex !== undefined
-    )
+    if (this.#blockOpen || this.#skipped?.kind === "part")
       this.#lifecycle("reasoning_summary_part.added with a part still open");
-    if (contentIndex !== this.#nextContentIndex)
+    if (contentIndex !== this.#nextSummaryIndex)
       this.#lifecycle(
-        `reasoning_summary_part.added content_index ${contentIndex}, want ${this.#nextContentIndex}`,
+        `reasoning_summary_part.added content_index ${contentIndex}, want ${this.#nextSummaryIndex}`,
       );
     if (event.part === undefined)
       this.#lifecycle("response.reasoning_summary_part.added without part");
-    this.#nextContentIndex += 1;
+    this.#nextSummaryIndex += 1;
     this.#contentIndex = contentIndex;
+    this.#activeMember = "summary";
+    this.#reasoningPartsSeen = true;
     this.#reasoningTextDoneSeen = false;
-    if (
-      event.part.type !== "output_text" &&
-      event.part.type !== "summary_text"
-    ) {
-      this.#reasoningSkippedIndex = contentIndex;
-      this.#markSkippedPart(contentIndex, "summary", event.part.type);
+    const partType = contentPartType(event.part);
+    if (partType !== "output_text" && partType !== "summary_text") {
+      this.#skipped = {
+        kind: "part",
+        outputIndex: this.#outputIndex,
+        itemId: this.#itemId,
+        contentIndex,
+        member: "summary",
+      };
+      this.#markSkippedPart(contentIndex, "summary", partType);
       this.#losses.push({
         path: `output[${this.#outputIndex}].summary[${contentIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
-        detail: `Responses reasoning summary part type ${JSON.stringify(event.part.type)} is not decoded in the Responses stream profile`,
+        detail: `Responses reasoning summary part type ${JSON.stringify(partType)} is not decoded in the Responses stream profile`,
       });
       return [];
     }
     this.#blockOpen = true;
     this.#blockIndex = this.#nextBlockIndex;
     this.#nextBlockIndex += 1;
+    this.#recordReasoningPart(
+      contentIndex,
+      "summary",
+      partType,
+      contentPartText(event.part),
+    );
     return [
       {
         type: "content_block_start",
         index: this.#blockIndex,
-        block: { type: "thinking", thinking: event.part.text ?? "" },
+        block: { type: "thinking", thinking: contentPartText(event.part) },
       },
     ];
   }
@@ -461,8 +552,24 @@ export class ResponsesStreamDecoder {
   #reasoningTextDelta(event: ResponsesStreamEvent): readonly Event[] {
     this.#requireReasoningItem(event);
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#reasoningSkippedIndex === contentIndex) return [];
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind !== "part")
+        this.#lifecycle(
+          "reasoning_summary_text.delta does not match open content part",
+        );
+      if (skipped.member !== "summary")
+        this.#lifecycle(
+          "reasoning_summary_text.delta does not match open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
+      return [];
+    }
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "summary" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle(
         "reasoning_summary_text.delta does not match open content part",
       );
@@ -472,6 +579,7 @@ export class ResponsesStreamDecoder {
       );
     if (event.delta === undefined)
       this.#lifecycle("response.reasoning_summary_text.delta without delta");
+    this.#appendReasoningPartText(contentIndex, "summary", event.delta);
     return [
       {
         type: "content_block_delta",
@@ -484,13 +592,34 @@ export class ResponsesStreamDecoder {
   #reasoningTextDone(event: ResponsesStreamEvent): readonly Event[] {
     this.#requireReasoningItem(event);
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#reasoningSkippedIndex === contentIndex) return [];
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind !== "part")
+        this.#lifecycle(
+          "reasoning_summary_text.done does not match open content part",
+        );
+      if (skipped.member !== "summary")
+        this.#lifecycle(
+          "reasoning_summary_text.done does not match open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
+      return [];
+    }
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "summary" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle(
         "reasoning_summary_text.done does not match open content part",
       );
     if (this.#reasoningTextDoneSeen)
       this.#lifecycle("duplicate reasoning_summary_text.done");
+    const streamedSummary = this.#reasoningPartText(contentIndex, "summary");
+    if (streamedSummary !== undefined && (event.text ?? "") !== streamedSummary)
+      this.#lifecycle(
+        "reasoning_summary_text.done text does not match the streamed reasoning summary",
+      );
     this.#reasoningTextDoneSeen = true;
     return [];
   }
@@ -498,21 +627,102 @@ export class ResponsesStreamDecoder {
   #reasoningPartDone(event: ResponsesStreamEvent): readonly Event[] {
     this.#requireReasoningItem(event);
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#reasoningSkippedIndex === contentIndex) {
-      this.#reasoningSkippedIndex = undefined;
+    const skipped = this.#skipped;
+    if (skipped?.kind === "part") {
+      if (skipped.member !== "summary")
+        this.#lifecycle(
+          "reasoning_summary_part.done does not match open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
+      this.#skipped = undefined;
+      this.#activeMember = "";
       return [];
     }
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "summary" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle(
         "reasoning_summary_part.done does not match open content part",
       );
-    if (!this.#reasoningTextDoneSeen)
-      this.#lifecycle(
-        "reasoning_summary_part.done before reasoning_summary_text.done",
-      );
+    if (event.part !== undefined) {
+      const streamedSummary = this.#reasoningPartText(contentIndex, "summary");
+      if (
+        streamedSummary !== undefined &&
+        contentPartText(event.part) !== streamedSummary
+      )
+        this.#lifecycle(
+          "reasoning_summary_part.done part text does not match the streamed reasoning summary",
+        );
+    }
     this.#blockOpen = false;
-    this.#reasoningSummaryCount += 1;
+    this.#activeMember = "";
     return [{ type: "content_block_stop", index: this.#blockIndex }];
+  }
+
+  #reasoningContentDelta(event: ResponsesStreamEvent): readonly Event[] {
+    this.#requireReasoningItem(event);
+    const contentIndex = this.#contentIndexOf(event);
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind === "part" && skipped.member !== "content")
+        this.#lifecycle(
+          "reasoning_text.delta does not match the open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
+      return [];
+    }
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "content" ||
+      contentIndex !== this.#contentIndex
+    )
+      this.#lifecycle(
+        "reasoning_text.delta does not match the open content part",
+      );
+    if (this.#textDone)
+      this.#lifecycle("reasoning_text.delta after reasoning_text.done");
+    if (event.delta === undefined)
+      this.#lifecycle("response.reasoning_text.delta without delta");
+    this.#appendReasoningPartText(contentIndex, "content", event.delta);
+    return [
+      {
+        type: "content_block_delta",
+        index: this.#blockIndex,
+        delta: { type: "thinking_delta", text: event.delta },
+      },
+    ];
+  }
+
+  #reasoningContentDone(event: ResponsesStreamEvent): readonly Event[] {
+    this.#requireReasoningItem(event);
+    const contentIndex = this.#contentIndexOf(event);
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind === "part" && skipped.member !== "content")
+        this.#lifecycle(
+          "reasoning_text.done does not match the open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
+      return [];
+    }
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "content" ||
+      contentIndex !== this.#contentIndex
+    )
+      this.#lifecycle(
+        "reasoning_text.done does not match the open content part",
+      );
+    if (this.#textDone) this.#lifecycle("duplicate reasoning_text.done");
+    const streamedContent = this.#reasoningPartText(contentIndex, "content");
+    if (streamedContent !== undefined && (event.text ?? "") !== streamedContent)
+      this.#lifecycle(
+        "reasoning_text.done text does not match the streamed reasoning content",
+      );
+    this.#textDone = true;
+    return [];
   }
 
   #requireReasoningItem(event: ResponsesStreamEvent): void {
@@ -604,11 +814,56 @@ export class ResponsesStreamDecoder {
       this.#lifecycle("response.content_part.added without part");
     this.#nextContentIndex += 1;
     this.#contentIndex = contentIndex;
+    this.#activeMember = "content";
     if (this.#skipped?.kind === "item") {
       this.#requireSkippedDescendant(event, this.#skipped);
+      if (this.#itemType === "reasoning") this.#reasoningPartsSeen = true;
       return [];
     }
-    if (event.part.type !== "output_text") {
+    if (this.#itemType === "reasoning") {
+      this.#reasoningPartsSeen = true;
+      const partType = contentPartType(event.part);
+      if (partType !== "reasoning_text") {
+        this.#skipped = {
+          kind: "part",
+          outputIndex: this.#outputIndex,
+          itemId: this.#itemId,
+          contentIndex,
+          member: "content",
+        };
+        this.#markSkippedPart(contentIndex, "content", partType);
+        this.#losses.push({
+          path: `output[${this.#outputIndex}].content[${contentIndex}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: `Responses reasoning content type ${JSON.stringify(partType)} is not decoded in the Responses stream profile`,
+        });
+        return [];
+      }
+      this.#blockOpen = true;
+      this.#blockIndex = this.#nextBlockIndex;
+      this.#nextBlockIndex += 1;
+      this.#textDone = false;
+      this.#recordReasoningPart(
+        contentIndex,
+        "content",
+        partType,
+        contentPartText(event.part),
+      );
+      return [
+        {
+          type: "content_block_start",
+          index: this.#blockIndex,
+          block: {
+            type: "thinking",
+            thinking: contentPartText(event.part),
+            kind: "reasoning_text",
+          },
+        },
+      ];
+    }
+    const partType = contentPartType(event.part);
+    if (partType !== "output_text") {
       if (this.#terminalFacts && (event.part.type as string) === "refusal")
         this.#refusalSeen = true;
       this.#skipped = {
@@ -616,16 +871,17 @@ export class ResponsesStreamDecoder {
         outputIndex: this.#outputIndex,
         itemId: this.#itemId,
         contentIndex,
+        member: "content",
       };
       // The part is carried as the event's `part` member and, on the item
       // snapshot, as `item.content[i]`; both absorb the unit's unmodeled
       // members across its lifecycle (spec/20 N-S-3).
-      this.#markSkippedPart(contentIndex, "content", event.part.type);
+      this.#markSkippedPart(contentIndex, "content", partType);
       this.#losses.push({
         path: `output[${this.#outputIndex}].content[${contentIndex}]`,
         field: "type",
         reason: "unsupported-semantic",
-        detail: `Responses streaming content type ${JSON.stringify(event.part.type)} is not decoded in the Responses stream profile`,
+        detail: `Responses streaming content type ${JSON.stringify(partType)} is not decoded in the Responses stream profile`,
       });
       return [];
     }
@@ -637,7 +893,11 @@ export class ResponsesStreamDecoder {
       {
         type: "content_block_start",
         index: this.#blockIndex,
-        block: { type: "text", text: event.part.text ?? "" },
+        block: {
+          type: "text",
+          text: contentPartText(event.part),
+          ...(this.#itemPhase === "" ? {} : { phase: this.#itemPhase }),
+        },
       },
     ];
   }
@@ -647,11 +907,22 @@ export class ResponsesStreamDecoder {
     if (this.#functionCall !== undefined)
       this.#lifecycle("response.output_text.delta on function_call item");
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#skipped !== undefined) {
-      this.#requireSkippedDescendant(event, this.#skipped);
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind === "part" && skipped.member !== "content")
+        this.#lifecycle(
+          "output_text.delta does not match the open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
       return [];
     }
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    if (this.#itemType === "reasoning")
+      this.#lifecycle("response.output_text.delta on reasoning item");
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "content" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle("output_text.delta does not match the open content part");
     if (this.#textDone)
       this.#lifecycle("output_text.delta after output_text.done");
@@ -671,11 +942,22 @@ export class ResponsesStreamDecoder {
     if (this.#functionCall !== undefined)
       this.#lifecycle("response.output_text.done on function_call item");
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#skipped !== undefined) {
-      this.#requireSkippedDescendant(event, this.#skipped);
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind === "part" && skipped.member !== "content")
+        this.#lifecycle(
+          "output_text.done does not match the open content part",
+        );
+      this.#requireSkippedDescendant(event, skipped);
       return [];
     }
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    if (this.#itemType === "reasoning")
+      this.#lifecycle("response.output_text.done on reasoning item");
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "content" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle("output_text.done does not match the open content part");
     if (this.#textDone) this.#lifecycle("duplicate output_text.done");
     this.#textDone = true;
@@ -689,17 +971,44 @@ export class ResponsesStreamDecoder {
     if (event.part === undefined)
       this.#lifecycle("response.content_part.done without part");
     const contentIndex = this.#contentIndexOf(event);
-    if (this.#skipped !== undefined) {
-      const skipped = this.#skipped;
+    const skipped = this.#skipped;
+    if (skipped !== undefined) {
+      if (skipped.kind === "part") {
+        if (skipped.member !== "content")
+          this.#lifecycle(
+            "content_part.done does not match the open content part",
+          );
+        this.#requireSkippedDescendant(event, skipped);
+        this.#skipped = undefined;
+        return [];
+      }
       this.#requireSkippedDescendant(event, skipped);
-      if (skipped.kind === "part") this.#skipped = undefined;
       return [];
     }
-    if (!this.#blockOpen || contentIndex !== this.#contentIndex)
+    if (
+      !this.#blockOpen ||
+      this.#activeMember !== "content" ||
+      contentIndex !== this.#contentIndex
+    )
       this.#lifecycle("content_part.done does not match the open content part");
     if (!this.#textDone)
-      this.#lifecycle("content_part.done before output_text.done");
+      this.#lifecycle(
+        this.#itemType === "reasoning"
+          ? "content_part.done before reasoning_text.done"
+          : "content_part.done before output_text.done",
+      );
+    if (this.#itemType === "reasoning") {
+      const streamedContent = this.#reasoningPartText(contentIndex, "content");
+      if (
+        streamedContent !== undefined &&
+        contentPartText(event.part) !== streamedContent
+      )
+        this.#lifecycle(
+          "content_part.done part text does not match the streamed reasoning content",
+        );
+    }
     this.#blockOpen = false;
+    this.#activeMember = "";
     return [{ type: "content_block_stop", index: this.#blockIndex }];
   }
 
@@ -728,14 +1037,48 @@ export class ResponsesStreamDecoder {
       );
     if (this.#skipped?.kind === "item")
       this.#requireSkippedDescendant(event, this.#skipped);
-    if (
-      this.#blockOpen ||
-      this.#skipped?.kind === "part" ||
-      this.#reasoningSkippedIndex !== undefined
-    )
+    if (this.#blockOpen || this.#skipped?.kind === "part")
       this.#lifecycle(
         "response.output_item.done with a content part still open",
       );
+    if (this.#itemType === "message") {
+      const state = this.#itemPhases.get(index) ?? emptyMessagePhaseState();
+      if (event.item.phase === undefined || event.item.phase === null) {
+        if (state.set)
+          this.#lifecycle(
+            `output_item.done message phase is absent but output_item.added had ${JSON.stringify(state.phase)}`,
+          );
+      } else {
+        const result = decodeMessagePhase(event.item.phase, `output[${index}]`);
+        if (result.losses.length > 0 && !state.unknownReported) {
+          this.#losses.push(...result.losses);
+          state.unknownReported = true;
+        }
+        if (result.phase !== undefined) {
+          if (state.set) {
+            if (state.phase !== result.phase)
+              this.#lifecycle(
+                `output_item.done message phase ${JSON.stringify(result.phase)} does not match ${JSON.stringify(state.phase)}`,
+              );
+          } else {
+            if (!state.lateReported) {
+              this.#losses.push({
+                path: `output[${index}].phase`,
+                field: "phase",
+                reason: "unsupported-semantic",
+                detail:
+                  "Responses message phase arrived after content blocks were emitted",
+              });
+              state.lateReported = true;
+            }
+            state.phase = result.phase;
+            state.set = true;
+            this.#itemPhase = result.phase;
+          }
+        }
+      }
+      this.#itemPhases.set(index, state);
+    }
     let events: readonly Event[] = [];
     if (this.#applyPatchCall !== undefined) {
       const call = this.#applyPatchCall;
@@ -960,12 +1303,25 @@ export class ResponsesStreamDecoder {
     if (this.#itemType === "reasoning") {
       if (!this.#reasoningOpen)
         this.#lifecycle("reasoning item closed without being opened");
+      const snapshot = this.#inspectReasoningSnapshot(
+        event.item,
+        index,
+        `output[${index}]`,
+        "output item snapshot",
+      );
+      this.#losses.push(...snapshot.losses);
+      for (const part of snapshot.pending)
+        this.#markSkippedPartAt(index, part.index, part.member, part.partType);
+      if (
+        (event.item.summary?.length ?? 0) > 0 ||
+        (event.item.content?.length ?? 0) > 0
+      )
+        this.#reasoningPartsSeen = true;
       const cipher = event.item.encrypted_content;
       if (cipher !== undefined && cipher !== null && typeof cipher !== "string")
         this.#lifecycle("output encrypted_content must be a string");
       if (
-        this.#reasoningSummaryCount === 0 &&
-        (this.#skippedParts.get(index)?.size ?? 0) === 0 &&
+        !this.#reasoningPartsSeen &&
         (cipher === undefined || cipher === null || cipher === "")
       )
         this.#losses.push({
@@ -976,8 +1332,7 @@ export class ResponsesStreamDecoder {
             "Responses reasoning output item with empty summary carries no convertible content",
         });
       this.#reasoningOpen = false;
-      this.#reasoningSummaryCount = 0;
-      this.#reasoningSkippedIndex = undefined;
+      this.#reasoningPartsSeen = false;
       if (typeof cipher === "string" && cipher !== "") {
         const blockIndex = this.#nextBlockIndex;
         this.#nextBlockIndex += 1;
@@ -1000,6 +1355,10 @@ export class ResponsesStreamDecoder {
     this.#itemType = "";
     this.#itemId = "";
     this.#skippedCallId = "";
+    this.#nextSummaryIndex = 0;
+    this.#reasoningPartsSeen = false;
+    this.#activeMember = "";
+    this.#itemPhase = "";
     this.#functionCall = undefined;
     this.#customCall = undefined;
     this.#applyPatchCall = undefined;
@@ -1149,6 +1508,25 @@ export class ResponsesStreamDecoder {
                       inputDetails.cached_tokens,
                       "response.usage.input_tokens_details.cached_tokens",
                     ),
+                    ...(inputDetails.cache_write_tokens === undefined ||
+                    inputDetails.cache_write_tokens === null
+                      ? {}
+                      : {
+                          cache_write_tokens: usageDetailInteger(
+                            inputDetails.cache_write_tokens,
+                            "response.usage.input_tokens_details.cache_write_tokens",
+                          ),
+                        }),
+                    ...(inputDetails.cache_write_tokens_details === undefined ||
+                    inputDetails.cache_write_tokens_details === null
+                      ? {}
+                      : {
+                          cache_write_tokens_details:
+                            decodeCacheWriteTokensDetails(
+                              inputDetails.cache_write_tokens_details,
+                              "response.usage.input_tokens_details.cache_write_tokens_details",
+                            )!,
+                        }),
                   },
                 }),
             ...(outputDetails === undefined
@@ -1162,9 +1540,19 @@ export class ResponsesStreamDecoder {
                   },
                 }),
           };
+    validateUsage(usage);
+    const phaseLosses = this.#terminalMessagePhaseLosses(event.response);
+    const reasoningSnapshot = this.#terminalReasoningPartLosses(event.response);
     // The terminal state and its losses commit only after the usage payload
     // validates, so a rejected event can be retried.
-    this.#losses.push(...losses);
+    for (const part of reasoningSnapshot.pending)
+      this.#markSkippedPartAt(
+        part.outputIndex,
+        part.index,
+        part.member,
+        part.partType,
+      );
+    this.#losses.push(...phaseLosses, ...reasoningSnapshot.losses, ...losses);
     this.#refusalSeen ||= snapshotRefusal;
     this.#terminated = true;
     const terminal: Terminal | undefined = this.#terminalFacts
@@ -1179,6 +1567,60 @@ export class ResponsesStreamDecoder {
       },
       { type: "message_done" },
     ];
+  }
+
+  #terminalMessagePhaseLosses(response: ResponsesResponse): readonly Loss[] {
+    if (response.output.length === 0) return [];
+    const { identities, snapshotCounts } =
+      this.#terminalSnapshotLookup(response);
+    const losses: Loss[] = [];
+    response.output.forEach((item, position) => {
+      if (item.type !== "message") return;
+      const streamedIndex = this.#streamedOutputIndex(
+        identities,
+        snapshotCounts,
+        item,
+      );
+      const state =
+        streamedIndex === undefined
+          ? emptyMessagePhaseState()
+          : (this.#itemPhases.get(streamedIndex) ?? emptyMessagePhaseState());
+      if (item.phase === undefined || item.phase === null) {
+        if (streamedIndex !== undefined && state.set)
+          throw new OxaError(
+            "stream-lifecycle",
+            `responses: terminal message phase is absent but streamed item had ${JSON.stringify(state.phase)}`,
+          );
+        return;
+      }
+      const result = decodeMessagePhase(
+        item.phase,
+        `response.output[${position}]`,
+      );
+      if (
+        result.losses.length > 0 &&
+        !(streamedIndex !== undefined && state.unknownReported)
+      )
+        losses.push(...result.losses);
+      if (result.phase === undefined || streamedIndex === undefined) return;
+      if (state.set) {
+        if (state.phase !== result.phase)
+          throw new OxaError(
+            "stream-lifecycle",
+            `responses: terminal message phase ${JSON.stringify(result.phase)} does not match ${JSON.stringify(state.phase)}`,
+          );
+        return;
+      }
+      if (!state.lateReported)
+        losses.push({
+          path: `response.output[${position}].phase`,
+          field: "phase",
+          reason: "unsupported-semantic",
+          detail:
+            "Responses message phase arrived after content blocks were emitted",
+        });
+    });
+    return losses;
   }
 
   #decodeStatus(
@@ -1275,12 +1717,160 @@ export class ResponsesStreamDecoder {
     member: "content" | "summary",
     partType: string,
   ): void {
-    let parts = this.#skippedParts.get(this.#outputIndex);
+    this.#markSkippedPartAt(this.#outputIndex, contentIndex, member, partType);
+  }
+
+  #markSkippedPartAt(
+    outputIndex: number,
+    contentIndex: number,
+    member: "content" | "summary",
+    partType: string,
+  ): void {
+    let parts = this.#skippedParts.get(outputIndex);
     if (parts === undefined) {
       parts = new Map();
-      this.#skippedParts.set(this.#outputIndex, parts);
+      this.#skippedParts.set(outputIndex, parts);
     }
-    parts.set(contentIndex, { member, partType });
+    parts.set(`${member}\u0000${contentIndex}`, {
+      member,
+      partType,
+      index: contentIndex,
+    });
+  }
+
+  #reasoningPartTypeRecognized(
+    member: "content" | "summary",
+    partType: string,
+  ): boolean {
+    return member === "summary"
+      ? partType === "output_text" || partType === "summary_text"
+      : partType === "reasoning_text";
+  }
+
+  #recordReasoningPart(
+    contentIndex: number,
+    member: "content" | "summary",
+    partType: string,
+    text: string,
+  ): void {
+    let parts = this.#reasoningParts.get(this.#outputIndex);
+    if (parts === undefined) {
+      parts = new Map();
+      this.#reasoningParts.set(this.#outputIndex, parts);
+    }
+    parts.set(`${member}\u0000${contentIndex}`, {
+      member,
+      partType,
+      index: contentIndex,
+      text,
+    });
+  }
+
+  #appendReasoningPartText(
+    contentIndex: number,
+    member: "content" | "summary",
+    delta: string,
+  ): void {
+    const part = this.#reasoningParts
+      .get(this.#outputIndex)
+      ?.get(`${member}\u0000${contentIndex}`);
+    if (part !== undefined) part.text += delta;
+  }
+
+  #reasoningPartText(
+    contentIndex: number,
+    member: "content" | "summary",
+  ): string | undefined {
+    return this.#reasoningParts
+      .get(this.#outputIndex)
+      ?.get(`${member}\u0000${contentIndex}`)?.text;
+  }
+
+  #inspectReasoningSnapshot(
+    item: ResponsesOutputItem,
+    outputIndex: number,
+    prefix: string,
+    snapshotLabel: string,
+  ): ReasoningSnapshotResult {
+    const losses: Loss[] = [];
+    const pending: ReasoningSnapshotPending[] = [];
+    const delivered = this.#reasoningParts.get(outputIndex);
+    const skipped = this.#skippedParts.get(outputIndex);
+    for (const member of ["summary", "content"] as const) {
+      const parts = (member === "summary" ? item.summary : item.content) ?? [];
+      parts.forEach((part, index) => {
+        const key = `${member}\u0000${index}`;
+        if (skipped?.has(key)) return;
+        const state = delivered?.get(key);
+        const partType = contentPartType(part);
+        if (state !== undefined) {
+          if (
+            !this.#reasoningPartTypeRecognized(member, partType) ||
+            contentPartText(part) !== state.text
+          )
+            this.#lifecycle(
+              `${prefix}.${member}[${index}] does not match the streamed reasoning ${member}`,
+            );
+          return;
+        }
+        losses.push({
+          path: `${prefix}.${member}[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: `Responses reasoning ${member} part appears only in the ${snapshotLabel} and is not decoded from the stream`,
+        });
+        pending.push({
+          outputIndex,
+          index,
+          member,
+          partType,
+        });
+      });
+    }
+    return { losses, pending };
+  }
+
+  #terminalSnapshotLookup(response: ResponsesResponse): {
+    identities: Map<string, number[]>;
+    snapshotCounts: Map<string, number>;
+  } {
+    const identities = this.#streamedIdentities();
+    const snapshotCounts = new Map<string, number>();
+    for (const item of response.output) {
+      const id = item.id ?? "";
+      if (id === "") continue;
+      const key = `${item.type}\u0000${id}`;
+      snapshotCounts.set(key, (snapshotCounts.get(key) ?? 0) + 1);
+    }
+    return { identities, snapshotCounts };
+  }
+
+  #terminalReasoningPartLosses(
+    response: ResponsesResponse,
+  ): ReasoningSnapshotResult {
+    if (response.output.length === 0) return { losses: [], pending: [] };
+    const { identities, snapshotCounts } =
+      this.#terminalSnapshotLookup(response);
+    const losses: Loss[] = [];
+    const pending: ReasoningSnapshotPending[] = [];
+    response.output.forEach((item, position) => {
+      if (item.type !== "reasoning") return;
+      const streamedIndex = this.#streamedOutputIndex(
+        identities,
+        snapshotCounts,
+        item,
+      );
+      if (streamedIndex === undefined) return;
+      const snapshot = this.#inspectReasoningSnapshot(
+        item,
+        streamedIndex,
+        `response.output[${position}]`,
+        "terminal response snapshot",
+      );
+      losses.push(...snapshot.losses);
+      pending.push(...snapshot.pending);
+    });
+    return { losses, pending };
   }
 
   #partAt(
@@ -1339,11 +1929,12 @@ export class ResponsesStreamDecoder {
         const parts = this.#skippedParts.get(outputIndex);
         if (parts === undefined) return [];
         const paths: string[] = [];
-        for (const [index, part] of parts) {
+        for (const part of parts.values()) {
           if (
-            this.#partAt(event.item, part.member, index)?.type === part.partType
+            this.#partAt(event.item, part.member, part.index)?.type ===
+            part.partType
           )
-            paths.push(`item.${part.member}[${index}]`);
+            paths.push(`item.${part.member}[${part.index}]`);
         }
         return paths;
       }
@@ -1354,7 +1945,12 @@ export class ResponsesStreamDecoder {
         const outputIndex = this.#outputIndexOf(event);
         if (this.#skippedItems.has(outputIndex)) return ["part"];
         const contentIndex = this.#contentIndexOf(event);
-        const part = this.#skippedParts.get(outputIndex)?.get(contentIndex);
+        const member = event.type.startsWith("response.reasoning_summary_part.")
+          ? "summary"
+          : "content";
+        const part = this.#skippedParts
+          .get(outputIndex)
+          ?.get(`${member}\u0000${contentIndex}`);
         return part !== undefined && event.part?.type === part.partType
           ? ["part"]
           : [];
@@ -1368,14 +1964,8 @@ export class ResponsesStreamDecoder {
           (this.#skippedItems.size === 0 && this.#skippedParts.size === 0)
         )
           return [];
-        const identities = this.#streamedIdentities();
-        const snapshotCounts = new Map<string, number>();
-        for (const item of response.output) {
-          const id = item.id ?? "";
-          if (id === "") continue;
-          const key = `${item.type}\u0000${id}`;
-          snapshotCounts.set(key, (snapshotCounts.get(key) ?? 0) + 1);
-        }
+        const { identities, snapshotCounts } =
+          this.#terminalSnapshotLookup(response);
         const paths: string[] = [];
         response.output.forEach((item, position) => {
           const outputIndex = this.#streamedOutputIndex(
@@ -1388,11 +1978,14 @@ export class ResponsesStreamDecoder {
             paths.push(`response.output[${position}]`);
             return;
           }
-          for (const [index, part] of this.#skippedParts.get(outputIndex) ??
+          for (const part of this.#skippedParts.get(outputIndex)?.values() ??
             []) {
-            if (this.#partAt(item, part.member, index)?.type === part.partType)
+            if (
+              this.#partAt(item, part.member, part.index)?.type ===
+              part.partType
+            )
               paths.push(
-                `response.output[${position}].${part.member}[${index}]`,
+                `response.output[${position}].${part.member}[${part.index}]`,
               );
           }
         });
@@ -1602,13 +2195,16 @@ type EncoderItem =
       readonly outputIndex: number;
       readonly content: ResponsesOutputTextPart[];
       nextContentIndex: number;
+      readonly phase?: MessagePhase;
     }
   | {
       readonly kind: "reasoning";
       readonly id: string;
       readonly outputIndex: number;
-      contentIndex: number;
-      readonly content: ResponsesOutputTextPart[];
+      readonly summary: ResponsesOutputTextPart[];
+      nextSummaryIndex: number;
+      readonly content: ResponsesReasoningTextPart[];
+      nextContentIndex: number;
       encryptedContent?: string;
     }
   | {
@@ -1683,6 +2279,7 @@ type EncoderBlock =
       readonly contentIndex: number;
       text: string;
       sawSignatureDelta: boolean;
+      readonly reasoningContent: boolean;
     }
   | {
       readonly kind: "tool";
@@ -1835,11 +2432,13 @@ export class ResponsesStreamEncoder {
       this.#lifecycle(
         `content_block_start index ${event.index}, want ${this.#nextBlockIndex}`,
       );
+    validateBlockStandardFields(event.block, `events[${ordinal}].block`);
     this.#nextBlockIndex += 1;
     if (event.block.type === "text")
       return this.#startText(
         event.index,
         event.block.text,
+        presentMessagePhase(event.block.phase),
         ordinal,
         (event.block as any).citations,
       );
@@ -1919,8 +2518,10 @@ export class ResponsesStreamEncoder {
         kind: "reasoning",
         id: this.#generatedId("rs", ordinal),
         outputIndex: this.#nextOutputIndex++,
-        contentIndex: 0,
+        summary: [],
+        nextSummaryIndex: 0,
         content: [],
+        nextContentIndex: 0,
       };
       this.#activeItem = item;
       itemAdded = true;
@@ -1929,20 +2530,18 @@ export class ResponsesStreamEncoder {
       EncoderItem,
       { kind: "reasoning" }
     >;
-    const contentIndex = item.contentIndex++;
+    const reasoningContent = block.kind === "reasoning_text";
+    const contentIndex = reasoningContent
+      ? item.nextContentIndex++
+      : item.nextSummaryIndex++;
     this.#activeBlock = {
       kind: "thinking",
       index,
       contentIndex,
       text: block.thinking,
       sawSignatureDelta: false,
+      reasoningContent,
     };
-    const part: ResponsesOutputTextPart = {
-      type: "output_text",
-      text: block.thinking,
-      annotations: [],
-    };
-    item.content.push(part);
     if (itemAdded) {
       events.push({
         type: "response.output_item.added",
@@ -1950,19 +2549,41 @@ export class ResponsesStreamEncoder {
         item: { type: "reasoning", id: item.id, status: "in_progress" },
       });
     }
-    events.push({
-      type: "response.reasoning_summary_part.added",
-      item_id: item.id,
-      output_index: item.outputIndex,
-      content_index: contentIndex,
-      part,
-    });
+    if (reasoningContent) {
+      const part: ResponsesReasoningTextPart = {
+        type: "reasoning_text",
+        text: block.thinking,
+      };
+      item.content.push(part);
+      events.push({
+        type: "response.content_part.added",
+        item_id: item.id,
+        output_index: item.outputIndex,
+        content_index: contentIndex,
+        part,
+      });
+    } else {
+      const part: ResponsesOutputTextPart = {
+        type: "output_text",
+        text: block.thinking,
+        annotations: [],
+      };
+      item.summary.push(part);
+      events.push({
+        type: "response.reasoning_summary_part.added",
+        item_id: item.id,
+        output_index: item.outputIndex,
+        content_index: contentIndex,
+        part,
+      });
+    }
     return { value: events, losses };
   }
 
   #startText(
     index: number,
     initial: string,
+    phase: MessagePhase | undefined,
     ordinal: number,
     citations?: readonly unknown[],
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
@@ -1970,14 +2591,17 @@ export class ResponsesStreamEncoder {
     if (this.#activeItem !== undefined) {
       if (this.#activeItem.kind === "reasoning") {
         events.push(this.#closeReasoningItem());
-      } else if (this.#activeItem.kind !== "message") {
+      } else if (this.#activeItem.kind === "message") {
+        if (this.#activeItem.phase !== phase)
+          events.push(this.#closeMessageItem());
+      } else {
         this.#lifecycle(
           "text block cannot open before the active item completes",
         );
       }
     }
     if (this.#activeItem === undefined) {
-      const item = this.#openMessageItem();
+      const item = this.#openMessageItem(phase);
       this.#activeItem = item;
       events.push({
         type: "response.output_item.added",
@@ -1987,6 +2611,7 @@ export class ResponsesStreamEncoder {
           id: item.id,
           status: "in_progress",
           role: "assistant",
+          ...(phase === undefined ? {} : { phase }),
         },
       });
     }
@@ -2255,7 +2880,9 @@ export class ResponsesStreamEncoder {
           this.#lifecycle("thinking block has non-reasoning item");
         return this.#result([
           {
-            type: "response.reasoning_summary_text.delta",
+            type: this.#activeBlock.reasoningContent
+              ? "response.reasoning_text.delta"
+              : "response.reasoning_summary_text.delta",
             item_id: this.#activeItem.id,
             output_index: this.#activeItem.outputIndex,
             content_index: this.#activeBlock.contentIndex,
@@ -2343,13 +2970,36 @@ export class ResponsesStreamEncoder {
       this.#lifecycle("thinking block without active reasoning item");
     const block = this.#activeBlock;
     const item = this.#activeItem;
+    this.#activeBlock = undefined;
+    if (block.reasoningContent) {
+      const part: ResponsesReasoningTextPart = {
+        type: "reasoning_text",
+        text: block.text,
+      };
+      item.content[block.contentIndex] = part;
+      return this.#result([
+        {
+          type: "response.reasoning_text.done",
+          item_id: item.id,
+          output_index: item.outputIndex,
+          content_index: block.contentIndex,
+          text: block.text,
+        },
+        {
+          type: "response.content_part.done",
+          item_id: item.id,
+          output_index: item.outputIndex,
+          content_index: block.contentIndex,
+          part,
+        },
+      ]);
+    }
     const part: ResponsesOutputTextPart = {
       type: "output_text",
       text: block.text,
       annotations: [],
     };
-    item.content[block.contentIndex] = part;
-    this.#activeBlock = undefined;
+    item.summary[block.contentIndex] = part;
     return this.#result([
       {
         type: "response.reasoning_summary_part.done",
@@ -2619,7 +3269,9 @@ export class ResponsesStreamEncoder {
     }
   }
 
-  #openMessageItem(): Extract<EncoderItem, { kind: "message" }> {
+  #openMessageItem(
+    phase?: MessagePhase,
+  ): Extract<EncoderItem, { kind: "message" }> {
     const ordinal = this.#nextMessageItem++;
     return {
       kind: "message",
@@ -2627,6 +3279,7 @@ export class ResponsesStreamEncoder {
       outputIndex: this.#nextOutputIndex++,
       content: [],
       nextContentIndex: 0,
+      ...(phase === undefined ? {} : { phase }),
     };
   }
 
@@ -2656,7 +3309,8 @@ export class ResponsesStreamEncoder {
       type: "reasoning",
       id: item.id,
       status: "completed",
-      summary: item.content,
+      ...(item.summary.length > 0 ? { summary: item.summary } : {}),
+      ...(item.content.length > 0 ? { content: item.content } : {}),
       ...(item.encryptedContent !== undefined
         ? { encrypted_content: item.encryptedContent }
         : {}),
@@ -2678,6 +3332,7 @@ export class ResponsesStreamEncoder {
       id: item.id,
       status: "completed",
       role: "assistant",
+      ...(item.phase === undefined ? {} : { phase: item.phase }),
       content: item.content,
     };
     this.#completed.push(completed);
@@ -2694,6 +3349,7 @@ export class ResponsesStreamEncoder {
     usage: Usage,
     terminal?: Terminal,
   ): ConversionResult<ResponsesStreamEvent> {
+    validateUsage(usage);
     const response = this.#response("completed", usage, this.#completed);
     if (terminal?.category === "failed")
       return this.#result({
@@ -2776,6 +3432,26 @@ export class ResponsesStreamEncoder {
                       usage.input_tokens_details.cached_tokens,
                       "usage.input_tokens_details.cached_tokens",
                     ),
+                    ...(usage.input_tokens_details.cache_write_tokens ===
+                    undefined
+                      ? {}
+                      : {
+                          cache_write_tokens: encodeUsageInteger(
+                            usage.input_tokens_details.cache_write_tokens,
+                            "usage.input_tokens_details.cache_write_tokens",
+                          ),
+                        }),
+                    ...(usage.input_tokens_details
+                      .cache_write_tokens_details === undefined
+                      ? {}
+                      : {
+                          cache_write_tokens_details:
+                            encodeCacheWriteTokensDetails(
+                              usage.input_tokens_details
+                                .cache_write_tokens_details,
+                              (value, path) => encodeUsageInteger(value, path),
+                            ),
+                        }),
                   },
                 }),
             ...(usage.output_tokens_details === undefined
@@ -2864,8 +3540,10 @@ export class ResponsesStreamEncoder {
         kind: "reasoning",
         id,
         outputIndex,
-        contentIndex: 0,
+        summary: [],
+        nextSummaryIndex: 0,
         content: [],
+        nextContentIndex: 0,
         encryptedContent: block.data,
       };
       this.#activeItem = item;
@@ -2876,7 +3554,6 @@ export class ResponsesStreamEncoder {
           id,
           type: "reasoning",
           status: "in_progress",
-          summary: [],
         },
       });
     } else {

@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.reasoning-content-from-ir",
+  "description": "A ThinkingBlock tagged reasoning_text renders as a reasoning content part rather than a summary part (spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"thinking","thinking":"step","kind":"reasoning_text"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+  "expected_output": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_abc123","content":[{"type":"reasoning_text","text":"step"}]},{"type":"message","id":"msg_abc123","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}},
+  "expected_losses": [],
+  "tags": ["response", "thinking", "reasoning-content", "n-r-13"]
+}

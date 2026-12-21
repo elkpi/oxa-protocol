@@ -153,7 +153,7 @@ Interactions 的请求音频仅在调用方启用 `input_audio` 选项时映射�
 | usage | P | P | P | P | P | P | P | P | P |
 | 响应关联标识 | R | R | R | R | R | R | R | R | R |
 
-响应侧三面映射为 1:1（各映射文档）；refusal、thinking、citations、web_search_call、Apply Patch 等扩展语义不在控制面清单内，其定级回指 spec/11、12、13、14、16、20 的对应规则与 loss catalog。R 格的含义见 §2：ID 与索引由目标面重建，内容语义不受影响。
+响应侧三面映射为 1:1（各映射文档）；refusal、thinking、citations、web_search_call、Apply Patch 等扩展语义不在控制面清单内，其定级回指 spec/11、12、13、14、16、20 的对应规则与 loss catalog。R 格的含义见 §2：ID 与索引由目标面重建，内容语义不受影响。自 4.2.0 起，Responses reasoning content（`ThinkingBlock.Kind: "reasoning_text"`）、message item `Phase` 与 cache-write usage 在 R→R 为 P；Chat Completions 映射 `cache_write_tokens` 1:1，其余无对应字段的目标面/成员按 spec/11 N-R-13 / N-R-13a / N-R-13b 报 `unmapped-field`（块级 `phase`/`kind` 或 usage detail 成员），不得静默丢弃。Jev 对 `ThinkingBlock` 仍按整块 `unsupported-semantic`、对 `input_tokens_details` 按整对象 `unmapped-field` 省略（spec/17）。
 
 ### 5.1 Gemini 扩展列（规范 3.4.0）
 
@@ -203,6 +203,7 @@ Interactions 的请求音频仅在调用方启用 `input_audio` 选项时映射�
 3. `Loss.Field` 标识符一经发布不再改名。
 4. 每个语义 omission 产出一条 loss，不按字节或事件重复计数（spec/02 §6）。
 5. 版本规则：新增 reason 值允许 minor；改变已发布 reason/path/field 语义或顺序保证属于破坏性变更，MUST 走 major 并附迁移说明。
+6. 4.2.0 将 Responses `input_tokens_details.cache_write_tokens` 与 `cache_write_tokens_details` 从 `unmapped-standard-field` 丢弃提升为 IR 建模字段；旧调用方观察到的这两条 loss 消失，字段本身经 IR 保留。跨面到无等价字段的目标面时，同一路径仍按 `unmapped-field` 报字段丢弃（spec/11 N-R-13b）。
 
 `Loss.Detail` 是补充信息，不构成契约；调用方 MUST NOT 解析其文本做决策。
 

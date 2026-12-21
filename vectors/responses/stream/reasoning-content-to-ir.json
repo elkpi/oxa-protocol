@@ -1,0 +1,35 @@
+{
+  "name": "responses.stream.reasoning-content-to-ir",
+  "description": "Streaming reasoning content parts and reasoning_text events decode to a reasoning_text ThinkingBlock with independent summary/content indexes; snapshots do not duplicate text (spec/20 N-S-11, spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}},
+    {"type":"response.reasoning_summary_part.added","sequence_number":2,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"summary_text","text":""}},
+    {"type":"response.reasoning_summary_text.delta","sequence_number":3,"output_index":0,"item_id":"rs_1","content_index":0,"delta":"sum"},
+    {"type":"response.reasoning_summary_text.done","sequence_number":4,"output_index":0,"item_id":"rs_1","content_index":0,"text":"sum"},
+    {"type":"response.reasoning_summary_part.done","sequence_number":5,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"summary_text","text":"sum"}},
+    {"type":"response.content_part.added","sequence_number":6,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"reasoning_text","text":""}},
+    {"type":"response.reasoning_text.delta","sequence_number":7,"output_index":0,"item_id":"rs_1","content_index":0,"delta":"step"},
+    {"type":"response.reasoning_text.done","sequence_number":8,"output_index":0,"item_id":"rs_1","content_index":0,"text":"step"},
+    {"type":"response.content_part.done","sequence_number":9,"output_index":0,"item_id":"rs_1","content_index":0,"part":{"type":"reasoning_text","text":"step"}},
+    {"type":"response.output_item.done","sequence_number":10,"output_index":0,"item":{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"sum"}],"content":[{"type":"reasoning_text","text":"step"}]}},
+    {"type":"response.completed","sequence_number":11,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"sum"}],"content":[{"type":"reasoning_text","text":"step"}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"thinking","thinking":""}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","text":"sum"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"content_block_start","index":1,"block":{"type":"thinking","thinking":"","kind":"reasoning_text"}},
+    {"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","text":"step"}},
+    {"type":"content_block_stop","index":1},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "reasoning", "reasoning-content", "n-r-13"]
+}

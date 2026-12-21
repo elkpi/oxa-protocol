@@ -62,6 +62,8 @@ from oxa.ir import (
 from oxa.ir import (
     Message as IrMessage,
 )
+from oxa.ir.standard_fields import phase_omissions
+from oxa.openai.responses.standard_fields import apply_message_phase, decode_message_phase, decode_reasoning_content
 from oxa.openai.responses.constants import (
     ITEM_TYPE_FUNCTION_CALL,
     ITEM_TYPE_FUNCTION_CALL_OUTPUT,
@@ -593,6 +595,9 @@ def decode_assistant_run(
                             f"Responses reasoning summary type {part_type!r} has no IR equivalent",
                         )
                     )
+            content_blocks, content_losses = decode_reasoning_content(item.get("content"), f"input[{index}].content")
+            thinkings.extend(content_blocks)
+            losses.extend(content_losses)
             enc = item.get("encrypted_content")
             if enc is not None and not isinstance(enc, str):
                 raise ValueError(f"responses: input[{index}].encrypted_content must be a string")
@@ -630,8 +635,11 @@ def decode_assistant_run(
             break
 
         blocks, b_losses = decode_content(item.get("content"), f"input[{index}].content", is_user=False)
-        text.extend(blocks)
+        phase, phase_losses = decode_message_phase(item.get("phase"), f"input[{index}]")
         losses.extend(b_losses)
+        losses.extend(phase_losses)
+        losses.extend(apply_message_phase(blocks, phase, f"input[{index}]"))
+        text.extend(blocks)
         index += 1
 
     content = thinkings + text + calls
@@ -1067,6 +1075,12 @@ def encode_user_message(
                 for c_idx, inner in enumerate(res.output):
                     if isinstance(inner, TextBlock):
                         output.append({"type": PART_TYPE_INPUT_TEXT, "text": inner.text})
+                        losses.extend(
+                            phase_omissions(
+                                f"{path}.content[{index}].output[{c_idx}].phase",
+                                inner.phase,
+                            )
+                        )
                     elif isinstance(inner, ImageBlock):
                         part, img_loss = encode_image_block(inner.media_type, inner.data, inner.url, f"{path}.content[{index}].output[{c_idx}]")
                         if img_loss is not None: losses.append(img_loss)
@@ -1101,6 +1115,12 @@ def encode_user_message(
                         "or function_call items",
                         )
                     )
+                losses.extend(
+                    phase_omissions(
+                        f"{path}.content[{index}].content[{c_idx}].phase",
+                        inner.phase,
+                    )
+                )
             elif isinstance(inner, AudioBlock):
                 encoded_audio = _encode_audio_part(
                     inner,
@@ -1138,16 +1158,24 @@ def encode_user_message(
         )
 
     if normal or not results:
-        content, c_losses = encode_user_content(
-            normal, normal_positions, f"{path}.content", official_audio_output
-        )
-        items.append(
-            {
-                "role": ROLE_USER,
-                "content": content,
-            }
-        )
-        losses.extend(c_losses)
+        groups: list[tuple[str | None, list[Block], list[int]]] = []
+        for block, position in zip(normal, normal_positions, strict=True):
+            phase = (block.phase or None) if isinstance(block, (TextBlock, RefusalBlock)) else None
+            if not groups or groups[-1][0] != phase:
+                groups.append((phase, [], []))
+            groups[-1][1].append(block)
+            groups[-1][2].append(position)
+        if not groups:
+            groups.append((None, [], []))
+        for phase, blocks, positions in groups:
+            content, c_losses = encode_user_content(
+                blocks, positions, f"{path}.content", official_audio_output
+            )
+            item: dict[str, Any] = {"role": ROLE_USER, "content": content}
+            if phase:
+                item["phase"] = phase
+            items.append(item)
+            losses.extend(c_losses)
 
     return items, losses
 
@@ -1158,16 +1186,18 @@ def encode_assistant_message(
 ) -> tuple[list[dict[str, Any]], list[Loss]]:
     reasoning_items: list[dict[str, Any]] = []
     cur_reasoning: dict[str, Any] | None = None
-    text_chunks: list[str] = []
-    has_text = False
-    has_refusal = False
-    parts: list[dict[str, Any]] = []
+    message_runs: list[tuple[str | None, list[dict[str, Any]]]] = []
     calls: list[dict[str, Any]] = []
     losses: list[Loss] = []
 
+    def append_part(phase: str | None, part: dict[str, Any]) -> None:
+        phase = phase or None
+        if not message_runs or message_runs[-1][0] != phase:
+            message_runs.append((phase, []))
+        message_runs[-1][1].append(part)
+
     for index, block in enumerate(blocks):
         if isinstance(block, RefusalBlock):
-            has_refusal = True
             if block.category:
                 losses.append(
                     loss(
@@ -1177,10 +1207,8 @@ def encode_assistant_message(
                         "Anthropic refusal category has no Responses equivalent",
                     )
                 )
-            parts.append({"type": "refusal", "refusal": block.refusal})
+            append_part(block.phase, {"type": "refusal", "refusal": block.refusal})
         elif isinstance(block, TextBlock):
-            text_chunks.append(block.text)
-            has_text = True
             if block.signature:
                 losses.append(
                     loss(
@@ -1191,7 +1219,7 @@ def encode_assistant_message(
                         "or function_call items",
                     )
                 )
-            parts.append({"type": PART_TYPE_OUTPUT_TEXT, "text": block.text})
+            append_part(block.phase, {"type": PART_TYPE_OUTPUT_TEXT, "text": block.text})
             if block.citations:
                 has_anthropic = any(c.source != "openai" for c in block.citations)
                 has_openai = any(c.source == "openai" for c in block.citations)
@@ -1247,13 +1275,14 @@ def encode_assistant_message(
             if cur_reasoning is None:
                 cur_reasoning = {"summary": []}
                 reasoning_items.append(cur_reasoning)
-            cur_reasoning["summary"].append(
-                {
-                    "type": PART_TYPE_OUTPUT_TEXT,
-                    "text": block.thinking,
-                    "annotations": [],
-                }
-            )
+            if block.kind == "reasoning_text":
+                cur_reasoning.setdefault("content", []).append(
+                    {"type": "reasoning_text", "text": block.thinking}
+                )
+            else:
+                cur_reasoning["summary"].append(
+                    {"type": PART_TYPE_OUTPUT_TEXT, "text": block.thinking, "annotations": []}
+                )
             if block.signature:
                 losses.append(
                     loss(
@@ -1325,18 +1354,19 @@ def encode_assistant_message(
     items: list[dict[str, Any]] = []
     for r_item in reasoning_items:
         item_dict = {"type": ITEM_TYPE_REASONING, "summary": r_item["summary"]}
+        if "content" in r_item:
+            item_dict["content"] = r_item["content"]
         if "encrypted_content" in r_item:
             item_dict["encrypted_content"] = r_item["encrypted_content"]
         items.append(item_dict)
-    if has_refusal:
-        items.append({"role": ROLE_ASSISTANT, "content": parts})
-    elif has_text or (not blocks and not reasoning_items):
-        items.append(
-            {
-                "role": ROLE_ASSISTANT,
-                "content": "".join(text_chunks),
-            }
-        )
+    if not message_runs and not blocks and not reasoning_items:
+        message_runs.append((None, []))
+    for phase, parts in message_runs:
+        content = parts if any(part["type"] == "refusal" for part in parts) else "".join(part["text"] for part in parts)
+        item_dict = {"role": ROLE_ASSISTANT, "content": content}
+        if phase:
+            item_dict["phase"] = phase
+        items.append(item_dict)
     items.extend(calls)
     return items, losses
 

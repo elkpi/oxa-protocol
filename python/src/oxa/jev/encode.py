@@ -9,6 +9,12 @@ from decimal import Decimal
 from typing import Any
 
 from oxa.ir import Loss
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import (
+    phase_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
 
 from oxa.jev.constants import (
     INSTRUCTION_TEMPLATE,
@@ -312,9 +318,21 @@ def _state_from_ir(
     expected = {identifier: q["type"] for identifier, q in questions.items()}
     losses: list[Loss] = []
     for index, message in enumerate(request.messages):
+        for block_index, block in enumerate(message.content):
+            validate_block_standard_fields(
+                block, f"messages[{index}].content[{block_index}]"
+            )
         if message.role == "user" and _is_derived_question_rendering(
             message.content, expected
         ):
+            for block_index, block in enumerate(message.content):
+                if getattr(block, "type", "") == "text":
+                    losses.extend(
+                        phase_omissions(
+                            f"messages[{index}].content[{block_index}].phase",
+                            block.phase,
+                        )
+                    )
             continue
         losses.append(
             _loss_unsupported(
@@ -552,9 +570,14 @@ def encode_response(
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Parses the aggregated model output back into typed answers
     (spec/17 §4.1)."""
+    try:
+        validate_usage(resp.usage)
+    except CodecError as exc:
+        raise _fail(str(exc)) from exc
     losses: list[Loss] = []
     texts: list[str] = []
     for index, block in enumerate(resp.content):
+        validate_block_standard_fields(block, f"content[{index}]")
         if getattr(block, "type", "") == "text":
             if block.signature:
                 losses.append(
@@ -564,6 +587,9 @@ def encode_response(
                         "Jev answers carry no text signature",
                     )
                 )
+            losses.extend(
+                phase_omissions(f"content[{index}].phase", block.phase)
+            )
             texts.append(block.text)
         else:
             losses.append(

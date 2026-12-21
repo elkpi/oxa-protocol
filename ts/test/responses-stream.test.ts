@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   ResponsesStreamDecoder,
   ResponsesStreamEncoder,
+  type ResponsesOutputItem,
   type ResponsesStreamEvent,
 } from "../src/openai/responses/index.js";
 import { responses } from "../src/index.js";
@@ -782,6 +783,19 @@ test("absorbs only each skipped unit's own payload", () => {
     () =>
       openSummary.feedJSON(
         JSON.stringify({
+          type: "response.content_part.added",
+          output_index: 0,
+          item_id: "reason",
+          content_index: 0,
+          part: { type: "reasoning_text", text: "" },
+        }),
+      ),
+    /part still open/,
+  );
+  assert.throws(
+    () =>
+      openSummary.feedJSON(
+        JSON.stringify({
           type: "response.output_item.done",
           output_index: 0,
           item: {
@@ -1542,6 +1556,221 @@ test("rejects duplicate reasoning summary text.done", () => {
       }),
     { code: "stream-lifecycle" },
   );
+});
+
+test("rejects mismatched reasoning text.done and snapshots", () => {
+  const summary = new ResponsesStreamDecoder();
+  summary.Feed(created("resp_summary_mismatch", "o3-mini"));
+  summary.Feed({
+    type: "response.output_item.added",
+    output_index: 0,
+    item: { type: "reasoning", id: "rs", summary: [] },
+  });
+  summary.Feed({
+    type: "response.reasoning_summary_part.added",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    part: { type: "summary_text", text: "" },
+  });
+  summary.Feed({
+    type: "response.reasoning_summary_text.delta",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    delta: "sum",
+  });
+  assert.throws(
+    () =>
+      summary.Feed({
+        type: "response.reasoning_summary_text.done",
+        item_id: "rs",
+        output_index: 0,
+        content_index: 0,
+        text: "other",
+      }),
+    { code: "stream-lifecycle" },
+  );
+
+  const content = new ResponsesStreamDecoder();
+  content.Feed(created("resp_content_mismatch", "o3-mini"));
+  content.Feed({
+    type: "response.output_item.added",
+    output_index: 0,
+    item: { type: "reasoning", id: "rs", summary: [] },
+  });
+  content.Feed({
+    type: "response.content_part.added",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    part: { type: "reasoning_text", text: "" },
+  });
+  content.Feed({
+    type: "response.reasoning_text.delta",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    delta: "step",
+  });
+  assert.throws(
+    () =>
+      content.Feed({
+        type: "response.reasoning_text.done",
+        item_id: "rs",
+        output_index: 0,
+        content_index: 0,
+        text: "other",
+      }),
+    { code: "stream-lifecycle" },
+  );
+  content.Feed({
+    type: "response.reasoning_text.done",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    text: "step",
+  });
+  content.Feed({
+    type: "response.content_part.done",
+    item_id: "rs",
+    output_index: 0,
+    content_index: 0,
+    part: { type: "reasoning_text", text: "step" },
+  });
+  assert.throws(
+    () =>
+      content.Feed({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          type: "reasoning",
+          id: "rs",
+          status: "completed",
+          content: [{ type: "reasoning_text", text: "changed" }],
+        },
+      }),
+    { code: "stream-lifecycle" },
+  );
+
+  const terminal = new ResponsesStreamDecoder();
+  [
+    created("resp_terminal_mismatch", "o3-mini"),
+    {
+      type: "response.output_item.added" as const,
+      output_index: 0,
+      item: { type: "reasoning", id: "rs", summary: [] },
+    },
+    {
+      type: "response.content_part.added" as const,
+      item_id: "rs",
+      output_index: 0,
+      content_index: 0,
+      part: { type: "reasoning_text" as const, text: "" },
+    },
+    {
+      type: "response.reasoning_text.delta" as const,
+      item_id: "rs",
+      output_index: 0,
+      content_index: 0,
+      delta: "step",
+    },
+    {
+      type: "response.reasoning_text.done" as const,
+      item_id: "rs",
+      output_index: 0,
+      content_index: 0,
+      text: "step",
+    },
+    {
+      type: "response.content_part.done" as const,
+      item_id: "rs",
+      output_index: 0,
+      content_index: 0,
+      part: { type: "reasoning_text" as const, text: "step" },
+    },
+    {
+      type: "response.output_item.done" as const,
+      output_index: 0,
+      item: {
+        type: "reasoning",
+        id: "rs",
+        status: "completed",
+        content: [{ type: "reasoning_text" as const, text: "step" }],
+      },
+    },
+  ].forEach((event) => terminal.Feed(event));
+  assert.throws(
+    () =>
+      terminal.Feed({
+        type: "response.completed",
+        response: {
+          id: "resp_terminal_mismatch",
+          object: "response",
+          status: "completed",
+          model: "o3-mini",
+          output: [
+            {
+              type: "reasoning",
+              id: "rs",
+              status: "completed",
+              content: [{ type: "reasoning_text", text: "changed" }],
+            },
+          ],
+          usage: { input_tokens: 0n, output_tokens: 0n, total_tokens: 0n },
+        },
+      }),
+    { code: "stream-lifecycle" },
+  );
+});
+
+test("records snapshot-only reasoning parts without duplicating terminal losses", () => {
+  const decoder = new ResponsesStreamDecoder();
+  [
+    created("resp_snapshot_only", "o3-mini"),
+    {
+      type: "response.output_item.added" as const,
+      output_index: 0,
+      item: { type: "reasoning", id: "rs", summary: [] },
+    },
+    {
+      type: "response.output_item.done" as const,
+      output_index: 0,
+      item: {
+        type: "reasoning",
+        id: "rs",
+        status: "completed",
+        summary: [{ type: "summary_text" as const, text: "only" }],
+      },
+    },
+    {
+      type: "response.completed" as const,
+      response: {
+        id: "resp_snapshot_only",
+        object: "response",
+        status: "completed",
+        model: "o3-mini",
+        output: [
+          {
+            type: "reasoning",
+            id: "rs",
+            status: "completed",
+            summary: [{ type: "summary_text" as const, text: "only" }],
+          },
+        ],
+        usage: { input_tokens: 0n, output_tokens: 0n, total_tokens: 0n },
+      },
+    },
+  ].forEach((event) => decoder.Feed(event));
+  assert.deepEqual(decoder.Losses(), [
+    {
+      path: "output[0].summary[0]",
+      field: "type",
+      reason: "unsupported-semantic",
+      detail:
+        "Responses reasoning summary part appears only in the output item snapshot and is not decoded from the stream",
+    },
+  ]);
 });
 
 test("preserves terminal reasoning and cache usage details", () => {
@@ -2477,5 +2706,214 @@ test("stream usage detail validation precedes the terminal commit", () => {
   assert.equal(
     events[0]?.type === "message_delta" && events[0].usage.input_tokens,
     0n,
+  );
+});
+
+test("encodes encrypted-only reasoning item without empty summary", () => {
+  const encoder = new ResponsesStreamEncoder();
+  const events: Event[] = [
+    { type: "message_start", id: "r", model: "m" },
+    {
+      type: "content_block_start",
+      index: 0,
+      block: { type: "encrypted_content", data: "cipher" },
+    },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      stop_reason: "end_turn",
+      usage: { input_tokens: 1n, output_tokens: 1n },
+    },
+    { type: "message_done" },
+  ];
+  const emitted = events.flatMap((event) => encoder.Apply(event).value);
+  const added = emitted.find(
+    (event) => event.type === "response.output_item.added",
+  );
+  assert.deepEqual(added?.item, {
+    type: "reasoning",
+    id: "rs_abc123",
+    status: "in_progress",
+  });
+});
+
+test("deduplicates a late done phase and validates terminal agreement", () => {
+  const prelude: ResponsesStreamEvent[] = [
+    created("r", "m"),
+    {
+      type: "response.output_item.added" as const,
+      output_index: 0,
+      item: { type: "message", id: "msg", role: "assistant", content: [] },
+    },
+    {
+      type: "response.content_part.added" as const,
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: { type: "output_text" as const, text: "", annotations: [] },
+    },
+    {
+      type: "response.output_text.done" as const,
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      text: "",
+    },
+    {
+      type: "response.content_part.done" as const,
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: { type: "output_text" as const, text: "", annotations: [] },
+    },
+    {
+      type: "response.output_item.done" as const,
+      output_index: 0,
+      item: {
+        type: "message",
+        id: "msg",
+        role: "assistant",
+        status: "completed",
+        phase: "final_answer",
+        content: [{ type: "output_text" as const, text: "", annotations: [] }],
+      },
+    },
+  ];
+  const terminal = (phase: string): ResponsesStreamEvent => ({
+    type: "response.completed",
+    response: {
+      id: "r",
+      object: "response",
+      status: "completed",
+      model: "m",
+      output: [
+        {
+          type: "message",
+          id: "msg",
+          role: "assistant",
+          status: "completed",
+          phase,
+          content: [{ type: "output_text", text: "", annotations: [] }],
+        },
+      ],
+      usage: { input_tokens: 0n, output_tokens: 0n, total_tokens: 0n },
+    },
+  });
+  const decode = (events: readonly ResponsesStreamEvent[]) => {
+    const decoder = new ResponsesStreamDecoder();
+    for (const event of events) decoder.Feed(event);
+    return decoder;
+  };
+  const same = decode([...prelude, terminal("final_answer")]);
+  assert.deepEqual(
+    same.Losses().map((loss) => [loss.path, loss.field, loss.reason]),
+    [["output[0].phase", "phase", "unsupported-semantic"]],
+  );
+  assert.throws(() => decode([...prelude, terminal("commentary")]), OxaError);
+});
+
+test("validates stream phase lifecycle and snapshot variants", () => {
+  const messageItem = (
+    phase: string | null | undefined,
+    inProgress: boolean,
+  ): ResponsesOutputItem => ({
+    type: "message",
+    id: "msg",
+    role: "assistant",
+    status: inProgress ? "in_progress" : "completed",
+    ...(phase === undefined ? {} : { phase }),
+    content: inProgress
+      ? []
+      : [{ type: "output_text", text: "", annotations: [] }],
+  });
+  const events = (
+    addedPhase: string | null | undefined,
+    donePhase: string | null | undefined,
+    terminalPhase: string | null | undefined,
+    terminalHasMessage = true,
+  ): ResponsesStreamEvent[] => [
+    created("r", "m"),
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: messageItem(addedPhase, true),
+    },
+    {
+      type: "response.content_part.added",
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: { type: "output_text", text: "", annotations: [] },
+    },
+    {
+      type: "response.output_text.done",
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      text: "",
+    },
+    {
+      type: "response.content_part.done",
+      output_index: 0,
+      item_id: "msg",
+      content_index: 0,
+      part: { type: "output_text", text: "", annotations: [] },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: messageItem(donePhase, false),
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "r",
+        object: "response",
+        status: "completed",
+        model: "m",
+        output: terminalHasMessage ? [messageItem(terminalPhase, false)] : [],
+        usage: { input_tokens: 0n, output_tokens: 0n, total_tokens: 0n },
+      },
+    },
+  ];
+  const decode = (stream: readonly ResponsesStreamEvent[]) => {
+    const decoder = new ResponsesStreamDecoder();
+    for (const event of stream) decoder.Feed(event);
+    return decoder;
+  };
+  const lossTriples = (stream: readonly ResponsesStreamEvent[]) =>
+    decode(stream)
+      .Losses()
+      .map((loss) => [loss.path, loss.field, loss.reason]);
+
+  assert.deepEqual(
+    decode(events("commentary", "commentary", "commentary")).Losses(),
+    [],
+  );
+  assert.deepEqual(
+    lossTriples(events("draft", "final_answer", undefined, false)),
+    [
+      ["output[0].phase", "phase", "unmapped-value"],
+      ["output[0].phase", "phase", "unsupported-semantic"],
+    ],
+  );
+  assert.deepEqual(lossTriples(events(undefined, "draft", "draft")), [
+    ["output[0].phase", "phase", "unmapped-value"],
+  ]);
+  assert.deepEqual(
+    lossTriples(events(undefined, "final_answer", "final_answer")),
+    [["output[0].phase", "phase", "unsupported-semantic"]],
+  );
+  assert.throws(
+    () => decode(events(undefined, "final_answer", "commentary")),
+    OxaError,
+  );
+  assert.throws(
+    () => decode(events("commentary", undefined, "commentary")),
+    OxaError,
+  );
+  assert.throws(
+    () => decode(events("commentary", "commentary", undefined)),
+    OxaError,
   );
 });

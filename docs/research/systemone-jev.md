@@ -146,7 +146,7 @@ Jev 是**客户端侧**协议（agent 发起 Jev 形状请求），openai/anthro
 - `spec/01-intermediate-representation.md` §3.7.1（`ResponseFormat` 三变体，schema verbatim，INV-1）
 - `spec/12-mapping-anthropic-messages.md` N-AN-12（Anthropic `output_config.format` ↔ `Params.ResponseFormat`）
 - `go/ir/request.go` `Params.ResponseFormat` 字段
-- `docs/research/docs/research/protocol-gaps.md`（单脸不扩 IR 的惯例依据）
+- `docs/research/protocol-gaps.md`（单脸不扩 IR 的惯例依据）
 
 ## 附录 A：共识决策记录（grilling，2026-11-07）
 

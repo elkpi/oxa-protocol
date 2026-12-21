@@ -418,7 +418,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 100);
+        CHECK(r->executed == vector_file_count("chatcompletions", "nonstream"));
     }
 
     // 2. Anthropic nonstream
@@ -431,7 +431,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 154);
+        CHECK(r->executed == vector_file_count("anthropic", "nonstream"));
     }
 
     // 3. Responses nonstream
@@ -457,7 +457,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 19);
+        CHECK(r->executed == vector_file_count("jev", "nonstream"));
     }
 
     // 4b. Google Gemini nonstream
@@ -471,7 +471,7 @@ int main() {
             }
         }
         CHECK(r->failures.empty());
-        CHECK(r->executed == 59);
+        CHECK(r->executed == vector_file_count("gemini", "nonstream"));
     }
 
     // 5. Cross-protocol nonstream

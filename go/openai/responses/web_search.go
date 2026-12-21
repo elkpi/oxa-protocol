@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -73,6 +74,22 @@ func (item *InputItem) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*item = InputItem(decoded)
+	if header.Type == ItemTypeReasoning {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if raw, ok := fields["content"]; ok {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) > 0 && string(trimmed) != "null" {
+				var parts []OutputContent
+				if err := json.Unmarshal(trimmed, &parts); err != nil {
+					return fmt.Errorf("responses: reasoning content must be an array: %w", err)
+				}
+				item.Content = parts
+			}
+		}
+	}
 	if header.Type == ItemTypeAdditionalTools {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(data, &fields); err != nil {

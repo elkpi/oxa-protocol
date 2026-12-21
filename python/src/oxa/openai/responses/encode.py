@@ -50,7 +50,6 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
 )
 from oxa.ir.native import omitted_native_request_losses
 from oxa.ir.codec import validate_citation
@@ -79,7 +78,12 @@ from oxa.openai.responses.constants import (
     TOOL_TYPE_FUNCTION,
     TOOL_TYPE_CUSTOM,
 )
-from oxa.openai.responses.decode import _derived_total
+from oxa.ir.standard_fields import (
+    phase_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
+from oxa.openai.responses.standard_fields import encode_usage
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
     encode_assistant_message,
@@ -345,6 +349,9 @@ def encode_request(
         )
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
+    for message_index, message in enumerate(req.messages):
+        for block_index, block in enumerate(message.content):
+            validate_block_standard_fields(block, f"messages[{message_index}].content[{block_index}]")
     losses: list[Loss] = []
 
     model = req.model
@@ -476,6 +483,7 @@ def encode_request(
         len(req.system) == 0
         and len(items) == 1
         and items[0].get("role") == ROLE_USER
+        and not items[0].get("phase")
         and isinstance(items[0].get("content"), str)
     ):
         out["input"] = items[0]["content"]
@@ -655,17 +663,25 @@ def encode_response(
     table: Table | None = None,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Converts an IR response to a Responses wire response (IR → face)."""
+    validate_usage(resp.usage)
     losses: list[Loss] = []
     reasoning_items: list[dict[str, Any]] = []
     cur_reasoning: dict[str, Any] | None = None
-    text_parts: list[dict[str, Any]] = []
+    message_runs: list[tuple[str | None, list[dict[str, Any]]]] = []
     calls: list[dict[str, Any]] = []
     apc_index = 0
     apco_index = 0
     refusal_msg: str | None = None
     compaction_output: list[dict[str, Any]] = []
 
+    def append_part(phase: str | None, part: dict[str, Any]) -> None:
+        phase = phase or None
+        if not message_runs or message_runs[-1][0] != phase:
+            message_runs.append((phase, []))
+        message_runs[-1][1].append(part)
+
     for index, block in enumerate(resp.content):
+        validate_block_standard_fields(block, f"content[{index}]")
         if isinstance(block, RefusalBlock):
             if block.category:
                 losses.append(
@@ -676,10 +692,7 @@ def encode_response(
                         "Anthropic refusal category has no Responses equivalent",
                     )
                 )
-            text_parts.append({
-                "type": "refusal",
-                "refusal": block.refusal,
-            })
+            append_part(block.phase, {"type": "refusal", "refusal": block.refusal})
             if not refusal_msg:
                 refusal_msg = block.refusal
         elif isinstance(block, TextBlock):
@@ -718,7 +731,7 @@ def encode_response(
             }
             if block.logprobs:
                 text_part["logprobs"] = json.loads(block.logprobs)
-            text_parts.append(text_part)
+            append_part(block.phase, text_part)
         elif isinstance(block, RedactedThinkingBlock):
             losses.append(
                 loss(
@@ -753,13 +766,14 @@ def encode_response(
             if cur_reasoning is None:
                 cur_reasoning = {"summary": []}
                 reasoning_items.append(cur_reasoning)
-            cur_reasoning["summary"].append(
-                {
-                    "type": PART_TYPE_OUTPUT_TEXT,
-                    "text": block.thinking,
-                    "annotations": [],
-                }
-            )
+            if block.kind == "reasoning_text":
+                cur_reasoning.setdefault("content", []).append(
+                    {"type": "reasoning_text", "text": block.thinking}
+                )
+            else:
+                cur_reasoning["summary"].append(
+                    {"type": PART_TYPE_OUTPUT_TEXT, "text": block.thinking, "annotations": []}
+                )
             if block.signature:
                 losses.append(
                     loss(
@@ -848,6 +862,12 @@ def encode_response(
                 for c_idx, inner in enumerate(block.output):
                     if isinstance(inner, TextBlock):
                         output.append({"type": "input_text", "text": inner.text})
+                        losses.extend(
+                            phase_omissions(
+                                f"content[{index}].output[{c_idx}].phase",
+                                inner.phase,
+                            )
+                        )
                     elif isinstance(inner, ImageBlock):
                         part, img_loss = encode_image_block(inner.media_type, inner.data, inner.url, f"content[{index}].output[{c_idx}]")
                         if img_loss is not None: losses.append(img_loss)
@@ -866,30 +886,31 @@ def encode_response(
             )
 
     output = list(calls)
-    if text_parts or (not resp.content and not reasoning_items):
-        output.insert(
-            0,
-            {
-                "type": ITEM_TYPE_MESSAGE,
-                "id": "msg_abc123",
-                "status": STATUS_COMPLETED,
-                "role": ROLE_ASSISTANT,
-                "content": text_parts if text_parts else [
-                    {
-                        "type": PART_TYPE_OUTPUT_TEXT,
-                        "text": "",
-                        "annotations": [],
-                    }
-                ],
-            },
-        )
+    if not message_runs and not resp.content and not reasoning_items:
+        message_runs.append((None, [{"type": PART_TYPE_OUTPUT_TEXT, "text": "", "annotations": []}]))
+    message_items = []
+    for index, (phase, parts) in enumerate(message_runs):
+        item = {
+            "type": ITEM_TYPE_MESSAGE,
+            "id": f"msg_abc{123 + 333 * index:03d}",
+            "status": STATUS_COMPLETED,
+            "role": ROLE_ASSISTANT,
+            "content": parts,
+        }
+        if phase:
+            item["phase"] = phase
+        message_items.append(item)
+    output = message_items + output
     for n in range(len(reasoning_items) - 1, -1, -1):
         item = reasoning_items[n]
         item_dict = {
             "type": ITEM_TYPE_REASONING,
             "id": f"rs_abc{123 + n}",
-            "summary": item["summary"],
         }
+        if item["summary"]:
+            item_dict["summary"] = item["summary"]
+        if "content" in item:
+            item_dict["content"] = item["content"]
         if "encrypted_content" in item:
             item_dict["encrypted_content"] = item["encrypted_content"]
         output.insert(0, item_dict)
@@ -925,21 +946,7 @@ def encode_response(
     if table is not None:
         model = table.map(model)
 
-    usage: dict[str, Any] = {
-        "input_tokens": resp.usage.input_tokens,
-        "output_tokens": resp.usage.output_tokens,
-        "total_tokens": _derived_total(
-            resp.usage.input_tokens, resp.usage.output_tokens
-        ),
-    }
-    if resp.usage.input_tokens_details is not None:
-        usage["input_tokens_details"] = {
-            "cached_tokens": resp.usage.input_tokens_details.cached_tokens
-        }
-    if resp.usage.output_tokens_details is not None:
-        usage["output_tokens_details"] = {
-            "reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens
-        }
+    usage = encode_usage(resp.usage)
 
     out: dict[str, Any] = {
         "id": resp.id,

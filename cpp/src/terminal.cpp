@@ -10,16 +10,6 @@
 #include <vector>
 
 namespace oxa::ir {
-namespace {
-
-Status check_usage_count(std::int64_t value, std::string_view path) {
-    if (value < 0) {
-        return invalid_argument(std::string(path) + " must be a non-negative integer");
-    }
-    return ok_status();
-}
-
-}  // namespace
 
 ToolCallPresence classify_tool_calls(const std::vector<Block>& blocks) {
     ToolCallPresence presence;
@@ -69,28 +59,6 @@ Status validate_terminal(const Terminal& terminal, std::string_view stop_reason)
         return invalid_argument("ir: terminal category \"" + terminal.category +
                                 "\" does not match stop reason \"" +
                                 std::string(stop_reason) + "\"");
-    }
-    return ok_status();
-}
-
-Status validate_usage(const Usage& usage) {
-    OXA_RETURN_IF_ERROR(check_usage_count(usage.input_tokens, "usage.input_tokens"));
-    OXA_RETURN_IF_ERROR(check_usage_count(usage.output_tokens, "usage.output_tokens"));
-    if (usage.cache_read_input_tokens.has_value()) {
-        OXA_RETURN_IF_ERROR(
-            check_usage_count(*usage.cache_read_input_tokens, "usage.cache_read_input_tokens"));
-    }
-    if (usage.cache_creation_input_tokens.has_value()) {
-        OXA_RETURN_IF_ERROR(check_usage_count(*usage.cache_creation_input_tokens,
-                                              "usage.cache_creation_input_tokens"));
-    }
-    if (usage.input_tokens_details.has_value()) {
-        OXA_RETURN_IF_ERROR(check_usage_count(usage.input_tokens_details->cached_tokens,
-                                              "usage.input_tokens_details.cached_tokens"));
-    }
-    if (usage.output_tokens_details.has_value()) {
-        OXA_RETURN_IF_ERROR(check_usage_count(usage.output_tokens_details->reasoning_tokens,
-                                              "usage.output_tokens_details.reasoning_tokens"));
     }
     return ok_status();
 }

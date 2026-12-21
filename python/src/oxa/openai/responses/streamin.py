@@ -19,12 +19,10 @@ from oxa.ir import (
     ContentBlockStop,
     Event,
     InputJsonDelta,
-    InputTokensDetails,
     Loss,
     MessageDelta,
     MessageDone,
     MessageStart,
-    OutputTokensDetails,
     TextBlock,
     TextDelta,
     ThinkingBlock,
@@ -32,7 +30,6 @@ from oxa.ir import (
     ToolUseBlock,
     CompactionItemBlock,
     WebSearchCallBlock,
-    Usage,
     Terminal,
     STOP_REFUSAL,
 )
@@ -56,15 +53,20 @@ from oxa.openai.responses.constants import (
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE,
     ITEM_TYPE_FUNCTION_CALL,
     ITEM_TYPE_CUSTOM_TOOL_CALL,
     ITEM_TYPE_FUNCTION_CALL_OUTPUT,
     ITEM_TYPE_MESSAGE,
     ITEM_TYPE_REASONING,
     PART_TYPE_OUTPUT_TEXT,
+    PART_TYPE_REASONING_TEXT,
+    PART_TYPE_SUMMARY_TEXT,
     ROLE_ASSISTANT,
 )
-from oxa.openai.responses.decode import _usage_count, _usage_details, _usage_total, decode_status, derive_terminal
+from oxa.openai.responses.decode import decode_status, derive_terminal
+from oxa.openai.responses.standard_fields import decode_message_phase, decode_usage
 from oxa.openai.responses.normalize import (
     decode_apply_patch_call_status,
     decode_apply_patch_operation,
@@ -105,6 +107,22 @@ class _StreamApplyPatchResult:
     output: str | None = None
 
 
+@dataclass(slots=True)
+class _PhaseState:
+    phase: str = ""
+    set: bool = False
+    unknown_reported: bool = False
+    late_reported: bool = False
+
+
+@dataclass(slots=True)
+class _PendingSkippedPart:
+    output_index: int
+    member: str
+    index: int
+    part_type: str
+
+
 class StreamDecoder:
     """Incrementally converts an OpenAI Responses event stream into IR events."""
 
@@ -123,6 +141,12 @@ class StreamDecoder:
         "_skipped_call_id",
         "_output_index",
         "_next_content_index",
+        "_next_summary_index",
+        "_active_member",
+        "_item_phase",
+        "_item_phases",
+        "_reasoning_parts_seen",
+        "_reasoning_parts",
         "_function_call",
         "_custom_tool_call",
         "_apply_patch_call",
@@ -161,6 +185,12 @@ class StreamDecoder:
         self._skipped_call_id = ""
         self._output_index = 0
         self._next_content_index = 0
+        self._next_summary_index = 0
+        self._active_member = ""
+        self._item_phase = ""
+        self._item_phases: dict[int, _PhaseState] = {}
+        self._reasoning_parts_seen = False
+        self._reasoning_parts: dict[int, dict[tuple[str, int], str]] = {}
         self._function_call: _StreamFunctionCall | None = None
         self._custom_tool_call: _StreamCustomToolCall | None = None
         self._apply_patch_call: _StreamApplyPatchCall | None = None
@@ -178,7 +208,7 @@ class StreamDecoder:
         # N-S-3).
         self._item_identities: dict[int, tuple[str, str]] = {}
         self._skipped_items: set[int] = set()
-        self._skipped_parts: dict[int, dict[int, tuple[str, str]]] = {}
+        self._skipped_parts: dict[int, dict[tuple[str, int], str]] = {}
         self._block_index = 0
         self._content_index = 0
         self._text_done = False
@@ -200,6 +230,198 @@ class StreamDecoder:
             return None
         part = parts[index]
         return part if isinstance(part, dict) else None
+
+    def _add_skipped_part_record(
+        self, output_index: int, member: str, index: int, part_type: str
+    ) -> None:
+        self._skipped_parts.setdefault(output_index, {})[(member, index)] = part_type
+
+    def _record_skipped_part(
+        self, output_index: int, index: int, member: str, part_type: str
+    ) -> None:
+        self._skipped_part = True
+        self._open_skipped_member = member
+        self._add_skipped_part_record(output_index, member, index, part_type)
+
+    def _record_reasoning_part(
+        self,
+        output_index: int,
+        content_index: int,
+        member: str,
+        text: str,
+    ) -> None:
+        self._reasoning_parts.setdefault(output_index, {})[
+            (member, content_index)
+        ] = text
+
+    def _append_reasoning_part_text(
+        self, output_index: int, content_index: int, member: str, delta: str
+    ) -> None:
+        parts = self._reasoning_parts.get(output_index)
+        if parts is None:
+            return
+        key = (member, content_index)
+        if key not in parts:
+            return
+        parts[key] += delta
+
+    def _reasoning_part_text(
+        self, output_index: int, content_index: int, member: str
+    ) -> str | None:
+        parts = self._reasoning_parts.get(output_index)
+        if parts is None:
+            return None
+        return parts.get((member, content_index))
+
+    def _phase_state(self, output_index: int) -> _PhaseState:
+        return self._item_phases.get(output_index, _PhaseState())
+
+    def _set_phase_state(self, output_index: int, state: _PhaseState) -> None:
+        self._item_phases[output_index] = state
+
+    def _terminal_snapshot_counts(self, response: dict[str, Any]) -> dict[tuple[str, str], int]:
+        counts: dict[tuple[str, str], int] = {}
+        output = response.get("output")
+        if not isinstance(output, list):
+            return counts
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            item_id = item.get("id", "")
+            kind = item.get("type")
+            if isinstance(item_id, str) and item_id and isinstance(kind, str):
+                key = (item_id, kind)
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    @staticmethod
+    def _reasoning_part_type_recognized(member: str, part_type: Any) -> bool:
+        if member == "summary":
+            return part_type in (PART_TYPE_OUTPUT_TEXT, PART_TYPE_SUMMARY_TEXT)
+        if member == "content":
+            return part_type == PART_TYPE_REASONING_TEXT
+        return False
+
+    def _inspect_reasoning_snapshot(
+        self,
+        item: dict[str, Any],
+        output_index: int,
+        prefix: str,
+        snapshot_label: str,
+    ) -> tuple[list[Loss], list[_PendingSkippedPart]]:
+        losses: list[Loss] = []
+        pending: list[_PendingSkippedPart] = []
+        delivered = self._reasoning_parts.get(output_index, {})
+        skipped = self._skipped_parts.get(output_index, {})
+        for member in ("summary", "content"):
+            parts = item.get(member)
+            if parts is None:
+                parts = []
+            if not isinstance(parts, list):
+                raise ValueError(f"responses: {prefix}.{member} must be an array")
+            for index, part in enumerate(parts):
+                if not isinstance(part, dict):
+                    raise ValueError(f"responses: {prefix}.{member}[{index}] must be an object")
+                key = (member, index)
+                if key in skipped:
+                    continue
+                part_type = part.get("type", "")
+                if key in delivered:
+                    if (
+                        not self._reasoning_part_type_recognized(member, part_type)
+                        or part.get("text", "") != delivered[key]
+                    ):
+                        raise ValueError(
+                            f"responses: {prefix}.{member}[{index}] does not match the streamed reasoning {member}"
+                        )
+                    continue
+                losses.append(
+                    loss(
+                        f"{prefix}.{member}[{index}]",
+                        "type",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        f"Responses reasoning {member} part appears only in the {snapshot_label} and is not decoded from the stream",
+                    )
+                )
+                pending.append(
+                    _PendingSkippedPart(
+                        output_index=output_index,
+                        member=member,
+                        index=index,
+                        part_type=str(part_type),
+                    )
+                )
+        return losses, pending
+
+    def _terminal_message_phase_losses(self, response: dict[str, Any]) -> list[Loss]:
+        output = response.get("output")
+        if not isinstance(output, list) or not output:
+            return []
+        identities = self._streamed_identities()
+        snapshot_counts = self._terminal_snapshot_counts(response)
+        losses: list[Loss] = []
+        for position, item in enumerate(output):
+            if not isinstance(item, dict) or item.get("type") != ITEM_TYPE_MESSAGE:
+                continue
+            streamed_index = self._streamed_output_index(identities, snapshot_counts, item)
+            matched = streamed_index is not None
+            state = self._phase_state(streamed_index) if streamed_index is not None else _PhaseState()
+            phase_raw = item.get("phase")
+            if phase_raw is None:
+                if matched and state.set:
+                    raise ValueError(
+                        f"responses: terminal message phase is absent but streamed item had {state.phase!r}"
+                    )
+                continue
+            phase, phase_losses = decode_message_phase(
+                phase_raw, f"response.output[{position}]"
+            )
+            if phase_losses and (not matched or not state.unknown_reported):
+                losses.extend(phase_losses)
+            if not phase or not matched:
+                continue
+            if state.set:
+                if state.phase != phase:
+                    raise ValueError(
+                        f"responses: terminal message phase {phase!r} does not match {state.phase!r}"
+                    )
+                continue
+            if not state.late_reported:
+                losses.append(
+                    loss(
+                        f"response.output[{position}].phase",
+                        "phase",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "Responses message phase arrived after content blocks were emitted",
+                    )
+                )
+        return losses
+
+    def _terminal_reasoning_part_losses(
+        self, response: dict[str, Any]
+    ) -> tuple[list[Loss], list[_PendingSkippedPart]]:
+        output = response.get("output")
+        if not isinstance(output, list) or not output:
+            return [], []
+        identities = self._streamed_identities()
+        snapshot_counts = self._terminal_snapshot_counts(response)
+        losses: list[Loss] = []
+        pending: list[_PendingSkippedPart] = []
+        for position, item in enumerate(output):
+            if not isinstance(item, dict) or item.get("type") != ITEM_TYPE_REASONING:
+                continue
+            streamed_index = self._streamed_output_index(identities, snapshot_counts, item)
+            if streamed_index is None:
+                continue
+            snapshot_losses, snapshot_pending = self._inspect_reasoning_snapshot(
+                item,
+                streamed_index,
+                f"response.output[{position}]",
+                "terminal response snapshot",
+            )
+            losses.extend(snapshot_losses)
+            pending.extend(snapshot_pending)
+        return losses, pending
 
     def _streamed_identities(self) -> dict[tuple[str, str], list[int]]:
         identities: dict[tuple[str, str], list[int]] = {}
@@ -248,9 +470,9 @@ class StreamDecoder:
                 return ("item",)
             item = ev.get("item")
             paths = []
-            for index, (member, part_type) in self._skipped_parts.get(output_index, {}).items():
+            for (member, index), part_type in self._skipped_parts.get(output_index, {}).items():
                 part = self._part_at(item, member, index)
-                if part is not None and part.get("type") == part_type:
+                if part is not None and part.get("type", "") == part_type:
                     paths.append(f"item.{member}[{index}]")
             return tuple(paths)
         if kind in (
@@ -262,9 +484,10 @@ class StreamDecoder:
             if output_index in self._skipped_items:
                 return ("part",)
             content_index = ev.get("content_index")
-            record = self._skipped_parts.get(output_index, {}).get(content_index)
+            member = "summary" if kind in (EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE) else "content"
+            record = self._skipped_parts.get(output_index, {}).get((member, content_index))
             part = ev.get("part")
-            if record is not None and isinstance(part, dict) and part.get("type") == record[1]:
+            if record is not None and isinstance(part, dict) and part.get("type", "") == record:
                 return ("part",)
             return ()
         if kind in (
@@ -297,9 +520,9 @@ class StreamDecoder:
                     if streamed in self._skipped_items:
                         paths.append(f"response.output[{position}]")
                         continue
-                    for index, (member, part_type) in self._skipped_parts.get(streamed, {}).items():
+                    for (member, index), part_type in self._skipped_parts.get(streamed, {}).items():
                         part = self._part_at(item, member, index)
-                        if part is not None and part.get("type") == part_type:
+                        if part is not None and part.get("type", "") == part_type:
                             paths.append(f"response.output[{position}].{member}[{index}]")
             return tuple(paths)
         return ()
@@ -318,10 +541,18 @@ class StreamDecoder:
 
         kind = ev.get("type", "")
 
+        if self._custom_tool_call is not None and (
+            kind.startswith("response.content_part.")
+            or kind.startswith("response.output_text.")
+            or kind.startswith("response.reasoning_summary_")
+            or kind.startswith("response.reasoning_text.")
+        ):
+            raise ValueError("responses: content event on custom tool item")
         if (self._apply_patch_call is not None or self._apply_patch_result is not None) and (
             kind.startswith("response.content_part.")
             or kind.startswith("response.output_text.")
             or kind.startswith("response.reasoning_summary_")
+            or kind.startswith("response.reasoning_text.")
             or kind.startswith("response.function_call_arguments.")
             or kind.startswith("response.custom_tool_call_input.")
         ):
@@ -360,10 +591,25 @@ class StreamDecoder:
             self._item_identities[out_idx] = (self._item_id, item_type)
             self._skipped_call_id = ""
             self._next_content_index = 0
+            self._next_summary_index = 0
+            self._active_member = ""
+            self._item_phase = ""
+            self._reasoning_parts_seen = False
             self._function_call = None
             self._custom_tool_call = None
 
             if item_type == ITEM_TYPE_MESSAGE and item.get("role") == ROLE_ASSISTANT:
+                state = _PhaseState()
+                if item.get("phase") is not None:
+                    phase, phase_losses = decode_message_phase(
+                        item.get("phase"), f"output[{out_idx}]"
+                    )
+                    self._losses.extend(phase_losses)
+                    self._item_phase = phase or ""
+                    state.phase = self._item_phase
+                    state.set = bool(self._item_phase)
+                    state.unknown_reported = bool(phase_losses)
+                self._set_phase_state(out_idx, state)
                 return []
             if item_type == ITEM_TYPE_REASONING:
                 return []
@@ -438,6 +684,7 @@ class StreamDecoder:
                 )
             self._next_content_index += 1
             self._content_index = content_index
+            self._active_member = "content"
 
             part = ev.get("part")
             if not isinstance(part, dict):
@@ -447,16 +694,48 @@ class StreamDecoder:
             if self._skipped_item:
                 self._skipped_part = True
                 self._open_skipped_member = "content"
+                if self._item_type == ITEM_TYPE_REASONING:
+                    self._reasoning_parts_seen = True
                 return []
+            if self._item_type == ITEM_TYPE_REASONING:
+                self._reasoning_parts_seen = True
+                if part.get("type") != PART_TYPE_REASONING_TEXT:
+                    part_type = str(part.get("type", ""))
+                    self._record_skipped_part(
+                        self._output_index, content_index, "content", part_type
+                    )
+                    self._losses.append(
+                        loss(
+                            f"output[{ev.get('output_index', -1)}].content[{content_index}]",
+                            "type",
+                            LOSS_UNSUPPORTED_SEMANTIC,
+                            f"Responses reasoning content type {part.get('type')!r} is not decoded in the Responses stream profile",
+                        )
+                    )
+                    return []
+                initial_text = part.get("text", "")
+                self._block_open = True
+                self._block_index = self._next_block_index
+                self._next_block_index += 1
+                self._text_done = False
+                self._record_reasoning_part(
+                    self._output_index, content_index, "content", initial_text
+                )
+                return [
+                    ContentBlockStart(
+                        index=self._block_index,
+                        block=ThinkingBlock(
+                            thinking=initial_text, kind="reasoning_text"
+                        ),
+                    )
+                ]
             if part.get("type") != PART_TYPE_OUTPUT_TEXT:
-                self._skipped_part = True
-                self._open_skipped_member = "content"
+                part_type = str(part.get("type", ""))
                 # The part is carried as the event's `part` member and, on the
                 # item snapshot, as `item.content[i]`; both absorb the unit's
                 # unmodeled members across its lifecycle (spec/20 N-S-3).
-                self._skipped_parts.setdefault(self._output_index, {})[content_index] = (
-                    "content",
-                    str(part.get("type", "")),
+                self._record_skipped_part(
+                    self._output_index, content_index, "content", part_type
                 )
                 self._losses.append(
                     loss(
@@ -474,7 +753,11 @@ class StreamDecoder:
             self._text_done = False
             return [
                 ContentBlockStart(
-                    index=self._block_index, block=TextBlock(text=part.get("text", ""))
+                    index=self._block_index,
+                    block=TextBlock(
+                        text=part.get("text", ""),
+                        phase=self._item_phase or None,
+                    ),
                 )
             ]
 
@@ -545,12 +828,21 @@ class StreamDecoder:
                 raise ValueError("responses: response.output_text.delta on function_call item")
             content_index = self._event_index(ev, "content_index")
             if self._skipped_item or self._skipped_part:
-                if content_index != self._content_index:
+                if (
+                    self._open_skipped_member != "content"
+                    or content_index != self._content_index
+                ):
                     raise ValueError(
                         f"responses: output_text.delta content_index {content_index} does not match the skipped part"
                     )
                 return []
-            if not self._block_open or content_index != self._content_index:
+            if self._item_type == ITEM_TYPE_REASONING:
+                raise ValueError("responses: response.output_text.delta on reasoning item")
+            if (
+                not self._block_open
+                or self._active_member != "content"
+                or content_index != self._content_index
+            ):
                 raise ValueError(
                     "responses: output_text.delta does not match the open content part"
                 )
@@ -568,13 +860,24 @@ class StreamDecoder:
                 raise ValueError("responses: response.output_text.done on function_call item")
             content_index = self._event_index(ev, "content_index")
             if self._skipped_item or self._skipped_part:
-                if content_index != self._content_index:
+                if (
+                    self._open_skipped_member != "content"
+                    or content_index != self._content_index
+                ):
                     raise ValueError(
                         f"responses: output_text.done content_index {content_index} does not match the skipped part"
                     )
                 return []
-            if not self._block_open or content_index != self._content_index:
-                raise ValueError("responses: output_text.done does not match the open content part")
+            if self._item_type == ITEM_TYPE_REASONING:
+                raise ValueError("responses: response.output_text.done on reasoning item")
+            if (
+                not self._block_open
+                or self._active_member != "content"
+                or content_index != self._content_index
+            ):
+                raise ValueError(
+                    "responses: output_text.done does not match the open content part"
+                )
             if self._text_done:
                 raise ValueError("responses: duplicate output_text.done")
             self._text_done = True
@@ -582,28 +885,39 @@ class StreamDecoder:
 
         if kind == EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED:
             self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED)
-            if self._block_open or self._skipped_part:
-                raise ValueError("responses: reasoning_summary_part.added with a part still open")
-            content_index = self._event_index(ev, "content_index")
-            if content_index != self._next_content_index:
+            if self._item_type != ITEM_TYPE_REASONING:
                 raise ValueError(
-                    f"responses: reasoning_summary_part.added content_index {content_index}, want {self._next_content_index}"
+                    "responses: response.reasoning_summary_part.added on non-reasoning item"
                 )
-            self._next_content_index += 1
-            self._content_index = content_index
+            if self._block_open or self._skipped_part:
+                raise ValueError(
+                    "responses: reasoning_summary_part.added with a part still open"
+                )
+            content_index = self._event_index(ev, "content_index")
+            if content_index != self._next_summary_index:
+                raise ValueError(
+                    f"responses: reasoning_summary_part.added content_index {content_index}, want {self._next_summary_index}"
+                )
             part = ev.get("part")
             if not isinstance(part, dict):
-                raise ValueError("responses: reasoning_summary_part.added without part")
+                raise ValueError(
+                    "responses: reasoning_summary_part.added without part"
+                )
+            self._next_summary_index += 1
+            self._content_index = content_index
+            self._active_member = "summary"
+            self._reasoning_parts_seen = True
             if self._skipped_item:
                 self._skipped_part = True
                 self._open_skipped_member = "summary"
                 return []
-            if part.get("type") not in (PART_TYPE_OUTPUT_TEXT, "summary_text"):
-                self._skipped_part = True
-                self._open_skipped_member = "summary"
-                self._skipped_parts.setdefault(self._output_index, {})[content_index] = (
-                    "summary",
-                    str(part.get("type", "")),
+            if part.get("type") not in (
+                PART_TYPE_OUTPUT_TEXT,
+                PART_TYPE_SUMMARY_TEXT,
+            ):
+                part_type = str(part.get("type", ""))
+                self._record_skipped_part(
+                    self._output_index, content_index, "summary", part_type
                 )
                 self._losses.append(
                     loss(
@@ -614,61 +928,96 @@ class StreamDecoder:
                     )
                 )
                 return []
+            initial_text = part.get("text", "")
             self._block_open = True
             self._block_index = self._next_block_index
             self._next_block_index += 1
             self._text_done = False
+            self._record_reasoning_part(
+                self._output_index, content_index, "summary", initial_text
+            )
             return [
                 ContentBlockStart(
                     index=self._block_index,
-                    block=ThinkingBlock(thinking=""),
+                    block=ThinkingBlock(thinking=initial_text),
                 )
             ]
 
         if kind == EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA:
-            self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA)
+            self._require_active_item(
+                ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA
+            )
             content_index = self._event_index(ev, "content_index")
             if self._skipped_item or self._skipped_part:
-                if content_index != self._content_index:
+                if (
+                    self._open_skipped_member != "summary"
+                    or content_index != self._content_index
+                ):
                     raise ValueError(
                         f"responses: reasoning_summary_text.delta content_index {content_index} does not match the skipped part"
                     )
                 return []
-            if not self._block_open or content_index != self._content_index:
+            if (
+                not self._block_open
+                or self._active_member != "summary"
+                or content_index != self._content_index
+            ):
                 raise ValueError(
                     "responses: reasoning_summary_text.delta does not match the open content part"
                 )
             if self._text_done:
-                raise ValueError("responses: reasoning_summary_text.delta after text.done")
+                raise ValueError(
+                    "responses: reasoning_summary_text.delta after reasoning_summary_text.done"
+                )
+            delta = str(ev.get("delta", ""))
+            self._append_reasoning_part_text(
+                self._output_index, content_index, "summary", delta
+            )
             return [
                 ContentBlockDelta(
                     index=self._block_index,
-                    delta=ThinkingDelta(text=str(ev.get("delta", ""))),
+                    delta=ThinkingDelta(text=delta),
                 )
             ]
 
         if kind == EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE:
-            self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE)
+            self._require_active_item(
+                ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE
+            )
             content_index = self._event_index(ev, "content_index")
             if self._skipped_item or self._skipped_part:
-                if content_index != self._content_index:
+                if (
+                    self._open_skipped_member != "summary"
+                    or content_index != self._content_index
+                ):
                     raise ValueError(
                         f"responses: reasoning_summary_text.done content_index {content_index} does not match the skipped part"
                     )
                 return []
-            if not self._block_open or content_index != self._content_index:
+            if (
+                not self._block_open
+                or self._active_member != "summary"
+                or content_index != self._content_index
+            ):
                 raise ValueError(
                     "responses: reasoning_summary_text.done does not match the open content part"
                 )
             if self._text_done:
                 raise ValueError("responses: duplicate reasoning_summary_text.done")
+            expected = self._reasoning_part_text(
+                self._output_index, content_index, "summary"
+            )
+            if expected is not None and str(ev.get("text", "")) != expected:
+                raise ValueError(
+                    "responses: reasoning_summary_text.done text does not match the streamed reasoning summary"
+                )
             self._text_done = True
             return []
 
         if kind == EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE:
-            self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE)
-            if "part" not in ev:
-                raise ValueError("responses: reasoning_summary_part.done without part")
+            self._require_active_item(
+                ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE
+            )
             content_index = self._event_index(ev, "content_index")
             if self._skipped_part:
                 if self._open_skipped_member != "summary":
@@ -682,18 +1031,111 @@ class StreamDecoder:
                 self._skipped_part = False
                 self._open_skipped_member = ""
                 return []
-            if not self._block_open or content_index != self._content_index:
+            if (
+                not self._block_open
+                or self._active_member != "summary"
+                or content_index != self._content_index
+            ):
                 raise ValueError(
                     "responses: reasoning_summary_part.done does not match the open content part"
                 )
+            part = ev.get("part")
+            if part is not None:
+                if not isinstance(part, dict):
+                    raise ValueError(
+                        "responses: reasoning_summary_part.done part must be an object"
+                    )
+                expected = self._reasoning_part_text(
+                    self._output_index, content_index, "summary"
+                )
+                if expected is not None and part.get("text", "") != expected:
+                    raise ValueError(
+                        "responses: reasoning_summary_part.done part text does not match the streamed reasoning summary"
+                    )
             self._block_open = False
             return [ContentBlockStop(index=self._block_index)]
+
+        if kind == EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA:
+            self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA)
+            if self._item_type != ITEM_TYPE_REASONING:
+                raise ValueError(
+                    "responses: response.reasoning_text.delta on non-reasoning item"
+                )
+            content_index = self._event_index(ev, "content_index")
+            if self._skipped_item or self._skipped_part:
+                if (
+                    self._open_skipped_member != "content"
+                    or content_index != self._content_index
+                ):
+                    raise ValueError(
+                        f"responses: reasoning_text.delta content_index {content_index} does not match the skipped part"
+                    )
+                return []
+            if (
+                not self._block_open
+                or self._active_member != "content"
+                or content_index != self._content_index
+            ):
+                raise ValueError(
+                    "responses: reasoning_text.delta does not match the open content part"
+                )
+            if self._text_done:
+                raise ValueError(
+                    "responses: reasoning_text.delta after reasoning_text.done"
+                )
+            delta = str(ev.get("delta", ""))
+            self._append_reasoning_part_text(
+                self._output_index, content_index, "content", delta
+            )
+            return [
+                ContentBlockDelta(
+                    index=self._block_index,
+                    delta=ThinkingDelta(text=delta),
+                )
+            ]
+
+        if kind == EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE:
+            self._require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE)
+            if self._item_type != ITEM_TYPE_REASONING:
+                raise ValueError(
+                    "responses: response.reasoning_text.done on non-reasoning item"
+                )
+            content_index = self._event_index(ev, "content_index")
+            if self._skipped_item or self._skipped_part:
+                if (
+                    self._open_skipped_member != "content"
+                    or content_index != self._content_index
+                ):
+                    raise ValueError(
+                        f"responses: reasoning_text.done content_index {content_index} does not match the skipped part"
+                    )
+                return []
+            if (
+                not self._block_open
+                or self._active_member != "content"
+                or content_index != self._content_index
+            ):
+                raise ValueError(
+                    "responses: reasoning_text.done does not match the open content part"
+                )
+            if self._text_done:
+                raise ValueError("responses: duplicate reasoning_text.done")
+            expected = self._reasoning_part_text(
+                self._output_index, content_index, "content"
+            )
+            if expected is not None and str(ev.get("text", "")) != expected:
+                raise ValueError(
+                    "responses: reasoning_text.done text does not match the streamed reasoning content"
+                )
+            self._text_done = True
+            return []
 
         if kind == EVENT_TYPE_RESPONSE_CONTENT_PART_DONE:
             self._require_active_item(ev, EVENT_TYPE_RESPONSE_CONTENT_PART_DONE)
             if self._function_call is not None:
                 raise ValueError("responses: response.content_part.done on function_call item")
-            if "part" not in ev:
+            part = ev.get("part")
+            if not isinstance(part, dict):
                 raise ValueError("responses: response.content_part.done without part")
             content_index = self._event_index(ev, "content_index")
             if self._skipped_part:
@@ -708,12 +1150,28 @@ class StreamDecoder:
                 self._skipped_part = False
                 self._open_skipped_member = ""
                 return []
-            if not self._block_open or content_index != self._content_index:
+            if (
+                not self._block_open
+                or self._active_member != "content"
+                or content_index != self._content_index
+            ):
                 raise ValueError(
                     "responses: content_part.done does not match the open content part"
                 )
             if not self._text_done:
+                if self._item_type == ITEM_TYPE_REASONING:
+                    raise ValueError(
+                        "responses: content_part.done before reasoning_text.done"
+                    )
                 raise ValueError("responses: content_part.done before output_text.done")
+            if self._item_type == ITEM_TYPE_REASONING:
+                expected = self._reasoning_part_text(
+                    self._output_index, content_index, "content"
+                )
+                if expected is not None and part.get("text", "") != expected:
+                    raise ValueError(
+                        "responses: content_part.done part text does not match the streamed reasoning content"
+                    )
             self._block_open = False
             return [ContentBlockStop(index=self._block_index)]
 
@@ -850,7 +1308,66 @@ class StreamDecoder:
                 self._custom_tool_call = None
                 self._tool_use_seen = True
 
+            if self._item_type == ITEM_TYPE_MESSAGE:
+                state = self._phase_state(output_index)
+                phase_raw = item.get("phase")
+                if phase_raw is None:
+                    if state.set:
+                        raise ValueError(
+                            f"responses: response.output_item.done message phase is absent but output_item.added had {state.phase!r}"
+                        )
+                else:
+                    phase, phase_losses = decode_message_phase(
+                        phase_raw, f"output[{output_index}]"
+                    )
+                    if phase_losses and not state.unknown_reported:
+                        self._losses.extend(phase_losses)
+                        state.unknown_reported = True
+                    if phase:
+                        if state.set:
+                            if state.phase != phase:
+                                raise ValueError(
+                                    f"responses: response.output_item.done message phase {phase!r} does not match {state.phase!r}"
+                                )
+                        else:
+                            if not state.late_reported:
+                                self._losses.append(
+                                    loss(
+                                        f"output[{output_index}].phase",
+                                        "phase",
+                                        LOSS_UNSUPPORTED_SEMANTIC,
+                                        "Responses message phase arrived after content blocks were emitted",
+                                    )
+                                )
+                                state.late_reported = True
+                            state.phase = phase
+                            state.set = True
+                            self._item_phase = phase
+                self._set_phase_state(output_index, state)
+
             if self._item_type == ITEM_TYPE_REASONING:
+                snapshot_losses, pending_parts = self._inspect_reasoning_snapshot(
+                    item,
+                    output_index,
+                    f"output[{output_index}]",
+                    "output item snapshot",
+                )
+                self._losses.extend(snapshot_losses)
+                for pending_part in pending_parts:
+                    self._add_skipped_part_record(
+                        pending_part.output_index,
+                        pending_part.member,
+                        pending_part.index,
+                        pending_part.part_type,
+                    )
+                if (
+                    isinstance(item.get("summary"), list)
+                    and len(item["summary"]) > 0
+                ) or (
+                    isinstance(item.get("content"), list)
+                    and len(item["content"]) > 0
+                ):
+                    self._reasoning_parts_seen = True
                 cipher = item.get("encrypted_content")
                 if cipher is not None and not isinstance(cipher, str):
                     raise ValueError("responses: output_item.done encrypted_content must be a string")
@@ -859,8 +1376,8 @@ class StreamDecoder:
                     self._next_block_index += 1
                     events.append(ContentBlockStart(index=idx, block=EncryptedContentBlock(data=cipher)))
                     events.append(ContentBlockStop(index=idx))
-                elif self._next_content_index == 0:
-                    # No summary part and no ciphertext: the same loss as the
+                elif not self._reasoning_parts_seen:
+                    # No summary/content part and no ciphertext: the same loss as the
                     # non-streaming response (spec/11 N-R-13, spec/20 N-S-11).
                     self._losses.append(
                         loss(
@@ -901,7 +1418,13 @@ class StreamDecoder:
             self._item_id = ""
             self._skipped_call_id = ""
             self._skipped_item = False
+            self._next_content_index = 0
+            self._next_summary_index = 0
+            self._reasoning_parts_seen = False
+            self._active_member = ""
+            self._item_phase = ""
             self._function_call = None
+            self._custom_tool_call = None
             self._apply_patch_call = None
             self._apply_patch_result = None
             return events
@@ -955,6 +1478,10 @@ class StreamDecoder:
                         if item.get("output") != prior.get("output"):
                             raise ValueError("responses: terminal apply patch output mismatch")
 
+            phase_losses = self._terminal_message_phase_losses(response)
+            reasoning_losses, pending_reasoning_parts = (
+                self._terminal_reasoning_part_losses(response)
+            )
             stop, status_losses = decode_status(response, self._tool_use_seen, "response.")
 
             snapshot_refusal = False
@@ -967,36 +1494,20 @@ class StreamDecoder:
                 if (self._refusal_seen or snapshot_refusal) and response.get("error") is None:
                     stop = STOP_REFUSAL
 
-            usage_raw = response.get("usage")
-            if usage_raw is None:
-                usage_raw = {}
-            elif not isinstance(usage_raw, dict):
-                raise TypeError("responses: usage must be an object")
-            input_details = _usage_details(usage_raw, "input_tokens_details", "input_token_details")
-            output_details = _usage_details(usage_raw, "output_tokens_details", "output_token_details")
-            cached = (
-                _usage_count(input_details, "cached_tokens", "usage.input_tokens_details.cached_tokens")
-                if input_details is not None
-                else None
-            )
-            reasoning = (
-                _usage_count(output_details, "reasoning_tokens", "usage.output_tokens_details.reasoning_tokens")
-                if output_details is not None
-                else None
-            )
-            usage = Usage(
-                input_tokens=_usage_total(usage_raw, "input_tokens"),
-                output_tokens=_usage_total(usage_raw, "output_tokens"),
-                input_tokens_details=(
-                    InputTokensDetails(cached_tokens=cached) if cached is not None else None
-                ),
-                output_tokens_details=(
-                    OutputTokensDetails(reasoning_tokens=reasoning) if reasoning is not None else None
-                ),
-            )
+            usage = decode_usage(response.get("usage"))
+            losses = list(phase_losses)
+            losses.extend(reasoning_losses)
+            losses.extend(status_losses)
             # The terminal state and its losses commit only after the usage
             # payload validates, so a rejected event can be retried.
-            self._losses.extend(status_losses)
+            for pending_part in pending_reasoning_parts:
+                self._add_skipped_part_record(
+                    pending_part.output_index,
+                    pending_part.member,
+                    pending_part.index,
+                    pending_part.part_type,
+                )
+            self._losses.extend(losses)
             self._refusal_seen = self._refusal_seen or snapshot_refusal
             self._terminal = derive_terminal(response, stop) if self._terminal_facts else None
             self._terminated = True

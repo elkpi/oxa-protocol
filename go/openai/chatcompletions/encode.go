@@ -184,6 +184,10 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 			// source turn, that hoisting does not preserve the source order.
 			lastResult, firstNormal := -1, -1
 			for k, block := range message.Content {
+				blockPath := fmt.Sprintf("messages[%d].content[%d]", i, k)
+				if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+					return nil, nil, fmt.Errorf("chatcompletions: %w", err)
+				}
 				if customResult, ok := block.(ir.CustomToolResultBlock); ok {
 					var content any
 					if customResult.Output.Text != nil {
@@ -191,17 +195,19 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 					} else {
 						parts := make([]ContentPart, 0, len(customResult.Output.Content))
 						for pIdx, b := range customResult.Output.Content {
+							partPath := fmt.Sprintf("messages[%d].content[%d].output[%d]", i, k, pIdx)
 							switch pb := b.(type) {
 							case ir.TextBlock:
 								parts = append(parts, ContentPart{Type: ContentPartTypeText, Text: pb.Text})
+								losses = append(losses, ir.PhaseOmissions(partPath+".phase", pb.Phase)...)
 							case ir.ImageBlock:
-								part, l := encodeImageBlock(pb, fmt.Sprintf("messages[%d].content[%d].output[%d]", i, k, pIdx))
+								part, l := encodeImageBlock(pb, partPath)
 								if l != nil {
 									losses = append(losses, *l)
 								}
 								parts = append(parts, part)
 							case ir.AudioBlock:
-								losses = append(losses, loss(fmt.Sprintf("messages[%d].content[%d].output[%d]", i, k, pIdx), "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
+								losses = append(losses, loss(partPath, "type", ir.LossUnsupportedSemantic, "audio input has no representation on the target face"))
 							}
 						}
 						content = parts
@@ -219,7 +225,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 					continue
 				}
 				if result, ok := block.(ir.ToolResultBlock); ok {
-					toolMessage, resultLosses := encodeToolResult(result, fmt.Sprintf("messages[%d].content[%d]", i, k))
+					toolMessage, resultLosses := encodeToolResult(result, blockPath)
 					toolMessages = append(toolMessages, toolMessage)
 					losses = append(losses, resultLosses...)
 					lastResult = k
@@ -445,6 +451,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	default:
 		return nil, nil, fmt.Errorf("chatcompletions: stop reason %q has no Chat Completions equivalent", resp.StopReason)
 	}
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
+		return nil, nil, fmt.Errorf("chatcompletions: %w", err)
+	}
 	total, err := ir.DerivedUsageTotal(resp.Usage.InputTokens, resp.Usage.OutputTokens)
 	if err != nil {
 		return nil, nil, err
@@ -454,11 +463,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		CompletionTokens: resp.Usage.OutputTokens,
 		TotalTokens:      total,
 	}
-	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
-		usage.PromptTokensDetails = &PromptTokensDetailsWire{
-			CachedTokens: *resp.Usage.InputTokensDetails.CachedTokens,
-		}
-	}
+	promptDetails, detailLosses := encodePromptTokensDetails(resp.Usage)
+	usage.PromptTokensDetails = promptDetails
+	losses = append(losses, detailLosses...)
 	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
 		usage.CompletionTokensDetails = &CompletionTokensDetailsWire{
 			ReasoningTokens: *resp.Usage.OutputTokensDetails.ReasoningTokens,

@@ -11,6 +11,16 @@ interface Call {
 export class CallRegistry {
   readonly #calls: Call[] = [];
 
+  get size(): number {
+    return this.#calls.length;
+  }
+
+  clone(): CallRegistry {
+    const copy = new CallRegistry();
+    copy.#calls.push(...this.#calls.map((entry) => ({ ...entry })));
+    return copy;
+  }
+
   add(id: string, name: string, nativeId?: string): void {
     this.#calls.push({
       id,
@@ -18,16 +28,6 @@ export class CallRegistry {
       nativeId: nativeId || undefined,
       matched: false,
     });
-  }
-
-  /** Entries recorded so far; a failed stream batch truncates back. */
-  get size(): number {
-    return this.#calls.length;
-  }
-
-  /** Drops entries recorded after `size` (spec/20 §2.6 failed-batch rollback). */
-  truncate(size: number): void {
-    this.#calls.length = size;
   }
 
   resolve(id: string | undefined, name: string): string {

@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::types::{
     Blob, Candidate, Content, FileData, FunctionCall, FunctionCallingConfig, FunctionDeclaration,
     FunctionResponse, GenerationConfig, Part, Request as WireRequest, Response as WireResponse,
-    ThinkingConfig, Tool as WireTool, ToolConfig, UsageMetadata,
+    ThinkingConfig, Tool as WireTool, ToolConfig,
 };
 
 fn loss_media_type(path: &str, losses: &mut Vec<Loss>) {
@@ -200,12 +200,15 @@ impl PartsEncoder<'_> {
                 || format!("{}[{i}]", paths.0),
                 |original| original[i].clone(),
             );
+            oxa_ir::validate_block_standard_fields(block, &loc)
+                .map_err(|error| Error::new(format!("gemini: {error}")))?;
             match block {
                 Block::Text {
                     text,
                     citations,
                     signature,
                     native,
+                    phase,
                     ..
                 } => {
                     let signature = resolve_gate_signature(
@@ -225,6 +228,10 @@ impl PartsEncoder<'_> {
                     {
                         continue;
                     }
+                    losses.extend(oxa_ir::phase_omissions(
+                        &format!("{loc}.phase"),
+                        phase.as_deref(),
+                    ));
                     if citations.as_ref().is_some_and(|c| !c.is_empty()) {
                         losses.push(loss(
                             &format!("{loc}.citations"),
@@ -245,6 +252,7 @@ impl PartsEncoder<'_> {
                 Block::Thinking {
                     thinking,
                     signature,
+                    kind,
                     ..
                 } => {
                     let signature = resolve_gate_signature(
@@ -256,6 +264,10 @@ impl PartsEncoder<'_> {
                         losses,
                         signature.clone(),
                     );
+                    losses.extend(oxa_ir::thinking_kind_omissions(
+                        &format!("{loc}.kind"),
+                        kind.as_deref(),
+                    ));
                     parts.push(Part {
                         text: Some(thinking.clone()),
                         thought: Some(true),
@@ -464,12 +476,16 @@ impl PartsEncoder<'_> {
                         ..Part::default()
                     });
                 }
-                Block::Refusal { refusal, .. } => {
+                Block::Refusal { refusal, phase, .. } => {
                     losses.push(loss(
                         &loc,
                         "type",
                         LossReason::Degraded,
                         "refusal content is rendered as text",
+                    ));
+                    losses.extend(oxa_ir::phase_omissions(
+                        &format!("{loc}.phase"),
+                        phase.as_deref(),
                     ));
                     parts.push(Part {
                         text: Some(refusal.clone()),
@@ -519,12 +535,17 @@ fn encode_function_response(
         && let Block::Text {
             text,
             signature: None,
+            phase,
             ..
         } = &content[0]
         && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(&raw_annotation)
         && crate::decode::function_response_text(&parsed, &raw_annotation)
             == (text.clone(), is_error)
     {
+        losses.extend(oxa_ir::phase_omissions(
+            &format!("{path}.content[0].phase"),
+            phase.as_deref(),
+        ));
         return Ok((
             RawValue::from_string(raw_annotation).expect("raw"),
             Vec::new(),
@@ -538,8 +559,14 @@ fn encode_function_response(
         let inner_path = format!("{path}.content[{i}]");
         match inner {
             Block::Text {
-                text: inner_text, ..
+                text: inner_text,
+                phase,
+                ..
             } => {
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{inner_path}.phase"),
+                    phase.as_deref(),
+                ));
                 text.push_str(inner_text);
                 children.push(Part {
                     text: Some(inner_text.clone()),
@@ -1408,34 +1435,8 @@ pub fn encode_response(
             ));
         }
     };
-    let reasoning = response
-        .usage
-        .output_tokens_details
-        .map(|details| details.reasoning_tokens)
-        .unwrap_or(0);
-    if reasoning > response.usage.output_tokens {
-        return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
-    }
-    let total_tokens = response
-        .usage
-        .input_tokens
-        .checked_add(response.usage.output_tokens)
-        .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
-    let usage = UsageMetadata {
-        prompt_token_count: Some(response.usage.input_tokens),
-        candidates_token_count: Some(response.usage.output_tokens - reasoning),
-        total_token_count: Some(total_tokens),
-        thoughts_token_count: if response.usage.output_tokens_details.is_some() {
-            Some(reasoning)
-        } else {
-            None
-        },
-        cached_content_token_count: response
-            .usage
-            .input_tokens_details
-            .map(|details| details.cached_tokens),
-        ..UsageMetadata::default()
-    };
+    let (usage, usage_losses) = crate::usage::encode_usage_metadata(&response.usage)?;
+    losses.extend(usage_losses);
     Ok((
         WireResponse {
             response_id: response.id.clone(),

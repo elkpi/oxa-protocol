@@ -1,10 +1,11 @@
 use oxa_ir::{
-    Block, Delta, Event, InputTokensDetails, OutputTokensDetails, Response as IrResponse,
-    StopReason, Usage,
+    Block, Delta, Event, InputTokensDetails, LossReason, OutputTokensDetails,
+    Response as IrResponse, StopReason, Usage,
 };
 use oxa_responses::{
-    Config, InputTokenDetailsWire, OutputItem, OutputPart, Response, StreamDecoder, StreamEncoder,
-    StreamEvent, UsageWire, decode_request_json, decode_response_json, encode_response,
+    Config, Error, InputTokenDetailsWire, OutputItem, OutputPart, Response, StreamDecoder,
+    StreamEncoder, StreamEvent, UsageWire, decode_request_json, decode_response_json,
+    encode_response,
 };
 
 fn stream_created(id: &str, model: &str) -> StreamEvent {
@@ -317,6 +318,7 @@ fn stream_decoder_accepts_id_less_reasoning_items() {
             thinking: String::new(),
             signature: None,
             native: Vec::new(),
+            kind: None,
         }],
         "an id-less reasoning item still converts like the Go reference"
     );
@@ -324,7 +326,7 @@ fn stream_decoder_accepts_id_less_reasoning_items() {
 }
 
 #[test]
-fn stream_decoder_opens_text_parts_under_reasoning_items() {
+fn stream_decoder_skips_non_reasoning_text_parts_under_reasoning_items() {
     let mut decoder = StreamDecoder::new(&Config::default());
     let mut got = Vec::new();
     got.extend(
@@ -389,93 +391,41 @@ fn stream_decoder_opens_text_parts_under_reasoning_items() {
         _ => None,
     });
     assert_eq!(
-        block,
-        Some(Block::Text {
-            logprobs: None,
-            text: String::new(),
-            citations: None,
-            native: Vec::new(),
-            signature: None
-        }),
-        "message parts under a reasoning item open a text block like the Go reference"
+        block, None,
+        "non-reasoning_text parts under a reasoning item are skipped"
     );
-    assert!(decoder.losses().is_empty());
+    assert!(
+        decoder.losses().iter().any(|loss| {
+            loss.path == "output[0].content[0]"
+                && loss.field == "type"
+                && loss.reason == LossReason::UnsupportedSemantic
+        }),
+        "losses = {:?}",
+        decoder.losses()
+    );
 }
 
 #[test]
-fn stream_decoder_opens_reasoning_summary_under_message_items() {
+fn stream_decoder_rejects_reasoning_summary_under_message_items() {
     let mut decoder = StreamDecoder::new(&Config::default());
-    let mut got = Vec::new();
-    got.extend(
-        decoder
-            .feed(&stream_created("resp_msg_rs", "o3-mini"))
-            .unwrap(),
-    );
-    got.extend(decoder.feed(&stream_item_added(0, "msg_1")).unwrap());
-    got.extend(
-        decoder
-            .feed(&StreamEvent {
-                kind: "response.reasoning_summary_part.added".to_string(),
-                item_id: Some("msg_1".to_string()),
-                output_index: Some(0),
-                content_index: Some(0),
-                part: Some(OutputPart {
-                    kind: "output_text".to_string(),
-                    ..Default::default()
-                }),
+    decoder
+        .feed(&stream_created("resp_msg_rs", "o3-mini"))
+        .unwrap();
+    decoder.feed(&stream_item_added(0, "msg_1")).unwrap();
+    let err = decoder
+        .feed(&StreamEvent {
+            kind: "response.reasoning_summary_part.added".to_string(),
+            item_id: Some("msg_1".to_string()),
+            output_index: Some(0),
+            content_index: Some(0),
+            part: Some(OutputPart {
+                kind: "output_text".to_string(),
                 ..Default::default()
-            })
-            .unwrap(),
-    );
-    got.extend(
-        decoder
-            .feed(&StreamEvent {
-                kind: "response.reasoning_summary_text.delta".to_string(),
-                item_id: Some("msg_1".to_string()),
-                output_index: Some(0),
-                content_index: Some(0),
-                delta: Some("ponder".to_string()),
-                ..Default::default()
-            })
-            .unwrap(),
-    );
-    got.extend(
-        decoder
-            .feed(&StreamEvent {
-                kind: "response.reasoning_summary_part.done".to_string(),
-                item_id: Some("msg_1".to_string()),
-                output_index: Some(0),
-                content_index: Some(0),
-                part: Some(OutputPart {
-                    kind: "output_text".to_string(),
-                    text: "ponder".to_string(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-            .unwrap(),
-    );
-    got.extend(decoder.feed(&stream_item_done(0, "msg_1")).unwrap());
-    got.extend(
-        decoder
-            .feed(&stream_completed("resp_msg_rs", "o3-mini", 1, 1))
-            .unwrap(),
-    );
-
-    let block = got.iter().find_map(|event| match event {
-        Event::ContentBlockStart { block, .. } => Some(block.clone()),
-        _ => None,
-    });
-    assert_eq!(
-        block,
-        Some(Block::Thinking {
-            thinking: String::new(),
-            signature: None,
-            native: Vec::new(),
-        }),
-        "reasoning summary parts under a message item open a thinking block like the Go reference"
-    );
-    assert!(decoder.losses().is_empty());
+            }),
+            ..Default::default()
+        })
+        .expect_err("summary parts are reasoning-item only");
+    assert!(err.to_string().contains("on non-reasoning item"), "{err}");
 }
 
 #[test]
@@ -511,6 +461,7 @@ fn stream_decoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         },
         Event::ContentBlockDelta {
@@ -653,6 +604,8 @@ fn stream_decoder_maps_reasoning_summary_and_usage_details() {
                         total_tokens: 25,
                         input_token_details: Some(oxa_responses::InputTokenDetailsWire {
                             cached_tokens: 4,
+                            cache_write_tokens: None,
+                            cache_write_tokens_details: None,
                         }),
                         output_token_details: Some(oxa_responses::OutputTokenDetailsWire {
                             reasoning_tokens: 8,
@@ -679,6 +632,7 @@ fn stream_decoder_maps_reasoning_summary_and_usage_details() {
                     thinking: String::new(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             },
             Event::ContentBlockDelta {
@@ -694,7 +648,11 @@ fn stream_decoder_maps_reasoning_summary_and_usage_details() {
                 usage: Usage {
                     input_tokens: 10,
                     output_tokens: 15,
-                    input_tokens_details: Some(InputTokensDetails { cached_tokens: 4 }),
+                    input_tokens_details: Some(InputTokensDetails {
+                        cached_tokens: 4,
+                        cache_write_tokens: None,
+                        cache_write_tokens_details: None
+                    }),
                     output_tokens_details: Some(OutputTokensDetails {
                         reasoning_tokens: 8,
                     }),
@@ -724,6 +682,7 @@ fn stream_encoder_merges_consecutive_thinking_blocks_into_one_reasoning_item() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -745,6 +704,7 @@ fn stream_encoder_merges_consecutive_thinking_blocks_into_one_reasoning_item() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -790,6 +750,7 @@ fn stream_encoder_merges_consecutive_thinking_blocks_into_one_reasoning_item() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         })
         .unwrap();
@@ -821,6 +782,7 @@ fn stream_encoder_maps_reasoning_summary_and_signature_loss() {
                 thinking: String::new(),
                 signature: Some("opaque".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -864,6 +826,7 @@ fn stream_encoder_maps_reasoning_summary_and_signature_loss() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         })
         .unwrap();
@@ -936,6 +899,7 @@ fn stream_encoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         })
         .unwrap();
@@ -1155,7 +1119,11 @@ fn terminal_usage_validation_precedes_the_commit() {
         input_tokens: 10,
         output_tokens: 2,
         total_tokens: 12,
-        input_token_details: Some(InputTokenDetailsWire { cached_tokens: -1 }),
+        input_token_details: Some(InputTokenDetailsWire {
+            cached_tokens: -1,
+            cache_write_tokens: None,
+            cache_write_tokens_details: None,
+        }),
         ..UsageWire::default()
     });
     assert!(decoder.feed(&bad).is_err());
@@ -1244,6 +1212,7 @@ fn derived_total_overflow_is_structural() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         },
     );
@@ -1318,6 +1287,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         },
     );
@@ -1362,7 +1332,11 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                 usage: Usage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    input_tokens_details: Some(InputTokensDetails { cached_tokens: -1 }),
+                    input_tokens_details: Some(InputTokensDetails {
+                        cached_tokens: -1,
+                        cache_write_tokens: None,
+                        cache_write_tokens_details: None
+                    }),
                     ..Usage::default()
                 },
             })
@@ -1378,6 +1352,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
             citations: None,
             native: Vec::new(),
             signature: Some("sig".to_string()),
+            phase: None,
         },
     };
     let (signature_chunks, signature_losses) = encoder.apply(&signature_event).unwrap();
@@ -1882,5 +1857,91 @@ fn terminal_custom_tool_output_member_is_not_decoded() {
             &config,
         )
         .is_err()
+    );
+}
+
+fn feed_reasoning_events(decoder: &mut StreamDecoder, events: &[&str]) -> Result<(), Error> {
+    for raw in events {
+        decoder.feed_json(raw)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn reasoning_done_and_snapshot_mismatches_are_structural_errors() {
+    let config = Config::default();
+    let summary_prefix = [
+        r#"{"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}}"#,
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}"#,
+        r#"{"type":"response.reasoning_summary_part.added","output_index":0,"item_id":"rs","content_index":0,"part":{"type":"summary_text","text":""}}"#,
+        r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs","content_index":0,"delta":"sum"}"#,
+    ];
+    let mut summary_done = StreamDecoder::new(&config);
+    let mut events: Vec<&str> = summary_prefix.to_vec();
+    events.push(
+        r#"{"type":"response.reasoning_summary_text.done","output_index":0,"item_id":"rs","content_index":0,"text":"other"}"#,
+    );
+    assert!(feed_reasoning_events(&mut summary_done, &events).is_err());
+
+    let content_prefix = [
+        r#"{"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}}"#,
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}"#,
+        r#"{"type":"response.content_part.added","output_index":0,"item_id":"rs","content_index":0,"part":{"type":"reasoning_text","text":""}}"#,
+        r#"{"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs","content_index":0,"delta":"step"}"#,
+    ];
+    let mut content_done = StreamDecoder::new(&config);
+    let mut events: Vec<&str> = content_prefix.to_vec();
+    events.push(
+        r#"{"type":"response.reasoning_text.done","output_index":0,"item_id":"rs","content_index":0,"text":"other"}"#,
+    );
+    assert!(feed_reasoning_events(&mut content_done, &events).is_err());
+
+    let complete_prefix = [
+        r#"{"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}}"#,
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}"#,
+        r#"{"type":"response.content_part.added","output_index":0,"item_id":"rs","content_index":0,"part":{"type":"reasoning_text","text":""}}"#,
+        r#"{"type":"response.reasoning_text.delta","output_index":0,"item_id":"rs","content_index":0,"delta":"step"}"#,
+        r#"{"type":"response.reasoning_text.done","output_index":0,"item_id":"rs","content_index":0,"text":"step"}"#,
+        r#"{"type":"response.content_part.done","output_index":0,"item_id":"rs","content_index":0,"part":{"type":"reasoning_text","text":"step"}}"#,
+    ];
+    let mut item_done = StreamDecoder::new(&config);
+    let mut events: Vec<&str> = complete_prefix.to_vec();
+    events.push(
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","status":"completed","content":[{"type":"reasoning_text","text":"changed"}]}}"#,
+    );
+    assert!(feed_reasoning_events(&mut item_done, &events).is_err());
+
+    let mut terminal = StreamDecoder::new(&config);
+    let mut events: Vec<&str> = complete_prefix.to_vec();
+    events.push(
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","status":"completed","content":[{"type":"reasoning_text","text":"step"}]}}"#,
+    );
+    events.push(
+        r#"{"type":"response.completed","response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs","status":"completed","content":[{"type":"reasoning_text","text":"changed"}]}],"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+    );
+    assert!(feed_reasoning_events(&mut terminal, &events).is_err());
+}
+
+#[test]
+fn reasoning_snapshot_only_parts_record_one_loss() {
+    let config = Config::default();
+    let mut decoder = StreamDecoder::new(&config);
+    feed_reasoning_events(
+        &mut decoder,
+        &[
+            r#"{"type":"response.created","response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}"#,
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs","status":"completed","summary":[{"type":"summary_text","text":"only"}]}}"#,
+            r#"{"type":"response.completed","response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs","status":"completed","summary":[{"type":"summary_text","text":"only"}]}],"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+        ],
+    )
+    .unwrap();
+    assert_eq!(decoder.losses().len(), 1);
+    let loss = &decoder.losses()[0];
+    assert_eq!(loss.path, "output[0].summary[0]");
+    assert_eq!(loss.reason.to_string(), "unsupported-semantic");
+    assert_eq!(
+        loss.detail,
+        "Responses reasoning summary part appears only in the output item snapshot and is not decoded from the stream"
     );
 }

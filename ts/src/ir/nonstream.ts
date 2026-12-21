@@ -95,8 +95,20 @@ import {
   type Usage,
   type NativeAnnotation,
   type CompactionItem,
+  type CacheWriteTokensDetails,
 } from "./types.js";
 import { validateNativeRequest } from "./native.js";
+import {
+  decodeOptionalMessagePhase,
+  decodeOptionalThinkingKind,
+  encodeCacheWriteTokensDetails,
+  presentMessagePhase,
+  presentThinkingKind,
+  validMessagePhase,
+  validThinkingKind,
+  validateInputTokensDetails,
+  validateUsage,
+} from "./standard-fields.js";
 
 function isAudioMime(value: string | undefined): boolean {
   return (
@@ -990,30 +1002,42 @@ function encodeBlockBase(
           : { created_by: block.created_by }),
       };
     case "text":
-      return {
-        type: "text",
-        text: block.text,
-        ...(block.signature === undefined
-          ? {}
-          : { signature: block.signature }),
-        ...(block.logprobs === undefined ? {} : { logprobs: block.logprobs }),
-        ...(block.citations && block.citations.length > 0
-          ? {
-              citations: block.citations.map((c) => ({
-                source: c.source,
-                value: c.value,
-              })),
-            }
-          : {}),
-      };
+      if (!validMessagePhase(block.phase))
+        fail(`block.phase "${block.phase}" is not supported`);
+      {
+        const phase = presentMessagePhase(block.phase);
+        return {
+          type: "text",
+          text: block.text,
+          ...(block.signature === undefined
+            ? {}
+            : { signature: block.signature }),
+          ...(phase === undefined ? {} : { phase }),
+          ...(block.logprobs === undefined ? {} : { logprobs: block.logprobs }),
+          ...(block.citations && block.citations.length > 0
+            ? {
+                citations: block.citations.map((c) => ({
+                  source: c.source,
+                  value: c.value,
+                })),
+              }
+            : {}),
+        };
+      }
     case "thinking":
-      return {
-        type: "thinking",
-        thinking: block.thinking,
-        ...(block.signature === undefined
-          ? {}
-          : { signature: block.signature }),
-      };
+      if (!validThinkingKind(block.kind))
+        fail(`block.kind "${block.kind}" is not supported`);
+      {
+        const kind = presentThinkingKind(block.kind);
+        return {
+          type: "thinking",
+          thinking: block.thinking,
+          ...(block.signature === undefined
+            ? {}
+            : { signature: block.signature }),
+          ...(kind === undefined ? {} : { kind }),
+        };
+      }
     case "redacted_thinking":
       return {
         type: "redacted_thinking",
@@ -1109,11 +1133,17 @@ function encodeBlockBase(
         ...(block.is_error === undefined ? {} : { is_error: block.is_error }),
       };
     case "refusal":
-      return {
-        type: "refusal",
-        refusal: block.refusal,
-        ...(block.category === undefined ? {} : { category: block.category }),
-      };
+      if (!validMessagePhase(block.phase))
+        fail(`block.phase "${block.phase}" is not supported`);
+      {
+        const phase = presentMessagePhase(block.phase);
+        return {
+          type: "refusal",
+          refusal: block.refusal,
+          ...(block.category === undefined ? {} : { category: block.category }),
+          ...(phase === undefined ? {} : { phase }),
+        };
+      }
   }
 }
 
@@ -1228,26 +1258,31 @@ function decodeBlockBase(
           return { source: source as "anthropic" | "openai", value: val };
         });
       }
+      const phase = decodeOptionalMessagePhase(block.phase, "block.phase");
       return {
         type: "text",
         text: string(block.text, "block.text"),
         ...(block.signature === undefined
           ? {}
           : { signature: nonEmptyString(block.signature, "block.signature") }),
+        ...(phase === undefined ? {} : { phase }),
         ...(block.logprobs === undefined
           ? {}
           : { logprobs: string(block.logprobs, "block.logprobs") }),
         ...(cites && cites.length > 0 ? { citations: cites } : {}),
       };
     }
-    case "thinking":
+    case "thinking": {
+      const kind = decodeOptionalThinkingKind(block.kind, "block.kind");
       return {
         type: "thinking",
         thinking: string(block.thinking, "block.thinking"),
         ...(block.signature === undefined
           ? {}
           : { signature: nonEmptyString(block.signature, "block.signature") }),
+        ...(kind === undefined ? {} : { kind }),
       };
+    }
     case "redacted_thinking":
       return {
         type: "redacted_thinking",
@@ -1429,14 +1464,17 @@ function decodeBlockBase(
           ? {}
           : { is_error: boolean(block.is_error, "block.is_error") }),
       };
-    case "refusal":
+    case "refusal": {
+      const phase = decodeOptionalMessagePhase(block.phase, "block.phase");
       return {
         type: "refusal",
         refusal: string(block.refusal, "block.refusal"),
         ...(block.category === undefined
           ? {}
           : { category: string(block.category, "block.category") }),
+        ...(phase === undefined ? {} : { phase }),
       };
+    }
     case "server_tool_use":
       return {
         type: "server_tool_use",
@@ -1738,6 +1776,7 @@ function paramsSet(params: Params): boolean {
 }
 
 function encodeUsage(usage: Usage): JsonObject {
+  validateUsage(usage);
   return {
     input_tokens: integer(usage.input_tokens),
     output_tokens: integer(usage.output_tokens),
@@ -1768,10 +1807,24 @@ function encodeUsage(usage: Usage): JsonObject {
   };
 }
 
-function encodeInputTokensDetails(
+export function encodeInputTokensDetails(
   details: NonNullable<Usage["input_tokens_details"]>,
 ): JsonObject {
-  return { cached_tokens: integer(details.cached_tokens) };
+  validateInputTokensDetails(details);
+  return {
+    cached_tokens: integer(details.cached_tokens),
+    ...(details.cache_write_tokens === undefined
+      ? {}
+      : { cache_write_tokens: integer(details.cache_write_tokens) }),
+    ...(details.cache_write_tokens_details === undefined
+      ? {}
+      : {
+          cache_write_tokens_details: encodeCacheWriteTokensDetails(
+            details.cache_write_tokens_details,
+            (value) => integer(value),
+          ),
+        }),
+  };
 }
 
 function encodeOutputTokensDetails(
@@ -1782,7 +1835,7 @@ function encodeOutputTokensDetails(
 
 function decodeUsage(value: JsonValue | undefined): Usage {
   const usage = object(value, "response.usage");
-  return {
+  const parsed: Usage = {
     input_tokens: token(usage.input_tokens, "usage.input_tokens"),
     output_tokens: token(usage.output_tokens, "usage.output_tokens"),
     ...(usage.cache_read_input_tokens === undefined
@@ -1816,17 +1869,63 @@ function decodeUsage(value: JsonValue | undefined): Usage {
           ),
         }),
   };
+  validateUsage(parsed);
+  return parsed;
 }
 
-function decodeInputTokensDetails(
+export function decodeInputTokensDetails(
   value: JsonValue,
 ): NonNullable<Usage["input_tokens_details"]> {
   const details = object(value, "usage.input_tokens_details");
-  return {
+  const parsed: NonNullable<Usage["input_tokens_details"]> = {
     cached_tokens: token(
       details.cached_tokens,
       "usage.input_tokens_details.cached_tokens",
     ),
+    ...(details.cache_write_tokens === undefined
+      ? {}
+      : {
+          cache_write_tokens: token(
+            details.cache_write_tokens,
+            "usage.input_tokens_details.cache_write_tokens",
+          ),
+        }),
+    ...(details.cache_write_tokens_details === undefined
+      ? {}
+      : {
+          cache_write_tokens_details: decodeCacheWriteTokensDetails(
+            details.cache_write_tokens_details,
+          ),
+        }),
+  };
+  validateInputTokensDetails(parsed);
+  return parsed;
+}
+
+function decodeCacheWriteTokensDetails(
+  value: JsonValue,
+): CacheWriteTokensDetails {
+  const details = object(
+    value,
+    "usage.input_tokens_details.cache_write_tokens_details",
+  );
+  return {
+    ...(details.ttl_30m_tokens === undefined
+      ? {}
+      : {
+          ttl_30m_tokens: token(
+            details.ttl_30m_tokens,
+            "usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens",
+          ),
+        }),
+    ...(details.ttl_12h_tokens === undefined
+      ? {}
+      : {
+          ttl_12h_tokens: token(
+            details.ttl_12h_tokens,
+            "usage.input_tokens_details.cache_write_tokens_details.ttl_12h_tokens",
+          ),
+        }),
   };
 }
 

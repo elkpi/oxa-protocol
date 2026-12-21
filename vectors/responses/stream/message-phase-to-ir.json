@@ -1,0 +1,28 @@
+{
+  "name": "responses.stream.message-phase-to-ir",
+  "description": "A message item phase in output_item.added and terminal snapshots maps onto TextBlock.Phase without loss (spec/20 N-S-11, spec/11 N-R-13 extension, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","phase":"commentary","content":[]}},
+    {"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_text.delta","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"delta":"hello"},
+    {"type":"response.output_text.done","sequence_number":4,"output_index":0,"item_id":"msg_1","content_index":0,"text":"hello"},
+    {"type":"response.content_part.done","sequence_number":5,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"hello","annotations":[]}},
+    {"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"hello","annotations":[]}]}},
+    {"type":"response.completed","sequence_number":7,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"text","text":"","phase":"commentary"}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "message-phase", "n-r-13"]
+}

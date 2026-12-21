@@ -1722,6 +1722,28 @@
       "sha256": "3b25f196a6e814d01dda23fc9e73bf035e525f30eec5924302162589b137bfb4"
     },
     {
+      "name": "anthropic.stream.initial-content-from-ir",
+      "file": "anthropic/stream/initial-content-from-ir.json",
+      "tags": [
+        "stream",
+        "thinking",
+        "text",
+        "initial-text"
+      ],
+      "sha256": "f85122c6e7720e6e4f276e72563f7fc5c9fc95abf1d59d074fbc77246d6bd54c"
+    },
+    {
+      "name": "anthropic.stream.initial-thinking-start-to-ir",
+      "file": "anthropic/stream/initial-thinking-start-to-ir.json",
+      "tags": [
+        "stream",
+        "thinking",
+        "initial-text",
+        "n-s-11"
+      ],
+      "sha256": "eaab3c17bec636a5fcb12128d7066c205a56a64d7a032ed2769ff0b2263e2985"
+    },
+    {
       "name": "anthropic.stream.m7-tool-use-from-ir",
       "file": "anthropic/stream/m7-tool-use-from-ir.json",
       "tags": [
@@ -1769,7 +1791,7 @@
         "m9",
         "n-s-11"
       ],
-      "sha256": "a298c2ee0621255379f839ad536ad31751933a88fd5aced1f9f908abac79c3de"
+      "sha256": "0e56012a25c8ea38c5c1544c46808774bc7e4f0f616ee06532b3584235fa5db5"
     },
     {
       "name": "anthropic.stream.m9-thinking-to-ir",
@@ -2605,7 +2627,7 @@
         "loss",
         "standard-unmapped"
       ],
-      "sha256": "48b5ef2a5aa00ec9b351f4a7937bbb4b4be76bcffaa6d370f643fd1383e49b90"
+      "sha256": "f1bdeba32d52c4009787b5bf767a88678c17c01af031b5e5af4bcbd43bd3a2b1"
     },
     {
       "name": "chatcompletions.nonstream.response-unknown-member-to-ir",
@@ -3015,6 +3037,17 @@
         "raw-json"
       ],
       "sha256": "bbee8a0103a1a146be9e86794daf9388e55366f33616c581b743145115f3cedf"
+    },
+    {
+      "name": "chatcompletions.stream.initial-content-from-ir",
+      "file": "chatcompletions/stream/initial-content-from-ir.json",
+      "tags": [
+        "stream",
+        "thinking",
+        "text",
+        "initial-text"
+      ],
+      "sha256": "f7e2d477afe5e39e659fd01d1f9752075964f45feb32523369e54ed55c97e6ba"
     },
     {
       "name": "chatcompletions.stream.invalid-type-on-established-tool-to-ir",
@@ -5515,6 +5548,19 @@
       "sha256": "596f932c4df1cf350b43b1aa9e62d0fd0964b1bfa6601dd9c7d1a57e3c6ebd38"
     },
     {
+      "name": "cross.nonstream.responses-to-anthropic-standard-response-fields",
+      "file": "cross/nonstream/responses-to-anthropic-standard-response-fields.json",
+      "tags": [
+        "cross",
+        "response",
+        "thinking",
+        "usage",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "4a5bc35382ed88ede299a1841988646160e3972d3a102eccdd64bd4486b0a46b"
+    },
+    {
       "name": "cross.nonstream.responses-to-anthropic-text-annotations-response",
       "file": "cross/nonstream/responses-to-anthropic-text-annotations-response.json",
       "tags": [
@@ -5766,6 +5812,19 @@
       "sha256": "efab1e18a40333def1296fc9d0bbac4d36fa91fc3c2426819919c8c5e303ab98"
     },
     {
+      "name": "cross.nonstream.responses-to-chatcompletions-standard-response-fields",
+      "file": "cross/nonstream/responses-to-chatcompletions-standard-response-fields.json",
+      "tags": [
+        "cross",
+        "response",
+        "thinking",
+        "usage",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "cc1c3156e5501b26d4fa8f387d080149715a061d1f4484d3060b8daf7b9e8e2a"
+    },
+    {
       "name": "cross.nonstream.responses-to-chatcompletions-text-annotations-response",
       "file": "cross/nonstream/responses-to-chatcompletions-text-annotations-response.json",
       "tags": [
@@ -5850,6 +5909,19 @@
         "n-aud-3"
       ],
       "sha256": "bcf1ffddf337304b20253cddabb3a8e0e76558d89aea8a0341e59b7bac8dee37"
+    },
+    {
+      "name": "cross.nonstream.responses-to-gemini-standard-response-fields",
+      "file": "cross/nonstream/responses-to-gemini-standard-response-fields.json",
+      "tags": [
+        "cross",
+        "response",
+        "thinking",
+        "usage",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "3d8c1da68771146a345899066eee9c5d7ed9f45dd9c58d6c741db0de002d9dd3"
     },
     {
       "name": "cross.nonstream.responses-to-gemini-strict-schema-json-schema-carrier",
@@ -5954,6 +6026,19 @@
       "sha256": "00c300b8886ceaf1bd73b54e739247fc7da6186cad1548fbd193b0d0bb597cde"
     },
     {
+      "name": "cross.nonstream.responses-to-interactions-standard-response-fields",
+      "file": "cross/nonstream/responses-to-interactions-standard-response-fields.json",
+      "tags": [
+        "cross",
+        "response",
+        "thinking",
+        "usage",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "7c790fdc0f4b709dc55e7c931887b8a03fc25bec349279ce27697b44e2407253"
+    },
+    {
       "name": "cross.nonstream.responses-to-interactions-text-request",
       "file": "cross/nonstream/responses-to-interactions-text-request.json",
       "tags": [
@@ -5992,6 +6077,19 @@
         "tools"
       ],
       "sha256": "223c84aa9ebfe4e05b2aaa686e43496a0e72121c2d5f19ef15540c0259614bd5"
+    },
+    {
+      "name": "cross.nonstream.responses-to-jev-standard-response-fields",
+      "file": "cross/nonstream/responses-to-jev-standard-response-fields.json",
+      "tags": [
+        "cross",
+        "response",
+        "thinking",
+        "usage",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "d7397ea9cf4d3da15a9f3455e19bbf88533070f0a1ef579f3b142be12486b27c"
     },
     {
       "name": "cross.nonstream.responses-to-responses-container-dotted-name",
@@ -6481,6 +6579,17 @@
       "sha256": "e44e0f33c5881335a76b16aa06411b93aaf04ff2330160f3b2ae6ee98878c4e5"
     },
     {
+      "name": "cross.stream.responses-to-anthropic-initial-block-text",
+      "file": "cross/stream/responses-to-anthropic-initial-block-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "initial-text",
+        "standard-response"
+      ],
+      "sha256": "c52eb1ed8ab365119aba817b0f6f0d23918482ea3e33ddaa4494b0629d566720"
+    },
+    {
       "name": "cross.stream.responses-to-anthropic-multi-delta-text",
       "file": "cross/stream/responses-to-anthropic-multi-delta-text.json",
       "tags": [
@@ -6490,6 +6599,19 @@
         "control-plane"
       ],
       "sha256": "40f3f611ffcdf369b9d1d8a045e30f2c7a3165a64573ad085f79aae620777580"
+    },
+    {
+      "name": "cross.stream.responses-to-anthropic-standard-response-fields",
+      "file": "cross/stream/responses-to-anthropic-standard-response-fields.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "af6db6f0169eba3f3388889db0afb30a9dc6509d31cc19eb89808edef06e1e38"
     },
     {
       "name": "cross.stream.responses-to-chatcompletions-compaction-item",
@@ -6503,6 +6625,17 @@
       "sha256": "9ee50056df35e890d2accf1d4758b577d3b6273486cf503c022cc2a7c432233d"
     },
     {
+      "name": "cross.stream.responses-to-chatcompletions-initial-block-text",
+      "file": "cross/stream/responses-to-chatcompletions-initial-block-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "initial-text",
+        "standard-response"
+      ],
+      "sha256": "031796ab802835ef3665a19eba3d09c5df6a9d24d26f21b523679886066dabae"
+    },
+    {
       "name": "cross.stream.responses-to-chatcompletions-multi-delta-text",
       "file": "cross/stream/responses-to-chatcompletions-multi-delta-text.json",
       "tags": [
@@ -6512,6 +6645,43 @@
         "control-plane"
       ],
       "sha256": "6f952f3914f3b8078e1a9d12df9e199cc8e0811c45e8b71f12c9c15ab205e23a"
+    },
+    {
+      "name": "cross.stream.responses-to-chatcompletions-standard-response-fields",
+      "file": "cross/stream/responses-to-chatcompletions-standard-response-fields.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "1b7965dd910326a32b5f7208dca195147e907b2d6be8eddeccc33f660af3d947"
+    },
+    {
+      "name": "cross.stream.responses-to-gemini-initial-block-text",
+      "file": "cross/stream/responses-to-gemini-initial-block-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "initial-text",
+        "standard-response"
+      ],
+      "sha256": "6518b263667b9deca6dccc4320c2587ef3dacc4ce8eee8e360703c30a2dcad39"
+    },
+    {
+      "name": "cross.stream.responses-to-gemini-standard-response-fields",
+      "file": "cross/stream/responses-to-gemini-standard-response-fields.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "d57453d2bb7fb650944ae1cf06f8e7e224a6af8186197ac24393da4c54556681"
     },
     {
       "name": "cross.stream.responses-to-gemini-text",
@@ -6546,6 +6716,30 @@
         "inv-1"
       ],
       "sha256": "b541168bb45148c7ccc1a2885ff8b9fcdb3dd010a3a096d60221e1ecd201d8f8"
+    },
+    {
+      "name": "cross.stream.responses-to-interactions-initial-block-text",
+      "file": "cross/stream/responses-to-interactions-initial-block-text.json",
+      "tags": [
+        "cross",
+        "stream",
+        "initial-text",
+        "standard-response"
+      ],
+      "sha256": "8c81b5f36eb8e8442c0af328539e77872ae4f6f59af2caf1ebc28ffd525473ab"
+    },
+    {
+      "name": "cross.stream.responses-to-interactions-standard-response-fields",
+      "file": "cross/stream/responses-to-interactions-standard-response-fields.json",
+      "tags": [
+        "stream",
+        "cross",
+        "response",
+        "thinking",
+        "message-phase",
+        "loss"
+      ],
+      "sha256": "c668f49f4e9d3e41a3eb609f6d1dbad98745b1ad3c594cc800bff636d268d6dd"
     },
     {
       "name": "cross.stream.responses-to-interactions-text",
@@ -7235,6 +7429,17 @@
         "n-gm-9"
       ],
       "sha256": "55504afb8d113aa771b4ccc26462dfb943cb7c1c8eace4adcceea7d79ab15194"
+    },
+    {
+      "name": "gemini.stream.initial-content-from-ir",
+      "file": "gemini/stream/initial-content-from-ir.json",
+      "tags": [
+        "stream",
+        "thinking",
+        "text",
+        "initial-text"
+      ],
+      "sha256": "f593ae063725fc483f2de35b365923fc045abc4864d17c3e61338dafd9104acd"
     },
     {
       "name": "gemini.stream.refusal-to-ir",
@@ -9800,7 +10005,7 @@
         "usage",
         "loss"
       ],
-      "sha256": "5306be90d0d7303ebe2c30f4c231c66c798b1bc00e67ee2a8117425a57d4379a"
+      "sha256": "9c24b9c8b8f5c006526aaf26ee1d3c7064d32c3df22118c8f29a8e5d2efeb848"
     },
     {
       "name": "responses.nonstream.literal-block-path-key-order-to-ir",
@@ -9864,6 +10069,78 @@
         "verbosity"
       ],
       "sha256": "9ac8ba87ce3ca2ce76e87325619aadbd47245aaa8c6c7ccfc9c180b55d61ca8c"
+    },
+    {
+      "name": "responses.nonstream.message-phase-empty-request-to-ir",
+      "file": "responses/nonstream/message-phase-empty-request-to-ir.json",
+      "tags": [
+        "request",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "ba2bbdf7e2ba68ee5f2c5abf76e182affab1a82bdb17ef3e3f30c271a999d568"
+    },
+    {
+      "name": "responses.nonstream.message-phase-from-ir",
+      "file": "responses/nonstream/message-phase-from-ir.json",
+      "tags": [
+        "response",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "cb222b9cbadde8273a9e0921684cffdba7d45ccc76e2e9b7a3ac613df92afb8d"
+    },
+    {
+      "name": "responses.nonstream.message-phase-no-carrier-request-to-ir",
+      "file": "responses/nonstream/message-phase-no-carrier-request-to-ir.json",
+      "tags": [
+        "request",
+        "message-phase",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "4c630593a00fb42ea189146aeb4cc8bb7e7564d98754b446649b0c1f310de7cf"
+    },
+    {
+      "name": "responses.nonstream.message-phase-request-to-ir",
+      "file": "responses/nonstream/message-phase-request-to-ir.json",
+      "tags": [
+        "request",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "cb322df76d91be5a3910b6d43324a14bbd80f855d3a90224182b94453d8f483f"
+    },
+    {
+      "name": "responses.nonstream.message-phase-response-to-ir",
+      "file": "responses/nonstream/message-phase-response-to-ir.json",
+      "tags": [
+        "response",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "4ec1d4cfbe5c6c9d748ff0ada2d5a9439d27a922a54445499c255be43ae477fa"
+    },
+    {
+      "name": "responses.nonstream.message-phase-single-user-from-ir",
+      "file": "responses/nonstream/message-phase-single-user-from-ir.json",
+      "tags": [
+        "request",
+        "message-phase",
+        "n-r-2"
+      ],
+      "sha256": "2efaf98982b24ce31cf1908343c90c0dd2332f0c290aeddb73dbe32131f7390f"
+    },
+    {
+      "name": "responses.nonstream.message-phase-unknown-loss-response-to-ir",
+      "file": "responses/nonstream/message-phase-unknown-loss-response-to-ir.json",
+      "tags": [
+        "response",
+        "message-phase",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "54a2929cd542be7344adff4f60b5b9f14caae9000c484591b978dca548c52d3f"
     },
     {
       "name": "responses.nonstream.metadata-loss-request-from-ir",
@@ -10226,6 +10503,87 @@
       "sha256": "16f8a83a6238f436818c18f97d9b375379806433af5f9bd5d57d516e1ea72476"
     },
     {
+      "name": "responses.nonstream.reasoning-content-and-summary-response-to-ir",
+      "file": "responses/nonstream/reasoning-content-and-summary-response-to-ir.json",
+      "tags": [
+        "response",
+        "thinking",
+        "reasoning-content",
+        "summary",
+        "n-r-13"
+      ],
+      "sha256": "37a38843213fe86fe4ca9d00f6b6649afe7b3348efca3ffaeb6b5494f3c3cc86"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-from-ir",
+      "file": "responses/nonstream/reasoning-content-from-ir.json",
+      "tags": [
+        "response",
+        "thinking",
+        "reasoning-content",
+        "n-r-13"
+      ],
+      "sha256": "e45ea12467ccb469f66645b1fbb0c78547853595759cd3822b72e6df0e62b7b7"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-missing-type-loss-request-to-ir",
+      "file": "responses/nonstream/reasoning-content-missing-type-loss-request-to-ir.json",
+      "tags": [
+        "request",
+        "thinking",
+        "reasoning-content",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "bafd691c9a73e5d8530f70761773387f48c33269c61251411ea734df57c1d9c4"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-missing-type-loss-response-to-ir",
+      "file": "responses/nonstream/reasoning-content-missing-type-loss-response-to-ir.json",
+      "tags": [
+        "response",
+        "thinking",
+        "reasoning-content",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "67cf58b2c553a4349ef5bd1340a4278b2606786d718d8ddb46c701ef0cd74e4b"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-request-to-ir",
+      "file": "responses/nonstream/reasoning-content-request-to-ir.json",
+      "tags": [
+        "request",
+        "thinking",
+        "reasoning-content",
+        "n-r-13"
+      ],
+      "sha256": "c3a6fbf74a305795dd53adbbaf96516e49b0102859b467ff5df18c3e9acb4c06"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-response-to-ir",
+      "file": "responses/nonstream/reasoning-content-response-to-ir.json",
+      "tags": [
+        "response",
+        "thinking",
+        "reasoning-content",
+        "n-r-13"
+      ],
+      "sha256": "c09584517d77186cf72ef4e489395b06574b4f6e863555775d5d3f6ddb6574a8"
+    },
+    {
+      "name": "responses.nonstream.reasoning-content-unknown-part-loss-response-to-ir",
+      "file": "responses/nonstream/reasoning-content-unknown-part-loss-response-to-ir.json",
+      "tags": [
+        "response",
+        "thinking",
+        "reasoning-content",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "1b30c59e0a4fb77814cbb75720ca3796925894ab4a8b2ef81f5b57b53c7b5657"
+    },
+    {
       "name": "responses.nonstream.reasoning-item-loss-response-to-ir",
       "file": "responses/nonstream/reasoning-item-loss-response-to-ir.json",
       "tags": [
@@ -10326,7 +10684,7 @@
         "usage",
         "standard-unmapped"
       ],
-      "sha256": "a0bcb3eaea9a41e3a35f9de34becd2ab69ac41a4098bb11501378ee8b3dfdae9"
+      "sha256": "482a8044aa5323ddcc6b94d897e22308807a43853df65871a6fb0f532704c778"
     },
     {
       "name": "responses.nonstream.summary-annotations-request-to-ir",
@@ -10927,6 +11285,25 @@
       "sha256": "a2b825ce14451e8e3a187009b8eef1a46aa441c0ea96df7ca237433273e0cd71"
     },
     {
+      "name": "responses.nonstream.usage-cache-write-from-ir",
+      "file": "responses/nonstream/usage-cache-write-from-ir.json",
+      "tags": [
+        "response",
+        "usage"
+      ],
+      "sha256": "88866ccef5aec3a5a8421f3cd059e34936a4d735f2589f24f70910c5518d1abe"
+    },
+    {
+      "name": "responses.nonstream.usage-cache-write-unknown-loss-to-ir",
+      "file": "responses/nonstream/usage-cache-write-unknown-loss-to-ir.json",
+      "tags": [
+        "response",
+        "usage",
+        "loss"
+      ],
+      "sha256": "f7f0c394574bcafd6ebf052dda1f658444c402562a13efa91aae1031c1c2a51a"
+    },
+    {
       "name": "responses.nonstream.usage-details-to-ir",
       "file": "responses/nonstream/usage-details-to-ir.json",
       "tags": [
@@ -11365,6 +11742,16 @@
       "sha256": "b4122660140babb4e13e1a9c3955053b96d8528587b1acaded3e8638a198cd2f"
     },
     {
+      "name": "responses.stream.initial-block-text-from-ir",
+      "file": "responses/stream/initial-block-text-from-ir.json",
+      "tags": [
+        "stream",
+        "initial-text",
+        "n-s-11"
+      ],
+      "sha256": "378b9937a405c30f9b62514ee8fb7a5f825e058ea9a495a978fd8b213a83cafe"
+    },
+    {
       "name": "responses.stream.m7-function-call-from-ir",
       "file": "responses/stream/m7-function-call-from-ir.json",
       "tags": [
@@ -11426,6 +11813,48 @@
       "sha256": "7b572642c6628147563c42712e1b9a9b53a20f0539fe3e7eaa062e7f0e5b542f"
     },
     {
+      "name": "responses.stream.message-phase-from-ir",
+      "file": "responses/stream/message-phase-from-ir.json",
+      "tags": [
+        "stream",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "153663878dacb4c183711b35ff989bba8807c0140ac097ab4741432bea6ec07e"
+    },
+    {
+      "name": "responses.stream.message-phase-late-done-to-ir",
+      "file": "responses/stream/message-phase-late-done-to-ir.json",
+      "tags": [
+        "stream",
+        "message-phase",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "b4baee954879f5c29a563dc965ad0be984e5d02e98695f0d2a8f107b45c51034"
+    },
+    {
+      "name": "responses.stream.message-phase-to-ir",
+      "file": "responses/stream/message-phase-to-ir.json",
+      "tags": [
+        "stream",
+        "message-phase",
+        "n-r-13"
+      ],
+      "sha256": "f1663da32766c4c514d4b176975fa7e1d15d8a909d691578f92b2b6bde1c0477"
+    },
+    {
+      "name": "responses.stream.message-phase-unknown-loss",
+      "file": "responses/stream/message-phase-unknown-loss.json",
+      "tags": [
+        "stream",
+        "message-phase",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "40801f23eac83d4c542da309de1baab6b3b5f39ec8a410ddebe2278defb4846c"
+    },
+    {
       "name": "responses.stream.missing-snapshot-id-to-ir",
       "file": "responses/stream/missing-snapshot-id-to-ir.json",
       "tags": [
@@ -11466,6 +11895,40 @@
       "sha256": "c9efad92045df8977476a90bbebd4dc94a9d17c643138c902fa3c1637d3d105c"
     },
     {
+      "name": "responses.stream.reasoning-content-from-ir",
+      "file": "responses/stream/reasoning-content-from-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "reasoning-content",
+        "n-r-13"
+      ],
+      "sha256": "4e1178349c099307360ccf258a845400ebbdf992181183b606a1941a8ab00bcf"
+    },
+    {
+      "name": "responses.stream.reasoning-content-to-ir",
+      "file": "responses/stream/reasoning-content-to-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "reasoning-content",
+        "n-r-13"
+      ],
+      "sha256": "c28ab0055eb85d1139aa0fba9c3fbb9b62e78a98b3c542c2b501d2ffb6178506"
+    },
+    {
+      "name": "responses.stream.reasoning-content-unknown-part-loss",
+      "file": "responses/stream/reasoning-content-unknown-part-loss.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "reasoning-content",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "a53a99d1140413f72c2b9e013eb513abe6452d3cc0a9e419850ba7d993814756"
+    },
+    {
       "name": "responses.stream.reasoning-null-encrypted-content-to-ir",
       "file": "responses/stream/reasoning-null-encrypted-content-to-ir.json",
       "tags": [
@@ -11475,6 +11938,41 @@
         "n-r-13"
       ],
       "sha256": "cae49454601b32e5d216884a8f17ee5a2b8b76999c06d8a8fbb665977583e044"
+    },
+    {
+      "name": "responses.stream.reasoning-snapshot-only-loss",
+      "file": "responses/stream/reasoning-snapshot-only-loss.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "reasoning-content",
+        "loss",
+        "n-r-13"
+      ],
+      "sha256": "1b07f1033357934aa1457884e5793bb51ecd4c45861eb4473e951b74de6064ba"
+    },
+    {
+      "name": "responses.stream.reasoning-start-text-delta-to-ir",
+      "file": "responses/stream/reasoning-start-text-delta-to-ir.json",
+      "tags": [
+        "stream",
+        "reasoning",
+        "reasoning-content",
+        "initial-text",
+        "n-r-13"
+      ],
+      "sha256": "d28206d1025954bc7d813216c2e4c9b7c0cb11c9cb1a593825570b92e8604fa7"
+    },
+    {
+      "name": "responses.stream.reasoning-summary-initial-part-text-to-ir",
+      "file": "responses/stream/reasoning-summary-initial-part-text-to-ir.json",
+      "tags": [
+        "stream",
+        "thinking",
+        "summary",
+        "n-r-13"
+      ],
+      "sha256": "e69bcfd5b52103fae844ff0158e75a58b2d7e99f6cc014389570c74166be3b7c"
     },
     {
       "name": "responses.stream.reasoning-summary-text-to-ir",
@@ -11538,7 +12036,7 @@
         "usage",
         "standard-unmapped"
       ],
-      "sha256": "56c16e07f48e9fbe8693c5ca65a142cc45e5219da6cef7ee3fa3b9d328d9744b"
+      "sha256": "b484e803f00866042af3cc3813b8c271d58c1ce3236bc6771fc4c6a9660ddf07"
     },
     {
       "name": "responses.stream.terminal-snapshot-identity-to-ir",
@@ -11582,6 +12080,24 @@
         "unknown-field"
       ],
       "sha256": "e4b36e6fd47817d84fb581c08abf9eb2bbc9d1c07b4be7b51aaaeaef9e017202"
+    },
+    {
+      "name": "responses.stream.usage-cache-write-from-ir",
+      "file": "responses/stream/usage-cache-write-from-ir.json",
+      "tags": [
+        "stream",
+        "usage"
+      ],
+      "sha256": "b830a299e1daaece74961f476b7c7c3d6abd506373447754d6a096b4d650ccfa"
+    },
+    {
+      "name": "responses.stream.usage-cache-write-to-ir",
+      "file": "responses/stream/usage-cache-write-to-ir.json",
+      "tags": [
+        "stream",
+        "usage"
+      ],
+      "sha256": "39f97ff9f14fb62347ec11a236340eb8454dba8abf3e5d99d67e8efe8344c092"
     },
     {
       "name": "responses.stream.usage-explicit-zero-to-ir",

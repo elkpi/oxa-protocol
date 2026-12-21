@@ -324,6 +324,12 @@ reports one `unmapped-field` loss at the block, field `signature`, and a
 the block, field `citations`, and a `TextBlock` carrying a non-empty
 `logprobs` reports one `unmapped-field` loss at the block, field `logprobs`,
 because Interactions text has no token log-probability field.
+Since 4.2.0 an IR block carrying a non-empty `phase` (TextBlock or
+RefusalBlock) or reasoning `kind` (ThinkingBlock) reports one
+`unmapped-field` loss at its `.phase` or `.kind` path while the block still
+renders, and the IR cache-write usage detail members are included among
+`usageLosses` with `unmapped-field` at their usage-detail paths (spec/11
+N-R-13 / N-R-13a / N-R-13b).
 
 ## 6. Streaming
 

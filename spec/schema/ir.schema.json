@@ -267,6 +267,11 @@
           "minLength": 1,
           "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
         },
+        "phase": {
+          "type": "string",
+          "enum": ["commentary", "final_answer"],
+          "description": "Optional Responses message-item phase (since 4.2.0)."
+        },
         "native": {
           "type": "array",
           "items": {
@@ -561,6 +566,11 @@
         },
         "signature": {
           "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["summary", "reasoning_text"],
+          "description": "Optional Responses reasoning part classification (since 4.2.0)."
         },
         "native": {
           "type": "array",
@@ -860,6 +870,11 @@
         },
         "category": {
           "type": "string"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["commentary", "final_answer"],
+          "description": "Optional Responses message-item phase (since 4.2.0)."
         }
       },
       "required": [
@@ -880,6 +895,11 @@
         },
         "category": {
           "type": "string"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["commentary", "final_answer"],
+          "description": "Optional Responses message-item phase (since 4.2.0)."
         },
         "native": {
           "type": "array",
@@ -1380,6 +1400,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Optional opaque provider signature carried verbatim (since 3.4.0; spec/01 §3.4)."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["commentary", "final_answer"],
+          "description": "Optional Responses message-item phase (since 4.2.0)."
         }
       },
       "required": [
@@ -1422,6 +1447,11 @@
         "signature": {
           "type": "string",
           "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["summary", "reasoning_text"],
+          "description": "Optional Responses reasoning part classification (since 4.2.0)."
         }
       },
       "required": [
@@ -2022,6 +2052,26 @@
         "cached_tokens": {
           "type": "integer",
           "minimum": 0
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens written to the prompt cache (since 4.2.0)."
+        },
+        "cache_write_tokens_details": {
+          "type": "object",
+          "description": "Cache-write retention breakdown (since 4.2.0).",
+          "properties": {
+            "ttl_30m_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ttl_12h_tokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [

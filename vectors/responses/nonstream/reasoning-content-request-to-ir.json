@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.reasoning-content-request-to-ir",
+  "description": "Request history reasoning content[] parts decode to reasoning_text ThinkingBlocks (spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"model":"m","input":[{"type":"message","role":"user","content":"q"},{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"step"}]},{"type":"message","role":"user","content":"u"}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"step","kind":"reasoning_text"}]},{"role":"user","content":[{"type":"text","text":"u"}]}]},
+  "expected_losses": [],
+  "tags": ["request", "thinking", "reasoning-content", "n-r-13"]
+}

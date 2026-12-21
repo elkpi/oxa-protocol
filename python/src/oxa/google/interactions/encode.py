@@ -16,6 +16,14 @@ from oxa.ir import (
     SignatureOrigin,
     request_signature_ref,
 )
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import (
+    cache_write_usage_omissions,
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
 from oxa.ir.types import (
     AudioBlock,
     DocumentBlock,
@@ -36,7 +44,6 @@ from oxa.ir.terminal import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -284,12 +291,17 @@ def _usage_losses(usage: Usage) -> list[Loss]:
     ):
         if present:
             losses.append(Loss(path, field, "unmapped-field", detail))
+    losses.extend(cache_write_usage_omissions(usage))
     return losses
 
 
 def _encode_response_with_status(
     resp: Response, status_override: str | None, table: Table | None
 ) -> tuple[dict[str, Any], list[Loss]]:
+    try:
+        validate_usage(resp.usage)
+    except CodecError as exc:
+        raise InteractionsError(f"interactions: {exc}") from exc
     losses: list[Loss] = _usage_losses(resp.usage)
     steps = _response_steps(resp.content, losses)
     calls = sum(1 for step in steps if step.get("type") == "function_call")
@@ -349,6 +361,9 @@ def _request_steps(
         if message.role == "user":
             content: list[dict[str, Any]] = []
             for j, block in enumerate(message.content):
+                validate_block_standard_fields(
+                    block, f"messages[{i}].content[{j}]"
+                )
                 if isinstance(block, ToolResultBlock):
                     if content:
                         steps.append({"type": "user_input", "content": content})
@@ -361,6 +376,12 @@ def _request_steps(
                         if isinstance(part, TextBlock):
                             if part.citations:
                                 losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
+                            losses.extend(
+                                phase_omissions(
+                                    f"messages[{i}].content[{j}].content[{k}].phase",
+                                    part.phase,
+                                )
+                            )
                             result_text += part.text
                             kept += 1
                         elif isinstance(part, AudioBlock) and input_audio:
@@ -381,13 +402,26 @@ def _request_steps(
                 steps.append({"type": "user_input", "content": content})
         else:
             for j, block in enumerate(message.content):
+                validate_block_standard_fields(
+                    block, f"messages[{i}].content[{j}]"
+                )
                 if isinstance(block, TextBlock):
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+                    losses.extend(
+                        phase_omissions(
+                            f"messages[{i}].content[{j}].phase", block.phase
+                        )
+                    )
                     if block.citations:
                         losses.append(_citation_loss(f"messages[{i}].content[{j}]"))
                     steps.append({"type": "model_output", "content": [{"type": "text", "text": block.text}]})
                 elif isinstance(block, ThinkingBlock):
+                    losses.extend(
+                        thinking_kind_omissions(
+                            f"messages[{i}].content[{j}].kind", block.kind
+                        )
+                    )
                     if signature_gate is None:
                         steps.append(_thought(block))
                     else:
@@ -428,15 +462,22 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             steps.append({"type": "model_output", "content": content})
             content = []
     for index, block in enumerate(blocks):
+        validate_block_standard_fields(block, f"content[{index}]")
         if isinstance(block, TextBlock):
             if block.signature:
                 losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
+            losses.extend(
+                phase_omissions(f"content[{index}].phase", block.phase)
+            )
             if block.citations:
                 losses.append(_citation_loss(f"content[{index}]"))
             if block.logprobs:
                 losses.append(Loss(f"content[{index}]", "logprobs", "unmapped-field", "Interactions has no logprobs field"))
             content.append({"type": "text", "text": block.text})
         elif isinstance(block, ThinkingBlock):
+            losses.extend(
+                thinking_kind_omissions(f"content[{index}].kind", block.kind)
+            )
             flush()
             steps.append(_thought(block))
         elif isinstance(block, ToolUseBlock):
@@ -456,6 +497,7 @@ def _content(block: Any, path: str, losses: list[Loss], input_audio: bool = Fals
     if isinstance(block, TextBlock):
         if block.signature:
             losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
+        losses.extend(phase_omissions(f"{path}.phase", block.phase))
         if block.citations:
             losses.append(_citation_loss(path))
         return {"type": "text", "text": block.text}

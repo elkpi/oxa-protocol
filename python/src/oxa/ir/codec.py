@@ -51,6 +51,7 @@ from oxa.ir.constants import (
     TOOL_CHOICE_TOOL,
 )
 from oxa.ir.loss import Loss
+from oxa.ir.standard_fields import optional_enum, validate_block_standard_fields, validate_count, validate_usage
 from oxa.ir.native import (
     CodecError,
     NativeAnnotation,
@@ -89,6 +90,7 @@ from oxa.ir.types import (
     ImageBlock,
     InputJsonDelta,
     InputTokensDetails,
+    CacheWriteTokensDetails,
     Message,
     MessageDelta,
     MessageDone,
@@ -187,6 +189,7 @@ def load_native_annotation(data: dict[str, Any]) -> NativeAnnotation:
 
 
 def _dump_usage(usage: Usage) -> dict[str, Any]:
+    validate_usage(usage)
     out: dict[str, Any] = {
         "input_tokens": usage.input_tokens,
         "output_tokens": usage.output_tokens,
@@ -195,8 +198,19 @@ def _dump_usage(usage: Usage) -> dict[str, Any]:
         out["cache_read_input_tokens"] = usage.cache_read_input_tokens
     if usage.cache_creation_input_tokens is not None:
         out["cache_creation_input_tokens"] = usage.cache_creation_input_tokens
-    if usage.input_tokens_details is not None:
-        out["input_tokens_details"] = {"cached_tokens": usage.input_tokens_details.cached_tokens}
+    details = usage.input_tokens_details
+    if details is not None:
+        wire: dict[str, Any] = {"cached_tokens": details.cached_tokens}
+        if details.cache_write_tokens is not None:
+            wire["cache_write_tokens"] = details.cache_write_tokens
+        if details.cache_write_tokens_details is not None:
+            breakdown = details.cache_write_tokens_details
+            wire["cache_write_tokens_details"] = {
+                name: getattr(breakdown, name)
+                for name in ("ttl_30m_tokens", "ttl_12h_tokens")
+                if getattr(breakdown, name) is not None
+            }
+        out["input_tokens_details"] = wire
     if usage.output_tokens_details is not None:
         out["output_tokens_details"] = {
             "reasoning_tokens": usage.output_tokens_details.reasoning_tokens
@@ -205,32 +219,42 @@ def _dump_usage(usage: Usage) -> dict[str, Any]:
 
 
 def _load_usage(data: dict[str, Any]) -> Usage:
+    if not isinstance(data, dict):
+        raise CodecError("ir: usage must be an object")
     input_details = data.get("input_tokens_details")
     output_details = data.get("output_tokens_details")
-    return Usage(
-        input_tokens=int(data.get("input_tokens", 0)),
-        output_tokens=int(data.get("output_tokens", 0)),
-        cache_read_input_tokens=(
-            int(data["cache_read_input_tokens"])
-            if data.get("cache_read_input_tokens") is not None
-            else None
-        ),
-        cache_creation_input_tokens=(
-            int(data["cache_creation_input_tokens"])
-            if data.get("cache_creation_input_tokens") is not None
-            else None
-        ),
-        input_tokens_details=(
-            InputTokensDetails(cached_tokens=int(input_details["cached_tokens"]))
-            if input_details is not None
-            else None
-        ),
-        output_tokens_details=(
-            OutputTokensDetails(reasoning_tokens=int(output_details["reasoning_tokens"]))
-            if output_details is not None
-            else None
-        ),
+    parsed_input = None
+    if input_details is not None:
+        if not isinstance(input_details, dict) or "cached_tokens" not in input_details:
+            raise CodecError("ir: input_tokens_details.cached_tokens is required")
+        breakdown = input_details.get("cache_write_tokens_details")
+        if breakdown is not None and not isinstance(breakdown, dict):
+            raise CodecError("ir: cache_write_tokens_details must be an object")
+        parsed_input = InputTokensDetails(
+            cached_tokens=validate_count(input_details["cached_tokens"], "usage.input_tokens_details.cached_tokens"),
+            cache_write_tokens=input_details.get("cache_write_tokens"),
+            cache_write_tokens_details=(
+                CacheWriteTokensDetails(
+                    ttl_30m_tokens=breakdown.get("ttl_30m_tokens"),
+                    ttl_12h_tokens=breakdown.get("ttl_12h_tokens"),
+                ) if breakdown is not None else None
+            ),
+        )
+    parsed_output = None
+    if output_details is not None:
+        if not isinstance(output_details, dict) or "reasoning_tokens" not in output_details:
+            raise CodecError("ir: output_tokens_details.reasoning_tokens is required")
+        parsed_output = OutputTokensDetails(reasoning_tokens=output_details["reasoning_tokens"])
+    usage = Usage(
+        input_tokens=data.get("input_tokens", 0),
+        output_tokens=data.get("output_tokens", 0),
+        cache_read_input_tokens=data.get("cache_read_input_tokens"),
+        cache_creation_input_tokens=data.get("cache_creation_input_tokens"),
+        input_tokens_details=parsed_input,
+        output_tokens_details=parsed_output,
     )
+    validate_usage(usage)
+    return usage
 
 
 # ---- Blocks ----------------------------------------------------------------
@@ -368,6 +392,7 @@ def load_web_search_block(data: dict[str, Any]) -> WebSearchCallBlock:
 
 
 def dump_block(block: Block) -> dict[str, Any]:
+    validate_block_standard_fields(block, "block")
     if getattr(block, "native", ()):
         raise CodecError("native is only permitted on request blocks")
     if isinstance(block, TextBlock):
@@ -382,6 +407,8 @@ def dump_block(block: Block) -> dict[str, Any]:
             out["logprobs"] = block.logprobs
         if block.signature is not None:
             out["signature"] = block.signature
+        if block.phase:
+            out["phase"] = block.phase
         return out
     if isinstance(block, RedactedThinkingBlock):
         return {"type": BLOCK_TYPE_REDACTED_THINKING, "data": block.data}
@@ -400,6 +427,8 @@ def dump_block(block: Block) -> dict[str, Any]:
         }
         if block.signature is not None:
             out["signature"] = block.signature
+        if block.kind:
+            out["kind"] = block.kind
         return out
     if isinstance(block, ImageBlock):
         has_data = bool(block.data)
@@ -500,6 +529,8 @@ def dump_block(block: Block) -> dict[str, Any]:
         res_ref: dict[str, Any] = {"type": BLOCK_TYPE_REFUSAL, "refusal": block.refusal}
         if block.category is not None:
             res_ref["category"] = block.category
+        if block.phase:
+            res_ref["phase"] = block.phase
         return res_ref
     raise CodecError(f"unknown block type: {type(block)}")
 
@@ -518,6 +549,7 @@ def dump_system_block(block: TextBlock) -> dict[str, Any]:
 
 
 def dump_request_block(block: Block) -> dict[str, Any]:
+    validate_block_standard_fields(block, "block")
     if isinstance(block, CompactionBlock):
         if block.content == "": raise CodecError("compaction content must be nonempty or null")
         out: dict[str, Any] = {"type": "compaction"}
@@ -538,6 +570,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             out["logprobs"] = block.logprobs
         if block.signature is not None:
             out["signature"] = block.signature
+        if block.phase:
+            out["phase"] = block.phase
         if block.role:
             raise CodecError("role is only permitted on system blocks")
     elif isinstance(block, RedactedThinkingBlock):
@@ -554,6 +588,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
         out = {"type": BLOCK_TYPE_THINKING, "thinking": block.thinking}
         if block.signature is not None:
             out["signature"] = block.signature
+        if block.kind:
+            out["kind"] = block.kind
     elif isinstance(block, ImageBlock):
         has_data = bool(block.data)
         has_url = bool(block.url)
@@ -706,6 +742,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
         out = {"type": BLOCK_TYPE_REFUSAL, "refusal": block.refusal}
         if block.category is not None:
             out["category"] = block.category
+        if block.phase:
+            out["phase"] = block.phase
     else:
         raise CodecError(f"unknown block type: {type(block)}")
 
@@ -787,6 +825,7 @@ def load_block(data: dict[str, Any]) -> Block:
             citations=tuple(cites) if cites else None,
             logprobs=logprobs,
             signature=data.get("signature"),
+            phase=optional_enum(data.get("phase"), ("commentary", "final_answer"), "block.phase"),
         )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
@@ -804,7 +843,10 @@ def load_block(data: dict[str, Any]) -> Block:
             raise CodecError("tool_reference requires non-empty string tool_name")
         return ToolReferenceBlock(tool_name=tname)
     if kind == BLOCK_TYPE_THINKING:
-        return ThinkingBlock(thinking=data["thinking"], signature=data.get("signature"))
+        return ThinkingBlock(
+            thinking=data["thinking"], signature=data.get("signature"),
+            kind=optional_enum(data.get("kind"), ("summary", "reasoning_text"), "block.kind"),
+        )
     if kind == BLOCK_TYPE_IMAGE:
         return ImageBlock(
             media_type=data.get("media_type"),
@@ -878,7 +920,10 @@ def load_block(data: dict[str, Any]) -> Block:
         cat_val = data.get("category")
         if cat_val is not None and not isinstance(cat_val, str):
             raise CodecError("refusal block category must be a string")
-        return RefusalBlock(refusal=refusal_val, category=cat_val)
+        return RefusalBlock(
+            refusal=refusal_val, category=cat_val,
+            phase=optional_enum(data.get("phase"), ("commentary", "final_answer"), "block.phase"),
+        )
     raise CodecError(f"unknown block discriminant: {kind}")
 
 
@@ -919,6 +964,7 @@ def load_request_block(data: dict[str, Any]) -> Block:
             native=native,
             logprobs=logprobs,
             signature=data.get("signature"),
+            phase=optional_enum(data.get("phase"), ("commentary", "final_answer"), "block.phase"),
         )
     if kind == BLOCK_TYPE_REDACTED_THINKING:
         d = data.get("data")
@@ -936,7 +982,10 @@ def load_request_block(data: dict[str, Any]) -> Block:
             raise CodecError("tool_reference requires non-empty string tool_name")
         return ToolReferenceBlock(tool_name=tname, native=native)
     if kind == BLOCK_TYPE_THINKING:
-        return ThinkingBlock(thinking=data["thinking"], signature=data.get("signature"), native=native)
+        return ThinkingBlock(
+            thinking=data["thinking"], signature=data.get("signature"), native=native,
+            kind=optional_enum(data.get("kind"), ("summary", "reasoning_text"), "block.kind"),
+        )
     if kind == BLOCK_TYPE_IMAGE:
         return ImageBlock(
             media_type=data.get("media_type"),
@@ -1086,7 +1135,10 @@ def load_request_block(data: dict[str, Any]) -> Block:
         cat_val = data.get("category")
         if cat_val is not None and not isinstance(cat_val, str):
             raise CodecError("refusal block category must be a string")
-        return RefusalBlock(refusal=refusal_val, category=cat_val, native=native)
+        return RefusalBlock(
+            refusal=refusal_val, category=cat_val, native=native,
+            phase=optional_enum(data.get("phase"), ("commentary", "final_answer"), "block.phase"),
+        )
     raise CodecError(f"unknown block discriminant: {kind}")
 
 

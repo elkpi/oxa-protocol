@@ -39,6 +39,7 @@ export interface IrSchemaRequestTextBlock {
   readonly citations?: readonly (IrSchemaTextCitation)[];
   readonly logprobs?: string;
   readonly signature?: string;
+  readonly phase?: "commentary" | "final_answer";
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -86,6 +87,7 @@ export interface IrSchemaRequestThinkingBlock {
   readonly type: "thinking";
   readonly thinking: string;
   readonly signature?: string;
+  readonly kind?: "summary" | "reasoning_text";
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -144,12 +146,14 @@ export interface IrSchemaRefusalBlock {
   readonly type: "refusal";
   readonly refusal: string;
   readonly category?: string;
+  readonly phase?: "commentary" | "final_answer";
 }
 
 export interface IrSchemaRequestRefusalBlock {
   readonly type: "refusal";
   readonly refusal: string;
   readonly category?: string;
+  readonly phase?: "commentary" | "final_answer";
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -253,6 +257,7 @@ export interface IrSchemaTextBlock {
   readonly citations?: readonly (IrSchemaTextCitation)[];
   readonly logprobs?: string;
   readonly signature?: string;
+  readonly phase?: "commentary" | "final_answer";
 }
 
 export interface IrSchemaTextCitation {
@@ -264,6 +269,7 @@ export interface IrSchemaThinkingBlock {
   readonly type: "thinking";
   readonly thinking: string;
   readonly signature?: string;
+  readonly kind?: "summary" | "reasoning_text";
 }
 
 export interface IrSchemaEncryptedContentBlock {
@@ -344,6 +350,8 @@ export interface IrSchemaUsage {
 
 export interface IrSchemaInputTokensDetails {
   readonly cached_tokens: number;
+  readonly cache_write_tokens?: number;
+  readonly cache_write_tokens_details?: { readonly ttl_30m_tokens?: number; readonly ttl_12h_tokens?: number; };
 }
 
 export interface IrSchemaOutputTokensDetails {

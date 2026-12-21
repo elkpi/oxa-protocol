@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from oxa._wire import RawDocument
-from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, FILTER_FINISH_REASONS, _decode_usage
+from oxa.google.gemini.decode import (
+    DEFAULT_TOOL_ID_PREFIX,
+    FILTER_FINISH_REASONS,
+    _GeminiError,
+    _decode_usage,
+)
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_VALUE,
@@ -164,29 +169,78 @@ class StreamDecoder:
             raise GeminiStreamError("gemini: chunk after flush")
         response_id = _string(chunk.get("responseId", ""), "responseId")
         model_version = _string(chunk.get("modelVersion", ""), "modelVersion")
-        events: list[Event] = []
-        if not self._started:
-            self._started = True
-            self._id = response_id
-            self._model = (
-                self._table.map(model_version) if self._table is not None else model_version
-            )
-            events.append(MessageStart(id=response_id, model=self._model))
-        elif response_id != self._id or (
+        mapped_model = (
             self._table.map(model_version) if self._table is not None else model_version
-        ) != self._model:
+        )
+        if self._started and (response_id != self._id or mapped_model != self._model):
             raise GeminiStreamError("gemini: chunk identity changed")
-        if "usageMetadata" in chunk:
-            usage_losses: list[Loss] = []
-            self._usage = _decode_usage(chunk["usageMetadata"], usage_losses)
-            for loss in usage_losses:
-                self._add(loss)
+        usage_update: Usage | None = None
+        usage_losses: list[Loss] = []
+        usage_raw = chunk.get("usageMetadata")
+        if usage_raw is not None:
+            try:
+                usage_update = _decode_usage(usage_raw, usage_losses)
+            except _GeminiError as exc:
+                raise GeminiStreamError(str(exc)) from exc
+        # The first chunk and a terminal chunk are transactional; a rejected
+        # non-terminal chunk after the first requires the caller to discard the
+        # stream (spec/20 §2.2).
+        if not self._started or _is_terminal_chunk(chunk):
+            starting = not self._started
+            next_decoder = self._transaction_copy()
+            events = next_decoder._process(
+                chunk, usage_update, usage_losses, document
+            )
+            if starting:
+                next_decoder._started = True
+                next_decoder._id = response_id
+                next_decoder._model = mapped_model
+                self.__dict__.update(next_decoder.__dict__)
+                return [
+                    MessageStart(id=response_id, model=mapped_model),
+                    *events,
+                ]
+            self.__dict__.update(next_decoder.__dict__)
+            return events
+        return self._process(chunk, usage_update, usage_losses, document)
+
+    def _transaction_copy(self) -> "StreamDecoder":
+        clone = StreamDecoder(self._table)
+        clone._id = self._id
+        clone._model = self._model
+        clone._started = self._started
+        clone._done = self._done
+        clone._flushed = self._flushed
+        clone._next_index = self._next_index
+        clone._open_index = self._open_index
+        clone._open_kind = self._open_kind
+        clone._buffered = list(self._buffered)
+        clone._skipped_calls = set(self._skipped_calls)
+        clone._used_call_ids = set(self._used_call_ids)
+        clone._usage = self._usage
+        clone._losses = list(self._losses)
+        clone._loss_seen = set(self._loss_seen)
+        clone._signature_collector = self._signature_collector
+        return clone
+
+    def _process(
+        self,
+        chunk: dict[str, Any],
+        usage_update: Usage | None,
+        usage_losses: list[Loss],
+        document: RawDocument | None,
+    ) -> list[Event]:
+        events: list[Event] = []
         candidates = chunk.get("candidates", [])
         if not isinstance(candidates, list):
             raise GeminiStreamError("gemini: candidates must be an array")
         if not candidates:
             feedback = chunk.get("promptFeedback")
             if isinstance(feedback, dict) and feedback.get("blockReason"):
+                if usage_update is not None:
+                    self._usage = usage_update
+                for usage_loss in usage_losses:
+                    self._add(usage_loss)
                 self._add(
                     Loss(
                         path="promptFeedback.blockReason",
@@ -202,6 +256,10 @@ class StreamDecoder:
                 events.append(MessageDone())
                 self._done = True
             return events
+        if usage_update is not None:
+            self._usage = usage_update
+        for usage_loss in usage_losses:
+            self._add(usage_loss)
         for i in range(1, len(candidates)):
             self._add(
                 Loss(
@@ -451,6 +509,15 @@ class StreamDecoder:
         if not self._done:
             raise GeminiStreamError("gemini: stream ended without a terminal finishReason")
         return []
+
+
+def _is_terminal_chunk(chunk: dict[str, Any]) -> bool:
+    candidates = chunk.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        feedback = chunk.get("promptFeedback")
+        return isinstance(feedback, dict) and bool(feedback.get("blockReason"))
+    candidate = candidates[0]
+    return isinstance(candidate, dict) and bool(candidate.get("finishReason"))
 
 
 def _dedupe_path(path: str) -> str:

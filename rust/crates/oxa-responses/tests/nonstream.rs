@@ -55,6 +55,7 @@ fn encodes_tool_results_before_normal_user_content_and_reports_reordering() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 },
                 Block::ToolResult {
                     tool_use_id: "call_1".to_string(),
@@ -64,6 +65,7 @@ fn encodes_tool_results_before_normal_user_content_and_reports_reordering() {
                         citations: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     }],
                     is_error: None,
                     native: Vec::new(),
@@ -271,7 +273,11 @@ fn decodes_reasoning_output_encrypted_content_and_usage_details() {
             input_tokens: 10,
             output_tokens: 15,
             total_tokens: 25,
-            input_token_details: Some(oxa_responses::InputTokenDetailsWire { cached_tokens: 4 }),
+            input_token_details: Some(oxa_responses::InputTokenDetailsWire {
+                cached_tokens: 4,
+                cache_write_tokens: None,
+                cache_write_tokens_details: None,
+            }),
             output_token_details: Some(oxa_responses::OutputTokenDetailsWire {
                 reasoning_tokens: 8,
             }),
@@ -291,7 +297,11 @@ fn decodes_reasoning_output_encrypted_content_and_usage_details() {
     assert!(matches!(decoded.content.get(2), Some(Block::Text { text, .. }) if text == "Answer."));
     assert_eq!(
         decoded.usage.input_tokens_details,
-        Some(InputTokensDetails { cached_tokens: 4 })
+        Some(InputTokensDetails {
+            cached_tokens: 4,
+            cache_write_tokens: None,
+            cache_write_tokens_details: None
+        })
     );
     assert_eq!(
         decoded.usage.output_tokens_details,
@@ -354,6 +364,7 @@ fn encodes_reasoning_summary_and_usage_details() {
                 thinking: "Analyze.".to_string(),
                 signature: Some("opaque".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
             Block::Text {
                 logprobs: None,
@@ -361,6 +372,7 @@ fn encodes_reasoning_summary_and_usage_details() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         ],
         stop_reason: StopReason::EndTurn,
@@ -368,7 +380,11 @@ fn encodes_reasoning_summary_and_usage_details() {
         usage: Usage {
             input_tokens: 10,
             output_tokens: 15,
-            input_tokens_details: Some(InputTokensDetails { cached_tokens: 4 }),
+            input_tokens_details: Some(InputTokensDetails {
+                cached_tokens: 4,
+                cache_write_tokens: None,
+                cache_write_tokens_details: None,
+            }),
             output_tokens_details: Some(OutputTokensDetails {
                 reasoning_tokens: 8,
             }),
@@ -416,6 +432,7 @@ fn empty_signature_records_no_signature_loss() {
             thinking: "Analyze.".to_string(),
             signature: Some(String::new()),
             native: Vec::new(),
+            kind: None,
         }],
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
@@ -440,6 +457,7 @@ fn encodes_refusal_with_the_required_empty_error_message() {
             citations: None,
             native: Vec::new(),
             signature: None,
+            phase: None,
         }],
         stop_reason: StopReason::Refusal,
         stop_sequence: None,
@@ -678,6 +696,7 @@ fn chat_audio_request() -> IrRequest {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 },
                 Block::Audio {
                     source: AudioSource::Inline {
@@ -752,6 +771,7 @@ fn official_audio_output_covers_tool_results() {
         citations: None,
         native: Vec::new(),
         signature: None,
+        phase: None,
     };
     let request = IrRequest {
         model: "m".to_string(),

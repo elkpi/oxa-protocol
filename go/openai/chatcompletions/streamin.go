@@ -238,22 +238,23 @@ func (d *StreamDecoder) feed(chunk *Chunk) ([]ir.Event, error) {
 		// Usually the trailing usage-only chunk (stream_options.include_usage),
 		// sometimes merged into the finish chunk. Arriving before the
 		// finish_reason chunk is wire-tolerated; the last value wins.
-		d.usage = &ir.Usage{
+		usage := &ir.Usage{
 			InputTokens:  chunk.Usage.PromptTokens,
 			OutputTokens: chunk.Usage.CompletionTokens,
 		}
 		if chunk.Usage.PromptTokensDetails != nil {
-			cachedTokens := chunk.Usage.PromptTokensDetails.CachedTokens
-			d.usage.InputTokensDetails = &ir.InputTokensDetails{
-				CachedTokens: &cachedTokens,
-			}
+			usage.InputTokensDetails = decodePromptTokensDetails(chunk.Usage.PromptTokensDetails)
 		}
 		if chunk.Usage.CompletionTokensDetails != nil {
 			reasoningTokens := chunk.Usage.CompletionTokensDetails.ReasoningTokens
-			d.usage.OutputTokensDetails = &ir.OutputTokensDetails{
+			usage.OutputTokensDetails = &ir.OutputTokensDetails{
 				ReasoningTokens: &reasoningTokens,
 			}
 		}
+		if err := ir.ValidateUsage(*usage); err != nil {
+			return nil, fmt.Errorf("chatcompletions: %w", err)
+		}
+		d.usage = usage
 	}
 	if len(chunk.Choices) == 0 {
 		return nil, nil

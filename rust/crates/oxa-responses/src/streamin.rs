@@ -19,10 +19,11 @@ use crate::types::{
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA,
-    EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE, ITEM_TYPE_CUSTOM_TOOL_CALL,
-    ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT, ITEM_TYPE_MESSAGE,
-    ITEM_TYPE_REASONING, OutputItem, OutputValue, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT,
-    StreamEvent,
+    EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE, EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE, ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_FUNCTION_CALL,
+    ITEM_TYPE_FUNCTION_CALL_OUTPUT, ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, OutputItem,
+    OutputValue, PART_TYPE_OUTPUT_TEXT, PART_TYPE_REASONING_TEXT, PART_TYPE_SUMMARY_TEXT,
+    ROLE_ASSISTANT, StreamEvent,
 };
 
 struct StreamFunctionCall {
@@ -51,6 +52,39 @@ struct StreamApplyPatchResult {
     call_id: String,
 }
 
+/// Key of a skipped part inside one output item: the part member ("content"
+/// or "summary") and its member-local index (spec/20 N-S-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SkippedPartKey {
+    member: &'static str,
+    index: i64,
+}
+
+#[derive(Clone, Default)]
+struct ReasoningPartState {
+    text: String,
+}
+
+type PendingSkippedPart = (i64, SkippedPartKey, String);
+
+struct ReasoningSnapshotResult {
+    losses: Vec<Loss>,
+    pending: Vec<PendingSkippedPart>,
+}
+
+struct TerminalSnapshotLookup {
+    identities: BTreeMap<(String, String), Vec<i64>>,
+    snapshot_counts: BTreeMap<(String, String), usize>,
+}
+
+#[derive(Clone, Default)]
+struct MessagePhaseState {
+    phase: String,
+    set: bool,
+    unknown_reported: bool,
+    late_reported: bool,
+}
+
 pub struct StreamDecoder {
     config: Config,
     losses: Vec<Loss>,
@@ -66,6 +100,12 @@ pub struct StreamDecoder {
     skipped_call_id: String,
     output_index: i64,
     next_content_index: i64,
+    next_summary_index: i64,
+    reasoning_parts_seen: bool,
+    /// "content" or "summary" while a content part is open.
+    active_member: String,
+    item_phase: String,
+    item_phases: BTreeMap<i64, MessagePhaseState>,
     function_call: Option<StreamFunctionCall>,
     apply_patch_call: Option<StreamApplyPatchCall>,
     apply_patch_result: Option<StreamApplyPatchResult>,
@@ -84,7 +124,10 @@ pub struct StreamDecoder {
     /// reused snapshot position is not absorbed (spec/20 N-S-3).
     item_identities: BTreeMap<i64, (String, String)>,
     skipped_items: BTreeSet<i64>,
-    skipped_parts: BTreeMap<i64, BTreeMap<i64, (&'static str, String)>>,
+    skipped_parts: BTreeMap<i64, BTreeMap<SkippedPartKey, String>>,
+    /// Delivered recognized reasoning parts and their accumulated text, keyed
+    /// by output index and member-local part index (spec/20 N-S-11).
+    reasoning_parts: BTreeMap<i64, BTreeMap<SkippedPartKey, ReasoningPartState>>,
     block_index: i64,
     content_index: i64,
     text_done: bool,
@@ -143,9 +186,11 @@ impl StreamDecoder {
                 }
                 if let (Some(item), Some(parts)) = (&ev.item, self.skipped_parts.get(&output_index))
                 {
-                    for (index, (member, part_type)) in parts {
-                        if snapshot_part_type(item, member, *index) == Some(part_type.as_str()) {
-                            paths.push(format!("item.{member}[{index}]"));
+                    for (key, part_type) in parts {
+                        if snapshot_part_type(item, key.member, key.index)
+                            == Some(part_type.as_str())
+                        {
+                            paths.push(format!("item.{}[{}]", key.member, key.index));
                         }
                     }
                 }
@@ -159,11 +204,18 @@ impl StreamDecoder {
                     return paths;
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                let record = self
-                    .skipped_parts
-                    .get(&output_index)
-                    .and_then(|parts| parts.get(&content_index));
-                if record.is_some_and(|(_, part_type)| {
+                let member = if ev.kind.starts_with("response.reasoning_summary_part.") {
+                    "summary"
+                } else {
+                    "content"
+                };
+                let record = self.skipped_parts.get(&output_index).and_then(|parts| {
+                    parts.get(&SkippedPartKey {
+                        member,
+                        index: content_index,
+                    })
+                });
+                if record.is_some_and(|part_type| {
                     ev.part.as_ref().is_some_and(|part| part.kind == *part_type)
                 }) {
                     paths.push("part".to_string());
@@ -178,16 +230,10 @@ impl StreamDecoder {
                 let Some(response) = &ev.response else {
                     return paths;
                 };
-                let identities = self.streamed_identities();
-                let mut snapshot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-                for item in &response.output {
-                    if item.id.is_empty() {
-                        continue;
-                    }
-                    *snapshot_counts
-                        .entry((item.id.clone(), item.kind.clone()))
-                        .or_default() += 1;
-                }
+                let TerminalSnapshotLookup {
+                    identities,
+                    snapshot_counts,
+                } = self.terminal_snapshot_lookup(response);
                 for (position, item) in response.output.iter().enumerate() {
                     let position = position as i64;
                     let Some(streamed) =
@@ -200,11 +246,14 @@ impl StreamDecoder {
                         continue;
                     }
                     if let Some(parts) = self.skipped_parts.get(&streamed) {
-                        for (index, (member, part_type)) in parts {
-                            if snapshot_part_type(item, member, *index) == Some(part_type.as_str())
+                        for (key, part_type) in parts {
+                            if snapshot_part_type(item, key.member, key.index)
+                                == Some(part_type.as_str())
                             {
-                                paths
-                                    .push(format!("response.output[{position}].{member}[{index}]"));
+                                paths.push(format!(
+                                    "response.output[{position}].{}[{}]",
+                                    key.member, key.index
+                                ));
                             }
                         }
                     }
@@ -269,6 +318,11 @@ impl StreamDecoder {
             skipped_call_id: String::new(),
             output_index: 0,
             next_content_index: 0,
+            next_summary_index: 0,
+            reasoning_parts_seen: false,
+            active_member: String::new(),
+            item_phase: String::new(),
+            item_phases: BTreeMap::new(),
             function_call: None,
             apply_patch_call: None,
             apply_patch_result: None,
@@ -282,6 +336,7 @@ impl StreamDecoder {
             item_identities: BTreeMap::new(),
             skipped_items: BTreeSet::new(),
             skipped_parts: BTreeMap::new(),
+            reasoning_parts: BTreeMap::new(),
             block_index: 0,
             content_index: 0,
             text_done: false,
@@ -317,6 +372,7 @@ impl StreamDecoder {
             && (ev.kind.starts_with("response.content_part.")
                 || ev.kind.starts_with("response.output_text.")
                 || ev.kind.starts_with("response.reasoning_summary_")
+                || ev.kind.starts_with("response.reasoning_text.")
                 || ev.kind.starts_with("response.function_call_arguments.")
                 || ev.kind.starts_with("response.custom_tool_call_input."))
         {
@@ -367,10 +423,29 @@ impl StreamDecoder {
                     .insert(output_index, (item.id.clone(), item.kind.clone()));
                 self.skipped_call_id.clear();
                 self.next_content_index = 0;
+                self.next_summary_index = 0;
+                self.reasoning_parts_seen = false;
+                self.active_member.clear();
+                self.item_phase.clear();
                 self.function_call = None;
                 self.encrypted_content_loss_recorded = false;
 
                 if item.kind == ITEM_TYPE_MESSAGE && item.role == ROLE_ASSISTANT {
+                    let mut state = MessagePhaseState::default();
+                    if let Some(phase) = item.phase.as_deref() {
+                        let mut phase_losses = Vec::new();
+                        let decoded = crate::standard_fields::decode_message_phase(
+                            Some(phase),
+                            &format!("output[{output_index}]"),
+                            &mut phase_losses,
+                        );
+                        state.unknown_reported = !phase_losses.is_empty();
+                        self.losses.extend(phase_losses);
+                        self.item_phase = decoded.clone();
+                        state.phase = decoded;
+                        state.set = !state.phase.is_empty();
+                    }
+                    self.set_phase_state(output_index, state);
                     return Ok(Vec::new());
                 }
                 if item.kind == ITEM_TYPE_REASONING {
@@ -492,6 +567,7 @@ impl StreamDecoder {
                 }
                 self.next_content_index += 1;
                 self.content_index = content_index;
+                self.active_member = "content".to_string();
                 let Some(part) = &ev.part else {
                     return Err(Error::new(
                         "responses: response.content_part.added without part",
@@ -500,28 +576,54 @@ impl StreamDecoder {
                 if self.skipped_item {
                     self.skipped_part = true;
                     self.open_skipped_member = "content".to_string();
+                    if self.item_type == ITEM_TYPE_REASONING {
+                        self.reasoning_parts_seen = true;
+                    }
                     return Ok(Vec::new());
+                }
+                let output_index = ev.output_index.unwrap_or(-1);
+                if self.item_type == ITEM_TYPE_REASONING {
+                    self.reasoning_parts_seen = true;
+                    if part.kind != PART_TYPE_REASONING_TEXT {
+                        self.record_skipped_part(
+                            output_index,
+                            content_index,
+                            "content",
+                            &part.kind,
+                        );
+                        self.losses.push(loss(
+                            format!("output[{output_index}].content[{content_index}]"),
+                            "type",
+                            LossReason::UnsupportedSemantic,
+                            format!(
+                                "Responses reasoning content type {:?} is not decoded in the Responses stream profile",
+                                part.kind
+                            ),
+                        ));
+                        return Ok(Vec::new());
+                    }
+                    self.block_open = true;
+                    self.block_index = self.next_block_index;
+                    self.next_block_index += 1;
+                    self.text_done = false;
+                    self.record_reasoning_part(output_index, content_index, "content", &part.text);
+                    return Ok(vec![Event::ContentBlockStart {
+                        index: self.block_index,
+                        block: Block::Thinking {
+                            thinking: part.text.clone(),
+                            signature: None,
+                            native: Vec::new(),
+                            kind: Some(oxa_ir::THINKING_KIND_REASONING_TEXT.to_string()),
+                        },
+                    }]);
                 }
                 if part.kind != PART_TYPE_OUTPUT_TEXT {
                     if self.terminal_facts && part.kind == "refusal" {
                         self.refusal_seen = true;
                     }
-                    self.skipped_part = true;
-                    self.open_skipped_member = "content".to_string();
-                    // The part is carried as the event's `part` member and,
-                    // on the item snapshot, as `item.content[i]`; both absorb
-                    // the unit's unmodeled members across its lifecycle
-                    // (spec/20 N-S-3).
-                    self.skipped_parts
-                        .entry(ev.output_index.unwrap_or(-1))
-                        .or_default()
-                        .insert(content_index, ("content", part.kind.clone()));
+                    self.record_skipped_part(output_index, content_index, "content", &part.kind);
                     self.losses.push(loss(
-                        format!(
-                            "output[{}].content[{}]",
-                            ev.output_index.unwrap_or(-1),
-                            content_index
-                        ),
+                        format!("output[{output_index}].content[{content_index}]"),
                         "type",
                         LossReason::UnsupportedSemantic,
                         format!(
@@ -543,6 +645,7 @@ impl StreamDecoder {
                         citations: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: crate::standard_fields::phase_ptr(&self.item_phase),
                     },
                 }])
             }
@@ -648,7 +751,8 @@ impl StreamDecoder {
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
                 if self.skipped_item || self.skipped_part {
-                    if content_index != self.content_index {
+                    if self.open_skipped_member != "content" || content_index != self.content_index
+                    {
                         return Err(Error::new(format!(
                             "responses: output_text.delta content_index {} does not match the skipped part",
                             content_index
@@ -656,7 +760,15 @@ impl StreamDecoder {
                     }
                     return Ok(Vec::new());
                 }
-                if !self.block_open || content_index != self.content_index {
+                if self.item_type == ITEM_TYPE_REASONING {
+                    return Err(Error::new(
+                        "responses: response.output_text.delta on reasoning item",
+                    ));
+                }
+                if !self.block_open
+                    || self.active_member != "content"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: output_text.delta does not match the open content part",
                     ));
@@ -682,7 +794,8 @@ impl StreamDecoder {
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
                 if self.skipped_item || self.skipped_part {
-                    if content_index != self.content_index {
+                    if self.open_skipped_member != "content" || content_index != self.content_index
+                    {
                         return Err(Error::new(format!(
                             "responses: output_text.done content_index {} does not match the skipped part",
                             content_index
@@ -690,7 +803,15 @@ impl StreamDecoder {
                     }
                     return Ok(Vec::new());
                 }
-                if !self.block_open || content_index != self.content_index {
+                if self.item_type == ITEM_TYPE_REASONING {
+                    return Err(Error::new(
+                        "responses: response.output_text.done on reasoning item",
+                    ));
+                }
+                if !self.block_open
+                    || self.active_member != "content"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: output_text.done does not match the open content part",
                     ));
@@ -703,24 +824,10 @@ impl StreamDecoder {
             }
             EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED => {
                 self.require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED)?;
-                if self.skipped_item {
-                    if self.block_open || self.skipped_part {
-                        return Err(Error::new(
-                            "responses: reasoning_summary_part.added with a part still open",
-                        ));
-                    }
-                    let content_index = ev.content_index.unwrap_or(-1);
-                    if content_index != self.next_content_index {
-                        return Err(Error::new(format!(
-                            "responses: reasoning_summary_part.added content_index {}, want {}",
-                            content_index, self.next_content_index
-                        )));
-                    }
-                    self.next_content_index += 1;
-                    self.content_index = content_index;
-                    self.skipped_part = true;
-                    self.open_skipped_member = "summary".to_string();
-                    return Ok(Vec::new());
+                if self.item_type != ITEM_TYPE_REASONING {
+                    return Err(Error::new(
+                        "responses: response.reasoning_summary_part.added on non-reasoning item",
+                    ));
                 }
                 if self.block_open || self.skipped_part {
                     return Err(Error::new(
@@ -728,28 +835,33 @@ impl StreamDecoder {
                     ));
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                if content_index != self.next_content_index {
+                if content_index != self.next_summary_index {
                     return Err(Error::new(format!(
                         "responses: reasoning_summary_part.added content_index {}, want {}",
-                        content_index, self.next_content_index
+                        content_index, self.next_summary_index
                     )));
                 }
-                self.next_content_index += 1;
-                self.content_index = content_index;
                 let Some(part) = &ev.part else {
                     return Err(Error::new(
                         "responses: reasoning_summary_part.added without part",
                     ));
                 };
-                if part.kind != PART_TYPE_OUTPUT_TEXT && part.kind != "summary_text" {
+                self.next_summary_index += 1;
+                self.content_index = content_index;
+                self.active_member = "summary".to_string();
+                self.reasoning_parts_seen = true;
+                if self.skipped_item {
                     self.skipped_part = true;
                     self.open_skipped_member = "summary".to_string();
-                    // The summary part is carried as the event's `part`
-                    // member and, on the item snapshot, as `item.summary[i]`.
-                    self.skipped_parts
-                        .entry(self.output_index)
-                        .or_default()
-                        .insert(content_index, ("summary", part.kind.clone()));
+                    return Ok(Vec::new());
+                }
+                if part.kind != PART_TYPE_OUTPUT_TEXT && part.kind != "summary_text" {
+                    self.record_skipped_part(
+                        self.output_index,
+                        content_index,
+                        "summary",
+                        &part.kind,
+                    );
                     self.losses.push(loss(
                         format!(
                             "output[{}].summary[{}]",
@@ -768,12 +880,14 @@ impl StreamDecoder {
                 self.block_index = self.next_block_index;
                 self.next_block_index += 1;
                 self.text_done = false;
+                self.record_reasoning_part(self.output_index, content_index, "summary", &part.text);
                 Ok(vec![Event::ContentBlockStart {
                     index: self.block_index,
                     block: Block::Thinking {
-                        thinking: String::new(),
+                        thinking: part.text.clone(),
                         signature: None,
                         native: Vec::new(),
+                        kind: None,
                     },
                 }])
             }
@@ -781,7 +895,8 @@ impl StreamDecoder {
                 self.require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA)?;
                 if self.skipped_item || self.skipped_part {
                     let content_index = ev.content_index.unwrap_or(-1);
-                    if content_index != self.content_index {
+                    if self.open_skipped_member != "summary" || content_index != self.content_index
+                    {
                         return Err(Error::new(format!(
                             "responses: reasoning_summary_text.delta content_index {} does not match the skipped part",
                             content_index
@@ -790,7 +905,10 @@ impl StreamDecoder {
                     return Ok(Vec::new());
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                if !self.block_open || content_index != self.content_index {
+                if !self.block_open
+                    || self.active_member != "summary"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: reasoning_summary_text.delta does not match the open content part",
                     ));
@@ -800,6 +918,12 @@ impl StreamDecoder {
                         "responses: reasoning_summary_text.delta after text.done",
                     ));
                 }
+                self.append_reasoning_part_text(
+                    self.output_index,
+                    content_index,
+                    "summary",
+                    ev.delta.as_deref().unwrap_or(""),
+                );
                 Ok(vec![Event::ContentBlockDelta {
                     index: self.block_index,
                     delta: Delta::ThinkingDelta {
@@ -811,7 +935,8 @@ impl StreamDecoder {
                 self.require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE)?;
                 if self.skipped_item || self.skipped_part {
                     let content_index = ev.content_index.unwrap_or(-1);
-                    if content_index != self.content_index {
+                    if self.open_skipped_member != "summary" || content_index != self.content_index
+                    {
                         return Err(Error::new(format!(
                             "responses: reasoning_summary_text.done content_index {} does not match the skipped part",
                             content_index
@@ -820,7 +945,10 @@ impl StreamDecoder {
                     return Ok(Vec::new());
                 }
                 let content_index = ev.content_index.unwrap_or(-1);
-                if !self.block_open || content_index != self.content_index {
+                if !self.block_open
+                    || self.active_member != "summary"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: reasoning_summary_text.done does not match the open content part",
                     ));
@@ -828,6 +956,14 @@ impl StreamDecoder {
                 if self.text_done {
                     return Err(Error::new(
                         "responses: duplicate reasoning_summary_text.done",
+                    ));
+                }
+                let mismatch = self
+                    .reasoning_part_text(self.output_index, content_index, "summary")
+                    .is_some_and(|text| ev.text.as_deref().unwrap_or("") != text);
+                if mismatch {
+                    return Err(Error::new(
+                        "responses: reasoning_summary_text.done text does not match the streamed reasoning summary",
                     ));
                 }
                 self.text_done = true;
@@ -857,15 +993,116 @@ impl StreamDecoder {
                     self.open_skipped_member.clear();
                     return Ok(Vec::new());
                 }
-                if !self.block_open || content_index != self.content_index {
+                if !self.block_open
+                    || self.active_member != "summary"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: reasoning_summary_part.done does not match the open content part",
+                    ));
+                }
+                let mismatch = self
+                    .reasoning_part_text(self.output_index, content_index, "summary")
+                    .is_some_and(|text| {
+                        ev.part
+                            .as_ref()
+                            .is_some_and(|part| part.text.as_str() != text)
+                    });
+                if mismatch {
+                    return Err(Error::new(
+                        "responses: reasoning_summary_part.done part text does not match the streamed reasoning summary",
                     ));
                 }
                 self.block_open = false;
                 Ok(vec![Event::ContentBlockStop {
                     index: self.block_index,
                 }])
+            }
+            EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA => {
+                self.require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA)?;
+                if self.item_type != ITEM_TYPE_REASONING {
+                    return Err(Error::new(
+                        "responses: response.reasoning_text.delta on non-reasoning item",
+                    ));
+                }
+                if self.skipped_item || self.skipped_part {
+                    let content_index = ev.content_index.unwrap_or(-1);
+                    if self.open_skipped_member != "content" || content_index != self.content_index
+                    {
+                        return Err(Error::new(format!(
+                            "responses: reasoning_text.delta content_index {} does not match the skipped part",
+                            content_index
+                        )));
+                    }
+                    return Ok(Vec::new());
+                }
+                let content_index = ev.content_index.unwrap_or(-1);
+                if !self.block_open
+                    || self.active_member != "content"
+                    || content_index != self.content_index
+                {
+                    return Err(Error::new(
+                        "responses: reasoning_text.delta does not match the open content part",
+                    ));
+                }
+                if self.text_done {
+                    return Err(Error::new(
+                        "responses: reasoning_text.delta after reasoning_text.done",
+                    ));
+                }
+                self.append_reasoning_part_text(
+                    self.output_index,
+                    content_index,
+                    "content",
+                    ev.delta.as_deref().unwrap_or(""),
+                );
+                Ok(vec![Event::ContentBlockDelta {
+                    index: self.block_index,
+                    delta: Delta::ThinkingDelta {
+                        text: ev.delta.clone().unwrap_or_default(),
+                    },
+                }])
+            }
+            EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE => {
+                self.require_active_item(ev, EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE)?;
+                if self.item_type != ITEM_TYPE_REASONING {
+                    return Err(Error::new(
+                        "responses: response.reasoning_text.done on non-reasoning item",
+                    ));
+                }
+                if self.skipped_item || self.skipped_part {
+                    let content_index = ev.content_index.unwrap_or(-1);
+                    if self.open_skipped_member != "content" || content_index != self.content_index
+                    {
+                        return Err(Error::new(format!(
+                            "responses: reasoning_text.done content_index {} does not match the skipped part",
+                            content_index
+                        )));
+                    }
+                    return Ok(Vec::new());
+                }
+                let content_index = ev.content_index.unwrap_or(-1);
+                if !self.block_open
+                    || self.active_member != "content"
+                    || content_index != self.content_index
+                {
+                    return Err(Error::new(
+                        "responses: reasoning_text.done does not match the open content part",
+                    ));
+                }
+                if self.text_done {
+                    return Err(Error::new("responses: duplicate reasoning_text.done"));
+                }
+                let mismatch = self
+                    .reasoning_part_text(self.output_index, content_index, "content")
+                    .is_some_and(|text| ev.text.as_deref().unwrap_or("") != text);
+                if mismatch {
+                    return Err(Error::new(
+                        "responses: reasoning_text.done text does not match the streamed reasoning content",
+                    ));
+                }
+                self.text_done = true;
+                Ok(Vec::new())
             }
             EVENT_TYPE_RESPONSE_CONTENT_PART_DONE => {
                 self.require_active_item(ev, EVENT_TYPE_RESPONSE_CONTENT_PART_DONE)?;
@@ -896,15 +1133,37 @@ impl StreamDecoder {
                     self.open_skipped_member.clear();
                     return Ok(Vec::new());
                 }
-                if !self.block_open || content_index != self.content_index {
+                if !self.block_open
+                    || self.active_member != "content"
+                    || content_index != self.content_index
+                {
                     return Err(Error::new(
                         "responses: content_part.done does not match the open content part",
                     ));
                 }
                 if !self.text_done {
+                    if self.item_type == ITEM_TYPE_REASONING {
+                        return Err(Error::new(
+                            "responses: content_part.done before reasoning_text.done",
+                        ));
+                    }
                     return Err(Error::new(
                         "responses: content_part.done before output_text.done",
                     ));
+                }
+                if self.item_type == ITEM_TYPE_REASONING {
+                    let mismatch = self
+                        .reasoning_part_text(self.output_index, content_index, "content")
+                        .is_some_and(|text| {
+                            ev.part
+                                .as_ref()
+                                .is_some_and(|part| part.text.as_str() != text)
+                        });
+                    if mismatch {
+                        return Err(Error::new(
+                            "responses: content_part.done part text does not match the streamed reasoning content",
+                        ));
+                    }
                 }
                 self.block_open = false;
                 Ok(vec![Event::ContentBlockStop {
@@ -931,7 +1190,20 @@ impl StreamDecoder {
                 }
                 let mut events = Vec::new();
                 if self.item_type == ITEM_TYPE_REASONING {
-                    if item.encrypted_content.is_empty() && self.next_content_index == 0 {
+                    let snapshot = self.inspect_reasoning_snapshot(
+                        item,
+                        output_index,
+                        &format!("output[{output_index}]"),
+                        "output item snapshot",
+                    )?;
+                    self.losses.extend(snapshot.losses);
+                    for (pending_output, key, part_type) in snapshot.pending {
+                        self.add_skipped_part_record(pending_output, key, &part_type);
+                    }
+                    if !item.summary.is_empty() || !item.content.is_empty() {
+                        self.reasoning_parts_seen = true;
+                    }
+                    if item.encrypted_content.is_empty() && !self.reasoning_parts_seen {
                         // No summary part and no ciphertext: the same loss as
                         // the non-streaming response (spec/11 N-R-13, spec/20
                         // N-S-11).
@@ -1012,6 +1284,50 @@ impl StreamDecoder {
                     return Err(Error::new(
                         "responses: response.output_item.done with a content part still open",
                     ));
+                }
+                if self.item_type == ITEM_TYPE_MESSAGE {
+                    let mut state = self.phase_state(output_index);
+                    if let Some(phase_value) = item.phase.as_deref() {
+                        let mut phase_losses = Vec::new();
+                        let phase = crate::standard_fields::decode_message_phase(
+                            Some(phase_value),
+                            &format!("output[{output_index}]"),
+                            &mut phase_losses,
+                        );
+                        if !phase_losses.is_empty() && !state.unknown_reported {
+                            self.losses.extend(phase_losses);
+                            state.unknown_reported = true;
+                        }
+                        if !phase.is_empty() {
+                            if state.set {
+                                if state.phase != phase {
+                                    return Err(Error::new(format!(
+                                        "responses: response.output_item.done message phase {:?} does not match {:?}",
+                                        phase, state.phase
+                                    )));
+                                }
+                            } else {
+                                if !state.late_reported {
+                                    self.losses.push(loss(
+                                        format!("output[{output_index}].phase"),
+                                        "phase",
+                                        LossReason::UnsupportedSemantic,
+                                        "Responses message phase arrived after content blocks were emitted",
+                                    ));
+                                    state.late_reported = true;
+                                }
+                                state.phase = phase.clone();
+                                state.set = true;
+                                self.item_phase = phase;
+                            }
+                        }
+                    } else if state.set {
+                        return Err(Error::new(format!(
+                            "responses: response.output_item.done message phase is absent but output_item.added had {:?}",
+                            state.phase
+                        )));
+                    }
+                    self.set_phase_state(output_index, state);
                 }
                 if let Some(ap) = self.apply_patch_call.take() {
                     if item.call_id != ap.call_id {
@@ -1275,6 +1591,8 @@ impl StreamDecoder {
                         }
                     }
                 }
+                let phase_losses = self.terminal_message_phase_losses(response)?;
+                let reasoning_snapshot = self.terminal_reasoning_part_losses(response)?;
                 let (mut stop, status_losses) =
                     decode_status(response, self.tool_use_seen, "response.")?;
                 if self.terminal_facts
@@ -1290,7 +1608,12 @@ impl StreamDecoder {
                 };
                 // The terminal state and its losses commit only after usage
                 // validates, so a rejected terminal event can be retried.
-                let usage = crate::decode::decode_usage(response.usage.as_ref())?;
+                let usage = crate::standard_fields::decode_usage(response.usage.as_ref())?;
+                self.losses.extend(phase_losses);
+                self.losses.extend(reasoning_snapshot.losses);
+                for (pending_output, key, part_type) in reasoning_snapshot.pending {
+                    self.add_skipped_part_record(pending_output, key, &part_type);
+                }
                 self.losses.extend(status_losses);
                 self.refusal_seen |= snapshot_refusal;
                 self.terminal = terminal;
@@ -1361,8 +1684,288 @@ impl StreamDecoder {
         self.item_id.clear();
         self.skipped_call_id.clear();
         self.skipped_item = false;
+        self.next_content_index = 0;
+        self.next_summary_index = 0;
+        self.reasoning_parts_seen = false;
+        self.active_member.clear();
+        self.item_phase.clear();
         self.function_call = None;
         Ok(events)
+    }
+
+    fn phase_state(&self, output_index: i64) -> MessagePhaseState {
+        self.item_phases
+            .get(&output_index)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn set_phase_state(&mut self, output_index: i64, state: MessagePhaseState) {
+        self.item_phases.insert(output_index, state);
+    }
+
+    fn record_skipped_part(
+        &mut self,
+        output_index: i64,
+        content_index: i64,
+        member: &'static str,
+        part_type: &str,
+    ) {
+        self.skipped_part = true;
+        self.open_skipped_member = member.to_string();
+        self.add_skipped_part_record(
+            output_index,
+            SkippedPartKey {
+                member,
+                index: content_index,
+            },
+            part_type,
+        );
+    }
+
+    fn add_skipped_part_record(&mut self, output_index: i64, key: SkippedPartKey, part_type: &str) {
+        self.skipped_parts
+            .entry(output_index)
+            .or_default()
+            .insert(key, part_type.to_string());
+    }
+
+    fn reasoning_part_type_recognized(member: &str, part_type: &str) -> bool {
+        match member {
+            "summary" => part_type == PART_TYPE_OUTPUT_TEXT || part_type == PART_TYPE_SUMMARY_TEXT,
+            "content" => part_type == PART_TYPE_REASONING_TEXT,
+            _ => false,
+        }
+    }
+
+    fn record_reasoning_part(
+        &mut self,
+        output_index: i64,
+        content_index: i64,
+        member: &'static str,
+        text: &str,
+    ) {
+        self.reasoning_parts
+            .entry(output_index)
+            .or_default()
+            .insert(
+                SkippedPartKey {
+                    member,
+                    index: content_index,
+                },
+                ReasoningPartState {
+                    text: text.to_string(),
+                },
+            );
+    }
+
+    fn append_reasoning_part_text(
+        &mut self,
+        output_index: i64,
+        content_index: i64,
+        member: &'static str,
+        delta: &str,
+    ) {
+        if let Some(state) = self
+            .reasoning_parts
+            .get_mut(&output_index)
+            .and_then(|parts| {
+                parts.get_mut(&SkippedPartKey {
+                    member,
+                    index: content_index,
+                })
+            })
+        {
+            state.text.push_str(delta);
+        }
+    }
+
+    fn reasoning_part_text(
+        &self,
+        output_index: i64,
+        content_index: i64,
+        member: &'static str,
+    ) -> Option<&str> {
+        self.reasoning_parts
+            .get(&output_index)?
+            .get(&SkippedPartKey {
+                member,
+                index: content_index,
+            })
+            .map(|state| state.text.as_str())
+    }
+
+    fn inspect_reasoning_snapshot(
+        &self,
+        item: &OutputItem,
+        output_index: i64,
+        prefix: &str,
+        snapshot_label: &str,
+    ) -> Result<ReasoningSnapshotResult, Error> {
+        let mut losses = Vec::new();
+        let mut pending = Vec::new();
+        for member in ["summary", "content"] {
+            let parts = if member == "summary" {
+                &item.summary
+            } else {
+                &item.content
+            };
+            for (index, part) in parts.iter().enumerate() {
+                let key = SkippedPartKey {
+                    member,
+                    index: index as i64,
+                };
+                if self
+                    .skipped_parts
+                    .get(&output_index)
+                    .is_some_and(|skipped| skipped.contains_key(&key))
+                {
+                    continue;
+                }
+                if let Some(state) = self
+                    .reasoning_parts
+                    .get(&output_index)
+                    .and_then(|parts| parts.get(&key))
+                {
+                    if !Self::reasoning_part_type_recognized(member, &part.kind)
+                        || part.text.as_str() != state.text.as_str()
+                    {
+                        return Err(Error::new(format!(
+                            "responses: {prefix}.{member}[{index}] does not match the streamed reasoning {member}"
+                        )));
+                    }
+                    continue;
+                }
+                losses.push(loss(
+                    format!("{prefix}.{member}[{index}]"),
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    format!(
+                        "Responses reasoning {member} part appears only in the {snapshot_label} and is not decoded from the stream"
+                    ),
+                ));
+                pending.push((output_index, key, part.kind.clone()));
+            }
+        }
+        Ok(ReasoningSnapshotResult { losses, pending })
+    }
+
+    fn terminal_reasoning_part_losses(
+        &self,
+        response: &crate::types::Response,
+    ) -> Result<ReasoningSnapshotResult, Error> {
+        if response.output.is_empty() {
+            return Ok(ReasoningSnapshotResult {
+                losses: Vec::new(),
+                pending: Vec::new(),
+            });
+        }
+        let TerminalSnapshotLookup {
+            identities,
+            snapshot_counts,
+        } = self.terminal_snapshot_lookup(response);
+        let mut losses = Vec::new();
+        let mut pending = Vec::new();
+        for (position, item) in response.output.iter().enumerate() {
+            if item.kind != ITEM_TYPE_REASONING {
+                continue;
+            }
+            let Some(streamed) = Self::streamed_output_index(&identities, &snapshot_counts, item)
+            else {
+                continue;
+            };
+            let snapshot = self.inspect_reasoning_snapshot(
+                item,
+                streamed,
+                &format!("response.output[{position}]"),
+                "terminal response snapshot",
+            )?;
+            losses.extend(snapshot.losses);
+            pending.extend(snapshot.pending);
+        }
+        Ok(ReasoningSnapshotResult { losses, pending })
+    }
+
+    fn terminal_snapshot_lookup(
+        &self,
+        response: &crate::types::Response,
+    ) -> TerminalSnapshotLookup {
+        let identities = self.streamed_identities();
+        let mut snapshot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for item in &response.output {
+            if item.id.is_empty() {
+                continue;
+            }
+            *snapshot_counts
+                .entry((item.id.clone(), item.kind.clone()))
+                .or_default() += 1;
+        }
+        TerminalSnapshotLookup {
+            identities,
+            snapshot_counts,
+        }
+    }
+
+    fn terminal_message_phase_losses(
+        &self,
+        response: &crate::types::Response,
+    ) -> Result<Vec<Loss>, Error> {
+        if response.output.is_empty() {
+            return Ok(Vec::new());
+        }
+        let TerminalSnapshotLookup {
+            identities,
+            snapshot_counts,
+        } = self.terminal_snapshot_lookup(response);
+        let mut losses = Vec::new();
+        for (position, item) in response.output.iter().enumerate() {
+            if item.kind != ITEM_TYPE_MESSAGE {
+                continue;
+            }
+            let matched = Self::streamed_output_index(&identities, &snapshot_counts, item);
+            let state = matched
+                .map(|index| self.phase_state(index))
+                .unwrap_or_default();
+            let Some(phase_value) = item.phase.as_deref() else {
+                if matched.is_some() && state.set {
+                    return Err(Error::new(format!(
+                        "responses: terminal message phase is absent but streamed item had {:?}",
+                        state.phase
+                    )));
+                }
+                continue;
+            };
+            let mut phase_losses = Vec::new();
+            let phase = crate::standard_fields::decode_message_phase(
+                Some(phase_value),
+                &format!("response.output[{position}]"),
+                &mut phase_losses,
+            );
+            if !phase_losses.is_empty() && (matched.is_none() || !state.unknown_reported) {
+                losses.extend(phase_losses);
+            }
+            if phase.is_empty() || matched.is_none() {
+                continue;
+            }
+            if state.set {
+                if state.phase != phase {
+                    return Err(Error::new(format!(
+                        "responses: terminal message phase {:?} does not match {:?}",
+                        phase, state.phase
+                    )));
+                }
+                continue;
+            }
+            if !state.late_reported {
+                losses.push(loss(
+                    format!("response.output[{position}].phase"),
+                    "phase",
+                    LossReason::UnsupportedSemantic,
+                    "Responses message phase arrived after content blocks were emitted",
+                ));
+            }
+        }
+        Ok(losses)
     }
 
     fn require_custom_tool_call(&self, ev: &StreamEvent, event_type: &str) -> Result<(), Error> {

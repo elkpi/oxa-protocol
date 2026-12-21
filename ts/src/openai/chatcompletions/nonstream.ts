@@ -1,5 +1,5 @@
 import { OxaError } from "../../error.js";
-import { derivedUsageTotal, validateUsage } from "../../ir/usage.js";
+import { derivedUsageTotal } from "../../ir/usage.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -45,6 +45,11 @@ import {
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
   type ConversionResultWithSignatureBindings,
   type NativeAnnotation,
+  phaseOmissions,
+  thinkingKindOmissions,
+  cacheWriteDetailsOmissions,
+  validateBlockStandardFields,
+  validateUsage,
   type SignatureBinding,
   type SignatureGate,
   type SignatureOrigin,
@@ -675,14 +680,19 @@ function decodeResponseObject(
       ? { input_tokens: 0n, output_tokens: 0n }
       : (() => {
           const value = object(wire.usage, "usage");
-          return {
-            input_tokens: whole(value.prompt_tokens, "usage.prompt_tokens"),
-            output_tokens: whole(
-              value.completion_tokens,
+          const parsed = {
+            input_tokens: parseUsageInteger(
+              whole(value.prompt_tokens, "usage.prompt_tokens"),
+              "usage.prompt_tokens",
+            ),
+            output_tokens: parseUsageInteger(
+              whole(value.completion_tokens, "usage.completion_tokens"),
               "usage.completion_tokens",
             ),
             ...decodeUsageDetails(value),
           };
+          validateUsage(parsed);
+          return parsed;
         })();
   return {
     value: {
@@ -751,6 +761,17 @@ export function encodeRequest(
   options: ChatCompletionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   validateRequest(request);
+  for (
+    let messageIndex = 0;
+    messageIndex < request.messages.length;
+    messageIndex += 1
+  )
+    request.messages[messageIndex]!.content.forEach((block, contentIndex) =>
+      validateBlockStandardFields(
+        block,
+        `messages[${messageIndex}].content[${contentIndex}]`,
+      ),
+    );
   const losses: Loss[] = [];
   (request.compaction_items ?? []).forEach((_item, i) =>
     losses.push({
@@ -1139,6 +1160,10 @@ export function encodeResponse(
   response: Response,
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
+  response.content.forEach((block, index) =>
+    validateBlockStandardFields(block, `content[${index}]`),
+  );
+  validateUsage(response.usage);
   const losses: Loss[] = [];
   const message = encodeAssistant(
     response.content,
@@ -1206,6 +1231,14 @@ export function encodeResponse(
                 cached_tokens: integer(
                   response.usage.input_tokens_details.cached_tokens,
                 ),
+                ...(response.usage.input_tokens_details.cache_write_tokens ===
+                undefined
+                  ? {}
+                  : {
+                      cache_write_tokens: integer(
+                        response.usage.input_tokens_details.cache_write_tokens,
+                      ),
+                    }),
               },
             }),
         ...(response.usage.output_tokens_details === undefined
@@ -1219,7 +1252,7 @@ export function encodeResponse(
             }),
       },
     },
-    losses,
+    losses: [...losses, ...cacheWriteDetailsOmissions(response.usage)],
   };
 }
 
@@ -1493,6 +1526,9 @@ function encodeUserContent(
     const originalIndex = positions[index] ?? index;
     if (block.type === "text") {
       text += block.text;
+      losses.push(
+        ...phaseOmissions(`${path}[${originalIndex}].phase`, block.phase),
+      );
       if (block.signature !== undefined)
         losses.push(
           loss(
@@ -1707,6 +1743,7 @@ function encodeAssistant(
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index]!;
     if (block.type === "refusal") {
+      losses.push(...phaseOmissions(`${path}[${index}].phase`, block.phase));
       if (refusal === undefined) {
         refusal = block.refusal;
         if (block.category) {
@@ -1730,6 +1767,7 @@ function encodeAssistant(
     } else if (block.type === "text") {
       hasText = true;
       content += block.text;
+      losses.push(...phaseOmissions(`${path}[${index}].phase`, block.phase));
       if (block.signature !== undefined)
         losses.push(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
@@ -1789,6 +1827,9 @@ function encodeAssistant(
       });
     } else if (block.type === "thinking") {
       reasoning = (reasoning ?? "") + block.thinking;
+      losses.push(
+        ...thinkingKindOmissions(`${path}[${index}].kind`, block.kind),
+      );
       if (block.signature !== undefined)
         losses.push(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
@@ -1888,6 +1929,9 @@ function encodeCustomToolResult(
     for (let index = 0; index < result.output.length; index += 1) {
       const block = result.output[index]!;
       if (block.type === "text") {
+        losses.push(
+          ...phaseOmissions(`${path}.output[${index}].phase`, block.phase),
+        );
         parts.push({ type: "text", text: block.text });
       } else if (block.type === "image") {
         const image = encodeImage(block, `${path}.output[${index}]`);
@@ -1934,6 +1978,9 @@ function encodeToolResult(
     const block = result.content[index]!;
     if (block.type === "text") {
       content += block.text;
+      losses.push(
+        ...phaseOmissions(`${path}.content[${index}].phase`, block.phase),
+      );
       if (block.signature !== undefined)
         losses.push(
           loss(
@@ -2111,24 +2158,42 @@ function decodeReasoningEffort(
 }
 
 function decodeUsageDetails(usage: JsonObject): {
-  readonly input_tokens_details?: { readonly cached_tokens: bigint };
+  readonly input_tokens_details?: {
+    readonly cached_tokens: bigint;
+    readonly cache_write_tokens?: bigint;
+  };
   readonly output_tokens_details?: { readonly reasoning_tokens: bigint };
 } {
   const promptDetails = usage.prompt_tokens_details;
   const completionDetails = usage.completion_tokens_details;
+  const promptObj =
+    promptDetails === undefined || promptDetails === null
+      ? undefined
+      : object(promptDetails, "usage.prompt_tokens_details");
   return {
-    ...(promptDetails === undefined || promptDetails === null
+    ...(promptObj === undefined
       ? {}
       : {
           input_tokens_details: {
             cached_tokens: parseUsageInteger(
               whole(
-                object(promptDetails, "usage.prompt_tokens_details")
-                  .cached_tokens,
+                promptObj.cached_tokens,
                 "usage.prompt_tokens_details.cached_tokens",
               ),
               "usage.prompt_tokens_details.cached_tokens",
             ),
+            ...(promptObj.cache_write_tokens === undefined ||
+            promptObj.cache_write_tokens === null
+              ? {}
+              : {
+                  cache_write_tokens: parseUsageInteger(
+                    whole(
+                      promptObj.cache_write_tokens,
+                      "usage.prompt_tokens_details.cache_write_tokens",
+                    ),
+                    "usage.prompt_tokens_details.cache_write_tokens",
+                  ),
+                }),
           },
         }),
     ...(completionDetails === undefined || completionDetails === null

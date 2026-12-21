@@ -527,26 +527,29 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
                 refusal: expl.to_string(),
                 category: details.category.clone().filter(|c| !c.is_empty()),
                 native: Vec::new(),
+                phase: None,
             });
         }
     }
+    let usage = wire
+        .usage
+        .as_ref()
+        .map(|usage| Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens,
+            ..Usage::default()
+        })
+        .unwrap_or_default();
+    oxa_ir::validate_usage(&usage).map_err(|error| Error::new(format!("anthropic: {error}")))?;
     let resp = IrResponse {
         id: wire.id.clone(),
         model: config.map_model(&wire.model),
         content,
         stop_reason: stop,
         stop_sequence: non_empty(wire.stop_sequence.clone()),
-        usage: wire
-            .usage
-            .as_ref()
-            .map(|usage| Usage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_creation_input_tokens: usage.cache_creation_input_tokens,
-                cache_read_input_tokens: usage.cache_read_input_tokens,
-                ..Usage::default()
-            })
-            .unwrap_or_default(),
+        usage,
     };
     Ok((resp, losses))
 }

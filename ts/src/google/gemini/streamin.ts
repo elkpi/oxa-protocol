@@ -40,21 +40,21 @@ export interface GeminiStreamDecoderOptions extends GeminiOptions {
   readonly signatureBindings?: boolean;
 }
 
-/** The mutable decoder state one chunk may change (spec/20 §2.6). */
-interface GeminiSnapshot {
-  readonly buffered: readonly ToolUseBlock[];
-  readonly skippedCalls: ReadonlySet<string>;
-  readonly usedCallIds: ReadonlySet<string>;
-  readonly lossSeen: ReadonlySet<string>;
-  readonly lossesLength: number;
-  readonly callsSize: number;
+interface GeminiStreamDecoderSnapshot {
+  readonly calls: CallRegistry | undefined;
+  readonly buffered: readonly ToolUseBlock[] | undefined;
+  readonly skippedCalls: ReadonlySet<string> | undefined;
+  readonly usedCallIds: ReadonlySet<string> | undefined;
+  readonly losses: readonly Loss[] | undefined;
+  readonly lossSeen: ReadonlySet<string> | undefined;
+  readonly started: boolean;
+  readonly terminal: boolean;
+  readonly flushed: boolean;
+  readonly id: string;
+  readonly model: string;
   readonly nextIndex: number;
   readonly openIndex: number;
   readonly openKind: "text" | "thinking" | undefined;
-  readonly started: boolean;
-  readonly terminal: boolean;
-  readonly id: string;
-  readonly model: string;
   readonly usage: Usage;
 }
 
@@ -62,7 +62,7 @@ interface GeminiSnapshot {
 export class GeminiStreamDecoder {
   readonly #options: GeminiOptions;
   readonly #signatures: SignatureCollector | undefined;
-  readonly #calls = new CallRegistry();
+  #calls = new CallRegistry();
   readonly #buffered: ToolUseBlock[] = [];
   #skippedCalls = new Set<string>();
   #usedCallIds = new Set<string>();
@@ -102,75 +102,95 @@ export class GeminiStreamDecoder {
     return this.Feed(object(parseJson(raw), "stream chunk"));
   }
   Feed(chunk: JsonObject): readonly Event[] {
-    const snapshot = this.#snapshot();
+    if (this.#terminal || this.#flushed)
+      this.#error("chunk after stream termination");
+    // Every chunk is transactional (spec/20 §2.6): a rejected chunk commits
+    // nothing and can be retried. Only successful batches feed signature
+    // binding collection; a rolled-back chunk contributes nothing.
+    const snapshot = this.#snapshotState();
     let events: readonly Event[];
     try {
-      events = this.#feed(chunk);
+      events = this.#feedChunk(chunk);
     } catch (error) {
-      // A failed feed commits nothing (spec/20 §2.6): buffered calls,
-      // identities, and losses roll back so the caller can retry.
-      this.#restore(snapshot);
+      this.#restoreState(snapshot);
       throw error;
     }
     this.#signatures?.observe(events);
     return events;
   }
-  #snapshot(): GeminiSnapshot {
+
+  #snapshotState(): GeminiStreamDecoderSnapshot {
     return {
-      buffered: [...this.#buffered],
-      skippedCalls: new Set(this.#skippedCalls),
-      usedCallIds: new Set(this.#usedCallIds),
-      lossSeen: new Set(this.#lossSeen),
-      lossesLength: this.#losses.length,
-      callsSize: this.#calls.size,
+      calls: this.#calls.size === 0 ? undefined : this.#calls.clone(),
+      buffered: this.#buffered.length === 0 ? undefined : [...this.#buffered],
+      skippedCalls:
+        this.#skippedCalls.size === 0 ? undefined : new Set(this.#skippedCalls),
+      usedCallIds:
+        this.#usedCallIds.size === 0 ? undefined : new Set(this.#usedCallIds),
+      losses: this.#losses.length === 0 ? undefined : [...this.#losses],
+      lossSeen: this.#lossSeen.size === 0 ? undefined : new Set(this.#lossSeen),
+      started: this.#started,
+      terminal: this.#terminal,
+      flushed: this.#flushed,
+      id: this.#id,
+      model: this.#model,
       nextIndex: this.#nextIndex,
       openIndex: this.#openIndex,
       openKind: this.#openKind,
-      started: this.#started,
-      terminal: this.#terminal,
-      id: this.#id,
-      model: this.#model,
       usage: this.#usage,
     };
   }
-  #restore(snapshot: GeminiSnapshot): void {
-    this.#buffered.length = snapshot.buffered.length;
-    for (const [index, block] of snapshot.buffered.entries())
-      this.#buffered[index] = block;
-    this.#skippedCalls = new Set(snapshot.skippedCalls);
-    this.#usedCallIds = new Set(snapshot.usedCallIds);
-    this.#lossSeen = new Set(snapshot.lossSeen);
-    this.#losses.length = snapshot.lossesLength;
-    this.#calls.truncate(snapshot.callsSize);
-    this.#nextIndex = snapshot.nextIndex;
-    this.#openIndex = snapshot.openIndex;
-    this.#openKind = snapshot.openKind;
-    this.#started = snapshot.started;
-    this.#terminal = snapshot.terminal;
-    this.#id = snapshot.id;
-    this.#model = snapshot.model;
-    this.#usage = snapshot.usage;
+
+  #restoreState(state: GeminiStreamDecoderSnapshot): void {
+    this.#calls = state.calls ?? new CallRegistry();
+    this.#buffered.length = 0;
+    if (state.buffered !== undefined) this.#buffered.push(...state.buffered);
+    this.#skippedCalls.clear();
+    if (state.skippedCalls !== undefined)
+      for (const value of state.skippedCalls) this.#skippedCalls.add(value);
+    this.#usedCallIds.clear();
+    if (state.usedCallIds !== undefined)
+      for (const value of state.usedCallIds) this.#usedCallIds.add(value);
+    this.#losses.length = 0;
+    if (state.losses !== undefined) this.#losses.push(...state.losses);
+    this.#lossSeen.clear();
+    if (state.lossSeen !== undefined)
+      for (const value of state.lossSeen) this.#lossSeen.add(value);
+    this.#started = state.started;
+    this.#terminal = state.terminal;
+    this.#flushed = state.flushed;
+    this.#id = state.id;
+    this.#model = state.model;
+    this.#nextIndex = state.nextIndex;
+    this.#openIndex = state.openIndex;
+    this.#openKind = state.openKind;
+    this.#usage = state.usage;
   }
-  #feed(chunk: JsonObject): readonly Event[] {
-    if (this.#terminal || this.#flushed)
-      this.#error("chunk after stream termination");
+
+  #feedChunk(chunk: JsonObject): readonly Event[] {
     const id = chunk.responseId === undefined ? "" : chunk.responseId;
     const model = chunk.modelVersion === undefined ? "" : chunk.modelVersion;
     if (typeof id !== "string" || typeof model !== "string")
       this.#error("invalid stream identity");
     const mapped = mapModel(this.#options.modelMapper, model);
+    if (this.#started && (id !== this.#id || mapped !== this.#model))
+      this.#error("chunk identity changed");
+    // Validate usage before committing stream identity or losses so a
+    // rejected first chunk can be retried (spec/18 §7, spec/20 N-S-1).
+    const usage =
+      chunk.usageMetadata === undefined
+        ? undefined
+        : decodeUsage(chunk.usageMetadata);
     const events: Event[] = [];
     if (!this.#started) {
       this.#started = true;
       this.#id = id;
       this.#model = mapped;
       events.push({ type: "message_start", id, model: mapped });
-    } else if (id !== this.#id || mapped !== this.#model)
-      this.#error("chunk identity changed");
-    if (chunk.usageMetadata !== undefined) {
-      const result = decodeUsage(chunk.usageMetadata);
-      this.#usage = result.value;
-      this.#add(...result.losses);
+    }
+    if (usage !== undefined) {
+      this.#usage = usage.value;
+      this.#add(...usage.losses);
     }
     if (!isJsonArray(chunk.candidates) || chunk.candidates.length === 0) {
       if (chunk.promptFeedback !== undefined) {
@@ -212,6 +232,7 @@ export class GeminiStreamDecoder {
       if (!isJsonArray(content.parts))
         this.#error("candidate parts must be an array");
       content.parts.forEach((value, index) => {
+        const partPath = `candidates[0].content.parts[${index}]`;
         const part = object(value, `candidate.parts[${index}]`);
         if (part.functionCall !== undefined) {
           const call = object(part.functionCall, "functionCall");
@@ -260,15 +281,33 @@ export class GeminiStreamDecoder {
           this.#add(...decoded.losses);
           return;
         }
-        if (part.text === undefined) {
+        if (
+          [
+            "toolCall",
+            "toolResponse",
+            "executableCode",
+            "codeExecutionResult",
+          ].some((key) => part[key] !== undefined)
+        ) {
           this.#add({
-            path: `candidates[0].content.parts[${index}]`,
+            path: partPath,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail: "Gemini server tool history has no IR equivalent",
+          });
+          return;
+        }
+        if (part.inlineData !== undefined || part.fileData !== undefined) {
+          this.#add({
+            path: partPath,
             field: "type",
             reason: "unsupported-semantic",
             detail: "Gemini part has no supported IR representation",
           });
           return;
         }
+        if (part.text === undefined)
+          this.#error(`${partPath} carries no content`);
         if (
           typeof part.text !== "string" ||
           (part.thoughtSignature !== undefined &&

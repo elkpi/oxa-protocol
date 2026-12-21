@@ -4,10 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use oxa_ir::{
-    Block, CustomToolFormat, CustomToolOutput, InputTokensDetails, Loss, LossReason,
-    OutputTokensDetails, Params, ReasoningEffort, Request as IrRequest, Response as IrResponse,
-    ResponseFormat, Role, StopReason, Terminal, TerminalCategory, ToolChoice, ToolChoiceMode,
-    ToolType, Usage,
+    Block, CustomToolFormat, CustomToolOutput, Loss, LossReason, Params, ReasoningEffort,
+    Request as IrRequest, Response as IrResponse, ResponseFormat, Role, StopReason, Terminal,
+    TerminalCategory, ToolChoice, ToolChoiceMode, ToolType,
 };
 
 use crate::config::Config;
@@ -16,13 +15,17 @@ use crate::normalize::{
     content_system, decode_assistant_run, decode_content, decode_output_run, decode_tool_choice,
     loss,
 };
+use crate::standard_fields::{
+    apply_phase_to_blocks, decode_message_phase, decode_reasoning_content, decode_usage,
+    message_phase_no_carrier_loss,
+};
 use crate::types::{
     INCOMPLETE_REASON_MAX_OUTPUT_TOKENS, ITEM_TYPE_CUSTOM_TOOL_CALL,
     ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT, ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_FUNCTION_CALL_OUTPUT,
     ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, Input, OutputValue, PART_TYPE_INPUT_IMAGE,
     PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT, ROLE_DEVELOPER, ROLE_SYSTEM,
     ROLE_USER, Request, Response, STATUS_COMPLETED, STATUS_FAILED, STATUS_INCOMPLETE,
-    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, UsageWire,
+    TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
 };
 
 /// Converts a Responses wire request to the IR (face → IR). Semantic
@@ -242,6 +245,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }),
         Input::Items(items) => {
@@ -256,6 +260,19 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                     "" | ITEM_TYPE_MESSAGE => match item.role.as_str() {
                         ROLE_SYSTEM | ROLE_DEVELOPER => {
                             let path = format!("input[{index}].content");
+                            let phase = decode_message_phase(
+                                item.phase.as_deref(),
+                                &format!("input[{index}]"),
+                                &mut losses,
+                            );
+                            if !phase.is_empty() {
+                                losses.push(loss(
+                                    format!("input[{index}].phase"),
+                                    "phase",
+                                    LossReason::UnmappedField,
+                                    "Responses message phase cannot be carried on system content",
+                                ));
+                            }
                             let (content, content_losses) =
                                 decode_content(item.content.as_ref(), &path, false)?;
                             let (mut system, system_losses) = content_system(content, &path);
@@ -271,6 +288,11 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                             index += 1;
                         }
                         ROLE_USER => {
+                            let phase = decode_message_phase(
+                                item.phase.as_deref(),
+                                &format!("input[{index}]"),
+                                &mut losses,
+                            );
                             let (mut content, content_losses) = decode_content(
                                 item.content.as_ref(),
                                 &format!("input[{index}].content"),
@@ -283,7 +305,13 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                                     citations: None,
                                     native: Vec::new(),
                                     signature: None,
+                                    phase: None,
                                 });
+                            }
+                            if !phase.is_empty() && !apply_phase_to_blocks(&mut content, &phase) {
+                                losses.push(message_phase_no_carrier_loss(&format!(
+                                    "input[{index}]"
+                                )));
                             }
                             request.messages.push(oxa_ir::Message {
                                 role: Role::User,
@@ -422,6 +450,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         });
         losses.push(loss(
@@ -535,6 +564,7 @@ fn decode_custom_output(
                             citations: None,
                             native: Vec::new(),
                             signature: None,
+                            phase: None,
                         });
                     }
                     PART_TYPE_INPUT_IMAGE if !p.image_url.is_empty() => {
@@ -854,7 +884,10 @@ fn decode_response_impl(
     for (item_index, item) in wire.output.iter().enumerate() {
         match item.kind.as_str() {
             ITEM_TYPE_REASONING => {
-                if item.summary.is_empty() && item.encrypted_content.is_empty() {
+                if item.summary.is_empty()
+                    && item.content.is_empty()
+                    && item.encrypted_content.is_empty()
+                {
                     losses.push(loss(
                         format!("output[{item_index}]"),
                         "type",
@@ -862,34 +895,44 @@ fn decode_response_impl(
                         "Responses reasoning output item with empty summary carries no convertible content",
                     ));
                 } else {
-                    for (part_index, part) in item.summary.iter().enumerate() {
-                        if part.kind == PART_TYPE_OUTPUT_TEXT || part.kind == "summary_text" {
-                            if !part.annotations.is_empty() {
+                    if !item.summary.is_empty() {
+                        for (part_index, part) in item.summary.iter().enumerate() {
+                            if part.kind == PART_TYPE_OUTPUT_TEXT || part.kind == "summary_text" {
+                                if !part.annotations.is_empty() {
+                                    losses.push(loss(
+                                        format!(
+                                            "output[{item_index}].summary[{part_index}].annotations"
+                                        ),
+                                        "annotations",
+                                        LossReason::UnmappedField,
+                                        "Responses reasoning summary annotations have no IR equivalent",
+                                    ));
+                                }
+                                thinkings.push(Block::Thinking {
+                                    thinking: part.text.clone(),
+                                    signature: None,
+                                    native: Vec::new(),
+                                    kind: None,
+                                });
+                            } else {
                                 losses.push(loss(
+                                    format!("output[{item_index}].summary[{part_index}]"),
+                                    "type",
+                                    LossReason::UnsupportedSemantic,
                                     format!(
-                                        "output[{item_index}].summary[{part_index}].annotations"
+                                        "Responses reasoning summary type {:?} has no IR equivalent",
+                                        part.kind
                                     ),
-                                    "annotations",
-                                    LossReason::UnmappedField,
-                                    "Responses reasoning summary annotations have no IR equivalent",
                                 ));
                             }
-                            thinkings.push(Block::Thinking {
-                                thinking: part.text.clone(),
-                                signature: None,
-                                native: Vec::new(),
-                            });
-                        } else {
-                            losses.push(loss(
-                                format!("output[{item_index}].summary[{part_index}]"),
-                                "type",
-                                LossReason::UnsupportedSemantic,
-                                format!(
-                                    "Responses reasoning summary type {:?} has no IR equivalent",
-                                    part.kind
-                                ),
-                            ));
                         }
+                    }
+                    if !item.content.is_empty() {
+                        thinkings.extend(decode_reasoning_content(
+                            &item.content,
+                            &format!("output[{item_index}].content"),
+                            &mut losses,
+                        ));
                     }
                 }
                 if !item.encrypted_content.is_empty() {
@@ -900,6 +943,17 @@ fn decode_response_impl(
                 }
             }
             ITEM_TYPE_MESSAGE => {
+                let phase = decode_message_phase(
+                    item.phase.as_deref(),
+                    &format!("output[{item_index}]"),
+                    &mut losses,
+                );
+                let phase_value = if phase.is_empty() {
+                    None
+                } else {
+                    Some(phase.clone())
+                };
+                let mut phase_applied = false;
                 for (content_index, part) in item.content.iter().enumerate() {
                     if part.kind == "refusal" {
                         let refusal = part.refusal.as_deref().ok_or_else(|| {
@@ -907,10 +961,14 @@ fn decode_response_impl(
                                 "responses: output[{item_index}].content[{content_index}].refusal is required"
                             ))
                         })?;
+                        if phase_value.is_some() {
+                            phase_applied = true;
+                        }
                         text.push(Block::Refusal {
                             refusal: refusal.to_string(),
                             category: None,
                             native: Vec::new(),
+                            phase: phase_value.clone(),
                         });
                         continue;
                     }
@@ -925,6 +983,9 @@ fn decode_response_impl(
                             ),
                         ));
                         continue;
+                    }
+                    if phase_value.is_some() {
+                        phase_applied = true;
                     }
                     let mut cites: Vec<oxa_ir::TextCitation> = Vec::new();
                     if !part.annotations.is_empty() {
@@ -961,7 +1022,13 @@ fn decode_response_impl(
                         citations: if cites.is_empty() { None } else { Some(cites) },
                         native: Vec::new(),
                         signature: None,
+                        phase: phase_value.clone(),
                     });
+                }
+                if !phase.is_empty() && !phase_applied {
+                    losses.push(message_phase_no_carrier_loss(&format!(
+                        "output[{item_index}]"
+                    )));
                 }
             }
             "web_search_call" => {
@@ -1160,6 +1227,7 @@ fn decode_response_impl(
             refusal: err.message.clone(),
             category: None,
             native: Vec::new(),
+            phase: None,
         });
     }
     Ok((
@@ -1539,46 +1607,6 @@ fn decode_responses_tool_item(
         format!("Responses tool type {kind:?} has no IR equivalent"),
     ));
     Ok(Vec::new())
-}
-
-pub(crate) fn decode_usage(wire: Option<&UsageWire>) -> Result<Usage, Error> {
-    let Some(wire) = wire else {
-        return Ok(Usage::default());
-    };
-    Ok(Usage {
-        input_tokens: nonnegative_usage(wire.input_tokens, "usage.input_tokens")?,
-        output_tokens: nonnegative_usage(wire.output_tokens, "usage.output_tokens")?,
-        input_tokens_details: wire
-            .input_token_details
-            .map(|details| {
-                nonnegative_usage(
-                    details.cached_tokens,
-                    "usage.input_tokens_details.cached_tokens",
-                )
-                .map(|cached_tokens| InputTokensDetails { cached_tokens })
-            })
-            .transpose()?,
-        output_tokens_details: wire
-            .output_token_details
-            .map(|details| {
-                nonnegative_usage(
-                    details.reasoning_tokens,
-                    "usage.output_tokens_details.reasoning_tokens",
-                )
-                .map(|reasoning_tokens| OutputTokensDetails { reasoning_tokens })
-            })
-            .transpose()?,
-        ..Usage::default()
-    })
-}
-
-fn nonnegative_usage(value: i64, path: &str) -> Result<i64, Error> {
-    if value < 0 {
-        return Err(Error::new(format!(
-            "responses: {path} must be non-negative"
-        )));
-    }
-    Ok(value)
 }
 
 pub(crate) fn decode_status(

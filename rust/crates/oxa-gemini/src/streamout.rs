@@ -8,7 +8,7 @@ use serde_json::{Value, value::RawValue};
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::types::{Candidate, Content, FunctionCall, Part, Response as Chunk, UsageMetadata};
+use crate::types::{Candidate, Content, FunctionCall, Part, Response as Chunk};
 
 fn loss(path: String, field: &str, reason: LossReason, detail: &str) -> Loss {
     Loss {
@@ -162,14 +162,49 @@ impl StreamEncoder {
                         "gemini: content_block_start out of grammar order",
                     ));
                 }
+                oxa_ir::validate_block_standard_fields(block, &format!("events[{ordinal}].block"))
+                    .map_err(|error| Error::new(format!("gemini: {error}")))?;
+                let mut block_losses = Vec::new();
+                let mut initial_part: Option<Part> = None;
                 match block {
-                    Block::Text { signature, .. } => {
+                    Block::Text {
+                        text,
+                        signature,
+                        phase,
+                        ..
+                    } => {
                         self.kind = Some(Kind::Text);
                         self.signature = signature.clone().unwrap_or_default();
+                        block_losses.extend(oxa_ir::phase_omissions(
+                            &format!("events[{ordinal}].block.phase"),
+                            phase.as_deref(),
+                        ));
+                        if !text.is_empty() {
+                            initial_part = Some(Part {
+                                text: Some(text.clone()),
+                                ..Part::default()
+                            });
+                        }
                     }
-                    Block::Thinking { signature, .. } => {
+                    Block::Thinking {
+                        thinking,
+                        signature,
+                        kind,
+                        ..
+                    } => {
                         self.kind = Some(Kind::Thinking);
                         self.signature = signature.clone().unwrap_or_default();
+                        block_losses.extend(oxa_ir::thinking_kind_omissions(
+                            &format!("events[{ordinal}].block.kind"),
+                            kind.as_deref(),
+                        ));
+                        if !thinking.is_empty() {
+                            initial_part = Some(Part {
+                                text: Some(thinking.clone()),
+                                thought: Some(true),
+                                ..Part::default()
+                            });
+                        }
                     }
                     Block::ToolUse {
                         id,
@@ -204,7 +239,10 @@ impl StreamEncoder {
                 self.fragments.clear();
                 self.fragment_seen = false;
                 self.citation_loss_seen = false;
-                Ok((Vec::new(), Vec::new()))
+                let chunks = initial_part
+                    .map(|part| self.chunk(part))
+                    .unwrap_or_default();
+                Ok((chunks, block_losses))
             }
             Event::ContentBlockDelta { index, delta } => {
                 if self.kind.is_none() || *index != self.index {
@@ -362,35 +400,8 @@ impl StreamEncoder {
                     stop_sequence.as_deref(),
                     &mut local_losses,
                 )?;
-                let reasoning = usage
-                    .output_tokens_details
-                    .map(|details| details.reasoning_tokens)
-                    .unwrap_or(0);
-                if reasoning > usage.output_tokens {
-                    return Err(Error::new("gemini: reasoning tokens exceed output tokens"));
-                }
-                let candidates = usage
-                    .output_tokens
-                    .checked_sub(reasoning)
-                    .ok_or_else(|| Error::new("gemini: candidate token count exceeds int64"))?;
-                let total_tokens = usage
-                    .input_tokens
-                    .checked_add(usage.output_tokens)
-                    .ok_or_else(|| Error::new("gemini: total token count exceeds int64"))?;
-                let usage_metadata = UsageMetadata {
-                    prompt_token_count: Some(usage.input_tokens),
-                    candidates_token_count: Some(candidates),
-                    total_token_count: Some(total_tokens),
-                    thoughts_token_count: if usage.output_tokens_details.is_some() {
-                        Some(reasoning)
-                    } else {
-                        None
-                    },
-                    cached_content_token_count: usage
-                        .input_tokens_details
-                        .map(|details| details.cached_tokens),
-                    ..UsageMetadata::default()
-                };
+                let (usage_metadata, usage_losses) = crate::usage::encode_usage_metadata(usage)?;
+                local_losses.extend(usage_losses);
                 let mut chunk = self.base();
                 chunk.candidates = vec![Candidate {
                     index: 0,

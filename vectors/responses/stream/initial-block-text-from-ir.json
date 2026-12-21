@@ -1,0 +1,37 @@
+{
+  "name": "responses.stream.initial-block-text-from-ir",
+  "description": "Non-empty IR block start text is preserved on synthesized Responses content_part.added and reasoning_summary_part.added parts before later deltas (spec/20 N-S-11.1a, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "resp_initial", "model": "m"},
+    {"type": "content_block_start", "index": 0, "block": {"type": "thinking", "thinking": "Plan"}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "text": " more"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "content_block_start", "index": 1, "block": {"type": "text", "text": "Hello"}},
+    {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " world"}},
+    {"type": "content_block_stop", "index": 1},
+    {"type": "message_delta", "stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 4}},
+    {"type": "message_done"}
+  ]},
+  "expected_output": {"events": [
+    {"type": "response.created", "response": {"id": "resp_initial", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs_abc123", "status": "in_progress"}},
+    {"type": "response.reasoning_summary_part.added", "item_id": "rs_abc123", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "Plan", "annotations": []}},
+    {"type": "response.reasoning_summary_text.delta", "item_id": "rs_abc123", "output_index": 0, "content_index": 0, "delta": " more"},
+    {"type": "response.reasoning_summary_part.done", "item_id": "rs_abc123", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "Plan more", "annotations": []}},
+    {"type": "response.output_item.done", "output_index": 0, "item": {"type": "reasoning", "id": "rs_abc123", "status": "completed", "summary": [{"type": "output_text", "text": "Plan more", "annotations": []}]}},
+    {"type": "response.output_item.added", "output_index": 1, "item": {"type": "message", "id": "msg_abc123", "status": "in_progress", "role": "assistant"}},
+    {"type": "response.content_part.added", "item_id": "msg_abc123", "output_index": 1, "content_index": 0, "part": {"type": "output_text", "text": "Hello", "annotations": []}},
+    {"type": "response.output_text.delta", "item_id": "msg_abc123", "output_index": 1, "content_index": 0, "delta": " world"},
+    {"type": "response.output_text.done", "item_id": "msg_abc123", "output_index": 1, "content_index": 0, "text": "Hello world"},
+    {"type": "response.content_part.done", "item_id": "msg_abc123", "output_index": 1, "content_index": 0, "part": {"type": "output_text", "text": "Hello world", "annotations": []}},
+    {"type": "response.output_item.done", "output_index": 1, "item": {"type": "message", "id": "msg_abc123", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Hello world", "annotations": []}]}},
+    {"type": "response.completed", "response": {"id": "resp_initial", "object": "response", "status": "completed", "model": "m", "output": [{"type": "reasoning", "id": "rs_abc123", "status": "completed", "summary": [{"type": "output_text", "text": "Plan more", "annotations": []}]}, {"type": "message", "id": "msg_abc123", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Hello world", "annotations": []}]}], "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}}}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "initial-text", "n-s-11"]
+}

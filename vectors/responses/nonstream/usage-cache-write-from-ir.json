@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.usage-cache-write-from-ir",
+  "description": "IR input token detail cache-write counts and TTL breakdown render into Responses usage details, preserving explicit zero (spec/01 s4.2, spec/11 s4).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}}}},
+  "expected_output": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_abc123","role":"assistant","status":"completed","content":[{"type":"output_text","text":"OK","annotations":[]}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}}}},
+  "expected_losses": [],
+  "tags": ["response", "usage"]
+}

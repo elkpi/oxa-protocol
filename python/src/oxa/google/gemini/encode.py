@@ -23,6 +23,7 @@ from oxa.ir import (
     DocumentBlock,
     AudioBlock,
     ImageBlock,
+    Loss,
     Message,
     RefusalBlock,
     Request,
@@ -42,12 +43,18 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
     validate_audio_source_value,
     request_signature_ref,
 )
-from oxa.ir.native import audio_native_omission_losses, validate_native_request
+from oxa.ir.native import CodecError, audio_native_omission_losses, validate_native_request
 from oxa.ir import checked_request_gate, resolve_signature
+from oxa.ir.standard_fields import (
+    cache_write_usage_omissions,
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
 from oxa.modelmap import Table
 
 
@@ -152,6 +159,7 @@ def _encode_parts(
     parts: list[dict[str, Any]] = []
     for i, block in enumerate(blocks):
         loc = original_paths[i] if original_paths is not None else f"{path}[{i}]"
+        validate_block_standard_fields(block, loc)
         if isinstance(block, TextBlock):
             signature = _gate_signature(
                 signature_gate, signature_refs, i, block, loc, losses
@@ -173,6 +181,7 @@ def _encode_parts(
                         "Gemini has no text citations field",
                     )
                 )
+            losses.extend(phase_omissions(f"{loc}.phase", block.phase))
             for ann in block.native:
                 losses.append(_unmapped(f"{loc}.native.{ann.kind}", ann.kind))
             part: dict[str, Any] = {"text": block.text}
@@ -180,6 +189,7 @@ def _encode_parts(
                 part["thoughtSignature"] = signature
             parts.append(part)
         elif isinstance(block, ThinkingBlock):
+            losses.extend(thinking_kind_omissions(f"{loc}.kind", block.kind))
             signature = _gate_signature(
                 signature_gate, signature_refs, i, block, loc, losses
             )
@@ -299,6 +309,11 @@ def _encode_parts(
             response: dict[str, Any]
             children: list[dict[str, Any]] | None = None
             if len(block.content) == 1 and isinstance(block.content[0], TextBlock):
+                losses.extend(
+                    phase_omissions(
+                        f"{loc}.content[0].phase", block.content[0].phase
+                    )
+                )
                 text = block.content[0].text
                 restored: dict[str, Any] | None = None
                 for ann in block.native:
@@ -327,6 +342,7 @@ def _encode_parts(
                     "refusal content is rendered as text",
                 )
             )
+            losses.extend(phase_omissions(f"{loc}.phase", block.phase))
             parts.append({"text": block.refusal})
         else:
             losses.append(
@@ -891,6 +907,35 @@ def encode_response_json(resp: Response, table: Table | None = None) -> tuple[st
     return _dump_wire(wire), losses
 
 
+def _encode_usage(usage: Any) -> tuple[dict[str, Any], list[Loss]]:
+    try:
+        validate_usage(usage)
+    except CodecError as exc:
+        raise GeminiEncodeError(str(exc)) from exc
+    reasoning = (
+        usage.output_tokens_details.reasoning_tokens
+        if usage.output_tokens_details is not None
+        else 0
+    )
+    candidates = usage.output_tokens - reasoning
+    if candidates < 0:
+        _fail("reasoning tokens exceed output tokens")
+    if usage.input_tokens > 2**63 - 1 - usage.output_tokens:
+        _fail("usage total exceeds int64")
+    usage_metadata: dict[str, Any] = {
+        "promptTokenCount": usage.input_tokens,
+        "candidatesTokenCount": candidates,
+        "totalTokenCount": usage.input_tokens + usage.output_tokens,
+    }
+    if reasoning != 0:
+        usage_metadata["thoughtsTokenCount"] = reasoning
+    if usage.input_tokens_details is not None:
+        usage_metadata["cachedContentTokenCount"] = (
+            usage.input_tokens_details.cached_tokens
+        )
+    return usage_metadata, cache_write_usage_omissions(usage)
+
+
 def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR response to a Gemini GenerateContentResponse (IR → face)."""
     losses: list[Any] = []
@@ -915,25 +960,8 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         _fail("unsupported stop reason")
     else:
         _fail(f"unsupported stop reason {resp.stop_reason!r}")
-    usage = resp.usage
-    reasoning = (
-        usage.output_tokens_details.reasoning_tokens
-        if usage.output_tokens_details is not None
-        else 0
-    )
-    if reasoning > usage.output_tokens:
-        _fail("reasoning tokens exceed output tokens")
-    usage_metadata: dict[str, Any] = {
-        "promptTokenCount": usage.input_tokens,
-        "candidatesTokenCount": usage.output_tokens - reasoning,
-        "totalTokenCount": usage.input_tokens + usage.output_tokens,
-    }
-    if usage.input_tokens_details is not None:
-        usage_metadata["cachedContentTokenCount"] = (
-            usage.input_tokens_details.cached_tokens
-        )
-    if usage.output_tokens_details is not None:
-        usage_metadata["thoughtsTokenCount"] = reasoning
+    usage_metadata, usage_losses = _encode_usage(resp.usage)
+    losses.extend(usage_losses)
     return (
         {
             "responseId": resp.id,

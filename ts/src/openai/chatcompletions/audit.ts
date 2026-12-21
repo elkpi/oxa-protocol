@@ -205,13 +205,8 @@ const USAGE: WireAuditSpec = {
     completion_tokens: undefined,
     total_tokens: undefined,
     prompt_tokens_details: {
-      fields: { cached_tokens: undefined },
-      standard: [
-        "audio_tokens",
-        "cache_write_tokens",
-        "image_tokens",
-        "text_tokens",
-      ],
+      fields: { cached_tokens: undefined, cache_write_tokens: undefined },
+      standard: ["audio_tokens", "image_tokens", "text_tokens"],
     },
     completion_tokens_details: {
       fields: { reasoning_tokens: undefined },

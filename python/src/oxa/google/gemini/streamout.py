@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
-from oxa.google.gemini.encode import _dump_wire, _RawObject
+from oxa.google.gemini.encode import _dump_wire, _RawObject, _encode_usage
 from oxa.ir import (
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
@@ -31,6 +31,11 @@ from oxa.ir import (
     terminal_not_encodable_loss,
     validate_terminal,
     validate_usage,
+)
+from oxa.ir.standard_fields import (
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
 )
 from oxa.modelmap import Table
 
@@ -99,10 +104,29 @@ class StreamEncoder:
             if not self._started or self._kind is not None or ev.index != self._next_index:
                 self._error("content_block_start out of grammar order")
             block = ev.block
+            validate_block_standard_fields(block, f"events[{ordinal}].block")
+            block_losses: list[Loss] = []
+            initial_chunks: list[dict[str, Any]] = []
             if isinstance(block, TextBlock):
                 self._kind = "text"
+                block_losses.extend(
+                    phase_omissions(
+                        f"events[{ordinal}].block.phase", block.phase
+                    )
+                )
+                if block.text != "":
+                    initial_chunks.append(self._chunk({"text": block.text}))
             elif isinstance(block, ThinkingBlock):
                 self._kind = "thinking"
+                block_losses.extend(
+                    thinking_kind_omissions(
+                        f"events[{ordinal}].block.kind", block.kind
+                    )
+                )
+                if block.thinking != "":
+                    initial_chunks.append(
+                        self._chunk({"text": block.thinking, "thought": True})
+                    )
             elif isinstance(block, ToolUseBlock):
                 if not block.id or not block.name:
                     self._error("functionCall requires non-empty id and name")
@@ -117,7 +141,7 @@ class StreamEncoder:
             self._fragments = []
             self._fragment_seen = False
             self._citation_loss_seen = False
-            return [], []
+            return initial_chunks, block_losses
         if isinstance(ev, ContentBlockDelta):
             if self._kind is None or ev.index != self._index:
                 self._error("delta does not match open block")
@@ -188,23 +212,8 @@ class StreamEncoder:
                     return gated
             losses: list[Loss] = []
             reason = _finish_reason(ev.stop_reason, losses)
-            usage = ev.usage
-            reasoning = (
-                usage.output_tokens_details.reasoning_tokens
-                if usage.output_tokens_details is not None
-                else 0
-            )
-            usage_metadata: dict[str, Any] = {
-                "promptTokenCount": usage.input_tokens,
-                "candidatesTokenCount": usage.output_tokens - reasoning,
-                "totalTokenCount": usage.input_tokens + usage.output_tokens,
-            }
-            if usage.input_tokens_details is not None:
-                usage_metadata["cachedContentTokenCount"] = (
-                    usage.input_tokens_details.cached_tokens
-                )
-            if usage.output_tokens_details is not None:
-                usage_metadata["thoughtsTokenCount"] = reasoning
+            usage_metadata, usage_losses = _encode_usage(ev.usage)
+            losses.extend(usage_losses)
             self._finished = True
             return (
                 [

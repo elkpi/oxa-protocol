@@ -73,6 +73,7 @@ class TextBlock:
     logprobs: str | None = None
     role: str = ""
     signature: str | None = None
+    phase: str | None = None
     type: str = field(default=BLOCK_TYPE_TEXT, init=False)
 
     def __post_init__(self) -> None:
@@ -121,6 +122,7 @@ class ThinkingBlock:
     thinking: str
     signature: str | None = None
     native: tuple[NativeAnnotation, ...] = ()
+    kind: str | None = None
     type: str = field(default=BLOCK_TYPE_THINKING, init=False)
 
     def __post_init__(self) -> None:
@@ -421,6 +423,7 @@ class RefusalBlock:
     refusal: str
     category: str | None = None
     native: tuple[NativeAnnotation, ...] = ()
+    phase: str | None = None
     type: str = field(default=BLOCK_TYPE_REFUSAL, init=False)
 
     def __post_init__(self) -> None:
@@ -663,10 +666,20 @@ class Request:
 
 
 @dataclass(frozen=True, slots=True)
+class CacheWriteTokensDetails:
+    """Optional cache-write retention counts (spec/01 §4.2)."""
+
+    ttl_30m_tokens: int | None = None
+    ttl_12h_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class InputTokensDetails:
     """Optional cached-input token breakdown (spec/01 §4.2)."""
 
     cached_tokens: int
+    cache_write_tokens: int | None = None
+    cache_write_tokens_details: CacheWriteTokensDetails | None = None
 
 
 @dataclass(frozen=True, slots=True)

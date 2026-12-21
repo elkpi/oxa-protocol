@@ -103,7 +103,10 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                     prompt_tokens: 3,
                     completion_tokens: 5,
                     total_tokens: 8,
-                    prompt_tokens_details: Some(PromptTokensDetailsWire { cached_tokens: 0 }),
+                    prompt_tokens_details: Some(PromptTokensDetailsWire {
+                        cached_tokens: 0,
+                        cache_write_tokens: None,
+                    }),
                     completion_tokens_details: Some(CompletionTokensDetailsWire {
                         reasoning_tokens: 2,
                     }),
@@ -127,6 +130,7 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                     thinking: String::new(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             },
             Event::ContentBlockDelta {
@@ -143,7 +147,8 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                     text: String::new(),
                     citations: None,
                     native: Vec::new(),
-                    signature: None
+                    signature: None,
+                    phase: None,
                 },
             },
             Event::ContentBlockDelta {
@@ -159,7 +164,11 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                 usage: Usage {
                     input_tokens: 3,
                     output_tokens: 5,
-                    input_tokens_details: Some(InputTokensDetails { cached_tokens: 0 }),
+                    input_tokens_details: Some(InputTokensDetails {
+                        cached_tokens: 0,
+                        cache_write_tokens: None,
+                        cache_write_tokens_details: None
+                    }),
                     output_tokens_details: Some(OutputTokensDetails {
                         reasoning_tokens: 2
                     }),
@@ -187,6 +196,7 @@ fn stream_encoder_maps_thinking_and_usage_details() {
                 thinking: String::new(),
                 signature: Some("start-sig".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -230,7 +240,11 @@ fn stream_encoder_maps_thinking_and_usage_details() {
             usage: Usage {
                 input_tokens: 3,
                 output_tokens: 5,
-                input_tokens_details: Some(InputTokensDetails { cached_tokens: 0 }),
+                input_tokens_details: Some(InputTokensDetails {
+                    cached_tokens: 0,
+                    cache_write_tokens: None,
+                    cache_write_tokens_details: None,
+                }),
                 output_tokens_details: Some(OutputTokensDetails {
                     reasoning_tokens: 2,
                 }),
@@ -270,6 +284,7 @@ fn stream_encoder_reports_thinking_signature_delta_at_its_event_ordinal() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -311,6 +326,7 @@ fn stream_encoder_rejects_thinking_after_signature_delta() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -353,6 +369,7 @@ fn stream_encoder_rejects_duplicate_signature_deltas() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -402,6 +419,7 @@ fn stream_decoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         },
         Event::ContentBlockDelta {
@@ -531,6 +549,7 @@ fn stream_encoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         })
         .unwrap();
@@ -604,6 +623,7 @@ fn stream_encoder_ordering_degrade_loss() {
             citations: None,
             native: Vec::new(),
             signature: None,
+            phase: None,
         },
     })
     .unwrap();

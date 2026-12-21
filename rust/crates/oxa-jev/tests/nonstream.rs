@@ -49,6 +49,7 @@ fn response_with(text: &str) -> oxa_ir::Response {
             citations: None,
             native: Vec::new(),
             signature: None,
+            phase: None,
         }],
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,
@@ -253,6 +254,7 @@ fn non_derived_user_content_reports_a_loss_on_encode() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
             oxa_ir::Message {
@@ -263,6 +265,7 @@ fn non_derived_user_content_reports_a_loss_on_encode() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
         ],
@@ -385,4 +388,10 @@ fn contradicting_bounds_alongside_an_enum_are_not_silently_dropped() {
     assert_eq!(losses.len(), 1, "{losses:?}");
     assert_eq!(losses[0].path, "questions.weird");
     assert_eq!(losses[0].reason, LossReason::UnsupportedSemantic);
+}
+
+#[test]
+fn raw_json_response_rejects_invalid_usage() {
+    let raw = r#"{"model":"m","answers":{"q":{"type":"noul","noul":1}},"usage":{"input_tokens":-1,"output_tokens":2}}"#;
+    assert!(oxa_jev::decode_response_json(raw, &Config::default()).is_err());
 }

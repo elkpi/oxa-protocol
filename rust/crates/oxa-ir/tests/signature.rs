@@ -28,6 +28,7 @@ fn tool_result(id: &str) -> Block {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
         is_error: None,
         native: Vec::new(),
@@ -156,6 +157,7 @@ fn matches_rejects_any_change() {
                 thinking: "check".to_string(),
                 signature: Some("SIG".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         )
         .is_some()
@@ -174,11 +176,13 @@ fn response_bindings_follow_final_positions() {
                 logprobs: None,
                 signature: None,
                 native: Vec::new(),
+                phase: None,
             },
             Block::Thinking {
                 thinking: "check".to_string(),
                 signature: Some("ANTH_SIG".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         ],
         stop_reason: oxa_ir::StopReason::EndTurn,
@@ -446,6 +450,7 @@ fn request_gate_validates_tool_pairs_first() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
         vec![tool_use("call_1", "weather", "{}", Some("SIG"))],
         vec![tool_result("call_1")],
@@ -477,6 +482,7 @@ fn tool_pair_validation_matches_the_go_reference() {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     };
     // Calls in a user message are rejected.
     let user_call = request_with(vec![vec![tool_use("call_1", "w", "{}", None)]]);
@@ -506,6 +512,7 @@ fn tool_pair_validation_matches_the_go_reference() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
         vec![
             tool_use("call_1", "w", "{}", None),
@@ -522,6 +529,7 @@ fn tool_pair_validation_matches_the_go_reference() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
         vec![tool_use("call_1", "w", "{}", None)],
         vec![tool_result("call_1")],
@@ -548,6 +556,7 @@ fn collector_publishes_at_block_stop() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         },
     };
     let mut collector = SignatureCollector::new(SignatureOrigin::GenerateContent);
@@ -581,6 +590,7 @@ fn collector_publishes_at_block_stop() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         },
         Event::ContentBlockDelta {

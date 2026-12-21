@@ -1,0 +1,13 @@
+{
+  "name": "responses.nonstream.message-phase-single-user-from-ir",
+  "description": "A single user message with a phased text block cannot use the input string shorthand and renders as an item array carrying phase (spec/11 N-R-2, N-R-13a, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"q","phase":"commentary"}]}]},
+  "expected_output": {"model":"m","input":[{"role":"user","content":"q","phase":"commentary"}]},
+  "expected_losses": [],
+  "tags": ["request", "message-phase", "n-r-2"]
+}

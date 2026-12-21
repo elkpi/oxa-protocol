@@ -26,6 +26,7 @@ type wireTextBlock struct {
 	Citations []wireTextCitation `json:"citations,omitempty"`
 	Logprobs  string             `json:"logprobs,omitempty"`
 	Signature string             `json:"signature,omitempty"`
+	Phase     string             `json:"phase,omitempty"`
 }
 
 type wireRedactedThinkingBlock struct {
@@ -59,6 +60,7 @@ type wireThinkingBlock struct {
 	Type      string `json:"type"`
 	Thinking  string `json:"thinking"`
 	Signature string `json:"signature,omitempty"`
+	Kind      string `json:"kind,omitempty"`
 }
 
 type wireToolReferenceBlock struct {
@@ -153,14 +155,20 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 			CustomToolResultBlock
 		}{BlockTypeCustomToolResult, v})
 	case TextBlock:
+		if err := validateMessagePhase(v.Phase); err != nil {
+			return nil, err
+		}
 		var cites []wireTextCitation
 		for _, c := range v.Citations {
 			cites = append(cites, wireTextCitation(c))
 		}
-		return json.Marshal(wireTextBlock{Type: BlockTypeText, Text: v.Text, Citations: cites, Logprobs: v.Logprobs, Signature: v.Signature})
+		return json.Marshal(wireTextBlock{Type: BlockTypeText, Text: v.Text, Citations: cites, Logprobs: v.Logprobs, Signature: v.Signature, Phase: v.Phase})
 	case ThinkingBlock:
+		if err := validateThinkingKind(v.Kind); err != nil {
+			return nil, err
+		}
 		return json.Marshal(wireThinkingBlock{
-			Type: BlockTypeThinking, Thinking: v.Thinking, Signature: v.Signature,
+			Type: BlockTypeThinking, Thinking: v.Thinking, Signature: v.Signature, Kind: v.Kind,
 		})
 	case RedactedThinkingBlock:
 		return json.Marshal(wireRedactedThinkingBlock{
@@ -224,8 +232,11 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 			Type: BlockTypeToolResult, ToolUseID: v.ToolUseID, Content: content, IsError: v.IsError,
 		})
 	case RefusalBlock:
+		if err := validateMessagePhase(v.Phase); err != nil {
+			return nil, err
+		}
 		return json.Marshal(wireRefusalBlock{
-			Type: BlockTypeRefusal, Refusal: v.Refusal, Category: v.Category,
+			Type: BlockTypeRefusal, Refusal: v.Refusal, Category: v.Category, Phase: v.Phase,
 		})
 	case ToolReferenceBlock:
 		if v.ToolName == "" {
@@ -309,6 +320,9 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
+		if err := validateMessagePhase(w.Phase); err != nil {
+			return nil, err
+		}
 		var cites []TextCitation
 		for _, c := range w.Citations {
 			if c.Source != CitationSourceAnthropic && c.Source != CitationSourceOpenAI {
@@ -319,13 +333,16 @@ func UnmarshalBlock(data []byte) (Block, error) {
 			}
 			cites = append(cites, TextCitation(c))
 		}
-		return TextBlock{Text: w.Text, Citations: cites, Logprobs: w.Logprobs, Signature: w.Signature}, nil
+		return TextBlock{Text: w.Text, Citations: cites, Logprobs: w.Logprobs, Signature: w.Signature, Phase: w.Phase}, nil
 	case BlockTypeThinking:
 		var w wireThinkingBlock
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
-		return ThinkingBlock{Thinking: w.Thinking, Signature: w.Signature}, nil
+		if err := validateThinkingKind(w.Kind); err != nil {
+			return nil, err
+		}
+		return ThinkingBlock{Thinking: w.Thinking, Signature: w.Signature, Kind: w.Kind}, nil
 	case BlockTypeRedactedThinking:
 		var w wireRedactedThinkingBlock
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -417,7 +434,10 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
-		return RefusalBlock{Refusal: w.Refusal, Category: w.Category}, nil
+		if err := validateMessagePhase(w.Phase); err != nil {
+			return nil, err
+		}
+		return RefusalBlock{Refusal: w.Refusal, Category: w.Category, Phase: w.Phase}, nil
 	case BlockTypeToolReference:
 		var w wireToolReferenceBlock
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -532,6 +552,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}{BlockTypeCustomToolResult, v.ToolUseID, outputRaw, v.Native})
 	case TextBlock:
+		if err := validateMessagePhase(v.Phase); err != nil {
+			return nil, err
+		}
 		var cites []wireTextCitation
 		for _, c := range v.Citations {
 			cites = append(cites, wireTextCitation(c))
@@ -542,15 +565,20 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Citations []wireTextCitation `json:"citations,omitempty"`
 			Logprobs  string             `json:"logprobs,omitempty"`
 			Signature string             `json:"signature,omitempty"`
+			Phase     string             `json:"phase,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeText, v.Text, cites, v.Logprobs, v.Signature, v.Native})
+		}{BlockTypeText, v.Text, cites, v.Logprobs, v.Signature, v.Phase, v.Native})
 	case ThinkingBlock:
+		if err := validateThinkingKind(v.Kind); err != nil {
+			return nil, err
+		}
 		return json.Marshal(struct {
 			Type      string             `json:"type"`
 			Thinking  string             `json:"thinking"`
 			Signature string             `json:"signature,omitempty"`
+			Kind      string             `json:"kind,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeThinking, v.Thinking, v.Signature, v.Native})
+		}{BlockTypeThinking, v.Thinking, v.Signature, v.Kind, v.Native})
 	case RedactedThinkingBlock:
 		return json.Marshal(struct {
 			Type   string             `json:"type"`
@@ -649,12 +677,16 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}{BlockTypeToolResult, v.ToolUseID, content, v.IsError, v.Native})
 	case RefusalBlock:
+		if err := validateMessagePhase(v.Phase); err != nil {
+			return nil, err
+		}
 		return json.Marshal(struct {
 			Type     string             `json:"type"`
 			Refusal  string             `json:"refusal"`
 			Category string             `json:"category,omitempty"`
+			Phase    string             `json:"phase,omitempty"`
 			Native   []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeRefusal, v.Refusal, v.Category, v.Native})
+		}{BlockTypeRefusal, v.Refusal, v.Category, v.Phase, v.Native})
 	case ToolReferenceBlock:
 		if v.ToolName == "" {
 			return nil, fmt.Errorf("ir: tool_reference tool_name is required")
@@ -761,9 +793,13 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			Citations []wireTextCitation `json:"citations,omitempty"`
 			Logprobs  string             `json:"logprobs,omitempty"`
 			Signature string             `json:"signature,omitempty"`
+			Phase     string             `json:"phase,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
+			return nil, err
+		}
+		if err := validateMessagePhase(w.Phase); err != nil {
 			return nil, err
 		}
 		var cites []TextCitation
@@ -776,17 +812,21 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			}
 			cites = append(cites, TextCitation(c))
 		}
-		return TextBlock{Text: w.Text, Citations: cites, Native: w.Native, Logprobs: w.Logprobs, Signature: w.Signature}, nil
+		return TextBlock{Text: w.Text, Citations: cites, Native: w.Native, Logprobs: w.Logprobs, Signature: w.Signature, Phase: w.Phase}, nil
 	case BlockTypeThinking:
 		var w struct {
 			Thinking  string             `json:"thinking"`
 			Signature string             `json:"signature,omitempty"`
+			Kind      string             `json:"kind,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
-		return ThinkingBlock{Thinking: w.Thinking, Signature: w.Signature, Native: w.Native}, nil
+		if err := validateThinkingKind(w.Kind); err != nil {
+			return nil, err
+		}
+		return ThinkingBlock{Thinking: w.Thinking, Signature: w.Signature, Kind: w.Kind, Native: w.Native}, nil
 	case BlockTypeRedactedThinking:
 		var w struct {
 			Data   string             `json:"data"`
@@ -922,12 +962,16 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		var w struct {
 			Refusal  string             `json:"refusal"`
 			Category string             `json:"category,omitempty"`
+			Phase    string             `json:"phase,omitempty"`
 			Native   []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
-		return RefusalBlock{Refusal: w.Refusal, Category: w.Category, Native: w.Native}, nil
+		if err := validateMessagePhase(w.Phase); err != nil {
+			return nil, err
+		}
+		return RefusalBlock{Refusal: w.Refusal, Category: w.Category, Phase: w.Phase, Native: w.Native}, nil
 	case BlockTypeToolReference:
 		var w struct {
 			ToolName string             `json:"tool_name"`
@@ -1070,6 +1114,21 @@ type wireRefusalBlock struct {
 	Type     string `json:"type"`
 	Refusal  string `json:"refusal"`
 	Category string `json:"category,omitempty"`
+	Phase    string `json:"phase,omitempty"`
+}
+
+func validateThinkingKind(kind string) error {
+	if !ValidThinkingKind(kind) {
+		return fmt.Errorf("ir: unknown thinking kind %q", kind)
+	}
+	return nil
+}
+
+func validateMessagePhase(phase string) error {
+	if !ValidMessagePhase(phase) {
+		return fmt.Errorf("ir: unknown message phase %q", phase)
+	}
+	return nil
 }
 
 func validVerbosity(value string) bool {
@@ -1339,7 +1398,14 @@ type wireUsage struct {
 }
 
 type wireInputTokensDetails struct {
-	CachedTokens *int64 `json:"cached_tokens,omitempty"`
+	CachedTokens            *int64                       `json:"cached_tokens,omitempty"`
+	CacheWriteTokens        *int64                       `json:"cache_write_tokens,omitempty"`
+	CacheWriteTokensDetails *wireCacheWriteTokensDetails `json:"cache_write_tokens_details,omitempty"`
+}
+
+type wireCacheWriteTokensDetails struct {
+	TTL30mTokens *int64 `json:"ttl_30m_tokens,omitempty"`
+	TTL12hTokens *int64 `json:"ttl_12h_tokens,omitempty"`
 }
 
 type wireOutputTokensDetails struct {
@@ -1354,7 +1420,16 @@ func makeWireUsage(u Usage) wireUsage {
 		CacheCreationInputTokens: u.CacheCreationInputTokens,
 	}
 	if u.InputTokensDetails != nil {
-		wu.InputTokensDetails = &wireInputTokensDetails{CachedTokens: u.InputTokensDetails.CachedTokens}
+		wu.InputTokensDetails = &wireInputTokensDetails{
+			CachedTokens:     u.InputTokensDetails.CachedTokens,
+			CacheWriteTokens: u.InputTokensDetails.CacheWriteTokens,
+		}
+		if cw := u.InputTokensDetails.CacheWriteTokensDetails; cw != nil {
+			wu.InputTokensDetails.CacheWriteTokensDetails = &wireCacheWriteTokensDetails{
+				TTL30mTokens: cw.TTL30mTokens,
+				TTL12hTokens: cw.TTL12hTokens,
+			}
+		}
 	}
 	if u.OutputTokensDetails != nil {
 		wu.OutputTokensDetails = &wireOutputTokensDetails{ReasoningTokens: u.OutputTokensDetails.ReasoningTokens}
@@ -1370,7 +1445,16 @@ func parseWireUsage(w wireUsage) Usage {
 		CacheCreationInputTokens: w.CacheCreationInputTokens,
 	}
 	if w.InputTokensDetails != nil {
-		u.InputTokensDetails = &InputTokensDetails{CachedTokens: w.InputTokensDetails.CachedTokens}
+		u.InputTokensDetails = &InputTokensDetails{
+			CachedTokens:     w.InputTokensDetails.CachedTokens,
+			CacheWriteTokens: w.InputTokensDetails.CacheWriteTokens,
+		}
+		if cw := w.InputTokensDetails.CacheWriteTokensDetails; cw != nil {
+			u.InputTokensDetails.CacheWriteTokensDetails = &CacheWriteTokensDetails{
+				TTL30mTokens: cw.TTL30mTokens,
+				TTL12hTokens: cw.TTL12hTokens,
+			}
+		}
 	}
 	if w.OutputTokensDetails != nil {
 		u.OutputTokensDetails = &OutputTokensDetails{ReasoningTokens: w.OutputTokensDetails.ReasoningTokens}
@@ -1383,6 +1467,9 @@ func parseWireUsage(w wireUsage) Usage {
 func MarshalResponse(resp *Response) ([]byte, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("ir: nil response")
+	}
+	if err := ValidateUsage(resp.Usage); err != nil {
+		return nil, fmt.Errorf("usage: %w", err)
 	}
 	content, err := marshalBlocks(resp.Content)
 	if err != nil {
@@ -1416,13 +1503,17 @@ func UnmarshalResponse(data []byte) (*Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("content: %w", err)
 	}
+	usage := parseWireUsage(w.Usage)
+	if err := ValidateUsage(usage); err != nil {
+		return nil, fmt.Errorf("usage: %w", err)
+	}
 	return &Response{
 		ID:           w.ID,
 		Model:        w.Model,
 		Content:      content,
 		StopReason:   w.StopReason,
 		StopSequence: w.StopSequence,
-		Usage:        parseWireUsage(w.Usage),
+		Usage:        usage,
 	}, nil
 }
 
@@ -1745,6 +1836,9 @@ func MarshalEvent(e Event) (json.RawMessage, error) {
 			Index int    `json:"index"`
 		}{Type: EventTypeContentBlockStop, Index: v.Index})
 	case MessageDelta:
+		if err := ValidateUsage(v.Usage); err != nil {
+			return nil, fmt.Errorf("usage: %w", err)
+		}
 		return json.Marshal(struct {
 			Type         string     `json:"type"`
 			StopReason   StopReason `json:"stop_reason"`
@@ -1825,10 +1919,14 @@ func UnmarshalEvent(data []byte) (Event, error) {
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
+		usage := parseWireUsage(w.Usage)
+		if err := ValidateUsage(usage); err != nil {
+			return nil, fmt.Errorf("usage: %w", err)
+		}
 		return MessageDelta{
 			StopReason:   w.StopReason,
 			StopSequence: w.StopSequence,
-			Usage:        parseWireUsage(w.Usage),
+			Usage:        usage,
 		}, nil
 	case EventTypeMessageDone:
 		return MessageDone{}, nil

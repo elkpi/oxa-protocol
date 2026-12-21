@@ -1,0 +1,12 @@
+{
+  "name": "responses.nonstream.reasoning-content-and-summary-response-to-ir",
+  "description": "Reasoning content[] and summary[] are decoded in order and remain distinguishable in the IR (spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"resp_both","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"synthetic summary"}],"content":[{"type":"reasoning_text","text":"synthetic reasoning text"}]},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"synthetic answer","annotations":[]}]}]},
+  "expected_ir": {"specVersion":"0.3.0","id":"resp_both","model":"m","content":[{"type":"thinking","thinking":"synthetic summary"},{"type":"thinking","thinking":"synthetic reasoning text","kind":"reasoning_text"},{"type":"text","text":"synthetic answer"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+  "expected_losses": [],
+  "tags": ["response", "thinking", "reasoning-content", "summary", "n-r-13"]
+}

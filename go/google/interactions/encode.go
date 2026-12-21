@@ -129,6 +129,9 @@ func encodeResponseJSONWithStatus(resp *ir.Response, statusOverride string, opts
 	if resp == nil || resp.ID == "" || resp.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: response id and model are required")
 	}
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
+		return nil, nil, fmt.Errorf("interactions: %w", err)
+	}
 	o := newOptions(opts...)
 	status, err := encodeStatus(resp.StopReason)
 	if err != nil {
@@ -184,7 +187,7 @@ func usageLosses(usage ir.Usage) []ir.Loss {
 			losses = append(losses, ir.Loss{Path: l.path, Field: l.field, Reason: ir.LossUnmappedField, Detail: l.detail})
 		}
 	}
-	return losses
+	return append(losses, ir.CacheWriteUsageOmissions(usage)...)
 }
 
 // marshalWire preserves opaque JSON members while serializing the surrounding wire object.
@@ -261,6 +264,9 @@ func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any
 			var content []any
 			for j, block := range msg.Content {
 				path := fmt.Sprintf("messages[%d].content[%d]", i, j)
+				if err := ir.ValidateBlockStandardFields(block, path); err != nil {
+					return nil, fmt.Errorf("interactions: %w", err)
+				}
 				if result, ok := block.(ir.ToolResultBlock); ok {
 					if len(content) > 0 {
 						steps = append(steps, map[string]any{"type": "user_input", "content": content})
@@ -288,11 +294,15 @@ func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any
 		}
 		for j, block := range msg.Content {
 			path := fmt.Sprintf("messages[%d].content[%d]", i, j)
+			if err := ir.ValidateBlockStandardFields(block, path); err != nil {
+				return nil, fmt.Errorf("interactions: %w", err)
+			}
 			switch block := block.(type) {
 			case ir.TextBlock:
 				if block.Signature != "" {
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 				}
+				e.losses = append(e.losses, ir.PhaseOmissions(path+".phase", block.Phase)...)
 				if len(block.Citations) > 0 {
 					e.citationLoss(path)
 				}
@@ -306,6 +316,7 @@ func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any
 					}
 				}
 				block.Signature = sig
+				e.losses = append(e.losses, ir.ThinkingKindOmissions(path+".kind", block.Kind)...)
 				step, err := thoughtStep(block, path)
 				if err != nil {
 					return nil, err
@@ -347,11 +358,15 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 	}
 	for i, block := range blocks {
 		path := fmt.Sprintf("content[%d]", i)
+		if err := ir.ValidateBlockStandardFields(block, path); err != nil {
+			return nil, fmt.Errorf("interactions: %w", err)
+		}
 		switch block := block.(type) {
 		case ir.TextBlock:
 			if block.Signature != "" {
 				e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 			}
+			e.losses = append(e.losses, ir.PhaseOmissions(path+".phase", block.Phase)...)
 			if len(block.Citations) > 0 {
 				e.citationLoss(path)
 			}
@@ -360,6 +375,7 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 			}
 			content = append(content, map[string]any{"type": "text", "text": block.Text})
 		case ir.ThinkingBlock:
+			e.losses = append(e.losses, ir.ThinkingKindOmissions(path+".kind", block.Kind)...)
 			flush()
 			step, err := thoughtStep(block, path)
 			if err != nil {
@@ -393,6 +409,7 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 		if block.Signature != "" {
 			e.loss(path, "signature", ir.LossUnmappedField, "Interactions text content has no signature field")
 		}
+		e.losses = append(e.losses, ir.PhaseOmissions(path+".phase", block.Phase)...)
 		if len(block.Citations) > 0 {
 			e.citationLoss(path)
 		}
@@ -523,6 +540,7 @@ func functionResult(result ir.ToolResultBlock, path string, e *encoder) (map[str
 			if len(value.Citations) > 0 {
 				e.citationLoss(fmt.Sprintf("%s.content[%d]", path, index))
 			}
+			e.losses = append(e.losses, ir.PhaseOmissions(fmt.Sprintf("%s.content[%d].phase", path, index), value.Phase)...)
 			text.WriteString(value.Text)
 			kept++
 		case ir.AudioBlock:

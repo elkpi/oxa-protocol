@@ -386,6 +386,10 @@ func encodeRequestBlocks(blocks []ir.Block, messageIndex int, gate *ir.Signature
 	out := make([]BlockWire, 0, len(blocks))
 	var losses []ir.Loss
 	for i, block := range blocks {
+		blockPath := fmt.Sprintf("%s[%d]", path, i)
+		if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: %w", err)
+		}
 		encoded, blockLosses, mapped, err := encodeRequestBlock(block, ir.RequestSignatureRef(messageIndex, i), gate)
 		if err != nil {
 			return nil, nil, err
@@ -436,6 +440,7 @@ func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureG
 		if b.Signature != "" {
 			textLosses = append(textLosses, partSignatureLoss(path+".signature"))
 		}
+		textLosses = append(textLosses, ir.PhaseOmissions(path+".phase", b.Phase)...)
 		if len(b.Citations) > 0 {
 			rawCites, citeLosses, err := encodeRequestCitations(b.Citations, path+".citations")
 			if err != nil {
@@ -464,6 +469,7 @@ func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureG
 				Detail: "unsigned thinking block; Anthropic may reject on replay",
 			})
 		}
+		blockLosses = append(blockLosses, ir.ThinkingKindOmissions(path+".kind", b.Kind)...)
 		return BlockWire{
 			Type:      BlockTypeThinking,
 			Thinking:  b.Thinking,
@@ -527,6 +533,7 @@ func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureG
 				if cc := getBlockCacheControl(ib); len(cc) > 0 {
 					bw.CacheControl = cc
 				}
+				losses = append(losses, ir.PhaseOmissions(innerPath+".phase", ib.Phase)...)
 				content = append(content, bw)
 			case ir.ImageBlock:
 				imgWire, imgLosses, ok, err := encodeImageBlock(ib, innerPath)
@@ -764,6 +771,7 @@ func encodeToolResultBlock(result ir.ToolResultBlock, path string) (BlockWire, [
 			if b.Signature != "" {
 				losses = append(losses, partSignatureLoss(contentPath+".signature"))
 			}
+			losses = append(losses, ir.PhaseOmissions(contentPath+".phase", b.Phase)...)
 			content = append(content, bw)
 		case ir.ImageBlock:
 			image, imageLosses, mapped, err := encodeImageBlock(b, contentPath)
@@ -869,10 +877,19 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 			CacheReadInputTokens:     resp.Usage.CacheReadInputTokens,
 		},
 	}
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
+		return nil, nil, fmt.Errorf("anthropic: %w", err)
+	}
 	var losses []ir.Loss
 	var refusalBlock *ir.RefusalBlock
+	losses = append(losses, ir.CacheWriteUsageOmissions(resp.Usage)...)
 	for i, block := range resp.Content {
+		blockPath := fmt.Sprintf("content[%d]", i)
+		if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: %w", err)
+		}
 		if r, ok := block.(ir.RefusalBlock); ok {
+			losses = append(losses, ir.PhaseOmissions(blockPath+".phase", r.Phase)...)
 			if refusalBlock == nil {
 				refusalBlock = &r
 			} else {
@@ -884,7 +901,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 				})
 			}
 		}
-		encoded, blockLosses, mapped, err := encodeResponseBlock(block, fmt.Sprintf("content[%d]", i))
+		encoded, blockLosses, mapped, err := encodeResponseBlock(block, blockPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -954,6 +971,7 @@ func encodeResponseBlock(block ir.Block, path string) (BlockWire, []ir.Loss, boo
 		if b.Signature != "" {
 			blockLosses = append(blockLosses, partSignatureLoss(path+".signature"))
 		}
+		blockLosses = append(blockLosses, ir.PhaseOmissions(path+".phase", b.Phase)...)
 		if len(b.Citations) > 0 {
 			rawCites, citeLosses, err := encodeResponseCitations(b.Citations, path+".citations")
 			if err != nil {
@@ -979,6 +997,7 @@ func encodeResponseBlock(block ir.Block, path string) (BlockWire, []ir.Loss, boo
 				Detail: "unsigned thinking block; Anthropic may reject on replay",
 			})
 		}
+		blockLosses = append(blockLosses, ir.ThinkingKindOmissions(path+".kind", b.Kind)...)
 		return BlockWire{
 			Type:      BlockTypeThinking,
 			Thinking:  b.Thinking,

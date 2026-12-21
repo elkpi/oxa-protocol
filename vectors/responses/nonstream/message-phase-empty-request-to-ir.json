@@ -1,0 +1,56 @@
+{
+  "name": "responses.nonstream.message-phase-empty-request-to-ir",
+  "description": "An empty user message's synthesized empty text block carries a recognized phase (spec/11 N-R-13a, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "phase": "commentary",
+        "content": []
+      },
+      {
+        "role": "user",
+        "content": "q"
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "",
+            "phase": "commentary"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "q"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "message-phase",
+    "n-r-13"
+  ]
+}

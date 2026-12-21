@@ -360,18 +360,25 @@ func (d *StreamDecoder) feed(ev *StreamEvent) ([]ir.Event, error) {
 		if err != nil {
 			return nil, err
 		}
+		var usage ir.Usage
+		if ev.Usage != nil {
+			usage = ir.Usage{
+				InputTokens:              ev.Usage.InputTokens,
+				OutputTokens:             ev.Usage.OutputTokens,
+				CacheCreationInputTokens: ev.Usage.CacheCreationInputTokens,
+				CacheReadInputTokens:     ev.Usage.CacheReadInputTokens,
+			}
+			if err := ir.ValidateUsage(usage); err != nil {
+				return nil, fmt.Errorf("anthropic: %w", err)
+			}
+		}
 		if loss != nil {
 			d.losses = append(d.losses, *loss)
 		}
 		d.stop = stop
 		d.stopSeq = ev.Delta.StopSequence
 		if ev.Usage != nil {
-			d.usage = ir.Usage{
-				InputTokens:              ev.Usage.InputTokens,
-				OutputTokens:             ev.Usage.OutputTokens,
-				CacheCreationInputTokens: ev.Usage.CacheCreationInputTokens,
-				CacheReadInputTokens:     ev.Usage.CacheReadInputTokens,
-			}
+			d.usage = usage
 		}
 		d.deltaSeen = true
 		return nil, nil

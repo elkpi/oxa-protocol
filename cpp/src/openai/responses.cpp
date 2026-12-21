@@ -63,13 +63,21 @@ StatusOr<std::int64_t> usage_total(const json::Value& usage, std::string_view na
     return value->as_int();
 }
 
-// Recomputes usage.total_tokens; a value outside int64 is structural
-// (spec/11 §5).
+// Opens the next phase run on a phase change and appends the item to the open
+// run (spec/11 N-R-13; the Go port's appendPhaseRun).
+template <typename T>
+void append_phase_run(std::vector<std::pair<std::string, std::vector<T>>>& runs,
+                      const std::string& phase, T item) {
+    if (runs.empty() || runs.back().first != phase) {
+        runs.emplace_back(phase, std::vector<T>{});
+    }
+    runs.back().second.push_back(std::move(item));
+}
+
+// Recomputes usage.total_tokens after ir::validate_usage accepted the usage; a
+// total outside int64 is structural (spec/11 §5).
 StatusOr<std::int64_t> derived_total_tokens(std::int64_t input_tokens,
                                             std::int64_t output_tokens) {
-    if (input_tokens < 0 || output_tokens < 0) {
-        return invalid_argument("responses: usage tokens must be non-negative");
-    }
     if (input_tokens > std::numeric_limits<std::int64_t>::max() - output_tokens) {
         return invalid_argument("responses: derived total_tokens exceeds int64");
     }
@@ -96,6 +104,102 @@ StatusOr<std::int64_t> usage_count(const json::Value& details, std::string_view 
         return invalid_argument(std::string(path) + " must be a non-negative integer");
     }
     return value->as_int();
+}
+
+StatusOr<std::optional<std::string>> decode_message_phase(
+    const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
+    const auto* phase = item.find("phase");
+    if (phase == nullptr || phase->is_null()) return std::optional<std::string>{};
+    if (!phase->is_string()) return invalid_argument("responses: " + path + ".phase must be a string");
+    if (phase->as_string() == "commentary" || phase->as_string() == "final_answer") {
+        return std::optional<std::string>{phase->as_string()};
+    }
+    losses.push_back(make_resp_loss(path + ".phase", "phase", ir::LOSS_UNMAPPED_VALUE,
+                                   "unknown Responses message phase"));
+    return std::optional<std::string>{};
+}
+
+void apply_message_phase(std::vector<ir::Block>& blocks, const std::optional<std::string>& phase,
+                         const std::string& path, std::vector<ir::Loss>& losses) {
+    if (!phase) return;
+    bool applied = false;
+    for (auto& block : blocks) {
+        if (auto* text = std::get_if<ir::TextBlock>(&block)) {
+            text->phase = phase;
+            applied = true;
+        } else if (auto* refusal = std::get_if<ir::RefusalBlock>(&block)) {
+            refusal->phase = phase;
+            applied = true;
+        }
+    }
+    if (!applied) losses.push_back(make_resp_loss(path + ".phase", "phase", ir::LOSS_UNMAPPED_FIELD,
+                                                   "Responses message phase has no text or refusal block carrier"));
+}
+
+StatusOr<std::vector<ir::Block>> decode_reasoning_content(
+    const json::Value& item, const std::string& path, std::vector<ir::Loss>& losses) {
+    std::vector<ir::Block> blocks;
+    const auto* content = item.find("content");
+    if (content == nullptr || content->is_null()) return blocks;
+    if (!content->is_array()) return invalid_argument("responses: " + path + ".content must be an array");
+    for (std::size_t i = 0; i < content->as_array().size(); ++i) {
+        const auto& part = content->as_array()[i];
+        if (!part.is_object()) return invalid_argument("responses: reasoning content part must be an object");
+        const auto* type = part.find("type");
+        const std::string kind = type && type->is_string() ? type->as_string() : "";
+        if (kind != "reasoning_text") {
+            losses.push_back(make_resp_loss(path + ".content[" + std::to_string(i) + "]", "type",
+                                           ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                           "Responses reasoning content type has no IR equivalent"));
+            continue;
+        }
+        const auto* text = part.find("text");
+        if (text && !text->is_string()) return invalid_argument("responses: reasoning text must be a string");
+        ir::ThinkingBlock block{text ? text->as_string() : ""};
+        block.kind = "reasoning_text";
+        blocks.push_back(std::move(block));
+    }
+    return blocks;
+}
+
+StatusOr<ir::InputTokensDetails> decode_input_details(const json::Value& wire) {
+    OXA_ASSIGN_OR_RETURN(auto cached, usage_count(wire, "cached_tokens",
+                                                  "responses: usage.input_tokens_details.cached_tokens"));
+    ir::InputTokensDetails result{cached};
+    if (const auto* write = wire.find("cache_write_tokens"); write && !write->is_null()) {
+        OXA_ASSIGN_OR_RETURN(auto value, usage_count(wire, "cache_write_tokens",
+                                                    "responses: usage.input_tokens_details.cache_write_tokens"));
+        result.cache_write_tokens = value;
+    }
+    if (const auto* nested = wire.find("cache_write_tokens_details"); nested && !nested->is_null()) {
+        if (!nested->is_object()) return invalid_argument("responses: cache_write_tokens_details must be an object");
+        ir::CacheWriteTokensDetails breakdown;
+        for (const auto& [key, target] : {
+                 std::pair<std::string_view, std::optional<std::int64_t>*>("ttl_30m_tokens", &breakdown.ttl_30m_tokens),
+                 {"ttl_12h_tokens", &breakdown.ttl_12h_tokens},
+             }) {
+            if (const auto* value = nested->find(key); value && !value->is_null()) {
+                OXA_ASSIGN_OR_RETURN(auto count, usage_count(*nested, key, std::string("responses: usage.") + std::string(key)));
+                *target = count;
+            }
+        }
+        result.cache_write_tokens_details = std::move(breakdown);
+    }
+    return result;
+}
+
+json::Value encode_input_details(const ir::InputTokensDetails& input) {
+    json::Value details = json::Value::object();
+    details.set("cached_tokens", json::Value::integer(input.cached_tokens));
+    if (input.cache_write_tokens) details.set("cache_write_tokens", json::Value::integer(*input.cache_write_tokens));
+    if (input.cache_write_tokens_details) {
+        const auto& breakdown = *input.cache_write_tokens_details;
+        json::Value nested = json::Value::object();
+        if (breakdown.ttl_30m_tokens) nested.set("ttl_30m_tokens", json::Value::integer(*breakdown.ttl_30m_tokens));
+        if (breakdown.ttl_12h_tokens) nested.set("ttl_12h_tokens", json::Value::integer(*breakdown.ttl_12h_tokens));
+        details.set("cache_write_tokens_details", std::move(nested));
+    }
+    return details;
 }
 
 void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
@@ -1594,7 +1698,11 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 const auto* role_val = item.find("role");
                 std::string role = role_val && role_val->is_string() ? role_val->as_string() : "";
                 if (role == ROLE_SYSTEM || role == ROLE_DEVELOPER) {
-                    std::string path = "input[" + std::to_string(index) + "].content";
+                    const std::string item_path = "input[" + std::to_string(index) + "]";
+                    OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(item, item_path, losses));
+                    if (phase) losses.push_back(make_resp_loss(item_path + ".phase", "phase", ir::LOSS_UNMAPPED_FIELD,
+                                                               "Responses message phase cannot be carried on system content"));
+                    std::string path = item_path + ".content";
                     OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(item.find("content"), path, false));
                     auto [blocks, bl_losses] = std::move(c_res);
                     losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
@@ -1615,6 +1723,9 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                     auto [blocks, bl_losses] = std::move(c_res);
                     losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
                     if (blocks.empty()) blocks.push_back(ir::TextBlock{""});
+                    const std::string item_path = "input[" + std::to_string(index) + "]";
+                    OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(item, item_path, losses));
+                    apply_message_phase(blocks, phase, item_path, losses);
                     req.messages.push_back(ir::Message{std::string(ir::ROLE_USER), std::move(blocks)});
                     ++index;
                 } else if (role == "assistant") {
@@ -1637,6 +1748,10 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         previous = index;
                         if (ckind == "reasoning") {
                             auto blocks = decode_reasoning_summary(cur, index, losses);
+                            OXA_ASSIGN_OR_RETURN(auto content_blocks,
+                                                 decode_reasoning_content(cur, "input[" + std::to_string(index) + "]", losses));
+                            blocks.insert(blocks.end(), std::make_move_iterator(content_blocks.begin()),
+                                          std::make_move_iterator(content_blocks.end()));
                             text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                                std::make_move_iterator(blocks.end()));
                             OXA_RETURN_IF_ERROR(require_string_ciphertext(
@@ -1678,6 +1793,9 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                                 OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                                 auto [blocks, bl_losses] = std::move(c_res);
                                 losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
+                                const std::string item_path = "input[" + std::to_string(index) + "]";
+                                OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(cur, item_path, losses));
+                                apply_message_phase(blocks, phase, item_path, losses);
                                 text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                                    std::make_move_iterator(blocks.end()));
                                 ++index;
@@ -1718,6 +1836,10 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                     previous = index;
                     if (ckind == "reasoning") {
                         auto blocks = decode_reasoning_summary(cur, index, losses);
+                        OXA_ASSIGN_OR_RETURN(auto content_blocks,
+                                             decode_reasoning_content(cur, "input[" + std::to_string(index) + "]", losses));
+                        blocks.insert(blocks.end(), std::make_move_iterator(content_blocks.begin()),
+                                      std::make_move_iterator(content_blocks.end()));
                         text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                            std::make_move_iterator(blocks.end()));
                         OXA_RETURN_IF_ERROR(require_string_ciphertext(
@@ -1759,6 +1881,9 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                             OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), path, false));
                             auto [blocks, bl_losses] = std::move(c_res);
                             losses.insert(losses.end(), bl_losses.begin(), bl_losses.end());
+                            const std::string item_path = "input[" + std::to_string(index) + "]";
+                            OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(cur, item_path, losses));
+                            apply_message_phase(blocks, phase, item_path, losses);
                             text_blocks.insert(text_blocks.end(), std::make_move_iterator(blocks.begin()),
                                                std::make_move_iterator(blocks.end()));
                             ++index;
@@ -2205,6 +2330,7 @@ static json::Value encode_responses_grouped_tools(
 
 struct ReasoningWire {
     json::Value summary = json::Value::array();
+    json::Value content = json::Value::array();
     std::string cipher;
 };
 
@@ -2212,12 +2338,13 @@ struct ReasoningBuilder {
     std::vector<ReasoningWire> items;
     bool cur_closed = true;
 
-    void add_thinking(json::Value part) {
+    void add_thinking(json::Value part, bool content = false) {
         if (cur_closed || items.empty()) {
             items.push_back(ReasoningWire{});
             cur_closed = false;
         }
-        items.back().summary.push_back(std::move(part));
+        if (content) items.back().content.push_back(std::move(part));
+        else items.back().summary.push_back(std::move(part));
     }
 
     void add_cipher(std::string cipher) {
@@ -2233,6 +2360,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts) {
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
+    for (std::size_t i = 0; i < req.messages.size(); ++i) {
+        for (std::size_t j = 0; j < req.messages[i].content.size(); ++j) {
+            OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+                req.messages[i].content[j], "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]"));
+        }
+    }
     std::vector<ir::Loss> losses;
     json::Value out = json::Value::object();
     out.set("model", json::Value::string(opts.model_map.map(req.model)));
@@ -2590,6 +2723,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             json::Value part = json::Value::object();
                             if (const auto* text = std::get_if<ir::TextBlock>(&inner.block)) {
                                 report_part_signature(losses, text->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].output[" + std::to_string(ci) + "]");
+                                for (auto& loss : ir::phase_omissions(
+                                         "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) +
+                                             "].output[" + std::to_string(ci) + "].phase", text->phase)) {
+                                    losses.push_back(std::move(loss));
+                                }
                                 part.set("type", json::Value::string("input_text"));
                                 part.set("text", json::Value::string(text->text));
                             } else if (const auto* image = std::get_if<ir::ImageBlock>(&inner.block)) {
@@ -2625,6 +2763,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             p.set("text", json::Value::string(part->text));
                             output_parts.push_back(std::move(p));
                             report_part_signature(losses, part->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]");
+                            for (auto& loss : ir::phase_omissions(
+                                     "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) +
+                                         "].content[" + std::to_string(ci) + "].phase", part->phase)) {
+                                losses.push_back(std::move(loss));
+                            }
                         } else if (const auto* audio = std::get_if<ir::AudioBlock>(&inner.block)) {
                             OXA_ASSIGN_OR_RETURN(auto encoded, encode_resp_audio(
                                 *audio,
@@ -2650,8 +2793,19 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             }
 
             if (!normal.empty() || results.empty()) {
+                std::vector<std::pair<std::string, std::vector<const ir::Block*>>> phase_runs;
+                for (const auto* block : normal) {
+                    std::string phase;
+                    if (const auto* text = std::get_if<ir::TextBlock>(block)) phase = text->phase.value_or("");
+                    if (const auto* refusal = std::get_if<ir::RefusalBlock>(block)) phase = refusal->phase.value_or("");
+                    append_phase_run(phase_runs, phase, block);
+                }
+                if (phase_runs.empty()) phase_runs.emplace_back("", std::vector<const ir::Block*>{});
+                for (const auto& run : phase_runs) {
+                const auto& normal = run.second;
                 json::Value mi = json::Value::object();
                 mi.set("role", json::Value::string("user"));
+                if (!run.first.empty()) mi.set("phase", json::Value::string(run.first));
                 bool has_pcb = false;
                 for (const auto* b : normal) {
                     const std::vector<ir::NativeAnnotation>* native = nullptr;
@@ -2727,13 +2881,30 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     }
                 }
                 items.push_back(std::move(mi));
+                }
             }
         } else {
             // Assistant turn: reasoning summary, text message, then function_call items
-            std::string a_txt;
-            bool has_text = false;
-            bool has_refusal = false;
-            json::Value assistant_parts = json::Value::array();
+            struct AssistantRun {
+                std::string phase;
+                std::string text;
+                bool has_text = false;
+                bool has_refusal = false;
+                json::Value parts = json::Value::array();
+            };
+            std::vector<AssistantRun> message_runs;
+            auto append_assistant_part = [&](const std::optional<std::string>& phase,
+                                             const std::string& text, bool refusal, json::Value part) {
+                const auto value = phase.value_or("");
+                if (message_runs.empty() || message_runs.back().phase != value) {
+                    message_runs.push_back(AssistantRun{});
+                    message_runs.back().phase = value;
+                }
+                auto& run = message_runs.back();
+                if (refusal) run.has_refusal = true;
+                else { run.has_text = true; run.text += text; }
+                run.parts.push_back(std::move(part));
+            };
             ReasoningBuilder reasoning;
             std::vector<json::Value> fc_items;
 
@@ -2742,10 +2913,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                 if (std::holds_alternative<ir::CompactionBlock>(b)) continue;
                 if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&b)) {
                     json::Value part = json::Value::object();
-                    part.set("type", json::Value::string("output_text"));
+                    const bool is_content = thinking->kind && *thinking->kind == "reasoning_text";
+                    part.set("type", json::Value::string(is_content ? "reasoning_text" : "output_text"));
                     part.set("text", json::Value::string(thinking->thinking));
-                    part.set("annotations", json::Value::array());
-                    reasoning.add_thinking(std::move(part));
+                    if (!is_content) part.set("annotations", json::Value::array());
+                    reasoning.add_thinking(std::move(part), is_content);
                     if (thinking->signature.has_value() && !thinking->signature->empty()) {
                         losses.push_back(make_resp_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].signature",
@@ -2754,13 +2926,11 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     }
                 } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
                     report_part_signature(losses, tb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(start + bi) + "]");
-                    a_txt += tb->text;
-                    has_text = true;
                     json::Value p = json::Value::object();
                     p.set("type", json::Value::string("output_text"));
                     p.set("text", json::Value::string(tb->text));
                     p.set("annotations", json::Value::array());
-                    assistant_parts.push_back(std::move(p));
+                    append_assistant_part(tb->phase, tb->text, false, std::move(p));
                     if (tb->citations.has_value() && !tb->citations->empty()) {
                         bool has_anthropic = false;
                         bool has_openai = false;
@@ -2782,7 +2952,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         }
                     }
                 } else if (const auto* ref = std::get_if<ir::RefusalBlock>(&b)) {
-                    has_refusal = true;
                     if (ref->category.has_value() && !ref->category->empty()) {
                         losses.push_back(make_resp_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].category",
@@ -2792,7 +2961,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     json::Value p = json::Value::object();
                     p.set("type", json::Value::string("refusal"));
                     p.set("refusal", json::Value::string(ref->refusal));
-                    assistant_parts.push_back(std::move(p));
+                    append_assistant_part(ref->phase, "", true, std::move(p));
                 } else if (const auto* ec = std::get_if<ir::EncryptedContentBlock>(&b)) {
                     if (ec->data.empty()) {
                         return invalid_argument("responses: messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].data: encrypted_content data is required");
@@ -2866,21 +3035,23 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             for (auto& item : reasoning.items) {
                 json::Value r = json::Value::object();
                 r.set("type", json::Value::string("reasoning"));
-                r.set("summary", std::move(item.summary));
+                if (!item.summary.as_array().empty()) r.set("summary", std::move(item.summary));
+                if (!item.content.as_array().empty()) r.set("content", std::move(item.content));
                 if (!item.cipher.empty()) {
                     r.set("encrypted_content", json::Value::string(std::move(item.cipher)));
                 }
                 items.push_back(std::move(r));
             }
-            if (has_refusal) {
+            if (message_runs.empty() && m.content.empty() && !has_reasoning && fc_items.empty()) {
+                message_runs.push_back(AssistantRun{});
+                message_runs.back().has_text = true;
+            }
+            for (auto& run : message_runs) {
                 json::Value mi = json::Value::object();
                 mi.set("role", json::Value::string("assistant"));
-                mi.set("content", std::move(assistant_parts));
-                items.push_back(std::move(mi));
-            } else if (has_text || (m.content.empty() && !has_reasoning && fc_items.empty())) {
-                json::Value mi = json::Value::object();
-                mi.set("role", json::Value::string("assistant"));
-                mi.set("content", json::Value::string(std::move(a_txt)));
+                if (!run.phase.empty()) mi.set("phase", json::Value::string(run.phase));
+                if (run.has_refusal) mi.set("content", std::move(run.parts));
+                else if (run.has_text) mi.set("content", json::Value::string(std::move(run.text)));
                 items.push_back(std::move(mi));
             }
             for (auto& fc : fc_items) {
@@ -2895,6 +3066,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     if (req.system.empty() && items.size() == 1 &&
         items[0].find("role") && items[0].find("role")->is_string() &&
         items[0].find("role")->as_string() == "user" &&
+        items[0].find("phase") == nullptr &&
         items[0].find("content") && items[0].find("content")->is_string()) {
         out.set("input", json::Value::string(items[0].find("content")->as_string()));
     } else {
@@ -3028,6 +3200,8 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
             std::string kind = t && t->is_string() ? t->as_string() : "";
             std::string item_path = "output[" + std::to_string(i) + "]";
             if (kind == "message") {
+                OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(item, item_path, losses));
+                std::vector<ir::Block> message_blocks;
                 if (const auto* c_arr = item.find("content"); c_arr && c_arr->is_array()) {
                     for (std::size_t ci = 0; ci < c_arr->as_array().size(); ++ci) {
                         const auto& part = c_arr->as_array()[ci];
@@ -3038,7 +3212,7 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
                             if (!rf || !rf->is_string()) {
                                 return invalid_argument("responses: " + item_path + ".content[" + std::to_string(ci) + "].refusal must be a string");
                             }
-                            resp.content.push_back(ir::RefusalBlock{rf->as_string()});
+                            message_blocks.push_back(ir::RefusalBlock{rf->as_string()});
                             continue;
                         }
                         if (pkind != "output_text") {
@@ -3076,17 +3250,22 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
                             if (const auto* lp = part.find("logprobs"); lp != nullptr && !lp->is_null()) {
                                 tb.logprobs = json::serialize(*lp);
                             }
-                            resp.content.push_back(std::move(tb));
+                            message_blocks.push_back(std::move(tb));
                         }
                     }
                 }
+                apply_message_phase(message_blocks, phase, item_path, losses);
+                resp.content.insert(resp.content.end(), std::make_move_iterator(message_blocks.begin()),
+                                    std::make_move_iterator(message_blocks.end()));
             } else if (kind == ITEM_TYPE_REASONING) {
                 const auto* summary = item.find("summary");
                 const auto* encrypted = item.find("encrypted_content");
                 OXA_RETURN_IF_ERROR(require_string_ciphertext(encrypted, item_path));
                 const bool has_encrypted = encrypted && encrypted->is_string() && !encrypted->as_string().empty();
                 const bool has_summary = summary && summary->is_array() && !summary->as_array().empty();
-                if (!has_summary && !has_encrypted) {
+                const auto* content = item.find("content");
+                const bool has_content = content && content->is_array() && !content->as_array().empty();
+                if (!has_summary && !has_content && !has_encrypted) {
                     losses.push_back(make_resp_loss(
                         item_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "Responses reasoning output item with empty summary carries no convertible content"));
@@ -3114,6 +3293,9 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
                         }
                     }
                 }
+                OXA_ASSIGN_OR_RETURN(auto content_blocks, decode_reasoning_content(item, item_path, losses));
+                resp.content.insert(resp.content.end(), std::make_move_iterator(content_blocks.begin()),
+                                    std::make_move_iterator(content_blocks.end()));
                 if (has_encrypted) {
                     resp.content.push_back(ir::EncryptedContentBlock{encrypted->as_string()});
                 }
@@ -3227,9 +3409,8 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
         OXA_ASSIGN_OR_RETURN(const json::Value* input_details,
                              usage_detail_member(*u, "input_tokens_details", "input_token_details"));
         if (input_details != nullptr) {
-            OXA_ASSIGN_OR_RETURN(auto cached, usage_count(*input_details, "cached_tokens",
-                                                          "responses: usage.input_tokens_details.cached_tokens"));
-            resp.usage.input_tokens_details = ir::InputTokensDetails{cached};
+            OXA_ASSIGN_OR_RETURN(auto input, decode_input_details(*input_details));
+            resp.usage.input_tokens_details = std::move(input);
         }
         OXA_ASSIGN_OR_RETURN(const json::Value* output_details,
                              usage_detail_member(*u, "output_tokens_details", "output_token_details"));
@@ -3313,6 +3494,7 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     std::vector<ir::Loss> losses;
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(resp.id));
@@ -3323,12 +3505,16 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     std::size_t next_apco = 0;
     std::optional<std::string> refusal_msg;
     ReasoningBuilder reasoning;
-    std::vector<json::Value> text_parts;
+    std::vector<std::pair<std::string, std::vector<json::Value>>> message_runs;
+    auto append_part = [&](const std::optional<std::string>& phase, json::Value part) {
+        append_phase_run(message_runs, phase.value_or(""), std::move(part));
+    };
     std::vector<json::Value> calls;
     std::vector<json::Value> compaction_items;
 
     for (std::size_t i = 0; i < resp.content.size(); ++i) {
         const auto& b = resp.content[i];
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(b, "content[" + std::to_string(i) + "]"));
         if (const auto* ref = std::get_if<ir::RefusalBlock>(&b)) {
             if (ref->category.has_value() && !ref->category->empty()) {
                 losses.push_back(make_resp_loss(
@@ -3338,7 +3524,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             json::Value op = json::Value::object();
             op.set("type", json::Value::string("refusal"));
             op.set("refusal", json::Value::string(ref->refusal));
-            text_parts.push_back(std::move(op));
+            append_part(ref->phase, std::move(op));
             if (!refusal_msg.has_value()) refusal_msg = ref->refusal;
         } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
             report_part_signature(losses, tb->signature, "content[" + std::to_string(i) + "]");
@@ -3374,7 +3560,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                 OXA_ASSIGN_OR_RETURN(json::Value lp, json::parse(*tb->logprobs));
                 op.set("logprobs", std::move(lp));
             }
-            text_parts.push_back(std::move(op));
+            append_part(tb->phase, std::move(op));
         } else if (const auto* ec = std::get_if<ir::EncryptedContentBlock>(&b)) {
             if (ec->data.empty()) {
                 return invalid_argument("responses: content[" + std::to_string(i) + "].data: encrypted_content data is required");
@@ -3386,10 +3572,11 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                 "anthropic encrypted thinking replay state; the target face cannot preserve this block"));
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&b)) {
             json::Value part = json::Value::object();
-            part.set("type", json::Value::string("output_text"));
+            const bool is_content = thinking->kind && *thinking->kind == "reasoning_text";
+            part.set("type", json::Value::string(is_content ? "reasoning_text" : "output_text"));
             part.set("text", json::Value::string(thinking->thinking));
-            part.set("annotations", json::Value::array());
-            reasoning.add_thinking(std::move(part));
+            if (!is_content) part.set("annotations", json::Value::array());
+            reasoning.add_thinking(std::move(part), is_content);
             if (thinking->signature.has_value() && !thinking->signature->empty()) {
                 losses.push_back(make_resp_loss(
                     "content[" + std::to_string(i) + "].signature", "signature",
@@ -3508,29 +3695,29 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
         json::Value r = json::Value::object();
         r.set("type", json::Value::string(std::string(ITEM_TYPE_REASONING)));
         r.set("id", json::Value::string("rs_abc" + std::to_string(123 + n)));
-        r.set("summary", std::move(item.summary));
+        if (!item.summary.as_array().empty()) r.set("summary", std::move(item.summary));
+        if (!item.content.as_array().empty()) r.set("content", std::move(item.content));
         if (!item.cipher.empty()) {
             r.set("encrypted_content", json::Value::string(std::move(item.cipher)));
         }
         output_arr.push_back(std::move(r));
     }
-    if (!text_parts.empty() || (resp.content.empty() && reasoning.items.empty())) {
+    if (message_runs.empty() && resp.content.empty() && reasoning.items.empty()) {
+        json::Value part = json::Value::object();
+        part.set("type", json::Value::string("output_text"));
+        part.set("text", json::Value::string(""));
+        part.set("annotations", json::Value::array());
+        append_part(std::nullopt, std::move(part));
+    }
+    for (std::size_t i = 0; i < message_runs.size(); ++i) {
+        auto& [phase, parts] = message_runs[i];
         json::Value msg = json::Value::object();
         msg.set("type", json::Value::string("message"));
-        msg.set("id", json::Value::string("msg_abc123"));
+        msg.set("id", json::Value::string("msg_abc" + std::to_string(123 + 333 * i)));
         msg.set("status", json::Value::string("completed"));
         msg.set("role", json::Value::string("assistant"));
-        if (text_parts.empty()) {
-            json::Value c_arr = json::Value::array();
-            json::Value op = json::Value::object();
-            op.set("type", json::Value::string("output_text"));
-            op.set("text", json::Value::string(""));
-            op.set("annotations", json::Value::array());
-            c_arr.push_back(std::move(op));
-            msg.set("content", std::move(c_arr));
-        } else {
-            msg.set("content", json::Value::array(std::move(text_parts)));
-        }
+        if (!phase.empty()) msg.set("phase", json::Value::string(phase));
+        msg.set("content", json::Value::array(std::move(parts)));
         output_arr.push_back(std::move(msg));
     }
     for (auto& fc : calls) output_arr.push_back(std::move(fc));
@@ -3566,9 +3753,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                          derived_total_tokens(resp.usage.input_tokens, resp.usage.output_tokens));
     usage.set("total_tokens", json::Value::integer(total_tokens));
     if (resp.usage.input_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("cached_tokens", json::Value::integer(resp.usage.input_tokens_details->cached_tokens));
-        usage.set("input_tokens_details", std::move(details));
+        usage.set("input_tokens_details", encode_input_details(*resp.usage.input_tokens_details));
     }
     if (resp.usage.output_tokens_details.has_value()) {
         json::Value details = json::Value::object();
@@ -3740,7 +3925,8 @@ static std::optional<std::string> snapshot_part_type(const json::Value& item,
     const auto& array = parts->as_array();
     if (static_cast<std::size_t>(index) >= array.size()) return std::nullopt;
     const auto* kind = array[static_cast<std::size_t>(index)].find("type");
-    if (kind == nullptr || !kind->is_string()) return std::nullopt;
+    if (kind == nullptr) return std::string{};
+    if (!kind->is_string()) return std::nullopt;
     return kind->as_string();
 }
 
@@ -3765,9 +3951,10 @@ std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& 
         const auto* item = event.find("item");
         auto parts = skipped_parts_.find(output_index);
         if (item != nullptr && parts != skipped_parts_.end()) {
-            for (const auto& [index, record] : parts->second) {
-                if (snapshot_part_type(*item, record.member, index) == record.part_type)
-                    paths.push_back("item." + record.member + "[" + std::to_string(index) + "]");
+            for (const auto& [key, part_type] : parts->second) {
+                const auto& [member, index] = key;
+                if (snapshot_part_type(*item, member, index) == part_type)
+                    paths.push_back("item." + member + "[" + std::to_string(index) + "]");
             }
         }
         return paths;
@@ -3785,10 +3972,11 @@ std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& 
         auto parts = skipped_parts_.find(output_index);
         const auto* part = event.find("part");
         if (parts != skipped_parts_.end() && part != nullptr && part->is_object()) {
-            auto record = parts->second.find(content_index);
+            const std::string member = type.find("reasoning_summary") != std::string::npos ? "summary" : "content";
+            auto record = parts->second.find({member, content_index});
             const auto* kind = part->find("type");
-            if (record != parts->second.end() && kind != nullptr && kind->is_string() &&
-                kind->as_string() == record->second.part_type) {
+            const auto part_type = kind && kind->is_string() ? kind->as_string() : "";
+            if (record != parts->second.end() && part_type == record->second) {
                 paths.emplace_back("part");
             }
         }
@@ -3802,44 +3990,11 @@ std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& 
                                  : nullptr;
         if (output == nullptr || !output->is_array()) return paths;
         if (skipped_items_.empty() && skipped_parts_.empty()) return paths;
-        // Group the streamed indexes by native identity so a snapshot entry is
-        // absorbed only when that identity is unique.
-        std::map<std::pair<std::string, std::string>, std::vector<std::int64_t>> identities;
-        for (std::int64_t index = 0; index < next_output_index_; ++index) {
-            auto found = item_identities_.find(index);
-            if (found == item_identities_.end() || found->second.id.empty()) continue;
-            identities[{found->second.kind, found->second.id}].push_back(index);
-        }
-        std::map<std::pair<std::string, std::string>, int> snapshot_counts;
+        const auto lookup = terminal_lookup(*response);
         const auto& items = output->as_array();
-        for (const auto& item : items) {
-            if (!item.is_object()) continue;
-            const auto* id = item.find("id");
-            const auto* kind = item.find("type");
-            if (id == nullptr || !id->is_string() || id->as_string().empty()) continue;
-            if (kind == nullptr || !kind->is_string()) continue;
-            snapshot_counts[{kind->as_string(), id->as_string()}]++;
-        }
-        const auto streamed_output_index =
-            [&](const json::Value& item) -> std::optional<std::int64_t> {
-            const auto* id = item.find("id");
-            if (id != nullptr && !id->is_string()) return std::nullopt;
-            const auto* kind = item.find("type");
-            if (kind != nullptr && !kind->is_string()) return std::nullopt;
-            const std::string item_id = id != nullptr ? id->as_string() : "";
-            const std::string item_kind = kind != nullptr ? kind->as_string() : "";
-            if (item_id.empty()) return std::nullopt;
-            const auto key = std::pair<std::string, std::string>{item_kind, item_id};
-            auto matches = identities.find(key);
-            auto counted = snapshot_counts.find(key);
-            if (matches == identities.end() || matches->second.size() != 1 ||
-                counted == snapshot_counts.end() || counted->second != 1)
-                return std::nullopt;
-            return matches->second[0];
-        };
         for (std::size_t position = 0; position < items.size(); ++position) {
             const auto& item = items[position];
-            auto streamed = streamed_output_index(item);
+            auto streamed = lookup.streamed_index(item);
             if (!streamed) continue;
             if (skipped_items_.count(*streamed) != 0) {
                 paths.push_back("response.output[" + std::to_string(position) + "]");
@@ -3847,15 +4002,166 @@ std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& 
             }
             auto parts = skipped_parts_.find(*streamed);
             if (parts == skipped_parts_.end()) continue;
-            for (const auto& [index, record] : parts->second) {
-                if (snapshot_part_type(item, record.member, index) == record.part_type) {
+            for (const auto& [key, part_type] : parts->second) {
+                const auto& [member, index] = key;
+                if (snapshot_part_type(item, member, index) == part_type) {
                     paths.push_back("response.output[" + std::to_string(position) + "]." +
-                                    record.member + "[" + std::to_string(index) + "]");
+                                    member + "[" + std::to_string(index) + "]");
                 }
             }
         }
     }
     return paths;
+}
+
+Status StreamDecoder::inspect_reasoning_snapshot(
+    const json::Value& item, std::int64_t output_index, const std::string& path,
+    const char* label, std::vector<ir::Loss>& losses,
+    std::vector<std::pair<PartKey, std::string>>& pending) const {
+    auto delivered = reasoning_parts_.find(output_index);
+    auto skipped = skipped_parts_.find(output_index);
+    for (const std::string member : {"summary", "content"}) {
+        const auto* parts = item.find(member);
+        if (!parts || parts->is_null()) continue;
+        if (!parts->is_array()) return invalid_argument("responses: " + path + "." + member + " must be an array");
+        for (std::size_t i = 0; i < parts->as_array().size(); ++i) {
+            const auto& part = parts->as_array()[i];
+            if (!part.is_object()) return invalid_argument("responses: reasoning snapshot part must be an object");
+            PartKey key{member, static_cast<std::int64_t>(i)};
+            if (skipped != skipped_parts_.end() && skipped->second.count(key)) continue;
+            const auto* kind = part.find("type");
+            const std::string part_type = kind && kind->is_string() ? kind->as_string() : "";
+            const auto* text = part.find("text");
+            const std::string value = text && text->is_string() ? text->as_string() : "";
+            if (delivered != reasoning_parts_.end()) {
+                const auto found = delivered->second.find(key);
+                if (found != delivered->second.end()) {
+                    const bool valid_type = member == "summary"
+                        ? part_type == "summary_text" || part_type == "output_text"
+                        : part_type == "reasoning_text";
+                    if (!valid_type || value != found->second) {
+                        return invalid_argument("responses: " + path + "." + member + "[" + std::to_string(i) +
+                                                "] does not match streamed reasoning");
+                    }
+                    continue;
+                }
+            }
+            losses.push_back(make_resp_loss(path + "." + member + "[" + std::to_string(i) + "]", "type",
+                                           ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                           "Responses reasoning part appears only in the " + std::string(label)));
+            pending.emplace_back(std::move(key), part_type);
+        }
+    }
+    return ok_status();
+}
+
+StreamDecoder::TerminalSnapshotLookup StreamDecoder::terminal_lookup(const json::Value& response) const {
+    TerminalSnapshotLookup lookup;
+    for (std::int64_t index = 0; index < next_output_index_; ++index) {
+        auto found = item_identities_.find(index);
+        if (found == item_identities_.end() || found->second.id.empty()) continue;
+        lookup.identities[{found->second.kind, found->second.id}].push_back(index);
+    }
+    if (const auto* output = response.find("output"); output && output->is_array()) {
+        for (const auto& item : output->as_array()) {
+            if (!item.is_object()) continue;
+            const auto* id = item.find("id");
+            const auto* kind = item.find("type");
+            if (id == nullptr || !id->is_string() || id->as_string().empty()) continue;
+            if (kind == nullptr || !kind->is_string()) continue;
+            lookup.snapshot_counts[{kind->as_string(), id->as_string()}]++;
+        }
+    }
+    return lookup;
+}
+
+std::optional<std::int64_t> StreamDecoder::TerminalSnapshotLookup::streamed_index(const json::Value& item) const {
+    const auto* id = item.find("id");
+    if (id != nullptr && !id->is_string()) return std::nullopt;
+    const auto* kind = item.find("type");
+    if (kind != nullptr && !kind->is_string()) return std::nullopt;
+    const std::string item_id = id != nullptr ? id->as_string() : "";
+    const std::string item_kind = kind != nullptr ? kind->as_string() : "";
+    if (item_id.empty()) return std::nullopt;
+    const auto key = std::pair<std::string, std::string>{item_kind, item_id};
+    auto matches = identities.find(key);
+    auto counted = snapshot_counts.find(key);
+    if (matches == identities.end() || matches->second.size() != 1 ||
+        counted == snapshot_counts.end() || counted->second != 1) {
+        return std::nullopt;
+    }
+    return matches->second[0];
+}
+
+Status StreamDecoder::terminal_message_phase_losses(const json::Value& response,
+                                                    std::vector<ir::Loss>& losses) const {
+    const auto* output = response.find("output");
+    if (output == nullptr || !output->is_array() || output->as_array().empty()) return ok_status();
+    const auto lookup = terminal_lookup(response);
+    for (std::size_t position = 0; position < output->as_array().size(); ++position) {
+        const auto& item = output->as_array()[position];
+        if (!item.is_object()) continue;
+        const auto* kind = item.find("type");
+        if (kind == nullptr || !kind->is_string() || kind->as_string() != "message") continue;
+        const std::string path = "response.output[" + std::to_string(position) + "]";
+        auto streamed = lookup.streamed_index(item);
+        const PhaseState* state = nullptr;
+        if (streamed) {
+            auto found = item_phases_.find(*streamed);
+            if (found != item_phases_.end()) state = &found->second;
+        }
+        const auto* raw_phase = item.find("phase");
+        if (raw_phase == nullptr || raw_phase->is_null()) {
+            if (state != nullptr && state->phase) {
+                return invalid_argument("responses: terminal message phase is absent but streamed item had \"" +
+                                        *state->phase + "\"");
+            }
+            continue;
+        }
+        std::vector<ir::Loss> phase_losses;
+        OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(item, path, phase_losses));
+        if (!phase_losses.empty() && (state == nullptr || !state->unknown_reported)) {
+            losses.insert(losses.end(), phase_losses.begin(), phase_losses.end());
+        }
+        if (!phase || !streamed) continue;
+        if (state != nullptr && state->phase) {
+            if (*state->phase != *phase) {
+                return invalid_argument("responses: terminal message phase \"" + *phase + "\" does not match \"" +
+                                        *state->phase + "\"");
+            }
+            continue;
+        }
+        if (state == nullptr || !state->late_reported) {
+            losses.push_back(make_resp_loss(path + ".phase", "phase", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                            "Responses message phase arrived after content blocks were emitted"));
+        }
+    }
+    return ok_status();
+}
+
+Status StreamDecoder::terminal_reasoning_part_losses(const json::Value& response, std::vector<ir::Loss>& losses,
+                                                     std::vector<PendingSkippedPart>& pending) const {
+    const auto* output = response.find("output");
+    if (output == nullptr || !output->is_array() || output->as_array().empty()) return ok_status();
+    const auto lookup = terminal_lookup(response);
+    for (std::size_t position = 0; position < output->as_array().size(); ++position) {
+        const auto& item = output->as_array()[position];
+        if (!item.is_object()) continue;
+        const auto* kind = item.find("type");
+        if (kind == nullptr || !kind->is_string() || kind->as_string() != std::string(ITEM_TYPE_REASONING)) continue;
+        auto streamed = lookup.streamed_index(item);
+        if (!streamed) continue;
+        std::vector<ir::Loss> snapshot_losses;
+        std::vector<std::pair<PartKey, std::string>> snapshot_pending;
+        OXA_RETURN_IF_ERROR(inspect_reasoning_snapshot(item, *streamed,
+            "response.output[" + std::to_string(position) + "]", "terminal response snapshot",
+            snapshot_losses, snapshot_pending));
+        losses.insert(losses.end(), snapshot_losses.begin(), snapshot_losses.end());
+        for (auto& [key, part_type] : snapshot_pending) {
+            pending.push_back(PendingSkippedPart{*streamed, std::move(key), std::move(part_type)});
+        }
+    }
+    return ok_status();
 }
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
@@ -3929,6 +4235,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         item_identities_[out_idx] = OutputItemIdentity{item_id_, ikind};
         skipped_call_id_.clear();
         next_content_index_ = 0;
+        next_summary_index_ = 0;
+        reasoning_parts_seen_ = false;
+        active_member_.clear();
+        item_phase_.reset();
         function_call_ = std::nullopt;
         custom_tool_call_ = std::nullopt;
         apply_patch_call_ = std::nullopt;
@@ -3938,6 +4248,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         if (const auto* rv = item->find("role"); rv && rv->is_string()) role = rv->as_string();
 
         if (ikind == "message" && role == "assistant") {
+            const auto before = losses_.size();
+            OXA_ASSIGN_OR_RETURN(item_phase_, decode_message_phase(*item, "output[" + std::to_string(out_idx) + "]", losses_));
+            item_phases_[out_idx] = PhaseState{item_phase_, losses_.size() > before, false};
             return events;
         }
         if (ikind == ITEM_TYPE_REASONING || ikind == "web_search_call" || ikind == ITEM_TYPE_COMPACTION) {
@@ -4033,6 +4346,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         next_content_index_++;
         content_index_ = content_index;
+        active_member_ = "content";
 
         const auto* part = chunk.find("part");
         if (!part || !part->is_object()) return invalid_argument("responses: response.content_part.added without part");
@@ -4043,14 +4357,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         std::string ptype;
         if (const auto* pt = part->find("type"); pt && pt->is_string()) ptype = pt->as_string();
-        if (ptype != "output_text") {
+        const bool reasoning = item_type_ == ITEM_TYPE_REASONING;
+        if (reasoning) reasoning_parts_seen_ = true;
+        if (ptype != (reasoning ? "reasoning_text" : "output_text")) {
             if (opts_.terminal_facts && ptype == "refusal") refusal_seen_ = true;
             skipped_part_ = true;
             open_skipped_member_ = "content";
-            // The part is carried as the event's `part` member and, on the
-            // item snapshot, as `item.content[i]`; both absorb the unit's
-            // unmodeled members across its lifecycle (spec/20 N-S-3).
-            skipped_parts_[output_index_][content_index] = SkippedPartRecord{"content", ptype};
+            skipped_parts_[output_index_][{"content", content_index}] = ptype;
             losses_.push_back(make_resp_loss(
                 "output[" + std::to_string(output_index_) + "].content[" + std::to_string(content_index) + "]",
                 "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -4063,7 +4376,16 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         text_done_ = false;
         std::string txt;
         if (const auto* tv = part->find("text"); tv && tv->is_string()) txt = tv->as_string();
-        events.push_back(ir::ContentBlockStart{block_index_, ir::TextBlock{std::move(txt)}});
+        if (reasoning) {
+            reasoning_parts_[output_index_][{"content", content_index}] = txt;
+            ir::ThinkingBlock block{txt};
+            block.kind = "reasoning_text";
+            events.push_back(ir::ContentBlockStart{block_index_, std::move(block)});
+        } else {
+            ir::TextBlock block{std::move(txt)};
+            block.phase = item_phase_;
+            events.push_back(ir::ContentBlockStart{block_index_, std::move(block)});
+        }
         return events;
     }
 
@@ -4142,7 +4464,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (item_type_ == ITEM_TYPE_REASONING || !block_open_ || active_member_ != "content" || content_index != content_index_) {
             return invalid_argument("responses: output_text.delta does not match the open content part");
         }
         if (text_done_) {
@@ -4167,7 +4489,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (item_type_ == ITEM_TYPE_REASONING || !block_open_ || active_member_ != "content" || content_index != content_index_) {
             return invalid_argument("responses: output_text.done does not match the open content part");
         }
         if (text_done_) {
@@ -4184,13 +4506,16 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         }
         std::int64_t content_index = -1;
         if (const auto* ci = chunk.find("content_index"); ci && ci->is_int()) content_index = ci->as_int();
-        if (content_index != next_content_index_) {
+        if (item_type_ != ITEM_TYPE_REASONING) return invalid_argument("responses: summary part on non-reasoning item");
+        if (content_index != next_summary_index_) {
             return invalid_argument("responses: reasoning_summary_part.added content_index " +
                                     std::to_string(content_index) + ", want " +
-                                    std::to_string(next_content_index_));
+                                    std::to_string(next_summary_index_));
         }
-        next_content_index_++;
+        next_summary_index_++;
         content_index_ = content_index;
+        active_member_ = "summary";
+        reasoning_parts_seen_ = true;
         const auto* part = chunk.find("part");
         if (!part || !part->is_object()) {
             return invalid_argument("responses: reasoning_summary_part.added without part");
@@ -4205,7 +4530,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         if (part_type != "output_text" && part_type != "summary_text") {
             skipped_part_ = true;
             open_skipped_member_ = "summary";
-            skipped_parts_[output_index_][content_index] = SkippedPartRecord{"summary", part_type};
+            skipped_parts_[output_index_][{"summary", content_index}] = part_type;
             losses_.push_back(make_resp_loss(
                 "output[" + std::to_string(output_index_) + "].summary[" +
                     std::to_string(content_index) + "]",
@@ -4216,8 +4541,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         block_open_ = true;
         block_index_ = next_block_index_++;
         text_done_ = false;
-        events.push_back(ir::ContentBlockStart{
-            block_index_, ir::ThinkingBlock{"", std::nullopt}});
+        const auto* text = part->find("text");
+        const std::string initial = text && text->is_string() ? text->as_string() : "";
+        reasoning_parts_[output_index_][{"summary", content_index}] = initial;
+        events.push_back(ir::ContentBlockStart{block_index_, ir::ThinkingBlock{initial, std::nullopt}});
         return events;
     }
 
@@ -4231,12 +4558,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (!block_open_ || active_member_ != "summary" || content_index != content_index_) {
             return invalid_argument("responses: reasoning_summary_text.delta does not match open content part");
         }
         if (text_done_) return invalid_argument("responses: reasoning_summary_text.delta after text.done");
         std::string delta;
         if (const auto* d = chunk.find("delta"); d && d->is_string()) delta = d->as_string();
+        reasoning_parts_[output_index_][{"summary", content_index}] += delta;
         events.push_back(ir::ContentBlockDelta{block_index_, ir::ThinkingDelta{std::move(delta)}});
         return events;
     }
@@ -4251,10 +4579,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (!block_open_ || active_member_ != "summary" || content_index != content_index_) {
             return invalid_argument("responses: reasoning_summary_text.done does not match open content part");
         }
         if (text_done_) return invalid_argument("responses: duplicate reasoning_summary_text.done");
+        const auto* text = chunk.find("text");
+        if ((text && text->is_string() ? text->as_string() : "") !=
+            reasoning_parts_[output_index_][{"summary", content_index}]) {
+            return invalid_argument("responses: reasoning_summary_text.done text mismatch");
+        }
         text_done_ = true;
         return events;
     }
@@ -4277,11 +4610,45 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             open_skipped_member_.clear();
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (!block_open_ || active_member_ != "summary" || content_index != content_index_) {
             return invalid_argument("responses: reasoning_summary_part.done does not match open content part");
+        }
+        const auto* part = chunk.find("part");
+        const auto* text = part && part->is_object() ? part->find("text") : nullptr;
+        if ((text && text->is_string() ? text->as_string() : "") !=
+            reasoning_parts_[output_index_][{"summary", content_index}]) {
+            return invalid_argument("responses: reasoning_summary_part.done text mismatch");
         }
         block_open_ = false;
         events.push_back(ir::ContentBlockStop{block_index_});
+        return events;
+    }
+
+    if (type == EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA || type == EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE) {
+        OXA_RETURN_IF_ERROR(require_active_item(chunk, type));
+        if (item_type_ != ITEM_TYPE_REASONING) return invalid_argument("responses: reasoning_text on non-reasoning item");
+        const auto* ci = chunk.find("content_index");
+        const auto index = ci && ci->is_int() ? ci->as_int() : -1;
+        if (skipped_item_ || skipped_part_) {
+            if (open_skipped_member_ != "content" || index != content_index_)
+                return invalid_argument("responses: reasoning_text does not match skipped content part");
+            return events;
+        }
+        if (!block_open_ || active_member_ != "content" || index != content_index_)
+            return invalid_argument("responses: reasoning_text does not match open content part");
+        if (text_done_) return invalid_argument("responses: reasoning_text after done");
+        auto& text = reasoning_parts_[output_index_][{"content", index}];
+        if (type == EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA) {
+            const auto* delta = chunk.find("delta");
+            const std::string fragment = delta && delta->is_string() ? delta->as_string() : "";
+            text += fragment;
+            events.push_back(ir::ContentBlockDelta{block_index_, ir::ThinkingDelta{fragment}});
+        } else {
+            const auto* snapshot = chunk.find("text");
+            if ((snapshot && snapshot->is_string() ? snapshot->as_string() : "") != text)
+                return invalid_argument("responses: reasoning_text.done text mismatch");
+            text_done_ = true;
+        }
         return events;
     }
 
@@ -4306,11 +4673,19 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             open_skipped_member_.clear();
             return events;
         }
-        if (!block_open_ || content_index != content_index_) {
+        if (!block_open_ || active_member_ != "content" || content_index != content_index_) {
             return invalid_argument("responses: content_part.done does not match the open content part");
         }
         if (!text_done_) {
-            return invalid_argument("responses: content_part.done before output_text.done");
+            return invalid_argument("responses: content_part.done before text.done");
+        }
+        if (item_type_ == ITEM_TYPE_REASONING) {
+            const auto* part = chunk.find("part");
+            const auto* text = part && part->is_object() ? part->find("text") : nullptr;
+            if ((text && text->is_string() ? text->as_string() : "") !=
+                reasoning_parts_[output_index_][{"content", content_index}]) {
+                return invalid_argument("responses: reasoning content_part.done text mismatch");
+            }
         }
         block_open_ = false;
         events.push_back(ir::ContentBlockStop{block_index_});
@@ -4439,7 +4814,42 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             apply_patch_result_ = std::nullopt;
         }
 
+        if (item_type_ == ITEM_TYPE_MESSAGE) {
+            auto& state = item_phases_[output_index_];
+            const auto* raw_phase = item->find("phase");
+            if ((!raw_phase || raw_phase->is_null()) && state.phase) {
+                return invalid_argument("responses: output_item.done omits established phase");
+            }
+            std::vector<ir::Loss> phase_losses;
+            OXA_ASSIGN_OR_RETURN(auto phase, decode_message_phase(*item, "output[" + std::to_string(output_index_) + "]", phase_losses));
+            if (!state.unknown_reported && !phase_losses.empty()) {
+                losses_.insert(losses_.end(), phase_losses.begin(), phase_losses.end());
+                state.unknown_reported = true;
+            }
+            if (phase) {
+                if (state.phase && *state.phase != *phase) return invalid_argument("responses: message phase mismatch");
+                if (!state.phase) {
+                    if (!state.late_reported) {
+                        losses_.push_back(make_resp_loss("output[" + std::to_string(output_index_) + "].phase", "phase",
+                                                         ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                                         "Responses message phase arrived after content blocks were emitted"));
+                        state.late_reported = true;
+                    }
+                    state.phase = phase;
+                }
+            }
+        }
         if (item_type_ == ITEM_TYPE_REASONING) {
+            std::vector<ir::Loss> snapshot_losses;
+            std::vector<std::pair<PartKey, std::string>> pending;
+            OXA_RETURN_IF_ERROR(inspect_reasoning_snapshot(*item, output_index_,
+                "output[" + std::to_string(output_index_) + "]", "output item snapshot", snapshot_losses, pending));
+            losses_.insert(losses_.end(), snapshot_losses.begin(), snapshot_losses.end());
+            for (auto& [key, part_type] : pending) skipped_parts_[output_index_][key] = std::move(part_type);
+            for (const auto* name : {"summary", "content"}) {
+                const auto* parts = item->find(name);
+                if (parts && parts->is_array() && !parts->as_array().empty()) reasoning_parts_seen_ = true;
+            }
             const auto* enc = item->find("encrypted_content");
             OXA_RETURN_IF_ERROR(require_string_ciphertext(
                 enc, "output[" + std::to_string(output_index_) + "]"));
@@ -4447,9 +4857,9 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 std::int64_t b_idx = next_block_index_++;
                 events.push_back(ir::ContentBlockStart{b_idx, ir::EncryptedContentBlock{enc->as_string()}});
                 events.push_back(ir::ContentBlockStop{b_idx});
-            } else if (next_content_index_ == 0) {
-                // No summary part and no ciphertext: the same loss as the
-                // non-streaming response (spec/11 N-R-13, spec/20 N-S-11).
+            } else if (!reasoning_parts_seen_) {
+                // No summary/content part and no ciphertext: the same loss as
+                // the non-streaming response (spec/11 N-R-13, spec/20 N-S-11).
                 losses_.push_back(ir::make_loss(
                     "output[" + std::to_string(output_index_) + "]", "type",
                     ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -4571,6 +4981,11 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        std::vector<ir::Loss> terminal_losses;
+        std::vector<PendingSkippedPart> pending_parts;
+        OXA_RETURN_IF_ERROR(terminal_message_phase_losses(*resp, terminal_losses));
+        OXA_RETURN_IF_ERROR(terminal_reasoning_part_losses(*resp, terminal_losses, pending_parts));
+
         bool snapshot_refusal = false;
         if (opts_.terminal_facts) {
             if (const auto* out_arr = resp->find("output"); out_arr && out_arr->is_array()) {
@@ -4609,9 +5024,8 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             OXA_ASSIGN_OR_RETURN(const json::Value* input_details,
                                  usage_detail_member(*uv, "input_tokens_details", "input_token_details"));
             if (input_details != nullptr) {
-                OXA_ASSIGN_OR_RETURN(auto cached, usage_count(*input_details, "cached_tokens",
-                                                              "responses: usage.input_tokens_details.cached_tokens"));
-                usage.input_tokens_details = ir::InputTokensDetails{cached};
+                OXA_ASSIGN_OR_RETURN(auto input, decode_input_details(*input_details));
+                usage.input_tokens_details = std::move(input);
             }
             OXA_ASSIGN_OR_RETURN(const json::Value* output_details,
                                  usage_detail_member(*uv, "output_tokens_details", "output_token_details"));
@@ -4622,6 +5036,13 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             }
         }
 
+        // The terminal losses and their skipped-part records commit only after
+        // usage validates, so a rejected terminal event can be retried
+        // (spec/20 §2.2).
+        losses_.insert(losses_.end(), terminal_losses.begin(), terminal_losses.end());
+        for (auto& part : pending_parts) {
+            skipped_parts_[part.output_index][std::move(part.key)] = std::move(part.part_type);
+        }
         std::optional<ir::Terminal> terminal;
         if (opts_.terminal_facts) {
             terminal = derive_terminal(*resp, stop_reason);
@@ -4690,13 +5111,14 @@ static std::string stream_generated_item_id(std::string_view prefix, std::int64_
 
 StreamEncoder::StreamEncoder(Options opts) : opts_(std::move(opts)) {}
 
-std::pair<StreamEncoder::StreamOutputItem, json::Value> StreamEncoder::open_message_item() {
+std::pair<StreamEncoder::StreamOutputItem, json::Value> StreamEncoder::open_message_item(std::string_view phase) {
     std::string item_id = stream_generated_item_id("msg", next_message_item_++);
     std::int64_t output_index = next_output_index_++;
     StreamOutputItem item;
     item.kind = OutputItemKind::Message;
     item.id = item_id;
     item.output_index = output_index;
+    item.phase = std::string(phase);
 
     json::Value event = json::Value::object();
     event.set("type", json::Value::string("response.output_item.added"));
@@ -4706,6 +5128,9 @@ std::pair<StreamEncoder::StreamOutputItem, json::Value> StreamEncoder::open_mess
     i.set("type", json::Value::string("message"));
     i.set("status", json::Value::string("in_progress"));
     i.set("role", json::Value::string("assistant"));
+    if (!phase.empty()) {
+        i.set("phase", json::Value::string(std::string(phase)));
+    }
     event.set("item", std::move(i));
 
     return {std::move(item), std::move(event)};
@@ -4790,9 +5215,16 @@ json::Value StreamEncoder::close_reasoning_item() {
     completed.set("id", json::Value::string(item.id));
     completed.set("type", json::Value::string(std::string(ITEM_TYPE_REASONING)));
     completed.set("status", json::Value::string("completed"));
-    json::Value summary = json::Value::array();
-    for (auto& part : item.content) summary.push_back(std::move(part));
-    completed.set("summary", std::move(summary));
+    if (!item.summary.empty()) {
+        json::Value summary = json::Value::array();
+        for (auto& part : item.summary) summary.push_back(std::move(part));
+        completed.set("summary", std::move(summary));
+    }
+    if (!item.content.empty()) {
+        json::Value content = json::Value::array();
+        for (auto& part : item.content) content.push_back(std::move(part));
+        completed.set("content", std::move(content));
+    }
     if (!item.encrypted_content.empty()) {
         completed.set("encrypted_content", json::Value::string(item.encrypted_content));
     }
@@ -4814,6 +5246,9 @@ json::Value StreamEncoder::close_message_item() {
     completed.set("type", json::Value::string("message"));
     completed.set("status", json::Value::string("completed"));
     completed.set("role", json::Value::string("assistant"));
+    if (!item.phase.empty()) {
+        completed.set("phase", json::Value::string(item.phase));
+    }
     json::Value content_arr = json::Value::array();
     for (auto& c : item.content) {
         content_arr.push_back(std::move(c));
@@ -4841,15 +5276,20 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
             ir::LOSS_UNSUPPORTED_SEMANTIC,
             "anthropic text citations; the target face cannot preserve source locations and replay metadata"));
     }
+    const std::string phase = block.phase.value_or("");
     if (active_item_.has_value()) {
         if (active_item_->kind == OutputItemKind::Reasoning) {
             out.push_back(close_reasoning_item());
-        } else if (active_item_->kind != OutputItemKind::Message) {
+        } else if (active_item_->kind == OutputItemKind::Message) {
+            if (active_item_->phase != phase) {
+                out.push_back(close_message_item());
+            }
+        } else {
             return invalid_argument("responses: TextBlock cannot open before the active function_call item completes");
         }
     }
     if (!active_item_.has_value()) {
-        auto [item, added] = open_message_item();
+        auto [item, added] = open_message_item(phase);
         active_item_ = std::move(item);
         out.push_back(std::move(added));
     }
@@ -4896,12 +5336,24 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
         active_item_ = std::move(item);
         out.push_back(std::move(added));
     }
-    std::int64_t content_index = active_item_->next_content_index++;
+    const bool reasoning_content = block.kind.has_value() && *block.kind == "reasoning_text";
+    std::int64_t content_index;
     json::Value part = json::Value::object();
-    part.set("type", json::Value::string(std::string(PART_TYPE_OUTPUT_TEXT)));
-    part.set("text", json::Value::string(block.thinking));
-    part.set("annotations", json::Value::array());
-    active_item_->content.push_back(part);
+    json::Value part_added = json::Value::object();
+    if (reasoning_content) {
+        content_index = active_item_->next_content_index++;
+        part.set("type", json::Value::string(std::string(PART_TYPE_REASONING_TEXT)));
+        part.set("text", json::Value::string(block.thinking));
+        active_item_->content.push_back(part);
+        part_added.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_CONTENT_PART_ADDED)));
+    } else {
+        content_index = active_item_->next_summary_index++;
+        part.set("type", json::Value::string(std::string(PART_TYPE_OUTPUT_TEXT)));
+        part.set("text", json::Value::string(block.thinking));
+        part.set("annotations", json::Value::array());
+        active_item_->summary.push_back(part);
+        part_added.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED)));
+    }
 
     StreamEncodeBlock encoded;
     encoded.index = index;
@@ -4909,11 +5361,10 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     encoded.content_index = content_index;
     encoded.text = block.thinking;
     encoded.signature = block.signature.value_or("");
+    encoded.reasoning_content = reasoning_content;
     encoded.ordinal = ordinal;
     active_block_ = std::move(encoded);
 
-    json::Value part_added = json::Value::object();
-    part_added.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED)));
     part_added.set("item_id", json::Value::string(active_item_->id));
     part_added.set("output_index", json::Value::integer(active_item_->output_index));
     part_added.set("content_index", json::Value::integer(content_index));
@@ -5035,17 +5486,38 @@ StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncod
     auto block = std::move(*active_block_);
     active_block_ = std::nullopt;
     const std::size_t content_index = static_cast<std::size_t>(block.content_index);
-    active_item_->content[content_index].set("text", json::Value::string(block.text));
+    std::vector<json::Value>& parts = block.reasoning_content ? active_item_->content : active_item_->summary;
+    parts[content_index].set("text", json::Value::string(block.text));
 
-    json::Value part_done = json::Value::object();
-    part_done.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE)));
-    part_done.set("item_id", json::Value::string(active_item_->id));
-    part_done.set("output_index", json::Value::integer(active_item_->output_index));
-    part_done.set("content_index", json::Value::integer(block.content_index));
-    part_done.set("part", active_item_->content[content_index]);
+    std::vector<json::Value> out;
+    if (block.reasoning_content) {
+        json::Value text_done = json::Value::object();
+        text_done.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE)));
+        text_done.set("item_id", json::Value::string(active_item_->id));
+        text_done.set("output_index", json::Value::integer(active_item_->output_index));
+        text_done.set("content_index", json::Value::integer(block.content_index));
+        text_done.set("text", json::Value::string(block.text));
+        out.push_back(std::move(text_done));
+
+        json::Value part_done = json::Value::object();
+        part_done.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_CONTENT_PART_DONE)));
+        part_done.set("item_id", json::Value::string(active_item_->id));
+        part_done.set("output_index", json::Value::integer(active_item_->output_index));
+        part_done.set("content_index", json::Value::integer(block.content_index));
+        part_done.set("part", parts[content_index]);
+        out.push_back(std::move(part_done));
+    } else {
+        json::Value part_done = json::Value::object();
+        part_done.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE)));
+        part_done.set("item_id", json::Value::string(active_item_->id));
+        part_done.set("output_index", json::Value::integer(active_item_->output_index));
+        part_done.set("content_index", json::Value::integer(block.content_index));
+        part_done.set("part", parts[content_index]);
+        out.push_back(std::move(part_done));
+    }
 
     std::vector<ir::Loss> losses;
-    return std::make_pair(std::vector<json::Value>{std::move(part_done)}, std::move(losses));
+    return std::make_pair(std::move(out), std::move(losses));
 }
 
 StatusOr<std::pair<std::vector<json::Value>, std::vector<ir::Loss>>> StreamEncoder::stop_function_call_block() {
@@ -5327,23 +5799,12 @@ StatusOr<std::pair<std::optional<json::Value>, std::vector<ir::Loss>>> StreamEnc
     json::Value usage = json::Value::object();
     usage.set("input_tokens", json::Value::integer(delta.usage.input_tokens));
     usage.set("output_tokens", json::Value::integer(delta.usage.output_tokens));
+    OXA_RETURN_IF_ERROR(ir::validate_usage(delta.usage));
     OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
                          derived_total_tokens(delta.usage.input_tokens, delta.usage.output_tokens));
-    if (delta.usage.input_tokens_details.has_value() &&
-        delta.usage.input_tokens_details->cached_tokens < 0) {
-        return invalid_argument(
-            "responses: usage.input_tokens_details.cached_tokens must be a non-negative integer");
-    }
-    if (delta.usage.output_tokens_details.has_value() &&
-        delta.usage.output_tokens_details->reasoning_tokens < 0) {
-        return invalid_argument(
-            "responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer");
-    }
     usage.set("total_tokens", json::Value::integer(total_tokens));
     if (delta.usage.input_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("cached_tokens", json::Value::integer(delta.usage.input_tokens_details->cached_tokens));
-        usage.set("input_tokens_details", std::move(details));
+        usage.set("input_tokens_details", encode_input_details(*delta.usage.input_tokens_details));
     }
     if (delta.usage.output_tokens_details.has_value()) {
         json::Value details = json::Value::object();
@@ -5440,6 +5901,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("responses: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_block_index_));
         }
+        // Validate standard fields (spec 4.2.0) before committing the block
+        // index, so a rejected start leaves the stream position unchanged.
+        OXA_RETURN_IF_ERROR(
+            ir::validate_block_standard_fields(cbs->block, "events[" + std::to_string(ordinal) + "].block"));
         // Commit the block index only after the block is accepted, so a
         // rejected structural start leaves the stream position unchanged.
         const auto accept = [this]() { ++next_block_index_; };
@@ -5555,7 +6020,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             if (const auto* thinking = std::get_if<ir::ThinkingDelta>(&cbd->delta)) {
                 active_block_->text += thinking->text;
                 json::Value chunk = json::Value::object();
-                chunk.set("type", json::Value::string(std::string(EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA)));
+                chunk.set("type", json::Value::string(std::string(active_block_->reasoning_content
+                                                                          ? EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA
+                                                                          : EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA)));
                 chunk.set("item_id", json::Value::string(active_item_->id));
                 chunk.set("output_index", json::Value::integer(active_item_->output_index));
                 chunk.set("content_index", json::Value::integer(active_block_->content_index));

@@ -64,6 +64,12 @@ from oxa.ir import (
     Terminal,
     terminal_not_encodable_loss,
     validate_terminal,
+)
+from oxa.ir.standard_fields import (
+    cache_write_usage_omissions,
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
     validate_usage,
 )
 from oxa.modelmap import Table
@@ -204,6 +210,7 @@ class StreamEncoder:
         if isinstance(ev, ContentBlockStart):
             if not self._started or self._open_index >= 0:
                 raise ValueError("anthropic: ContentBlockStart out of grammar order")
+            validate_block_standard_fields(ev.block, f"events[{ordinal}].block")
             if isinstance(ev.block, (ToolUseBlock, CustomToolUseBlock, ApplyPatchToolUseBlock)):
                 self._call_blocks_seen = True
 
@@ -221,6 +228,11 @@ class StreamEncoder:
                 losses = []
                 if ev.block.signature:
                     losses.append(self._part_signature_loss("block", ordinal))
+                losses.extend(
+                    phase_omissions(
+                        f"events[{ordinal}].block.phase", ev.block.phase
+                    )
+                )
                 if ev.block.citations:
                     has_openai = any(c.source == "openai" for c in ev.block.citations)
                     if has_openai:
@@ -250,17 +262,33 @@ class StreamEncoder:
                 self._next_native_index += 1
                 self._open_tool = False
                 self._open_thinking = True
-                self._thinking_input = ev.block.thinking
                 self._thinking_signature = ev.block.signature
+                self._thinking_input = ""
                 self._thinking_parts.clear()
                 self._signature_seen = False
-                return [
+                events: list[dict[str, Any]] = [
                     {
                         "type": EVENT_TYPE_CONTENT_BLOCK_START,
                         "index": self._native_index,
                         "content_block": {"type": BLOCK_TYPE_THINKING},
                     }
-                ], []
+                ]
+                kind_losses = thinking_kind_omissions(
+                    f"events[{ordinal}].block.kind", ev.block.kind
+                )
+                if ev.block.thinking != "":
+                    events.append(
+                        {
+                            "type": EVENT_TYPE_CONTENT_BLOCK_DELTA,
+                            "index": self._native_index,
+                            "delta": {
+                                "type": DELTA_TYPE_THINKING_DELTA,
+                                "thinking": ev.block.thinking,
+                            },
+                        }
+                    )
+                    self._thinking_input = ""
+                return events, kind_losses
 
             if isinstance(ev.block, EncryptedContentBlock):
                 self._open_index = ev.index
@@ -622,6 +650,7 @@ class StreamEncoder:
                 stop_reason = STOP_END_TURN
                 losses.append(loss("stop_reason", "stop_reason", LOSS_DEGRADED, "tool_use was degraded because no native function call was retained"))
             reason, seq = encode_stop_reason(stop_reason, ev.stop_sequence)
+            validate_usage(ev.usage)
             self._delta_seen = True
             delta_dict: dict[str, Any] = {"stop_reason": reason}
             if seq is not None:
@@ -634,6 +663,7 @@ class StreamEncoder:
                 usage["cache_read_input_tokens"] = ev.usage.cache_read_input_tokens
             if ev.usage.cache_creation_input_tokens is not None:
                 usage["cache_creation_input_tokens"] = ev.usage.cache_creation_input_tokens
+            losses.extend(cache_write_usage_omissions(ev.usage))
             return [
                 {
                     "type": EVENT_TYPE_MESSAGE_DELTA,

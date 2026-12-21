@@ -69,6 +69,7 @@ fn completed_and_refusal_delegate_to_the_default_encoder() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
     );
     let (wire, losses) = encode_response_with_terminal(
@@ -88,6 +89,7 @@ fn completed_and_refusal_delegate_to_the_default_encoder() {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
     );
     let (wire, losses) = encode_response_with_terminal(
@@ -348,6 +350,7 @@ fn terminal_rejection_does_not_shift_later_loss_ordinals() {
                     logprobs: None,
                     signature: Some("sig".to_string()),
                     native: Vec::new(),
+                    phase: None,
                 },
             })
             .unwrap();

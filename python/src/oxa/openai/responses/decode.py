@@ -28,9 +28,7 @@ from oxa.ir import (
     CustomToolFormatGrammar,
     CustomToolFormatText,
     ImageBlock,
-    InputTokensDetails,
     Loss,
-    OutputTokensDetails,
     Params,
     ReasoningEffort,
     CompactionItem,
@@ -50,7 +48,6 @@ from oxa.ir import (
     ToolChoice,
     TOOL_CHOICE_AUTO,
     ToolUseBlock,
-    Usage,
     Terminal,
     TERMINAL_COMPLETED,
     TERMINAL_REQUIRES_ACTION,
@@ -98,6 +95,12 @@ from oxa.openai.responses.constants import (
     STATUS_INCOMPLETE,
     TOOL_TYPE_FUNCTION,
     TOOL_TYPE_CUSTOM,
+)
+from oxa.openai.responses.standard_fields import (
+    apply_message_phase,
+    decode_message_phase,
+    decode_reasoning_content,
+    decode_usage,
 )
 from oxa.openai.responses.normalize import (
     _validate_prompt_cache_options_fields,
@@ -269,6 +272,11 @@ def decode_request(
             if kind in ("", ITEM_TYPE_MESSAGE):
                 role = item.get("role", "")
                 if role in (ROLE_SYSTEM, ROLE_DEVELOPER):
+                    item_path = f"input[{index}]"
+                    phase, phase_losses = decode_message_phase(item.get("phase"), item_path)
+                    losses.extend(phase_losses)
+                    if phase:
+                        losses.append(Loss(f"{item_path}.phase", "phase", "unmapped-field", "Responses message phase has no system block carrier"))
                     path = f"input[{index}].content"
                     content, c_losses = decode_content(item.get("content"), path, is_user=False)
                     sys_blocks, s_losses = content_system(content, path)
@@ -284,6 +292,9 @@ def decode_request(
                     losses.extend(c_losses)
                     if not content:
                         content = [TextBlock(text="")]
+                    phase, phase_losses = decode_message_phase(item.get("phase"), f"input[{index}]")
+                    losses.extend(phase_losses)
+                    losses.extend(apply_message_phase(content, phase, f"input[{index}]"))
                     req.messages.append(IrMessage(role=IR_ROLE_USER, content=content))
                     index += 1
                 elif role == ROLE_ASSISTANT:
@@ -527,6 +538,9 @@ def decode_response(
     for item_index, item in enumerate(wire.get("output", [])):
         kind = item.get("type", "")
         if kind == ITEM_TYPE_MESSAGE:
+            phase, phase_losses = decode_message_phase(item.get("phase"), f"output[{item_index}]")
+            losses.extend(phase_losses)
+            first_text = len(text)
             for content_index, part in enumerate(item.get("content", [])):
                 p_kind = part.get("type", "")
                 if p_kind == "refusal":
@@ -578,12 +592,17 @@ def decode_response(
                         ),
                     )
                 )
+            message_blocks = text[first_text:]
+            losses.extend(apply_message_phase(message_blocks, phase, f"output[{item_index}]"))
+            text[first_text:] = message_blocks
         elif kind == ITEM_TYPE_REASONING:
             summary = item.get("summary", [])
             enc = item.get("encrypted_content")
             if enc is not None and not isinstance(enc, str):
                 raise ValueError(f"responses: output[{item_index}].encrypted_content must be a string")
-            if not summary and not enc:
+            reasoning_content = item.get("content")
+            content_blocks, content_losses = decode_reasoning_content(reasoning_content, f"output[{item_index}].content")
+            if not summary and not content_blocks and not content_losses and not enc:
                 losses.append(
                     loss(
                         f"output[{item_index}]",
@@ -615,6 +634,8 @@ def decode_response(
                                 f"Responses reasoning summary type {part_type!r} has no IR equivalent",
                             )
                         )
+            thinkings.extend(content_blocks)
+            losses.extend(content_losses)
             if isinstance(enc, str) and enc:
                 thinkings.append(EncryptedContentBlock(data=enc))
         elif kind == "apply_patch_call":
@@ -722,33 +743,7 @@ def decode_response(
     if table is not None:
         model = table.map(model)
 
-    usage_raw = wire.get("usage")
-    if usage_raw is None:
-        usage_raw = {}
-    elif not isinstance(usage_raw, dict):
-        raise TypeError("responses: usage must be an object")
-    input_details = _usage_details(usage_raw, "input_tokens_details", "input_token_details")
-    output_details = _usage_details(usage_raw, "output_tokens_details", "output_token_details")
-    cached = (
-        _usage_count(input_details, "cached_tokens", "usage.input_tokens_details.cached_tokens")
-        if input_details is not None
-        else None
-    )
-    reasoning = (
-        _usage_count(output_details, "reasoning_tokens", "usage.output_tokens_details.reasoning_tokens")
-        if output_details is not None
-        else None
-    )
-    usage = Usage(
-        input_tokens=_usage_total(usage_raw, "input_tokens"),
-        output_tokens=_usage_total(usage_raw, "output_tokens"),
-        input_tokens_details=(
-            InputTokensDetails(cached_tokens=cached) if cached is not None else None
-        ),
-        output_tokens_details=(
-            OutputTokensDetails(reasoning_tokens=reasoning) if reasoning is not None else None
-        ),
-    )
+    usage = decode_usage(wire.get("usage"))
 
     return (
         Response(

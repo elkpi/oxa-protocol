@@ -1,14 +1,13 @@
 //! Gemini stream chunks → IR events (N-S-12, spec/18 §7).
 
-use oxa_ir::{
-    Block, Delta, Event, InputTokensDetails, Loss, LossReason, OutputTokensDetails, StopReason,
-    Usage,
-};
+use std::sync::Arc;
+
+use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
 use serde_json::Value;
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::types::{Part, Response as Chunk, UsageMetadata};
+use crate::types::{Part, Response as Chunk};
 
 fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
     Loss {
@@ -47,8 +46,9 @@ struct Snapshot {
 }
 
 /// Incrementally converts Gemini response chunks into ordered IR events.
+#[derive(Clone)]
 pub struct StreamDecoder {
-    config: Config,
+    config: Arc<Config>,
     id: String,
     model: String,
     started: bool,
@@ -69,7 +69,7 @@ pub struct StreamDecoder {
 impl StreamDecoder {
     pub fn new(config: &Config) -> Self {
         StreamDecoder {
-            config: config.clone(),
+            config: Arc::new(config.clone()),
             id: String::new(),
             model: String::new(),
             started: false,
@@ -168,6 +168,23 @@ impl StreamDecoder {
         if self.flushed {
             return Err(Error::new("gemini: chunk after flush"));
         }
+        if self.started
+            && (chunk.response_id != self.id
+                || self.config.map_model(&chunk.model_version) != self.model)
+        {
+            return Err(Error::new("gemini: chunk identity changed"));
+        }
+        // Validate usage before mutating any stream state so a rejected chunk
+        // can be retried (spec/18 §7).
+        let mut usage_losses = Vec::new();
+        let usage_update = if chunk.usage_metadata.is_some() {
+            Some(crate::usage::decode_usage_metadata(
+                chunk.usage_metadata.as_ref(),
+                &mut usage_losses,
+            )?)
+        } else {
+            None
+        };
         if !self.started {
             let snapshot = self.snapshot();
             self.started = true;
@@ -177,7 +194,7 @@ impl StreamDecoder {
                 id: self.id.clone(),
                 model: self.model.clone(),
             }];
-            match self.process(chunk) {
+            match self.process(chunk, usage_update, usage_losses) {
                 Ok(processed) => {
                     events.extend(processed);
                     self.observe(&events);
@@ -189,12 +206,8 @@ impl StreamDecoder {
                 }
             }
         }
-        if chunk.response_id != self.id || self.config.map_model(&chunk.model_version) != self.model
-        {
-            return Err(Error::new("gemini: chunk identity changed"));
-        }
         let snapshot = self.snapshot();
-        match self.process(chunk) {
+        match self.process(chunk, usage_update, usage_losses) {
             Ok(events) => {
                 self.observe(&events);
                 Ok(events)
@@ -214,13 +227,24 @@ impl StreamDecoder {
         self.feed(&chunk)
     }
 
-    fn process(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+    fn process(
+        &mut self,
+        chunk: &Chunk,
+        usage_update: Option<Usage>,
+        usage_losses: Vec<Loss>,
+    ) -> Result<Vec<Event>, Error> {
         let mut events = Vec::new();
         let blocked = chunk
             .prompt_feedback
             .as_ref()
             .is_some_and(|feedback| !feedback.block_reason.is_empty());
         if blocked && chunk.candidates.is_empty() {
+            if let Some(usage) = usage_update {
+                self.usage = usage;
+            }
+            for item in &usage_losses {
+                self.add(item.clone());
+            }
             self.add_loss(
                 "promptFeedback.blockReason",
                 "blockReason",
@@ -244,12 +268,11 @@ impl StreamDecoder {
             self.done = true;
             return Ok(events);
         }
-        if let Some(meta) = &chunk.usage_metadata {
-            let mut losses = Vec::new();
-            self.usage = usage_of(Some(meta), &mut losses);
-            for item in losses {
-                self.add(item);
-            }
+        if let Some(usage) = usage_update {
+            self.usage = usage;
+        }
+        for item in usage_losses {
+            self.add(item);
         }
         if chunk.candidates.is_empty() {
             return Ok(events);
@@ -421,6 +444,7 @@ impl StreamDecoder {
                     thinking: String::new(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             });
             self.open_kind = "thinking";
@@ -440,6 +464,7 @@ impl StreamDecoder {
                     logprobs: None,
                     signature: None,
                     native: Vec::new(),
+                    phase: None,
                 },
             });
             self.open_kind = "text";
@@ -584,45 +609,5 @@ fn decode_safety_ratings(path: &str, raw: &Option<Value>, losses: &mut Vec<Loss>
                 ));
             }
         }
-    }
-}
-
-fn usage_of(meta: Option<&UsageMetadata>, losses: &mut Vec<Loss>) -> Usage {
-    let Some(meta) = meta else {
-        return Usage::default();
-    };
-    let known: [&str; 5] = [
-        "promptTokenCount",
-        "candidatesTokenCount",
-        "thoughtsTokenCount",
-        "cachedContentTokenCount",
-        "totalTokenCount",
-    ];
-    for (key, _) in &meta.extra {
-        if !known.contains(&key.as_str()) {
-            losses.push(loss(
-                &format!("usageMetadata.{key}"),
-                key,
-                LossReason::UnmappedField,
-                &format!("Gemini usage field {key} has no IR equivalent"),
-            ));
-        }
-    }
-    Usage {
-        input_tokens: meta.prompt_token_count.unwrap_or(0),
-        output_tokens: meta.candidates_token_count.unwrap_or(0)
-            + meta.thoughts_token_count.unwrap_or(0),
-        cache_read_input_tokens: None,
-        cache_creation_input_tokens: None,
-        input_tokens_details: meta
-            .cached_content_token_count
-            .map(|cached| InputTokensDetails {
-                cached_tokens: cached,
-            }),
-        output_tokens_details: meta
-            .thoughts_token_count
-            .map(|thoughts| OutputTokensDetails {
-                reasoning_tokens: thoughts,
-            }),
     }
 }

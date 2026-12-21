@@ -121,6 +121,9 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if event.Index != e.nextIndex {
 			return nil, nil, fmt.Errorf("anthropic: ContentBlockStart index %d, want %d", event.Index, e.nextIndex)
 		}
+		if err := ir.ValidateBlockStandardFields(event.Block, fmt.Sprintf("events[%d].block", e.ordinal-1)); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: %w", err)
+		}
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
 			e.nextIndex++
@@ -136,6 +139,7 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 				e.partSigLossSeen = true
 				sigLosses = append(sigLosses, partSignatureLoss(fmt.Sprintf("events[%d].block", e.ordinal-1)))
 			}
+			sigLosses = append(sigLosses, ir.PhaseOmissions(fmt.Sprintf("events[%d].block.phase", e.ordinal-1), block.Phase)...)
 			if len(block.Citations) > 0 {
 				var err error
 				citesRaw, citeLosses, err = encodeResponseCitations(block.Citations, fmt.Sprintf("content[%d].citations", event.Index))
@@ -161,9 +165,20 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			e.thinkingSig = block.Signature
 			e.thinkingParts = nil
 			e.signatureSeen = false
-			return []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
+			var kindLosses []ir.Loss
+			kindLosses = append(kindLosses, ir.ThinkingKindOmissions(fmt.Sprintf("events[%d].block.kind", e.ordinal-1), block.Kind)...)
+			events := []*StreamEvent{{Type: EventTypeContentBlockStart, Index: e.wireIndexAt(event.Index), ContentBlock: &BlockWire{
 				Type: BlockTypeThinking, Thinking: "",
-			}}}, nil, nil
+			}}}
+			if block.Thinking != "" {
+				events = append(events, &StreamEvent{
+					Type:  EventTypeContentBlockDelta,
+					Index: e.wireIndexAt(event.Index),
+					Delta: &StreamDelta{Type: DeltaTypeThinking, Thinking: block.Thinking},
+				})
+				e.thinkingInput = ""
+			}
+			return events, kindLosses, nil
 		case ir.RedactedThinkingBlock:
 			e.nextIndex++
 			e.blockOpen = true
@@ -419,13 +434,16 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := ir.ValidateUsage(event.Usage); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: %w", err)
+		}
 		e.deltaSeen = true
 		return []*StreamEvent{{Type: EventTypeMessageDelta, Delta: &StreamDelta{StopReason: reason, StopSequence: seq}, Usage: &UsageWire{
 			InputTokens:              event.Usage.InputTokens,
 			OutputTokens:             event.Usage.OutputTokens,
 			CacheCreationInputTokens: event.Usage.CacheCreationInputTokens,
 			CacheReadInputTokens:     event.Usage.CacheReadInputTokens,
-		}}}, nil, nil
+		}}}, ir.CacheWriteUsageOmissions(event.Usage), nil
 	case ir.MessageDone:
 		if !e.deltaSeen {
 			return nil, nil, fmt.Errorf("anthropic: MessageDone out of grammar order")

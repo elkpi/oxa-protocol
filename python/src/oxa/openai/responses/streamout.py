@@ -36,8 +36,6 @@ from oxa.ir import (
     CitationDelta,
     ToolUseBlock,
     CompactionItemBlock,
-    InputTokensDetails,
-    OutputTokensDetails,
     Usage,
     WebSearchCallBlock,
     Terminal,
@@ -65,6 +63,8 @@ from oxa.openai.responses.constants import (
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE,
     INCOMPLETE_REASON_MAX_OUTPUT_TOKENS,
     ITEM_TYPE_FUNCTION_CALL,
     ITEM_TYPE_CUSTOM_TOOL_CALL,
@@ -72,13 +72,16 @@ from oxa.openai.responses.constants import (
     ITEM_TYPE_REASONING,
     OBJECT_RESPONSE,
     PART_TYPE_OUTPUT_TEXT,
+    PART_TYPE_REASONING_TEXT,
     ROLE_ASSISTANT,
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
     STATUS_INCOMPLETE,
 )
-from oxa.openai.responses.decode import _derived_total
+from oxa.openai.responses.standard_fields import encode_usage
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import validate_block_standard_fields
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
     loss,
@@ -90,8 +93,11 @@ class _StreamOutputItem:
     kind: str  # "message", "reasoning", or "function_call"
     id: str
     output_index: int
+    summary: list[dict[str, Any]] = field(default_factory=list)
     content: list[dict[str, Any]] = field(default_factory=list)
+    next_summary_index: int = 0
     next_content_index: int = 0
+    phase: str = ""
     call_id: str = ""
     name: str = ""
     namespace: str = ""
@@ -109,6 +115,7 @@ class _StreamEncodeBlock:
     tool_input: str = ""
     fragments: list[str] = field(default_factory=list)
     signature: str = ""
+    reasoning_content: bool = False
     signature_seen: bool = False
     citation_loss_seen: bool = False
     # A text or tool_use part-level signature reports once per block; later
@@ -151,37 +158,15 @@ def _terminal_stop_reason(stop_reason: str) -> None:
         )
 
 
-def _terminal_usage(usage: Usage) -> None:
-    """Terminal usage must satisfy the IR contract before any state changes
-    (spec/01 §4.2, spec/20 §2.2)."""
-    # A wrongly shaped usage must fail as a structural TypeError so the
-    # terminal rollback applies, not as an attribute error.
+def _terminal_usage(usage: Usage) -> dict[str, Any]:
+    """Build and validate terminal usage before any state changes (spec/01
+    §4.2, spec/20 §2.2). Invalid shapes fail as structural TypeErrors."""
     if not isinstance(usage, Usage):
         raise TypeError("responses: usage must be a Usage value")
-    for details, expected, name, path in (
-        (
-            usage.input_tokens_details,
-            InputTokensDetails,
-            "cached_tokens",
-            "usage.input_tokens_details.cached_tokens",
-        ),
-        (
-            usage.output_tokens_details,
-            OutputTokensDetails,
-            "reasoning_tokens",
-            "usage.output_tokens_details.reasoning_tokens",
-        ),
-    ):
-        if details is None:
-            continue
-        # A wrongly shaped detail must fail as a structural TypeError so the
-        # terminal rollback applies, not as an attribute error.
-        if not isinstance(details, expected):
-            raise TypeError(f"responses: {path.rsplit('.', 1)[0]} must be a detail object")
-        value = getattr(details, name)
-        if type(value) is not int or value < 0 or value > 2**63 - 1:
-            raise TypeError(f"responses: {path} must be a non-negative integer")
-    _derived_total(usage.input_tokens, usage.output_tokens)
+    try:
+        return encode_usage(usage)
+    except CodecError as exc:
+        raise TypeError(str(exc)) from exc
 
 
 class StreamEncoder:
@@ -302,11 +287,18 @@ class StreamEncoder:
                 raise ValueError(
                     f"responses: ContentBlockStart index {ev.index}, want {self._next_block_index}"
                 )
+            validate_block_standard_fields(
+                ev.block, f"events[{ordinal}].block"
+            )
             self._next_block_index += 1
             part_signature = _part_signature_loss(ev.block, ordinal)
             if isinstance(ev.block, TextBlock):
                 events, losses = self._start_text_block(
-                    ev.index, ev.block.text, ordinal, ev.block.citations
+                    ev.index,
+                    ev.block.text,
+                    ordinal,
+                    ev.block.citations,
+                    ev.block.phase,
                 )
                 return self._with_part_signature(events, losses, part_signature)
             if isinstance(ev.block, RedactedThinkingBlock):
@@ -384,9 +376,14 @@ class StreamEncoder:
             if self._active_block.kind == "reasoning":
                 if isinstance(ev.delta, ThinkingDelta):
                     self._active_block.text += ev.delta.text
+                    event_type = (
+                        EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA
+                        if self._active_block.reasoning_content
+                        else EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA
+                    )
                     return [
                         {
-                            "type": EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA,
+                            "type": event_type,
                             "item_id": active_item.id,
                             "output_index": active_item.output_index,
                             "content_index": self._active_block.content_index,
@@ -485,17 +482,22 @@ class StreamEncoder:
         text: str,
         ordinal: int = 0,
         citations: Any = None,
+        phase: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[Loss]]:
+        phase = phase or ""
         out: list[dict[str, Any]] = []
         if self._active_item is not None:
             if self._active_item.kind == "reasoning":
                 out.append(self._close_reasoning_item())
-            elif self._active_item.kind != "message":
+            elif self._active_item.kind == "message":
+                if self._active_item.phase != phase:
+                    out.append(self._close_message_item())
+            else:
                 raise ValueError(
                     "responses: TextBlock cannot open before the active function_call item completes"
                 )
         if self._active_item is None:
-            item, added = self._open_message_item()
+            item, added = self._open_message_item(phase)
             self._active_item = item
             out.append(added)
 
@@ -558,30 +560,47 @@ class StreamEncoder:
 
         active = self._active_item
         assert active is not None
-        content_index = active.next_content_index
-        active.next_content_index += 1
-        part = {
-            "type": PART_TYPE_OUTPUT_TEXT,
-            "text": block.thinking,
-            "annotations": [],
-        }
-        active.content.append(dict(part))
-        self._active_block = _StreamEncodeBlock(
-            index=index,
-            kind="reasoning",
-            content_index=content_index,
-            text=block.thinking,
-            signature=block.signature or "",
-        )
-        out.append(
-            {
+        reasoning_content = block.kind == "reasoning_text"
+        if reasoning_content:
+            content_index = active.next_content_index
+            active.next_content_index += 1
+            part = {
+                "type": PART_TYPE_REASONING_TEXT,
+                "text": block.thinking,
+            }
+            active.content.append(dict(part))
+            part_added = {
+                "type": EVENT_TYPE_RESPONSE_CONTENT_PART_ADDED,
+                "item_id": active.id,
+                "output_index": active.output_index,
+                "content_index": content_index,
+                "part": dict(part),
+            }
+        else:
+            content_index = active.next_summary_index
+            active.next_summary_index += 1
+            part = {
+                "type": PART_TYPE_OUTPUT_TEXT,
+                "text": block.thinking,
+                "annotations": [],
+            }
+            active.summary.append(dict(part))
+            part_added = {
                 "type": EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED,
                 "item_id": active.id,
                 "output_index": active.output_index,
                 "content_index": content_index,
                 "part": dict(part),
             }
+        self._active_block = _StreamEncodeBlock(
+            index=index,
+            kind="reasoning",
+            content_index=content_index,
+            text=block.thinking,
+            signature=block.signature or "",
+            reasoning_content=reasoning_content,
         )
+        out.append(part_added)
         return out, []
 
     def _start_function_call_block(
@@ -656,15 +675,36 @@ class StreamEncoder:
             raise ValueError("responses: thinking block without an active reasoning item")
         assert self._active_block is not None
         block = self._active_block
-        self._active_item.content[block.content_index]["text"] = block.text
-        part = dict(self._active_item.content[block.content_index])
+        active = self._active_item
+        if block.reasoning_content:
+            active.content[block.content_index]["text"] = block.text
+            part = dict(active.content[block.content_index])
+            self._active_block = None
+            return [
+                {
+                    "type": EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE,
+                    "item_id": active.id,
+                    "output_index": active.output_index,
+                    "content_index": block.content_index,
+                    "text": block.text,
+                },
+                {
+                    "type": EVENT_TYPE_RESPONSE_CONTENT_PART_DONE,
+                    "item_id": active.id,
+                    "output_index": active.output_index,
+                    "content_index": block.content_index,
+                    "part": part,
+                },
+            ], []
+        active.summary[block.content_index]["text"] = block.text
+        part = dict(active.summary[block.content_index])
         losses: list[Loss] = []
         self._active_block = None
         return [
             {
                 "type": EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE,
-                "item_id": self._active_item.id,
-                "output_index": self._active_item.output_index,
+                "item_id": active.id,
+                "output_index": active.output_index,
                 "content_index": block.content_index,
                 "part": part,
             }
@@ -872,7 +912,9 @@ class StreamEncoder:
         self._active_item = None
         return out, []
 
-    def _open_message_item(self) -> tuple[_StreamOutputItem, dict[str, Any]]:
+    def _open_message_item(
+        self, phase: str = ""
+    ) -> tuple[_StreamOutputItem, dict[str, Any]]:
         item_id = _stream_generated_item_id("msg", self._next_message_item)
         self._next_message_item += 1
         output_index = self._next_output_index
@@ -881,16 +923,20 @@ class StreamEncoder:
             kind="message",
             id=item_id,
             output_index=output_index,
+            phase=phase,
         )
+        wire_item: dict[str, Any] = {
+            "id": item_id,
+            "type": ITEM_TYPE_MESSAGE,
+            "status": STATUS_IN_PROGRESS,
+            "role": ROLE_ASSISTANT,
+        }
+        if phase:
+            wire_item["phase"] = phase
         event = {
             "type": EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED,
             "output_index": output_index,
-            "item": {
-                "id": item_id,
-                "type": ITEM_TYPE_MESSAGE,
-                "status": STATUS_IN_PROGRESS,
-                "role": ROLE_ASSISTANT,
-            },
+            "item": wire_item,
         }
         return item, event
 
@@ -957,8 +1003,11 @@ class StreamEncoder:
             "id": item.id,
             "type": ITEM_TYPE_REASONING,
             "status": STATUS_COMPLETED,
-            "summary": item.content,
         }
+        if item.summary:
+            completed["summary"] = item.summary
+        if item.content:
+            completed["content"] = item.content
         if item.encrypted_content:
             completed["encrypted_content"] = item.encrypted_content
         event = {
@@ -980,6 +1029,8 @@ class StreamEncoder:
             "role": ROLE_ASSISTANT,
             "content": item.content,
         }
+        if item.phase:
+            completed["phase"] = item.phase
         event = {
             "type": EVENT_TYPE_RESPONSE_OUTPUT_ITEM_DONE,
             "output_index": item.output_index,
@@ -1044,20 +1095,7 @@ class StreamEncoder:
         return out
 
     def _usage_wire(self, usage: Usage) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "total_tokens": _derived_total(usage.input_tokens, usage.output_tokens),
-        }
-        if usage.input_tokens_details is not None:
-            out["input_tokens_details"] = {
-                "cached_tokens": usage.input_tokens_details.cached_tokens
-            }
-        if usage.output_tokens_details is not None:
-            out["output_tokens_details"] = {
-                "reasoning_tokens": usage.output_tokens_details.reasoning_tokens
-            }
-        return out
+        return encode_usage(usage)
 
     def _retained_call_count(self) -> int:
         return sum(

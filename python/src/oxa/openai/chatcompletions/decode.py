@@ -27,7 +27,6 @@ from oxa.ir import (
     STOP_TOOL_USE,
     CustomToolFormatGrammar,
     CustomToolFormatText,
-    InputTokensDetails,
     Loss,
     OutputTokensDetails,
     Params,
@@ -61,6 +60,8 @@ from oxa.ir import (
     Message as IrMessage,
 )
 from oxa.modelmap import Table
+from oxa.ir.standard_fields import validate_usage
+from oxa.openai.chatcompletions.usage_details import decode_prompt_tokens_details
 from oxa.openai.chatcompletions.constants import (
     FINISH_REASON_CONTENT_FILTER,
     FINISH_REASON_LENGTH,
@@ -573,11 +574,7 @@ def decode_response(
     usage = Usage(
         input_tokens=int(usage_raw.get("prompt_tokens", 0)),
         output_tokens=int(usage_raw.get("completion_tokens", 0)),
-        input_tokens_details=(
-            InputTokensDetails(cached_tokens=int(prompt_details["cached_tokens"]))
-            if isinstance(prompt_details, dict) and prompt_details.get("cached_tokens") is not None
-            else None
-        ),
+        input_tokens_details=decode_prompt_tokens_details(prompt_details),
         output_tokens_details=(
             OutputTokensDetails(reasoning_tokens=int(completion_details["reasoning_tokens"]))
             if isinstance(completion_details, dict)
@@ -585,6 +582,7 @@ def decode_response(
             else None
         ),
     )
+    validate_usage(usage)
 
     return (
         Response(

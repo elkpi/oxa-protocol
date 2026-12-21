@@ -381,7 +381,7 @@ func (d *StreamDecoder) complete(raw json.RawMessage) ([]ir.Event, error) {
 			return nil, err
 		}
 	}
-	if err := ir.ValidateUsage(&usage); err != nil {
+	if err := ir.ValidateUsage(usage); err != nil {
 		return nil, err
 	}
 	var events []ir.Event
@@ -434,6 +434,9 @@ func streamUsage(raw json.RawMessage, losses *[]ir.Loss) (ir.Usage, error) {
 			*losses = append(*losses, ir.Loss{Path: "interaction.usage." + key, Field: key, Reason: ir.LossUnmappedField, Detail: "Interactions " + key + " has no IR equivalent"})
 		}
 	}
+	if err := ir.ValidateUsage(usage); err != nil {
+		return ir.Usage{}, fmt.Errorf("interactions: %w", err)
+	}
 	return usage, nil
 }
 
@@ -453,6 +456,7 @@ type StreamEncoder struct {
 	toolFragments    strings.Builder
 	fragmentSeen     bool
 	calls            int
+	ordinal          int
 	callBlocksSeen   bool
 	started          bool
 	finished         bool
@@ -538,6 +542,8 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 	if !e.started && !isStart {
 		return nil, nil, fmt.Errorf("interactions: stream must start with message_start")
 	}
+	ordinal := e.ordinal
+	e.ordinal++
 	switch event := event.(type) {
 	case ir.MessageStart:
 		if e.started {
@@ -556,6 +562,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		if event.Index != e.next {
 			return nil, nil, fmt.Errorf("interactions: content block index %d, want %d", event.Index, e.next)
 		}
+		if err := ir.ValidateBlockStandardFields(event.Block, fmt.Sprintf("events[%d].block", ordinal)); err != nil {
+			return nil, nil, fmt.Errorf("interactions: %w", err)
+		}
 		e.signatureSet = false
 		e.blockKind = streamBlockKind(event.Block)
 		switch e.blockKind {
@@ -568,6 +577,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
 			e.open, e.signature = "model_output", block.Signature
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("events[%d].block.phase", ordinal), block.Phase)...)
 			if len(block.Citations) > 0 {
 				losses = append(losses, citationLoss())
 				e.citationLossed = true
@@ -577,6 +587,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			}
 		case ir.ThinkingBlock:
 			e.open, e.signature = "thought", block.Signature
+			losses = append(losses, ir.ThinkingKindOmissions(fmt.Sprintf("events[%d].block.kind", ordinal), block.Kind)...)
 			if block.Thinking != "" {
 				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": block.Thinking}}})
 			}
@@ -755,6 +766,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			}
 		default:
 			return nil, nil, fmt.Errorf("interactions: stop reason %s cannot be encoded", event.StopReason)
+		}
+		if err := ir.ValidateUsage(event.Usage); err != nil {
+			return nil, nil, fmt.Errorf("interactions: %w", err)
 		}
 		e.finished = true
 		losses := usageLosses(event.Usage)

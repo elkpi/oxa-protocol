@@ -33,7 +33,6 @@ import {
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
-  validateUsage,
   type ConversionResultWithSignatureBindings,
   type ConversionResultWithTerminal,
   type SignatureBinding,
@@ -44,6 +43,13 @@ import {
 import { orderJsonLosses } from "../../json/loss-order.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
+import {
+  phaseOmissions,
+  thinkingKindOmissions,
+  cacheWriteUsageOmissions,
+  validateBlockStandardFields,
+  validateUsage,
+} from "../../ir/index.js";
 
 export interface InteractionsOptions {
   readonly modelMapper?: ModelMapper;
@@ -461,6 +467,17 @@ export function encodeRequest(
   options: InteractionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
   const losses: Loss[] = [];
+  for (
+    let messageIndex = 0;
+    messageIndex < request.messages.length;
+    messageIndex += 1
+  )
+    request.messages[messageIndex]!.content.forEach((block, contentIndex) =>
+      validateBlockStandardFields(
+        block,
+        `messages[${messageIndex}].content[${contentIndex}]`,
+      ),
+    );
   const gate = requestSignatureGate(
     request,
     "interactions",
@@ -612,6 +629,7 @@ export function usageLosses(usage: Usage): Loss[] {
         "Interactions has no cached token detail field",
       ),
     );
+  losses.push(...cacheWriteUsageOmissions(usage));
   return losses;
 }
 
@@ -627,6 +645,10 @@ function encodeResponseWithStatus(
   statusOverride: string,
   options: InteractionsOptions,
 ): ConversionResult<JsonObject> {
+  validateUsage(response.usage);
+  response.content.forEach((block, index) =>
+    validateBlockStandardFields(block, `content[${index}]`),
+  );
   const losses: Loss[] = [];
   losses.push(...usageLosses(response.usage));
   const steps = responseSteps(response.content, losses);
@@ -1384,7 +1406,7 @@ function usageOf(
         ),
       );
   }
-  return {
+  const parsed: Usage = {
     input_tokens:
       usage.total_input_tokens === undefined
         ? 0n
@@ -1394,6 +1416,8 @@ function usageOf(
         ? 0n
         : int(usage.total_output_tokens, "total_output_tokens"),
   };
+  validateUsage(parsed);
+  return parsed;
 }
 function validate(messages: readonly Message[]): void {
   let index = 0;
@@ -1451,6 +1475,12 @@ function requestSteps(
                 losses.push(
                   citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
                 );
+              losses.push(
+                ...phaseOmissions(
+                  `messages[${i}].content[${j}].content[${k}].phase`,
+                  part.phase,
+                ),
+              );
               resultText += part.text;
               kept++;
             } else if (part.type === "audio" && inputAudio) {
@@ -1494,6 +1524,12 @@ function requestSteps(
                 "Interactions model_output steps have no signature field",
               ),
             );
+          losses.push(
+            ...phaseOmissions(
+              `messages[${i}].content[${j}].phase`,
+              block.phase,
+            ),
+          );
           if (block.citations?.length)
             losses.push(citationLossAt(`messages[${i}].content[${j}]`));
           stepsOut.push({
@@ -1501,6 +1537,12 @@ function requestSteps(
             content: [{ type: "text", text: block.text }],
           });
         } else if (block.type === "thinking") {
+          losses.push(
+            ...thinkingKindOmissions(
+              `messages[${i}].content[${j}].kind`,
+              block.kind,
+            ),
+          );
           const path = `messages[${i}].content[${j}]`;
           let signature = block.signature;
           let rejected = false;
@@ -1583,6 +1625,7 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
             "Interactions model_output steps have no signature field",
           ),
         );
+      losses.push(...phaseOmissions(`content[${index}].phase`, block.phase));
       if (block.citations?.length)
         losses.push(citationLossAt(`content[${index}]`));
       if (block.logprobs)
@@ -1596,6 +1639,9 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
         );
       content.push({ type: "text", text: block.text });
     } else if (block.type === "thinking") {
+      losses.push(
+        ...thinkingKindOmissions(`content[${index}].kind`, block.kind),
+      );
       flush();
       stepsOut.push(encodeThought(block));
     } else if (block.type === "tool_use") {
@@ -1646,6 +1692,7 @@ function encodeContent(
           "Interactions text content has no signature field",
         ),
       );
+    losses.push(...phaseOmissions(`${path}.phase`, block.phase));
     if (block.citations?.length) losses.push(citationLossAt(path));
     return { type: "text", text: block.text };
   }

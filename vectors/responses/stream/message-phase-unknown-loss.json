@@ -1,0 +1,28 @@
+{
+  "name": "responses.stream.message-phase-unknown-loss",
+  "description": "An unknown message phase on output_item.added is dropped with an unmapped-value loss while text still decodes (spec/20 N-S-11, spec/11 N-R-13 extension, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","phase":"draft","content":[]}},
+    {"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_text.done","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"text":""},
+    {"type":"response.content_part.done","sequence_number":4,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_item.done","sequence_number":5,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"","annotations":[]}]}},
+    {"type":"response.completed","sequence_number":6,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":0}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [
+    {"path":"output[0].phase","field":"phase","reason":"unmapped-value"}
+  ],
+  "tags": ["stream", "message-phase", "loss", "n-r-13"]
+}

@@ -188,6 +188,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
             oxa_ir::Message {
@@ -197,6 +198,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                         thinking: "Plan.".to_string(),
                         signature: Some("opaque".to_string()),
                         native: Vec::new(),
+                        kind: None,
                     },
                     Block::Text {
                         logprobs: None,
@@ -204,6 +206,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
                         citations: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                 ],
             },
@@ -247,6 +250,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
             thinking: "Plan.".to_string(),
             signature: Some("opaque".to_string()),
             native: Vec::new(),
+            kind: None,
         }],
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
@@ -277,6 +281,7 @@ fn empty_signature_records_no_signature_loss() {
             thinking: "Plan.".to_string(),
             signature: Some(String::new()),
             native: Vec::new(),
+            kind: None,
         }],
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
@@ -320,7 +325,11 @@ fn maps_optional_usage_details_in_both_directions() {
     let (decoded, losses) = decode_response(&wire, &Config::default()).expect("decode usage");
     assert_eq!(
         decoded.usage.input_tokens_details,
-        Some(InputTokensDetails { cached_tokens: 0 })
+        Some(InputTokensDetails {
+            cached_tokens: 0,
+            cache_write_tokens: None,
+            cache_write_tokens_details: None
+        })
     );
     assert_eq!(
         decoded.usage.output_tokens_details,
@@ -349,11 +358,13 @@ fn encodes_multiple_thinking_blocks_in_encounter_order() {
                 thinking: "First.".to_string(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
             Block::Thinking {
                 thinking: "Second.".to_string(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         ],
         stop_reason: StopReason::EndTurn,
@@ -446,7 +457,11 @@ fn rejects_negative_nonstream_usage_details() {
         Usage {
             input_tokens: 1,
             output_tokens: 2,
-            input_tokens_details: Some(InputTokensDetails { cached_tokens: -1 }),
+            input_tokens_details: Some(InputTokensDetails {
+                cached_tokens: -1,
+                cache_write_tokens: None,
+                cache_write_tokens_details: None,
+            }),
             ..Usage::default()
         },
         Usage {
@@ -680,6 +695,7 @@ fn test_custom_tool_result_array_preserved() {
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
             oxa_ir::Message {
@@ -702,6 +718,7 @@ fn test_custom_tool_result_array_preserved() {
                             citations: None,
                             native: Vec::new(),
                             signature: None,
+                            phase: None,
                         },
                         Block::Text {
                             logprobs: None,
@@ -709,6 +726,7 @@ fn test_custom_tool_result_array_preserved() {
                             citations: None,
                             native: Vec::new(),
                             signature: None,
+                            phase: None,
                         },
                     ]),
                     native: Vec::new(),

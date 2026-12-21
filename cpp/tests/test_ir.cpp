@@ -68,6 +68,66 @@ const char* kSpecEventStream = R"({
 })";
 
 void codec_tests() {
+    // The standard fields must survive an IR document round trip, including
+    // an explicit zero in the cache-write retention breakdown.
+    {
+        auto wire = oxa::json::parse(R"({
+          "specVersion":"0.3.0","id":"r","model":"m",
+          "content":[
+            {"type":"thinking","thinking":"step","kind":"reasoning_text"},
+            {"type":"text","text":"answer","phase":"final_answer"},
+            {"type":"refusal","refusal":"no","phase":"commentary"}
+          ],
+          "stop_reason":"end_turn",
+          "usage":{"input_tokens":4,"output_tokens":2,
+            "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,
+              "cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}}}
+        })");
+        CHECK(wire.ok());
+        auto response = load_response(*wire);
+        CHECK(response.ok());
+        CHECK(oxa::json::structurally_equal(*wire, dump_response(*response)));
+    }
+    {
+        for (const auto* text : {
+                 R"({"type":"text","text":"x","phase":"draft"})",
+                 R"({"type":"refusal","refusal":"x","phase":3})",
+                 R"({"type":"thinking","thinking":"x","kind":"unknown"})"}) {
+            auto block = oxa::json::parse(text);
+            CHECK(block.ok());
+            CHECK(!load_block(*block).ok());
+        }
+    }
+    {
+        for (const auto* details : {
+                 R"({"cached_tokens":0,"cache_write_tokens":-1})",
+                 R"({"cached_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":true}})",
+                 R"({"cached_tokens":0,"cache_write_tokens_details":[]})",
+                 R"({"cache_write_tokens":1})"}) {
+            const std::string text = std::string(R"({"specVersion":"0.3.0","id":"r","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":)") + details + "}}";
+            auto wire = oxa::json::parse(text);
+            CHECK(wire.ok());
+            CHECK(!load_response(*wire).ok());
+        }
+    }
+    {
+        TextBlock invalid{"x"};
+        invalid.phase = "draft";
+        ToolResultBlock result{"call", {BlockHolder{invalid}}};
+        CHECK(!validate_block_standard_fields(result, "content[0]").ok());
+        invalid.phase = "commentary";
+        result.content[0].block = invalid;
+        CHECK(validate_block_standard_fields(result, "content[0]").ok());
+        CHECK(phase_omissions("content[0].phase", invalid.phase).size() == 1);
+        Usage usage;
+        usage.input_tokens_details = InputTokensDetails{0};
+        usage.input_tokens_details->cache_write_tokens = 0;
+        usage.input_tokens_details->cache_write_tokens_details = CacheWriteTokensDetails{};
+        CHECK(validate_usage(usage).ok());
+        CHECK(cache_write_usage_omissions(usage).size() == 2);
+        usage.input_tokens_details->cache_write_tokens_details->ttl_12h_tokens = -1;
+        CHECK(!validate_usage(usage).ok());
+    }
     auto req_parsed = oxa::json::parse(kSpecRequest);
     CHECK(req_parsed.ok());
     auto req_res = load_request(*req_parsed);

@@ -1015,6 +1015,8 @@ fn encode_request_blocks(
     let mut out = Vec::with_capacity(blocks.len());
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(block, &format!("{path}[{index}]"))
+            .map_err(|error| Error::new(format!("anthropic: {error}")))?;
         let (mut encoded, block_losses, mapped) = encode_request_block(
             block,
             &format!("{path}[{index}]"),
@@ -1067,6 +1069,7 @@ fn encode_request_block(
             text,
             citations,
             signature,
+            phase,
             ..
         } => {
             let (wire_cites, mut cite_losses) = if let Some(cites) = citations {
@@ -1075,6 +1078,10 @@ fn encode_request_block(
                 (None, Vec::new())
             };
             cite_losses.extend(part_signature_losses(signature, path));
+            cite_losses.extend(oxa_ir::phase_omissions(
+                &format!("{path}.phase"),
+                phase.as_deref(),
+            ));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_TEXT.to_string(),
@@ -1108,6 +1115,7 @@ fn encode_request_block(
         Block::Thinking {
             thinking,
             signature,
+            kind,
             ..
         } => {
             // An empty signature is absent (the Go zero-value convention), so
@@ -1140,7 +1148,7 @@ fn encode_request_block(
                     Some(resolved)
                 };
             }
-            let losses = if signature.is_none() {
+            let mut losses = if signature.is_none() {
                 vec![loss(
                     path,
                     "signature",
@@ -1150,6 +1158,10 @@ fn encode_request_block(
             } else {
                 Vec::new()
             };
+            losses.extend(oxa_ir::thinking_kind_omissions(
+                &format!("{path}.kind"),
+                kind.as_deref(),
+            ));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_THINKING.to_string(),
@@ -1678,9 +1690,14 @@ fn encode_tool_result_block(
                 native,
                 citations,
                 signature,
+                phase,
                 ..
             } => {
                 losses.extend(part_signature_losses(signature, &content_path));
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{content_path}.phase"),
+                    phase.as_deref(),
+                ));
                 if citations.as_ref().is_some_and(|c| !c.is_empty()) {
                     return Err(Error::new(format!(
                         "anthropic: {content_path}.citations: citations are not permitted in tool_result"
@@ -1782,6 +1799,8 @@ fn encode_tool_result_block(
 /// ("assistant") are rendered defaults and record no loss
 /// (vectors/README.md "From-ir rendering defaults").
 pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    oxa_ir::validate_usage(&resp.usage)
+        .map_err(|error| Error::new(format!("anthropic: {error}")))?;
     let mut out = Response {
         id: resp.id.clone(),
         kind: TYPE_MESSAGE.to_string(),
@@ -1795,10 +1814,18 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         }),
         ..Response::default()
     };
-    let mut losses = Vec::new();
+    let mut losses = oxa_ir::cache_write_usage_omissions(&resp.usage);
     for (index, block) in resp.content.iter().enumerate() {
-        let (encoded, block_losses, mapped) =
-            encode_response_block(block, &format!("content[{index}]"))?;
+        let block_path = format!("content[{index}]");
+        oxa_ir::validate_block_standard_fields(block, &block_path)
+            .map_err(|error| Error::new(format!("anthropic: {error}")))?;
+        if let Block::Refusal { phase, .. } = block {
+            losses.extend(oxa_ir::phase_omissions(
+                &format!("{block_path}.phase"),
+                phase.as_deref(),
+            ));
+        }
+        let (encoded, block_losses, mapped) = encode_response_block(block, &block_path)?;
         if mapped {
             out.content.push(encoded);
         }
@@ -1924,6 +1951,7 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
             text,
             citations,
             signature,
+            phase,
             ..
         } => {
             let (wire_cites, mut cite_losses) = if let Some(cites) = citations {
@@ -1932,6 +1960,10 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
                 (None, Vec::new())
             };
             cite_losses.extend(part_signature_losses(signature, path));
+            cite_losses.extend(oxa_ir::phase_omissions(
+                &format!("{path}.phase"),
+                phase.as_deref(),
+            ));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_TEXT.to_string(),
@@ -1965,6 +1997,7 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
         Block::Thinking {
             thinking,
             signature,
+            kind,
             ..
         } => {
             // An empty signature is absent (the Go zero-value convention), so
@@ -1972,7 +2005,7 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
             let signature = signature
                 .as_deref()
                 .filter(|signature| !signature.is_empty());
-            let losses = if signature.is_none() {
+            let mut losses = if signature.is_none() {
                 vec![loss(
                     path,
                     "signature",
@@ -1982,6 +2015,10 @@ fn encode_response_block(block: &Block, path: &str) -> Result<(BlockWire, Vec<Lo
             } else {
                 Vec::new()
             };
+            losses.extend(oxa_ir::thinking_kind_omissions(
+                &format!("{path}.kind"),
+                kind.as_deref(),
+            ));
             Ok((
                 BlockWire {
                     kind: BLOCK_TYPE_THINKING.to_string(),

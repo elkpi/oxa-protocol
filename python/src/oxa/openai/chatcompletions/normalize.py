@@ -7,6 +7,7 @@ from typing import Any
 
 import json
 from dataclasses import replace
+from oxa.ir.standard_fields import phase_omissions, thinking_kind_omissions, validate_block_standard_fields
 from oxa.ir.native import (
     NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
     PROMPT_CACHE_BREAKPOINT_LOSS_DETAIL,
@@ -558,6 +559,7 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
                         "content parts or tool_calls",
                     )
                 )
+            losses.extend(phase_omissions(f"{path}[{original_index}].phase", block.phase))
             p_dict: dict[str, Any] = {"type": CONTENT_PART_TYPE_TEXT, "text": block.text}
             pcb = openai_breakpoint(getattr(block, "native", ()))
             if pcb is not None:
@@ -746,6 +748,7 @@ def encode_assistant_message(
     losses: list[Loss] = []
 
     for index, block in enumerate(blocks):
+        validate_block_standard_fields(block, f"{path}[{index}]")
         if isinstance(block, TextBlock):
             text_chunks.append(block.text)
             if block.signature:
@@ -758,6 +761,7 @@ def encode_assistant_message(
                         "content parts or tool_calls",
                     )
                 )
+            losses.extend(phase_omissions(f"{path}[{index}].phase", block.phase))
             if block.citations:
                 has_anthropic = any(c.source != "openai" for c in block.citations)
                 has_openai = any(c.source == "openai" for c in block.citations)
@@ -818,6 +822,7 @@ def encode_assistant_message(
                         "Chat Completions reasoning_content has no signature field; the opaque signature is dropped",
                     )
                 )
+            losses.extend(thinking_kind_omissions(f"{path}[{index}].kind", block.kind))
         elif isinstance(block, ToolUseBlock):
             call: dict[str, Any] = {"id": block.id, "type": TOOL_TYPE_FUNCTION, "function": {"name": block.name, "arguments": block.input}}
             if block.signature:
@@ -886,6 +891,7 @@ def encode_assistant_message(
                 )
             )
         elif isinstance(block, RefusalBlock):
+            losses.extend(phase_omissions(f"{path}[{index}].phase", block.phase))
             if refusal_val is None:
                 refusal_val = block.refusal
                 if block.category:
@@ -957,6 +963,7 @@ def encode_tool_result(block: Block, path: str) -> tuple[dict[str, Any], list[Lo
                         "content parts or tool_calls",
                     )
                 )
+            losses.extend(phase_omissions(f"{path}.content[{index}].phase", inner.phase))
         elif isinstance(inner, AudioBlock):
             losses.append(
                 loss(
@@ -1003,6 +1010,7 @@ def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[
     for index, inner in enumerate(block.output or []):
         if isinstance(inner, TextBlock):
             content_parts.append({"type": CONTENT_PART_TYPE_TEXT, "text": inner.text})
+            losses.extend(phase_omissions(f"{path}.output[{index}].phase", inner.phase))
         elif isinstance(inner, ImageBlock):
             part, img_loss = encode_image_block(inner.media_type, inner.data, inner.url, f"{path}.output[{index}]")
             if img_loss is not None:

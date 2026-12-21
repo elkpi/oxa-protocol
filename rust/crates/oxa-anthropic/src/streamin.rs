@@ -221,6 +221,7 @@ impl StreamDecoder {
                             thinking: thinking.to_string(),
                             signature: block.signature.clone(),
                             native: Vec::new(),
+                            kind: None,
                         },
                     }]);
                 }
@@ -287,6 +288,7 @@ impl StreamDecoder {
                         citations: cites,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                 }])
             }
@@ -540,19 +542,27 @@ impl StreamDecoder {
                 };
                 let (stop, stop_loss) =
                     decode_stop_reason(delta.stop_reason.as_deref().unwrap_or(""))?;
-                if let Some(l) = stop_loss {
-                    self.losses.push(l);
-                }
-                self.stop = Some(stop);
-                self.stop_seq = delta.stop_sequence.clone();
-                if let Some(usage) = &ev.usage {
-                    self.usage = Usage {
+                let usage = if let Some(usage) = &ev.usage {
+                    let parsed = Usage {
                         input_tokens: usage.input_tokens,
                         output_tokens: usage.output_tokens,
                         cache_creation_input_tokens: usage.cache_creation_input_tokens,
                         cache_read_input_tokens: usage.cache_read_input_tokens,
                         ..Usage::default()
                     };
+                    oxa_ir::validate_usage(&parsed)
+                        .map_err(|error| Error::new(format!("anthropic: {error}")))?;
+                    Some(parsed)
+                } else {
+                    None
+                };
+                if let Some(l) = stop_loss {
+                    self.losses.push(l);
+                }
+                self.stop = Some(stop);
+                self.stop_seq = delta.stop_sequence.clone();
+                if let Some(usage) = usage {
+                    self.usage = usage;
                 }
                 self.delta_seen = true;
                 Ok(Vec::new())

@@ -36,7 +36,15 @@ type Usage struct {
 
 // InputTokensDetails carries fine-grained breakdown of input tokens.
 type InputTokensDetails struct {
-	CachedTokens *int64
+	CachedTokens            *int64
+	CacheWriteTokens        *int64
+	CacheWriteTokensDetails *CacheWriteTokensDetails
+}
+
+// CacheWriteTokensDetails carries the TTL breakdown of cache-write tokens.
+type CacheWriteTokensDetails struct {
+	TTL30mTokens *int64
+	TTL12hTokens *int64
 }
 
 // OutputTokensDetails carries fine-grained breakdown of output tokens.

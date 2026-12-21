@@ -51,6 +51,13 @@ from oxa.ir.native import (
     validate_native_request,
 )
 from oxa.ir.native import PROMPT_CACHE_BREAKPOINT_LOSS_DETAIL
+from oxa.ir.standard_fields import (
+    cache_write_usage_omissions,
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
 from oxa.ir import (
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
@@ -93,7 +100,6 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
     request_signature_ref,
 )
 from oxa.ir import (
@@ -590,9 +596,11 @@ def encode_request_blocks(
     out: list[dict[str, Any]] = []
     losses: list[Loss] = []
     for index, block in enumerate(blocks):
+        block_path = f"{path}[{index}]"
+        validate_block_standard_fields(block, block_path)
         encoded, b_losses, mapped = encode_request_block(
             block,
-            f"{path}[{index}]",
+            block_path,
             signature_gate=signature_gate,
             message_index=message_index,
             block_index=index,
@@ -638,6 +646,7 @@ def encode_request_block(
                     "Anthropic carries no signature field on text or tool_use blocks",
                 )
             )
+        losses.extend(phase_omissions(f"{path}.phase", block.phase))
         encoded = {"type": BLOCK_TYPE_TEXT, "text": block.text}
         if block.citations:
             has_openai = any(c.source == "openai" for c in block.citations)
@@ -705,6 +714,7 @@ def encode_request_block(
                     "unsigned thinking block; Anthropic may reject on replay",
                 )
             )
+        losses.extend(thinking_kind_omissions(f"{path}.kind", block.kind))
         encoded = {"type": BLOCK_TYPE_THINKING, "thinking": block.thinking}
         if signature is not None:
             encoded["signature"] = signature
@@ -793,6 +803,9 @@ def encode_request_block(
             wire_content: list[dict[str, Any]] = []
             for i, inner in enumerate(block.output or []):
                 if isinstance(inner, TextBlock):
+                    losses.extend(
+                        phase_omissions(f"{path}.output[{i}].phase", inner.phase)
+                    )
                     item: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": inner.text}
                     cc = get_block_cache_control(inner.native)
                     if cc is not None:
@@ -1092,6 +1105,7 @@ def encode_tool_result_block(
                         "Anthropic carries no signature field on text or tool_use blocks",
                     )
                 )
+            losses.extend(phase_omissions(f"{content_path}.phase", inner.phase))
             item: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": inner.text}
             cc = get_block_cache_control(inner.native)
             if cc is not None:
@@ -1165,6 +1179,7 @@ def encode_response(
     if table is not None:
         model = table.map(model)
 
+    validate_usage(resp.usage)
     usage: dict[str, Any] = {
         "input_tokens": resp.usage.input_tokens,
         "output_tokens": resp.usage.output_tokens,
@@ -1183,9 +1198,13 @@ def encode_response(
         "usage": usage,
     }
 
-    losses: list[Loss] = []
+    losses: list[Loss] = cache_write_usage_omissions(resp.usage)
     for index, block in enumerate(resp.content):
-        encoded, b_losses, mapped = encode_response_block(block, f"content[{index}]")
+        block_path = f"content[{index}]"
+        validate_block_standard_fields(block, block_path)
+        if isinstance(block, RefusalBlock):
+            losses.extend(phase_omissions(f"{block_path}.phase", block.phase))
+        encoded, b_losses, mapped = encode_response_block(block, block_path)
         if mapped and encoded is not None:
             out["content"].append(encoded)
         losses.extend(b_losses)
@@ -1245,6 +1264,7 @@ def encode_response_block(
                     "Anthropic carries no signature field on text or tool_use blocks",
                 )
             )
+        losses.extend(phase_omissions(f"{path}.phase", block.phase))
         if block.citations:
             has_openai = any(c.source == "openai" for c in block.citations)
             if has_openai:
@@ -1290,6 +1310,7 @@ def encode_response_block(
                     "unsigned thinking block; Anthropic may reject on replay",
                 )
             )
+        losses.extend(thinking_kind_omissions(f"{path}.kind", block.kind))
         encoded = {"type": BLOCK_TYPE_THINKING, "thinking": block.thinking}
         if signature is not None:
             encoded["signature"] = signature

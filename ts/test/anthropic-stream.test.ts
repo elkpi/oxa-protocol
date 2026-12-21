@@ -500,11 +500,16 @@ test("keeps supplied thinking deltas and forwards cache usage", () => {
     encoder.Apply({ type: "message_done" }),
   ].flatMap(({ value }) => value);
 
-  assert.deepEqual(actual.slice(1, 5), [
+  assert.deepEqual(actual.slice(1, 6), [
     {
       type: "content_block_start",
       index: 0,
       content_block: { type: "thinking" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "thinking_delta", thinking: "Intro." },
     },
     {
       type: "content_block_delta",

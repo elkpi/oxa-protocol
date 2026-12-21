@@ -257,7 +257,7 @@ func (d *StreamDecoder) scrubStreamTypes(root *rawJSONNode, raw []byte) ([]byte,
 var (
 	topLevelMembers   = map[string]bool{"id": true, "object": true, "created": true, "model": true, "choices": true, "usage": true}
 	usageMembers      = map[string]bool{"prompt_tokens": true, "completion_tokens": true, "total_tokens": true, "prompt_tokens_details": true, "completion_tokens_details": true}
-	promptDetails     = map[string]bool{"cached_tokens": true}
+	promptDetails     = map[string]bool{"cached_tokens": true, "cache_write_tokens": true}
 	completionDetails = map[string]bool{"reasoning_tokens": true}
 	choiceMembers     = map[string]bool{"index": true, "delta": true, "finish_reason": true}
 	deltaMembers      = map[string]bool{"role": true, "content": true, "reasoning_content": true, "tool_calls": true}
@@ -869,7 +869,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			schema.fields["choices"] = &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(ChoiceDelta{}), seen)}
 			markStandardResponseMembers(schema, "service_tier", "system_fingerprint")
 		case reflect.TypeOf(PromptTokensDetailsWire{}):
-			markStandardResponseMembers(schema, "audio_tokens", "cache_write_tokens", "image_tokens", "text_tokens")
+			markStandardResponseMembers(schema, "audio_tokens", "image_tokens", "text_tokens")
 		case reflect.TypeOf(CompletionTokensDetailsWire{}):
 			markStandardResponseMembers(schema, "accepted_prediction_tokens", "audio_tokens", "rejected_prediction_tokens", "text_tokens")
 		}

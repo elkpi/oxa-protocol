@@ -1,7 +1,10 @@
 import { OxaError } from "../../error.js";
 import {
+  cacheWriteUsageOmissions,
+  maxUsageTokens,
   parseUsageInteger,
   responseSignatureBindings,
+  validateUsage,
   type Block,
   type ConversionResultWithSignatureBindings,
   type Response,
@@ -9,6 +12,7 @@ import {
   type Usage,
 } from "../../ir/index.js";
 import {
+  integer,
   isJsonArray,
   isJsonNumber,
   type JsonObject,
@@ -53,6 +57,15 @@ export function decodeUsage(
   const candidates = count("candidatesTokenCount");
   const thoughts = count("thoughtsTokenCount");
   const cached = count("cachedContentTokenCount");
+  // Present totalTokenCount must still be a non-negative integer even though
+  // the IR derives its own total (N-GM-34).
+  void count("totalTokenCount");
+  const outputTokens = candidates + thoughts;
+  if (outputTokens > maxUsageTokens)
+    throw new OxaError(
+      "type-violation",
+      "gemini: usageMetadata candidatesTokenCount + thoughtsTokenCount exceeds int64",
+    );
   const losses: Loss[] = [];
   for (const key of Object.keys(usage))
     if (
@@ -70,18 +83,50 @@ export function decodeUsage(
         reason: "unmapped-field",
         detail: `Gemini usage field ${key} has no IR equivalent`,
       });
+  const decoded: Usage = {
+    input_tokens: input,
+    output_tokens: outputTokens,
+    ...(usage.cachedContentTokenCount === undefined
+      ? {}
+      : { input_tokens_details: { cached_tokens: cached } }),
+    ...(usage.thoughtsTokenCount === undefined
+      ? {}
+      : { output_tokens_details: { reasoning_tokens: thoughts } }),
+  };
+  validateUsage(decoded);
+  return { value: decoded, losses };
+}
+
+/** Encode IR usage into Gemini cumulative usageMetadata (N-GM-37). */
+export function encodeUsage(
+  value: Usage,
+  fail: (message: string) => never = (message) => {
+    throw new OxaError("type-violation", `gemini: ${message}`);
+  },
+): ConversionResult<JsonObject> {
+  validateUsage(value);
+  const reasoning = value.output_tokens_details?.reasoning_tokens ?? 0n;
+  if (reasoning > value.output_tokens)
+    return fail("reasoning tokens exceed output tokens");
+  const total = value.input_tokens + value.output_tokens;
+  if (total > maxUsageTokens) return fail("usage total exceeds int64");
   return {
     value: {
-      input_tokens: input,
-      output_tokens: candidates + thoughts,
-      ...(usage.cachedContentTokenCount === undefined
+      promptTokenCount: integer(value.input_tokens),
+      candidatesTokenCount: integer(value.output_tokens - reasoning),
+      totalTokenCount: integer(total),
+      ...(value.input_tokens_details === undefined
         ? {}
-        : { input_tokens_details: { cached_tokens: cached } }),
-      ...(usage.thoughtsTokenCount === undefined
+        : {
+            cachedContentTokenCount: integer(
+              value.input_tokens_details.cached_tokens,
+            ),
+          }),
+      ...(value.output_tokens_details === undefined
         ? {}
-        : { output_tokens_details: { reasoning_tokens: thoughts } }),
+        : { thoughtsTokenCount: integer(reasoning) }),
     },
-    losses,
+    losses: cacheWriteUsageOmissions(value),
   };
 }
 

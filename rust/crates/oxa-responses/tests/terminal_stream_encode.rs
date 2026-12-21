@@ -196,6 +196,7 @@ fn terminal_rejection_does_not_shift_later_loss_ordinals() {
                     logprobs: None,
                     signature: Some("sig".to_string()),
                     native: Vec::new(),
+                    phase: None,
                 },
             })
             .unwrap();

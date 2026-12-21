@@ -215,7 +215,7 @@ P1 不把日期版本互相映射，也不把 preview 接成正式版。每个 t
 
 ### 传输差异待核
 
-Responses WebSocket 的连接、握手、`response.create`、lane 和重连不进 oxa。已有调研认为每个 response 的服务端事件复用 Responses 流式模型（`docs/research/docs/research/openai-responses-websocket.md`）。
+Responses WebSocket 的连接、握手、`response.create`、lane 和重连不进 oxa。已有调研认为每个 response 的服务端事件复用 Responses 流式模型（`docs/research/openai-responses-websocket.md`）。
 
 这次 reference 额外点了两处名字，但没打开独立 WebSocket 事件页，所以不标 P1：
 
@@ -253,7 +253,7 @@ Responses WebSocket 的连接、握手、`response.create`、lane 和重连不�
 
 对照的是当前 main 的规格 **2.5.1**（IR contract **0.2.0**，`spec/README.md`）。仓库侧「已支持」只看规格正文。语言实现谁没跟上规格，不进这份清单。唯一例外是文内那条 P0：规格没写、Go 已经在报的 loss，并给出文件路径。
 
-上次清单是 `docs/research/docs/research/protocol-gaps.md`，对照的是规格 2.4.13。那份 P1 里已经在 2.5.0 接通的，本轮不再当成缺口。
+上次清单是 `docs/research/protocol-gaps.md`，对照的是规格 2.4.13。那份 P1 里已经在 2.5.0 接通的，本轮不再当成缺口。
 
 判定只收 wire：请求/响应 JSON、SSE/WebSocket 事件、会改变消息形状的 beta header。产品模式、CLI、运行时策略、模型能力、定价、限流、HTTP 客户端、鉴权、重试、路由、工具执行、Realtime 传输本身，都不算缺口。
 
@@ -370,7 +370,7 @@ Go 已经在报，本轮只核对了 Go：
 | `safeguards_classifier` | 本轮打开的官方页没有这个字段名。Claude Code 文档把审查者叫 classifier。发布说明写 Claude Fable 5 的 safety classifiers 会拒绝请求；那在 Messages 上是已接通的 refusal / `stop_details`，不是新字段。 | 没有可转换的 wire 字段就不进。没读完的协议页见第 2 节，不把「没核完」写成「不存在」。 |
 | Codex reviewer / Agents `review` | approvals 页原句：Set the session’s `review` field。`"auto_review"`：Automatically approve or deny supported requests based on the action’s risks and the user’s instructions in the conversation。`"none"`：Automatic review is not applied。省略则为 `"none"`。创建示例是 `client.beta.agents.sessions.create({..., review: "auto_review"})`，路径是 `/v1/agents/sessions`。同一页：Automatic review brings the “Approve for me” functionality of the Codex harness to your agents。Setting `review` alone does not configure sandboxing。Automatic review does not change the environment’s network restrictions。 | 不是 CC / Responses / Messages 的字段。批准或拒绝工具副作用是执行器。Responses create 参数表没有 `review`。https://developers.openai.com/api/docs/guides/agents-api/sessions/approvals |
 | Codex Code Review 产品与 app-server | 官方博客把自定义 review 规则放在 Codex 产品上，并提到 app-server 通知 `rawResponseItem/completed` 不应改名。本轮没打开该协议的完整事件表。 | 产品/运行时协议，不是三张脸的响应事件。在事件表读完之前，不把它报成 Responses 流式缺口。https://developers.openai.com/blog/custom-code-review-rules-for-codex |
-| Responses WebSocket 传输、Realtime | 已有调研：WebSocket mode 每个 response 的服务端事件复用 Responses 流式模型；连接、`response.create`、`response.steer`、lane 不是 oxa 的事。Realtime 是另一套协议。 | 传输层与第四张脸。见 `docs/research/docs/research/openai-responses-websocket.md`。 |
+| Responses WebSocket 传输、Realtime | 已有调研：WebSocket mode 每个 response 的服务端事件复用 Responses 流式模型；连接、`response.create`、`response.steer`、lane 不是 oxa 的事。Realtime 是另一套协议。 | 传输层与第四张脸。见 `docs/research/openai-responses-websocket.md`。 |
 | HTTP 客户端、鉴权、重试、路由、模型能力表、定价、限流、SDK 便捷属性 | 项目契约已排除。Responses 顶层 `output_text`、SDK 的 `messages.thread()` helper 属于调用方便捷，不是另一套 wire。 | 不进转换层。 |
 
 Messages 的 `tool_choice` 取值 `"auto"` 继续按现有工具选择映射，不要和上面的 auto mode 合并。
@@ -396,7 +396,7 @@ Messages 的 `tool_choice` 取值 `"auto"` 继续按现有工具选择映射，�
 
 对照的是当前 main 的规格 **3.2.0**（IR contract **0.3.0**，`spec/README.md`）。「已支持」只看规格正文；实现只用来核对规格已经写明的丢弃是否真的发生。语言之间谁没跟上规格，不进这份清单。
 
-上一份缺口清单是 `docs/research/docs/research/protocol-gaps.md`，对照的是规格 2.5.1。那份里已经在 2.5.2–3.2.0 接通的，本轮不再当成缺口。
+上一份缺口清单是 `docs/research/protocol-gaps.md`，对照的是规格 2.5.1。那份里已经在 2.5.2–3.2.0 接通的，本轮不再当成缺口。
 
 判定沿用上次：只收 wire（请求/响应 JSON、SSE 事件、会改变消息形状的 beta header）。产品模式、CLI、运行时策略、模型能力、定价、限流、HTTP 客户端、鉴权、重试、路由、工具执行、Realtime / Live 传输本身，都不算缺口。一个特性只有在至少一张脸的 wire 上出现，并且转换时会丢信息，才算缺口。两张脸有、第三张没有：缺的那张脸记有序 loss，不造假字段。
 

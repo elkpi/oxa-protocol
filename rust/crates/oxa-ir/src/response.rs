@@ -51,6 +51,37 @@ pub enum StopReason {
 pub struct InputTokensDetails {
     #[serde(rename = "cached_tokens")]
     pub cached_tokens: i64,
+    /// Input tokens written to the prompt cache (since 4.2.0).
+    #[serde(
+        rename = "cache_write_tokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_tokens: Option<i64>,
+    /// Cache-write retention breakdown (since 4.2.0).
+    #[serde(
+        rename = "cache_write_tokens_details",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_tokens_details: Option<CacheWriteTokensDetails>,
+}
+
+/// TTL breakdown of cache-write input tokens (spec/01 §4.2, since 4.2.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheWriteTokensDetails {
+    #[serde(
+        rename = "ttl_30m_tokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ttl_30m_tokens: Option<i64>,
+    #[serde(
+        rename = "ttl_12h_tokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ttl_12h_tokens: Option<i64>,
 }
 
 /// Fine-grained output token usage (spec/01 §4.2).

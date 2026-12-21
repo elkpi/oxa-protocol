@@ -1,0 +1,14 @@
+{
+  "name": "responses.nonstream.message-phase-unknown-loss-response-to-ir",
+  "description": "An unknown message phase value is dropped with an unmapped-value loss while the message content still converts (spec/11 N-R-13 extension, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","phase":"draft","content":[{"type":"output_text","text":"A","annotations":[]}]}]},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+  "expected_losses": [
+    {"path":"output[0].phase","field":"phase","reason":"unmapped-value"}
+  ],
+  "tags": ["response", "message-phase", "loss", "n-r-13"]
+}

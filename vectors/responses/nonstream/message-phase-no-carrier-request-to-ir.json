@@ -1,0 +1,54 @@
+{
+  "name": "responses.nonstream.message-phase-no-carrier-request-to-ir",
+  "description": "A recognized phase on a message item with only image content has no IR carrier and records an unmapped-field loss (spec/11 N-R-13a, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "m",
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "phase": "final_answer",
+        "content": [
+          {
+            "type": "input_image",
+            "image_url": "https://example.test/i.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "image",
+            "url": "https://example.test/i.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[0].phase",
+      "field": "phase",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "request",
+    "message-phase",
+    "loss",
+    "n-r-13"
+  ]
+}

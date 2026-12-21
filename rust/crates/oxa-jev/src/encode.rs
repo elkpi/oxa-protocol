@@ -161,7 +161,22 @@ fn state_from_ir(
         .collect();
     let mut losses = Vec::new();
     for (index, message) in request.messages.iter().enumerate() {
+        for (block_index, block) in message.content.iter().enumerate() {
+            oxa_ir::validate_block_standard_fields(
+                block,
+                &format!("messages[{index}].content[{block_index}]"),
+            )
+            .map_err(|error| Error::new(format!("jev: {error}")))?;
+        }
         if message.role == oxa_ir::Role::User && is_derived_question_rendering(message, &expected) {
+            for (block_index, block) in message.content.iter().enumerate() {
+                if let Block::Text { phase, .. } = block {
+                    losses.extend(oxa_ir::phase_omissions(
+                        &format!("messages[{index}].content[{block_index}].phase"),
+                        phase.as_deref(),
+                    ));
+                }
+            }
             continue;
         }
         losses.push(Loss {
@@ -435,12 +450,18 @@ pub fn encode_response(
     response: &IrResponse,
     config: &Config,
 ) -> Result<(WireResponse, Vec<Loss>), Error> {
+    oxa_ir::validate_usage(&response.usage).map_err(|error| Error::new(format!("jev: {error}")))?;
     let mut losses = Vec::new();
     let mut texts: Vec<&str> = Vec::new();
     for (index, block) in response.content.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(block, &format!("content[{index}]"))
+            .map_err(|error| Error::new(format!("jev: {error}")))?;
         match block {
             Block::Text {
-                text, signature, ..
+                text,
+                signature,
+                phase,
+                ..
             } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                     losses.push(Loss {
@@ -450,6 +471,10 @@ pub fn encode_response(
                         detail: "Jev answers carry no text signature".to_owned(),
                     });
                 }
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("content[{index}].phase"),
+                    phase.as_deref(),
+                ));
                 texts.push(text);
             }
             _other => losses.push(Loss {

@@ -10,15 +10,16 @@ use oxa_ir::{
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::normalize::{encode_assistant_message, encode_tool_choice, encode_user_message, loss};
+use crate::normalize::{
+    ReasoningBuilder, encode_assistant_message, encode_tool_choice, encode_user_message, loss,
+};
 use crate::types::{
     ContentValue, ERROR_CODE_REFUSAL, ErrorWire, INCOMPLETE_REASON_MAX_OUTPUT_TOKENS,
     ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT, ITEM_TYPE_FUNCTION_CALL,
-    ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, IncompleteWire, Input, InputItem,
-    InputTokenDetailsWire, OBJECT_RESPONSE, OutputItem, OutputPart, OutputTokenDetailsWire,
-    OutputValue, PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT, ROLE_ASSISTANT, ROLE_USER, Request,
-    Response, STATUS_COMPLETED, STATUS_FAILED, STATUS_INCOMPLETE, TOOL_TYPE_CUSTOM,
-    TOOL_TYPE_FUNCTION, TextParams, ToolDef, UsageWire,
+    ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, IncompleteWire, Input, InputItem, OBJECT_RESPONSE,
+    OutputItem, OutputPart, OutputValue, PART_TYPE_INPUT_TEXT, PART_TYPE_OUTPUT_TEXT,
+    ROLE_ASSISTANT, ROLE_USER, Request, Response, STATUS_COMPLETED, STATUS_FAILED,
+    STATUS_INCOMPLETE, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION, TextParams, ToolDef,
 };
 
 /// [`encode_request`] with strict schema handling (spec/24 N-SC-2). A refusal
@@ -435,7 +436,7 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                         &mut items,
                         &mut losses,
                         config.official_audio_output,
-                    );
+                    )?;
                 }
                 append_tool_groups(req, index, pos as isize, &mut items, &mut losses)?;
                 start = pos;
@@ -450,13 +451,14 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
                 &mut items,
                 &mut losses,
                 config.official_audio_output,
-            );
+            )?;
         }
         append_compaction_items(&mut items, req, index as isize);
     }
     if req.system.is_empty()
         && let [item] = items.as_slice()
         && item.role == ROLE_USER
+        && item.phase.as_deref().is_none_or(str::is_empty)
         && let Some(ContentValue::Text(text)) = &item.content
     {
         out.input = Input::Text(text.clone());
@@ -603,27 +605,24 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
 /// Converts an IR response to a Responses wire response (IR → face). Envelope
 /// fields absent from the IR use N-R-12's documented defaults without loss.
 pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
-    validate_usage(&resp.usage)?;
-    let total_tokens = resp
-        .usage
-        .input_tokens
-        .checked_add(resp.usage.output_tokens)
-        .ok_or_else(|| Error::new("responses: derived total_tokens exceeds int64"))?;
     let mut losses = Vec::new();
     let mut reasoning = ReasoningBuilder::new();
-    let mut text_parts: Vec<OutputPart> = Vec::new();
+    let mut message_groups: Vec<crate::standard_fields::PhaseRun<OutputPart>> = Vec::new();
     let mut calls = Vec::new();
     let mut apc_index = 0usize;
     let mut apco_index = 0usize;
     let mut refusal_msg = None;
     let mut compaction_items: Vec<OutputItem> = Vec::new();
     for (index, block) in resp.content.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(block, &format!("content[{index}]"))
+            .map_err(|error| Error::new(format!("responses: {error}")))?;
         match block {
             Block::Text {
                 text: value,
                 citations,
                 logprobs,
                 signature,
+                phase,
                 ..
             } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
@@ -672,15 +671,19 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                         ));
                     }
                 }
-                text_parts.push(OutputPart {
-                    kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-                    text: value.clone(),
-                    annotations: part_annotations,
-                    logprobs: logprobs
-                        .as_ref()
-                        .and_then(|text| serde_json::from_str(text).ok()),
-                    ..Default::default()
-                });
+                crate::standard_fields::append_phase_run(
+                    &mut message_groups,
+                    phase.as_deref().unwrap_or(""),
+                    OutputPart {
+                        kind: PART_TYPE_OUTPUT_TEXT.to_string(),
+                        text: value.clone(),
+                        annotations: part_annotations,
+                        logprobs: logprobs
+                            .as_ref()
+                            .and_then(|text| serde_json::from_str(text).ok()),
+                        ..Default::default()
+                    },
+                );
             }
             Block::Compaction { .. } => losses.push(loss(
                 format!("content[{index}]"),
@@ -707,14 +710,13 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
             Block::Thinking {
                 thinking,
                 signature,
+                kind,
                 ..
             } => {
-                reasoning.add_thinking(OutputPart {
-                    kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-                    text: thinking.clone(),
-                    annotations: Vec::new(),
-                    ..Default::default()
-                });
+                reasoning.add_thinking(crate::standard_fields::thinking_part(
+                    kind.as_deref(),
+                    thinking,
+                ));
                 if signature
                     .as_deref()
                     .is_some_and(|signature| !signature.is_empty())
@@ -894,7 +896,10 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                 "this IR block cannot be rendered in a Responses output item",
             )),
             Block::Refusal {
-                refusal, category, ..
+                refusal,
+                category,
+                phase,
+                ..
             } => {
                 if category.is_some() {
                     losses.push(loss(
@@ -904,11 +909,15 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                         "Anthropic refusal category has no Responses equivalent",
                     ));
                 }
-                text_parts.push(OutputPart {
-                    kind: "refusal".to_string(),
-                    refusal: Some(refusal.clone()),
-                    ..OutputPart::default()
-                });
+                crate::standard_fields::append_phase_run(
+                    &mut message_groups,
+                    phase.as_deref().unwrap_or(""),
+                    OutputPart {
+                        kind: "refusal".to_string(),
+                        refusal: Some(refusal.clone()),
+                        ..OutputPart::default()
+                    },
+                );
                 if refusal_msg.is_none() {
                     refusal_msg = Some(refusal.clone());
                 }
@@ -922,27 +931,32 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         }
     }
     let mut output = calls;
-    if !text_parts.is_empty() || (resp.content.is_empty() && reasoning.items.is_empty()) {
-        output.insert(
-            0,
-            OutputItem {
+    if !message_groups.is_empty() || (resp.content.is_empty() && reasoning.items.is_empty()) {
+        if message_groups.is_empty() {
+            message_groups.push(crate::standard_fields::PhaseRun {
+                phase: String::new(),
+                items: vec![OutputPart {
+                    kind: PART_TYPE_OUTPUT_TEXT.to_string(),
+                    text: String::new(),
+                    annotations: Vec::new(),
+                    ..Default::default()
+                }],
+            });
+        }
+        let mut message_items = Vec::with_capacity(message_groups.len());
+        for (n, group) in message_groups.into_iter().enumerate() {
+            message_items.push(OutputItem {
                 kind: ITEM_TYPE_MESSAGE.to_string(),
-                id: "msg_abc123".to_string(),
+                id: format!("msg_abc{}", 123 + 333 * n),
                 status: STATUS_COMPLETED.to_string(),
                 role: ROLE_ASSISTANT.to_string(),
-                content: if text_parts.is_empty() {
-                    vec![OutputPart {
-                        kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-                        text: String::new(),
-                        annotations: Vec::new(),
-                        ..Default::default()
-                    }]
-                } else {
-                    text_parts
-                },
+                content: group.items,
+                phase: crate::standard_fields::phase_ptr(&group.phase),
                 ..OutputItem::default()
-            },
-        );
+            });
+        }
+        message_items.extend(output);
+        output = message_items;
     }
     for (n, item) in reasoning.items.into_iter().enumerate().rev() {
         output.insert(
@@ -951,6 +965,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                 kind: ITEM_TYPE_REASONING.to_string(),
                 id: format!("rs_abc{}", 123 + n),
                 summary: item.summary,
+                content: item.content,
                 encrypted_content: item.cipher.unwrap_or_default(),
                 ..OutputItem::default()
             },
@@ -991,6 +1006,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
             ));
         }
     };
+    let usage = crate::standard_fields::encode_usage(&resp.usage)?;
     Ok((
         Response {
             id: resp.id.clone(),
@@ -998,21 +1014,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
             status,
             model: config.map_model(&resp.model),
             output,
-            usage: Some(UsageWire {
-                input_tokens: resp.usage.input_tokens,
-                output_tokens: resp.usage.output_tokens,
-                total_tokens,
-                input_token_details: resp.usage.input_tokens_details.map(|details| {
-                    InputTokenDetailsWire {
-                        cached_tokens: details.cached_tokens,
-                    }
-                }),
-                output_token_details: resp.usage.output_tokens_details.map(|details| {
-                    OutputTokenDetailsWire {
-                        reasoning_tokens: details.reasoning_tokens,
-                    }
-                }),
-            }),
+            usage: Some(usage),
             incomplete_details,
             error,
         },
@@ -1276,7 +1278,7 @@ fn encode_message_segment(
     items: &mut Vec<InputItem>,
     losses: &mut Vec<Loss>,
     official_audio_output: bool,
-) {
+) -> Result<(), Error> {
     let segment = oxa_ir::Message {
         role: message.role,
         content: message.content[start..end].to_vec(),
@@ -1287,13 +1289,14 @@ fn encode_message_segment(
             &format!("messages[{index}]"),
             start,
             official_audio_output,
-        ),
+        )?,
         oxa_ir::Role::Assistant => {
-            encode_assistant_message(&segment.content, &format!("messages[{index}].content"))
+            encode_assistant_message(&segment.content, &format!("messages[{index}].content"))?
         }
     };
     items.extend(output);
     losses.extend(new_losses);
+    Ok(())
 }
 
 fn append_tool_groups(
@@ -1516,11 +1519,17 @@ fn encode_custom_output(
             let mut parts = Vec::new();
             for (i, b) in blocks.iter().enumerate() {
                 match b {
-                    Block::Text { text, .. } => parts.push(crate::types::ContentPart {
-                        kind: PART_TYPE_INPUT_TEXT.to_string(),
-                        text: text.clone(),
-                        ..Default::default()
-                    }),
+                    Block::Text { text, phase, .. } => {
+                        parts.push(crate::types::ContentPart {
+                            kind: PART_TYPE_INPUT_TEXT.to_string(),
+                            text: text.clone(),
+                            ..Default::default()
+                        });
+                        losses.extend(oxa_ir::phase_omissions(
+                            &format!("{path}.output[{i}].phase"),
+                            phase.as_deref(),
+                        ));
+                    }
                     Block::Image {
                         media_type,
                         data,
@@ -1548,38 +1557,10 @@ fn encode_custom_output(
     }
 }
 
+/// Responses-flavored wrapper over the shared IR usage invariants (spec/01
+/// §4.2); the face prefix keeps encoder error messages consistent.
 fn validate_usage(usage: &Usage) -> Result<(), Error> {
-    for (path, value) in [
-        ("usage.input_tokens", Some(usage.input_tokens)),
-        ("usage.output_tokens", Some(usage.output_tokens)),
-        (
-            "usage.cache_read_input_tokens",
-            usage.cache_read_input_tokens,
-        ),
-        (
-            "usage.cache_creation_input_tokens",
-            usage.cache_creation_input_tokens,
-        ),
-        (
-            "usage.input_tokens_details.cached_tokens",
-            usage
-                .input_tokens_details
-                .map(|details| details.cached_tokens),
-        ),
-        (
-            "usage.output_tokens_details.reasoning_tokens",
-            usage
-                .output_tokens_details
-                .map(|details| details.reasoning_tokens),
-        ),
-    ] {
-        if value.is_some_and(|value| value < 0) {
-            return Err(Error::new(format!(
-                "responses: {path} must be non-negative"
-            )));
-        }
-    }
-    Ok(())
+    oxa_ir::validate_usage(usage).map_err(|error| Error::new(format!("responses: {error}")))
 }
 
 fn system_block_breakpoint(block: &oxa_ir::SystemBlock) -> Option<serde_json::Value> {
@@ -1669,64 +1650,4 @@ fn encode_system_instructions(
         index += 1;
     }
     (instructions, items)
-}
-
-struct ReasoningItem {
-    summary: Vec<OutputPart>,
-    cipher: Option<String>,
-}
-
-struct ReasoningBuilder {
-    items: Vec<ReasoningItem>,
-    cur: Option<usize>,
-}
-
-impl ReasoningBuilder {
-    fn new() -> Self {
-        Self {
-            items: Vec::new(),
-            cur: None,
-        }
-    }
-
-    fn add_thinking(&mut self, part: OutputPart) {
-        if let Some(idx) = self.cur
-            && self.items[idx].cipher.is_some()
-        {
-            self.cur = None;
-        }
-        let idx = match self.cur {
-            Some(i) => i,
-            None => {
-                self.items.push(ReasoningItem {
-                    summary: Vec::new(),
-                    cipher: None,
-                });
-                let i = self.items.len() - 1;
-                self.cur = Some(i);
-                i
-            }
-        };
-        self.items[idx].summary.push(part);
-    }
-
-    fn add_cipher(&mut self, cipher: String) {
-        if let Some(idx) = self.cur
-            && self.items[idx].cipher.is_some()
-        {
-            self.cur = None;
-        }
-        let idx = match self.cur {
-            Some(i) => i,
-            None => {
-                self.items.push(ReasoningItem {
-                    summary: Vec::new(),
-                    cipher: None,
-                });
-                self.items.len() - 1
-            }
-        };
-        self.items[idx].cipher = Some(cipher);
-        self.cur = None;
-    }
 }

@@ -11,6 +11,7 @@ fn text_block() -> Block {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     }
 }
 
@@ -179,7 +180,11 @@ fn validate_usage_rejects_negative_counts_and_details() {
     );
     assert!(
         validate_usage(&Usage {
-            input_tokens_details: Some(InputTokensDetails { cached_tokens: -1 }),
+            input_tokens_details: Some(InputTokensDetails {
+                cached_tokens: -1,
+                cache_write_tokens: None,
+                cache_write_tokens_details: None
+            }),
             ..Usage::default()
         })
         .is_err()

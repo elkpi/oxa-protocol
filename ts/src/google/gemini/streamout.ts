@@ -1,5 +1,8 @@
 import { OxaError } from "../../error.js";
 import {
+  phaseOmissions,
+  thinkingKindOmissions,
+  validateBlockStandardFields,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
@@ -17,6 +20,7 @@ import {
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
+import { encodeUsage } from "./response.js";
 
 /** Stateful IR-to-Gemini streaming encoder (N-S-12). */
 export class GeminiStreamEncoder {
@@ -83,6 +87,7 @@ export class GeminiStreamEncoder {
           event.block.type !== "tool_use"
         )
           this.#error("unsupported block type");
+        validateBlockStandardFields(event.block, `events[${ordinal}].block`);
         if (
           event.block.type === "tool_use" &&
           (event.block.id === "" || event.block.name === "")
@@ -95,7 +100,27 @@ export class GeminiStreamEncoder {
         this.#signatureDelta = false;
         this.#fragments = [];
         this.#citationSeen = false;
-        return { value: [], losses: [] };
+        const value =
+          event.block.type === "text" && event.block.text !== ""
+            ? [this.#chunk({ text: event.block.text })]
+            : event.block.type === "thinking" && event.block.thinking !== ""
+              ? [this.#chunk({ text: event.block.thinking, thought: true })]
+              : [];
+        return {
+          value,
+          losses:
+            event.block.type === "text"
+              ? phaseOmissions(
+                  `events[${ordinal}].block.phase`,
+                  event.block.phase,
+                )
+              : event.block.type === "thinking"
+                ? thinkingKindOmissions(
+                    `events[${ordinal}].block.kind`,
+                    event.block.kind,
+                  )
+                : [],
+        };
       case "content_block_delta": {
         const block = this.#block;
         if (
@@ -184,12 +209,12 @@ export class GeminiStreamEncoder {
         if (!this.#started || this.#block !== undefined)
           this.#error("terminal event before block stop");
         try {
-          validateUsage(event.usage);
           if (
             this.#options.terminalFacts === true &&
             event.terminal !== undefined
           ) {
             const terminal: Terminal = event.terminal;
+            validateUsage(event.usage);
             validateTerminal(terminal, event.stop_reason);
             switch (terminal.category) {
               case "completed":
@@ -232,29 +257,10 @@ export class GeminiStreamEncoder {
             default:
               return this.#error("unsupported stop reason");
           }
-          const reasoning =
-            event.usage.output_tokens_details?.reasoning_tokens ?? 0n;
-          if (reasoning > event.usage.output_tokens)
-            this.#error("reasoning tokens exceed output tokens");
-          const usageMetadata: JsonObject = {
-            promptTokenCount: integer(event.usage.input_tokens),
-            candidatesTokenCount: integer(
-              event.usage.output_tokens - reasoning,
-            ),
-            totalTokenCount: integer(
-              event.usage.input_tokens + event.usage.output_tokens,
-            ),
-            ...(event.usage.output_tokens_details === undefined
-              ? {}
-              : { thoughtsTokenCount: integer(reasoning) }),
-            ...(event.usage.input_tokens_details === undefined
-              ? {}
-              : {
-                  cachedContentTokenCount: integer(
-                    event.usage.input_tokens_details.cached_tokens,
-                  ),
-                }),
-          };
+          const usage = encodeUsage(event.usage, (message) =>
+            this.#error(message),
+          );
+          losses.push(...usage.losses);
           this.#terminal = true;
           return {
             value: [
@@ -262,7 +268,7 @@ export class GeminiStreamEncoder {
                 responseId: this.#id,
                 modelVersion: this.#model,
                 candidates: [{ index: integer(0n), finishReason: reason }],
-                usageMetadata,
+                usageMetadata: usage.value,
               },
             ],
             losses,

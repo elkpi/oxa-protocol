@@ -74,7 +74,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-17.** Additional candidate fields (`safetyRatings`, `citationMetadata`, `groundingMetadata`, `urlContextMetadata`, `avgLogprobs`, `logprobsResult`, `tokenCount`, `continuationToken`, `finishMessage`, `index`) each report one `unmapped-field` loss; `responseId`, `modelVersion`, `modelStatus`, and `serviceTier` follow the same rule when outside the mapped set.
 
-**N-GM-18.** Unsupported media, server-tool history (`toolCall`, `toolResponse`, `executableCode`, `codeExecutionResult`), and any part the mapping does not recognize report one whole-part `unsupported-semantic` loss and are dropped. A dropped part produces no further field losses.
+**N-GM-18.** Unsupported media and server-tool history (`toolCall`, `toolResponse`, `executableCode`, `codeExecutionResult`) report one whole-part `unsupported-semantic` loss and are dropped. A dropped part produces no further field losses. A part object with no content member recognized by the profile (an empty object, a metadata-only object, or an object containing only unrecognized members) is a structural error, not a loss.
 
 ## 4. Request encode — IR → Gemini
 
@@ -123,7 +123,9 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-36.** `finishReason` maps `end_turn`/`tool_use` → `STOP`, `max_tokens` → `MAX_TOKENS`, `refusal` → `SAFETY` (no loss), `stop_sequence` → `STOP` plus one `unmapped-value` loss, and `other` is a structural error.
 
-**N-GM-37.** `usageMetadata` emits `promptTokenCount`, `candidatesTokenCount = output_tokens - reasoning_tokens`, `thoughtsTokenCount = reasoning_tokens`, and `cachedContentTokenCount`. A negative candidate count is a structural error. `totalTokenCount` is derived.
+**N-GM-37.** `usageMetadata` emits `promptTokenCount`, `candidatesTokenCount = output_tokens - reasoning_tokens`, `thoughtsTokenCount = reasoning_tokens`, and `cachedContentTokenCount`. A negative candidate count is a structural error. `totalTokenCount` is derived. Since 4.2.0 IR cache-write usage detail members have no Gemini equivalent and report `unmapped-field` at their usage-detail paths.
+
+**N-GM-37a.** Since 4.2.0 an IR block carrying a non-empty `phase` (TextBlock or RefusalBlock) or reasoning `kind` (ThinkingBlock) has no Gemini wire field: the part still renders and one `unmapped-field` loss is recorded at its `.phase` or `.kind` path (spec/11 N-R-13 / N-R-13a).
 
 ## 7. Streaming — N-S-12
 
@@ -139,11 +141,15 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-58.** `usageMetadata` is cumulative; the decoder keeps the last value.
 
-**N-GM-59.** `message_delta` and `message_done` are emitted when the retained candidate carries `finishReason`; `Flush` only confirms. `Flush` before a terminal condition is a structural error. A chunk whose only content is `promptFeedback.blockReason` terminates as `refusal`.
+**N-GM-59.** `message_delta` and `message_done` are emitted when the retained candidate carries `finishReason`; `Flush` only confirms. `Flush` before a terminal condition is a structural error. A chunk whose only content is `promptFeedback.blockReason` terminates as `refusal`. The decoder guarantees state atomicity for the first chunk and for a rejected terminal or refusal chunk; if it rejects a non-terminal chunk after the first chunk, the caller must discard the stream instead of retrying that chunk.
 
 **N-GM-60.** A loss caused by a repeated field reports once per field per stream; later occurrences are absorbed.
 
-**N-GM-61.** The encoder emits no chunk for `message_start`. Each `text_delta`/`thinking_delta` emits one chunk holding that part. A tool block emits one completed `functionCall` chunk at `content_block_stop`. `message_delta` emits the terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries `responseId` and `modelVersion`.
+**N-GM-61.** The encoder emits no chunk for `message_start`. A non-empty
+`TextBlock.Text` or `ThinkingBlock.Thinking` carried on `content_block_start`
+emits one leading part chunk (with `thought: true` for thinking) before later
+deltas; each `text_delta`/`thinking_delta` then emits one chunk holding that
+part. A tool block emits one completed `functionCall` chunk at `content_block_stop`. `message_delta` emits the terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries `responseId` and `modelVersion`.
 
 **N-GM-62.** IR stream grammar is that of [20](20-streaming-semantics.md). `signature_delta` closes a text or tool_use block and emits nothing.
 
@@ -163,7 +169,7 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 
 | # | Condition | Path | Field | Reason | Detail (verbatim) |
 |---|---|---|---|---|---|
-| L1 | unsupported media or unknown part (D/SD) | `contents[i].parts[j]` | `type` | `unsupported-semantic` | `Gemini part has no supported IR representation` |
+| L1 | unsupported media or unsupported nested part (D/SD) | `contents[i].parts[j]` | `type` | `unsupported-semantic` | `Gemini part has no supported IR representation` |
 | L2 | server-tool history part (D/SD) | `contents[i].parts[j]` | `type` | `unsupported-semantic` | `Gemini server tool history has no IR equivalent` |
 | L3 | unmapped part field (D) | `contents[i].parts[j].<field>` | `<field>` | `unmapped-field` | `Gemini part field <field> has no IR equivalent` |
 | L4 | unmapped request field (D) | its own path | `<field>` | `unmapped-field` | `Gemini <field> has no IR equivalent` |

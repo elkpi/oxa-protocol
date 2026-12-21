@@ -105,6 +105,7 @@ fn usage_of(value: Option<&Value>, losses: &mut Vec<Loss>) -> Result<Usage, Erro
             )),
         }
     }
+    oxa_ir::validate_usage(&usage).map_err(|error| Error::new(format!("interactions: {error}")))?;
     Ok(usage)
 }
 
@@ -360,6 +361,7 @@ impl StreamDecoder {
                     logprobs: None,
                     signature: None,
                     native: Vec::new(),
+                    phase: None,
                 }
             }
             "thought" => {
@@ -368,6 +370,7 @@ impl StreamDecoder {
                     thinking: String::new(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 }
             }
             "function_call" => {
@@ -660,6 +663,7 @@ pub struct StreamEncoder {
     custom_input: String,
     fragments: Vec<String>,
     calls: i64,
+    ordinal: usize,
     call_blocks_seen: bool,
     started: bool,
     finished: bool,
@@ -742,6 +746,8 @@ impl StreamEncoder {
                 "interactions: stream must start with message_start",
             ));
         }
+        let ordinal = self.ordinal;
+        self.ordinal += 1;
         match event {
             Event::MessageStart { id, model } => {
                 if self.started {
@@ -775,6 +781,8 @@ impl StreamEncoder {
                         self.next
                     )));
                 }
+                oxa_ir::validate_block_standard_fields(block, &format!("events[{ordinal}].block"))
+                    .map_err(|error| Error::new(format!("interactions: {error}")))?;
                 self.signature_seen = false;
                 self.block_kind = stream_block_kind(block).into();
                 self.citation_lossed = false;
@@ -785,10 +793,15 @@ impl StreamEncoder {
                         text,
                         citations,
                         signature,
+                        phase,
                         ..
                     } => {
                         self.open = "model_output".into();
                         self.signature = signature.clone();
+                        start_losses.extend(oxa_ir::phase_omissions(
+                            &format!("events[{ordinal}].block.phase"),
+                            phase.as_deref(),
+                        ));
                         if citations.as_ref().is_some_and(|items| !items.is_empty()) {
                             start_losses.push(citation_loss());
                             self.citation_lossed = true;
@@ -802,10 +815,15 @@ impl StreamEncoder {
                     Block::Thinking {
                         thinking,
                         signature,
+                        kind,
                         ..
                     } => {
                         self.open = "thought".into();
                         self.signature = signature.clone();
+                        start_losses.extend(oxa_ir::thinking_kind_omissions(
+                            &format!("events[{ordinal}].block.kind"),
+                            kind.as_deref(),
+                        ));
                         if !thinking.is_empty() {
                             initial = Some(
                                 json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_summary","content":{"type":"text","text":thinking}}}),
@@ -1073,6 +1091,8 @@ impl StreamEncoder {
                         )));
                     }
                 };
+                oxa_ir::validate_usage(usage)
+                    .map_err(|error| Error::new(format!("interactions: {error}")))?;
                 self.finished = true;
                 let losses = usage_losses(usage);
                 Ok((vec![self.completed_event(status, usage)], losses))

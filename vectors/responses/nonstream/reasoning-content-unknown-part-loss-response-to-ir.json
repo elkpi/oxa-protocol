@@ -1,0 +1,15 @@
+{
+  "name": "responses.nonstream.reasoning-content-unknown-part-loss-response-to-ir",
+  "description": "Unknown reasoning content part types are skipped with unsupported-semantic while an unknown property on a recognized part stays unmapped-field (spec/02, spec/11 N-R-13).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"ok","vendor":true},{"type":"vendor_part","text":"drop"}]}]},
+  "expected_ir": {"specVersion":"0.3.0","id":"r","model":"m","content":[{"type":"thinking","thinking":"ok","kind":"reasoning_text"}],"stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}},
+  "expected_losses": [
+    {"path":"output[0].content[0].vendor","field":"vendor","reason":"unmapped-field"},
+    {"path":"output[0].content[1]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["response", "thinking", "reasoning-content", "loss", "n-r-13"]
+}

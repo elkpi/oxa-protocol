@@ -13,6 +13,35 @@ ir::Loss make_cc_loss(std::string path, std::string field, std::string_view reas
     return ir::make_loss(std::move(path), std::move(field), reason, std::move(detail));
 }
 
+void append_losses(std::vector<ir::Loss>& losses, std::vector<ir::Loss> extra) {
+    losses.insert(losses.end(), std::make_move_iterator(extra.begin()),
+                  std::make_move_iterator(extra.end()));
+}
+
+StatusOr<std::optional<ir::InputTokensDetails>> decode_prompt_details(const json::Value* value) {
+    if (value == nullptr || value->is_null()) return std::optional<ir::InputTokensDetails>{};
+    if (!value->is_object()) return invalid_argument("chatcompletions: prompt_tokens_details must be an object");
+    ir::InputTokensDetails details;
+    if (const auto* cached = value->find("cached_tokens"); cached && !cached->is_null()) {
+        if (!cached->is_int()) return invalid_argument("chatcompletions: cached_tokens must be an integer");
+        details.cached_tokens = cached->as_int();
+    }
+    if (const auto* write = value->find("cache_write_tokens"); write && !write->is_null()) {
+        if (!write->is_int()) return invalid_argument("chatcompletions: cache_write_tokens must be an integer");
+        details.cache_write_tokens = write->as_int();
+    }
+    return std::optional<ir::InputTokensDetails>{std::move(details)};
+}
+
+json::Value encode_prompt_details(const ir::InputTokensDetails& input) {
+    json::Value details = json::Value::object();
+    details.set("cached_tokens", json::Value::integer(input.cached_tokens));
+    if (input.cache_write_tokens) {
+        details.set("cache_write_tokens", json::Value::integer(*input.cache_write_tokens));
+    }
+    return details;
+}
+
 // Reports a part-level signature on a text or tool_use block (spec/01 §3.4,
 // since 3.4.0). Chat Completions has no host field for it.
 void push_part_signature_loss(std::vector<ir::Loss>& losses, const std::optional<std::string>& signature,
@@ -447,10 +476,7 @@ StatusOr<json::Value> encode_usage_wire(const ir::Usage& usage) {
     out.set("completion_tokens", json::Value::integer(usage.output_tokens));
     out.set("total_tokens", json::Value::integer(total));
     if (usage.input_tokens_details.has_value()) {
-        json::Value details = json::Value::object();
-        details.set("cached_tokens",
-                    json::Value::integer(usage.input_tokens_details->cached_tokens));
-        out.set("prompt_tokens_details", std::move(details));
+        out.set("prompt_tokens_details", encode_prompt_details(*usage.input_tokens_details));
     }
     if (usage.output_tokens_details.has_value()) {
         json::Value details = json::Value::object();
@@ -983,6 +1009,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
         }
     }
     for (std::size_t mi = 0; mi < req.messages.size(); ++mi) for (std::size_t bi = 0; bi < req.messages[mi].content.size(); ++bi) {
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+            req.messages[mi].content[bi], "messages[" + std::to_string(mi) + "].content[" + std::to_string(bi) + "]"));
         if (std::holds_alternative<ir::CompactionBlock>(req.messages[mi].content[bi])) losses.push_back(make_cc_loss("messages[" + std::to_string(mi) + "].content[" + std::to_string(bi) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, "Anthropic compaction block cannot be represented on the target face"));
     }
     json::Value out = json::Value::object();
@@ -1197,6 +1225,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                 if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
                     push_part_signature_loss(losses, tb->signature,
                                              "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
+                    append_losses(losses, ir::phase_omissions(
+                        "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].phase", tb->phase));
                     text += tb->text;
                     if (tb->citations.has_value() && !tb->citations->empty()) {
                         bool has_anthropic = false;
@@ -1236,6 +1266,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "anthropic encrypted thinking replay state; the target face cannot preserve this block"));
                 } else if (const auto* ref = std::get_if<ir::RefusalBlock>(&b)) {
+                    append_losses(losses, ir::phase_omissions(
+                        "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].phase", ref->phase));
                     if (!am.find("refusal")) {
                         am.set("refusal", json::Value::string(ref->refusal));
                         if (ref->category.has_value() && !ref->category->empty()) {
@@ -1257,6 +1289,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                             "signature", ir::LOSS_UNMAPPED_FIELD,
                             "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
                     }
+                    append_losses(losses, ir::thinking_kind_omissions(
+                        "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].kind", thinking->kind));
                 } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
                     json::Value tcw = json::Value::object();
                     tcw.set("id", json::Value::string(tu->id));
@@ -1418,6 +1452,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     if (const auto* utb = std::get_if<ir::TextBlock>(&b)) {
                         push_part_signature_loss(losses, utb->signature,
                                                  "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
+                        append_losses(losses, ir::phase_omissions(
+                            "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].phase", utb->phase));
                     }
                     if (const auto* utb = std::get_if<ir::TextBlock>(&b);
                         utb && utb->citations.has_value() && !utb->citations->empty()) {
@@ -1469,6 +1505,10 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                                                          "messages[" + std::to_string(i) + "].content[" +
                                                              std::to_string(result_indexes[ri]) + "].output[" +
                                                              std::to_string(bi) + "]");
+                                append_losses(losses, ir::phase_omissions(
+                                    "messages[" + std::to_string(i) + "].content[" +
+                                        std::to_string(result_indexes[ri]) + "].output[" +
+                                        std::to_string(bi) + "].phase", tb->phase));
                                 json::Value part = json::Value::object();
                                 part.set("type", json::Value::string(std::string(CONTENT_PART_TYPE_TEXT)));
                                 part.set("text", json::Value::string(tb->text));
@@ -1514,6 +1554,10 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                                                  "messages[" + std::to_string(i) + "].content[" +
                                                      std::to_string(result_indexes[ri]) + "].content[" +
                                                      std::to_string(ci) + "]");
+                        append_losses(losses, ir::phase_omissions(
+                            "messages[" + std::to_string(i) + "].content[" +
+                                std::to_string(result_indexes[ri]) + "].content[" +
+                                std::to_string(ci) + "].phase", itb->phase));
                     } else if (std::holds_alternative<ir::AudioBlock>(inner.block)) {
                         losses.push_back(make_cc_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].content[" + std::to_string(ci) + "]",
@@ -1851,11 +1895,8 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
         if (const auto* ct = u_val->find("completion_tokens"); ct && ct->is_int()) {
             resp.usage.output_tokens = ct->as_int();
         }
-        if (const auto* details = u_val->find("prompt_tokens_details"); details && details->is_object()) {
-            if (const auto* cached = details->find("cached_tokens"); cached && cached->is_int()) {
-                resp.usage.input_tokens_details = ir::InputTokensDetails{cached->as_int()};
-            }
-        }
+        OXA_ASSIGN_OR_RETURN(resp.usage.input_tokens_details,
+                             decode_prompt_details(u_val->find("prompt_tokens_details")));
         if (const auto* details = u_val->find("completion_tokens_details"); details && details->is_object()) {
             if (const auto* reasoning = details->find("reasoning_tokens"); reasoning && reasoning->is_int()) {
                 resp.usage.output_tokens_details = ir::OutputTokensDetails{reasoning->as_int()};
@@ -1863,6 +1904,7 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
         }
     }
 
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     return Conversion<ir::Response>{std::move(resp), std::move(losses)};
 }
 
@@ -1926,6 +1968,7 @@ StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_b
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     std::vector<ir::Loss> losses;
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(resp.id));
@@ -1942,7 +1985,10 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     json::Value tc_arr = json::Value::array();
     for (std::size_t i = 0; i < resp.content.size(); ++i) {
         const auto& b = resp.content[i];
+        const auto path = "content[" + std::to_string(i) + "]";
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(b, path));
         if (const auto* ref = std::get_if<ir::RefusalBlock>(&b)) {
+            append_losses(losses, ir::phase_omissions(path + ".phase", ref->phase));
             if (!refusal_text.has_value()) {
                 refusal_text = ref->refusal;
                 if (ref->category.has_value() && !ref->category->empty()) {
@@ -1957,6 +2003,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             }
         } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
             push_part_signature_loss(losses, tb->signature, "content[" + std::to_string(i) + "]");
+            append_losses(losses, ir::phase_omissions(path + ".phase", tb->phase));
             text += tb->text;
             if (tb->citations.has_value() && !tb->citations->empty()) {
                 bool has_anthropic = false;
@@ -1997,6 +2044,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                     ir::LOSS_UNMAPPED_FIELD,
                     "Chat Completions reasoning_content has no signature field; the opaque signature is dropped"));
             }
+            append_losses(losses, ir::thinking_kind_omissions(path + ".kind", thinking->kind));
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
             json::Value tcw = json::Value::object();
             tcw.set("id", json::Value::string(tu->id));
@@ -2084,6 +2132,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     out.set("choices", std::move(choices));
 
     OXA_ASSIGN_OR_RETURN(json::Value usage, encode_usage_wire(resp.usage));
+    append_losses(losses, ir::cache_write_details_omissions(resp.usage));
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
@@ -2394,17 +2443,15 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         ir::Usage us;
         if (const auto* pt = u->find("prompt_tokens"); pt && pt->is_int()) us.input_tokens = pt->as_int();
         if (const auto* ct = u->find("completion_tokens"); ct && ct->is_int()) us.output_tokens = ct->as_int();
-        if (const auto* details = u->find("prompt_tokens_details"); details && details->is_object()) {
-            if (const auto* cached = details->find("cached_tokens"); cached && cached->is_int()) {
-                us.input_tokens_details = ir::InputTokensDetails{cached->as_int()};
-            }
-        }
+        OXA_ASSIGN_OR_RETURN(us.input_tokens_details,
+                             decode_prompt_details(u->find("prompt_tokens_details")));
         if (const auto* details = u->find("completion_tokens_details"); details && details->is_object()) {
             if (const auto* reasoning = details->find("reasoning_tokens"); reasoning && reasoning->is_int()) {
                 us.output_tokens_details = ir::OutputTokensDetails{reasoning->as_int()};
             }
         }
-        usage_ = us;
+        OXA_RETURN_IF_ERROR(ir::validate_usage(us));
+        usage_ = std::move(us);
     }
 
     const auto* choices = chunk.find("choices");
@@ -2723,6 +2770,10 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid_argument("chatcompletions: ContentBlockStart index " + std::to_string(cbs->index) +
                                     ", want " + std::to_string(next_ir_index_));
         }
+        // Validate standard fields (spec 4.2.0) before committing the IR index,
+        // so a rejected start leaves the stream position unchanged.
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+            cbs->block, "events[" + std::to_string(ordinal) + "].block"));
         // Commit the IR index only after the block is accepted, so a rejected
         // structural start leaves the stream position unchanged.
         const auto accept = [this]() { ++next_ir_index_; };
@@ -2739,6 +2790,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                                               ir::LOSS_UNMAPPED_FIELD,
                                               "Chat Completions carries no signature field on content parts or tool_calls"));
             }
+            append_losses(losses, ir::phase_omissions(
+                "events[" + std::to_string(ordinal) + "].block.phase", tb->phase));
             if (tb->citations.has_value() && !tb->citations->empty()) {
                 act.citation_loss_seen = true;
                 losses.push_back(make_cc_loss(
@@ -2747,6 +2800,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     "anthropic text citations; the target face cannot preserve source locations and replay metadata"));
             }
             active_ = std::move(act);
+            if (!tb->text.empty()) {
+                json::Value delta = json::Value::object();
+                delta.set("content", json::Value::string(tb->text));
+                chunks.push_back(make_base_chunk(std::move(delta)));
+            }
             accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
@@ -2776,7 +2834,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                                               "signature", ir::LOSS_UNMAPPED_FIELD,
                                               "Chat Completions carries no signature field on content parts or tool_calls"));
             }
+            append_losses(losses, ir::thinking_kind_omissions(
+                "events[" + std::to_string(ordinal) + "].block.kind", thinking->kind));
             active_ = std::move(act);
+            if (!thinking->thinking.empty()) {
+                json::Value delta = json::Value::object();
+                delta.set("reasoning_content", json::Value::string(thinking->thinking));
+                chunks.push_back(make_base_chunk(std::move(delta)));
+            }
             accept();
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }
@@ -3119,6 +3184,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
             if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
+            OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
+            append_losses(losses, ir::cache_write_details_omissions(md->usage));
             if (ordering_degrade_) {
                 losses.push_back(make_cc_loss(
                     "events", "ordering", ir::LOSS_DEGRADED,

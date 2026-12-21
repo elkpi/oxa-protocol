@@ -1,0 +1,31 @@
+{
+  "name": "cross.stream.responses-to-gemini-initial-block-text",
+  "description": "Responses initial reasoning-summary and output-text part text is preserved by the target encoder before later deltas (spec/20 N-S-11.1a, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "gemini"},
+  "input": {"events": [
+    {"type": "response.created", "sequence_number": 0, "response": {"id": "r", "object": "response", "status": "in_progress", "model": "m", "output": []}},
+    {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "summary": []}},
+    {"type": "response.reasoning_summary_part.added", "sequence_number": 2, "output_index": 0, "item_id": "rs_1", "content_index": 0, "part": {"type": "summary_text", "text": "Plan"}},
+    {"type": "response.reasoning_summary_part.done", "sequence_number": 3, "output_index": 0, "item_id": "rs_1", "content_index": 0, "part": {"type": "summary_text", "text": "Plan"}},
+    {"type": "response.output_item.done", "sequence_number": 4, "output_index": 0, "item": {"type": "reasoning", "id": "rs_1", "status": "completed", "summary": [{"type": "summary_text", "text": "Plan"}]}},
+    {"type": "response.output_item.added", "sequence_number": 5, "output_index": 1, "item": {"type": "message", "id": "msg_1", "status": "in_progress", "role": "assistant", "content": []}},
+    {"type": "response.content_part.added", "sequence_number": 6, "output_index": 1, "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": "Hello", "annotations": []}},
+    {"type": "response.output_text.delta", "sequence_number": 7, "output_index": 1, "item_id": "msg_1", "content_index": 0, "delta": " world"},
+    {"type": "response.output_text.done", "sequence_number": 8, "output_index": 1, "item_id": "msg_1", "content_index": 0, "text": "Hello world"},
+    {"type": "response.content_part.done", "sequence_number": 9, "output_index": 1, "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": "Hello world", "annotations": []}},
+    {"type": "response.output_item.done", "sequence_number": 10, "output_index": 1, "item": {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Hello world", "annotations": []}]}},
+    {"type": "response.completed", "sequence_number": 11, "response": {"id": "r", "object": "response", "status": "completed", "model": "m", "output": [{"type": "reasoning", "id": "rs_1", "status": "completed", "summary": [{"type": "summary_text", "text": "Plan"}]}, {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Hello world", "annotations": []}]}], "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}}}
+  ]},
+  "expected_output": {"events": [
+    {"responseId": "r", "modelVersion": "m", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Plan", "thought": true}]}}]},
+    {"responseId": "r", "modelVersion": "m", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Hello"}]}}]},
+    {"responseId": "r", "modelVersion": "m", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": " world"}]}}]},
+    {"responseId": "r", "modelVersion": "m", "candidates": [{"index": 0, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 4, "totalTokenCount": 7}}
+  ]},
+  "expected_losses": [],
+  "tags": ["cross", "stream", "initial-text", "standard-response"]
+}

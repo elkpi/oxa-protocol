@@ -1,0 +1,26 @@
+{
+  "name": "anthropic.stream.initial-thinking-start-to-ir",
+  "description": "An Anthropic content_block_start thinking block preserves its non-empty start thinking text on the IR ThinkingBlock before later thinking deltas (spec/20 N-S-11.1a, spec/12 N-AN-11, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "anthropic"},
+  "input": {"events": [
+    {"type": "message_start", "message": {"id": "msg_initial_think", "type": "message", "role": "assistant", "model": "claude-3-7-sonnet-20250219", "content": [], "stop_reason": null, "usage": {"input_tokens": 0, "output_tokens": 0}}},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "Plan"}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": " more"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"input_tokens": 3, "output_tokens": 4}},
+    {"type": "message_stop"}
+  ]},
+  "expected_ir": {"specVersion": "0.3.0", "events": [
+    {"type": "message_start", "id": "msg_initial_think", "model": "claude-3-7-sonnet-20250219"},
+    {"type": "content_block_start", "index": 0, "block": {"type": "thinking", "thinking": "Plan"}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "text": " more"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 4}},
+    {"type": "message_done"}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "thinking", "initial-text", "n-s-11"]
+}

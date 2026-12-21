@@ -106,6 +106,9 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		if event.Index != e.nextIRIndex {
 			return nil, nil, fmt.Errorf("chatcompletions: ContentBlockStart index %d, want %d", event.Index, e.nextIRIndex)
 		}
+		if err := ir.ValidateBlockStandardFields(event.Block, fmt.Sprintf("events[%d].block", ordinal)); err != nil {
+			return nil, nil, fmt.Errorf("chatcompletions: %w", err)
+		}
 		e.nextIRIndex++
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
@@ -118,12 +121,17 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 				e.active.signatureSeen = true
 				startLosses = append(startLosses, partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
 			}
+			startLosses = append(startLosses, ir.PhaseOmissions(fmt.Sprintf("events[%d].block.phase", ordinal), block.Phase)...)
 			if len(block.Citations) > 0 {
 				e.active.citationLossSeen = true
 				startLosses = append(startLosses, loss(
 					fmt.Sprintf("events[%d].block.citations", ordinal), "citations", ir.LossUnsupportedSemantic,
 					"anthropic text citations; the target face cannot preserve source locations and replay metadata",
 				))
+			}
+			if block.Text != "" {
+				text := block.Text
+				return []*Chunk{e.chunk(DeltaPayload{Content: &text})}, startLosses, nil
 			}
 			return nil, startLosses, nil
 		case ir.WebSearchCallBlock:
@@ -156,11 +164,17 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 			)}, nil
 		case ir.ThinkingBlock:
 			e.active = &streamEncodeBlock{kind: streamThinkingBlock, index: event.Index}
+			var startLosses []ir.Loss
 			if block.Signature != "" {
 				e.active.signatureSeen = true
-				return nil, []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal))}, nil
+				startLosses = append(startLosses, partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
 			}
-			return nil, nil, nil
+			startLosses = append(startLosses, ir.ThinkingKindOmissions(fmt.Sprintf("events[%d].block.kind", ordinal), block.Kind)...)
+			if block.Thinking != "" {
+				text := block.Thinking
+				return []*Chunk{e.chunk(DeltaPayload{ReasoningContent: &text})}, startLosses, nil
+			}
+			return nil, startLosses, nil
 		case ir.ToolUseBlock:
 			if block.ID == "" || block.Name == "" {
 				return nil, nil, fmt.Errorf("chatcompletions: ToolUseBlock requires nonempty ID and name")
@@ -328,6 +342,11 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		if finishLoss != nil {
 			losses = append(losses, *finishLoss)
 		}
+		chunkUsage, usageLosses, err := streamUsage(event.Usage)
+		if err != nil {
+			return nil, nil, err
+		}
+		losses = append(losses, usageLosses...)
 		if e.orderingDegrade {
 			losses = append(losses, loss(
 				"events", "ordering", ir.LossDegraded,
@@ -337,17 +356,13 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		e.finished = true
 		chunks := append([]*Chunk(nil), e.pendingTools...)
 		e.pendingTools = nil
-		wireUsage, err := streamUsage(event.Usage)
-		if err != nil {
-			return nil, nil, err
-		}
 		chunks = append(chunks, &Chunk{
 			ID:      e.id,
 			Object:  ObjectChatCompletionChunk,
 			Created: 0,
 			Model:   e.model,
 			Choices: []ChoiceDelta{{Index: 0, Delta: DeltaPayload{}, FinishReason: &finish}},
-			Usage:   wireUsage,
+			Usage:   chunkUsage,
 		})
 		return chunks, losses, nil
 
@@ -468,27 +483,27 @@ func unwrapIRString(raw json.RawMessage) (string, error) {
 	return value, nil
 }
 
-func streamUsage(usage ir.Usage) (*UsageWire, error) {
+func streamUsage(usage ir.Usage) (*UsageWire, []ir.Loss, error) {
+	if err := ir.ValidateUsage(usage); err != nil {
+		return nil, nil, fmt.Errorf("chatcompletions: %w", err)
+	}
 	total, err := ir.DerivedUsageTotal(usage.InputTokens, usage.OutputTokens)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := &UsageWire{
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
 		TotalTokens:      total,
 	}
-	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens != nil {
-		out.PromptTokensDetails = &PromptTokensDetailsWire{
-			CachedTokens: *usage.InputTokensDetails.CachedTokens,
-		}
-	}
+	promptDetails, losses := encodePromptTokensDetails(usage)
+	out.PromptTokensDetails = promptDetails
 	if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.ReasoningTokens != nil {
 		out.CompletionTokensDetails = &CompletionTokensDetailsWire{
 			ReasoningTokens: *usage.OutputTokensDetails.ReasoningTokens,
 		}
 	}
-	return out, nil
+	return out, losses, nil
 }
 
 func isMessageDone(ev ir.Event) bool {

@@ -1,9 +1,8 @@
 //! Gemini → IR decode (spec/18 §3, §5).
 
 use oxa_ir::{
-    Block, InputTokensDetails, Loss, LossReason, Message, NativeAnnotation, OutputTokensDetails,
-    ReasoningEffort, Role, StopReason, SystemBlock, Tool, ToolChoice, ToolChoiceMode, ToolType,
-    Usage,
+    Block, Loss, LossReason, Message, NativeAnnotation, ReasoningEffort, Role, StopReason,
+    SystemBlock, Tool, ToolChoice, ToolChoiceMode, ToolType,
 };
 use serde_json::Value;
 
@@ -11,7 +10,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::types::{
     Content, FunctionResponse, GenerationConfig, Part, Request, Response, Tool as WireTool,
-    ToolConfig, UsageMetadata,
+    ToolConfig,
 };
 
 fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
@@ -191,7 +190,7 @@ pub fn decode_response(
     config: &Config,
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
     let mut losses = Vec::new();
-    let usage = decode_usage(wire.usage_metadata.as_ref(), &mut losses);
+    let usage = crate::usage::decode_usage_metadata(wire.usage_metadata.as_ref(), &mut losses)?;
     if wire.candidates.is_empty() {
         if let Some(feedback) = &wire.prompt_feedback
             && !feedback.block_reason.is_empty()
@@ -549,46 +548,6 @@ fn decode_finish_reason(
     Ok(StopReason::Other)
 }
 
-fn decode_usage(meta: Option<&UsageMetadata>, losses: &mut Vec<Loss>) -> Usage {
-    let Some(meta) = meta else {
-        return Usage::default();
-    };
-    let known: [&str; 5] = [
-        "promptTokenCount",
-        "candidatesTokenCount",
-        "thoughtsTokenCount",
-        "cachedContentTokenCount",
-        "totalTokenCount",
-    ];
-    for (key, _) in &meta.extra {
-        if !known.contains(&key.as_str()) {
-            losses.push(loss(
-                &format!("usageMetadata.{key}"),
-                key,
-                LossReason::UnmappedField,
-                &format!("Gemini usage field {key} has no IR equivalent"),
-            ));
-        }
-    }
-    Usage {
-        input_tokens: meta.prompt_token_count.unwrap_or(0),
-        output_tokens: meta.candidates_token_count.unwrap_or(0)
-            + meta.thoughts_token_count.unwrap_or(0),
-        cache_read_input_tokens: None,
-        cache_creation_input_tokens: None,
-        input_tokens_details: meta
-            .cached_content_token_count
-            .map(|cached| InputTokensDetails {
-                cached_tokens: cached,
-            }),
-        output_tokens_details: meta
-            .thoughts_token_count
-            .map(|thoughts| OutputTokensDetails {
-                reasoning_tokens: thoughts,
-            }),
-    }
-}
-
 fn decode_content(
     content: &Content,
     index: usize,
@@ -750,6 +709,7 @@ fn decode_part(
                 thinking: text_value.clone(),
                 signature,
                 native: Vec::new(),
+                kind: None,
             }
         } else {
             Block::Text {
@@ -758,6 +718,7 @@ fn decode_part(
                 logprobs: None,
                 signature,
                 native: Vec::new(),
+                phase: None,
             }
         };
         return Ok(Some(block));
@@ -1055,6 +1016,7 @@ fn text_block(text: String) -> Block {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     }
 }
 

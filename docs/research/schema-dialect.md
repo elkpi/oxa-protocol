@@ -86,5 +86,5 @@ NON-NORMATIVE RESEARCH RECORD.
 - Gemini OpenAPI 宿主是否接受小写 `type`。Vertex AI 的 REST 参考历史上写有 "lowercase values are also accepted"，本次无法抓取该页面核对现行措辞。
 - `additionalProperties`、`$defs`、`$ref` 是否属于 REST 的 `Schema` 对象：只在 SDK 的 `SchemaDict` 里看到，S1 的摘录未列出。因此它们不计入 OpenAPI 宿主的可接受表。
 - OpenAI 非严格模式下未知关键字是被忽略还是被拒绝；Anthropic 非严格工具的 `input_schema` 是否适用 S4 的清单。
-- Interactions 的 `parameters` 与 `schema` 的确切支持清单。`docs/research/docs/research/google-interactions.md` 只记录了「JSON Schema 子集、若干关键字不被强制」。
+- Interactions 的 `parameters` 与 `schema` 的确切支持清单。`docs/research/google-interactions.md` 只记录了「JSON Schema 子集、若干关键字不被强制」。
 - 整数 `format`（如 `int32`、`int64`）在各目标宿主上的行为。当前按「未核实即报损」处理。

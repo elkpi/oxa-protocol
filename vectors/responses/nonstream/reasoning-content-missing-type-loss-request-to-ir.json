@@ -1,0 +1,14 @@
+{
+  "name": "responses.nonstream.reasoning-content-missing-type-loss-request-to-ir",
+  "description": "A request reasoning content part without a type is skipped with one unsupported-semantic loss while recognized parts still decode (spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"model":"m","input":[{"type":"message","role":"user","content":"q"},{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"step"},{"text":"drop"}]},{"type":"message","role":"user","content":"u"}]},
+  "expected_ir": {"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"q"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"step","kind":"reasoning_text"}]},{"role":"user","content":[{"type":"text","text":"u"}]}]},
+  "expected_losses": [
+    {"path":"input[1].content[1]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["request", "thinking", "reasoning-content", "loss", "n-r-13"]
+}

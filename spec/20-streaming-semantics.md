@@ -282,20 +282,90 @@ otherwise ambiguous is not absorbed: that snapshot member is audited normally.
 Absorption covers only that matched unit's own payload, so a later supported
 part and a root-level event extension keep their own losses. A reasoning
 summary part of type `summary_text` or `output_text` is decoded as thinking
-text; any other type is one `unsupported-semantic` loss. A skipped reasoning
+text (any initial `part.Text` becomes the `ThinkingBlock.Thinking` start
+text); any other type is one `unsupported-semantic` loss. A skipped reasoning
 summary part keeps the `output[i].summary[j]` loss path, is ordered through
 the event's `part` member, and MUST receive `reasoning_summary_part.done` —
 not another part kind's done event — before another part starts or the item
-closes. A reasoning `output_item.done` that carried no summary part and no
-`encrypted_content` records one `unsupported-semantic` loss at `output[i]`,
-field `type`, with the same detail as the non-streaming response (spec/11
-N-R-13). A skipped summary part already has its own loss and does not add
-this one.
+closes. A reasoning `output_item.done` that carried no summary part, no
+reasoning content part, and no `encrypted_content` records one
+`unsupported-semantic` loss at `output[i]`, field `type`, with the same
+detail as the non-streaming response (spec/11 N-R-13). A skipped summary or
+content part already has its own loss and does not add this one.
+
+Since 4.2.0 a reasoning item also carries `content[]` reasoning_text parts
+through the generic content-part lifecycle:
+
+```text
+response.content_part.added (part.type = reasoning_text)
+response.reasoning_text.delta*
+response.reasoning_text.done
+response.content_part.done
+```
+
+The reasoning `summary[]` and `content[]` arrays have independent
+`content_index` sequences, each starting at zero. A `reasoning_text`
+`content_part.added` emits `ContentBlockStart` with
+`ThinkingBlock{Thinking: part.Text, Kind: "reasoning_text"}` (preserving any initial part text); each
+`response.reasoning_text.delta` emits `ThinkingDelta`; `reasoning_text.done`
+marks the part text complete; and `content_part.done` emits the matching
+`ContentBlockStop`. An unknown reasoning content part type records one
+`unsupported-semantic` loss at `output[i].content[j]` with field `type`,
+keeps the `content[j]` source path, and is absorbed through its matching
+`content_part.done`, `output_item.done`, and terminal response snapshot
+without a second loss. Events for a skipped part or skipped item validate the
+open member and index and emit no IR event. The decoder accumulates the text
+of each delivered recognized reasoning part (its initial `part.Text` plus its
+deltas). For a delivered recognized reasoning part,
+`response.reasoning_summary_text.done` and `response.reasoning_text.done` MUST
+carry `text` equal to that accumulated text, and the `part` snapshot on
+`reasoning_summary_part.done` and `content_part.done` MUST carry the same
+`part.Text`; any mismatch is a structural error. `output_item.done` and terminal snapshots repeat reasoning content
+without re-emitting text that was already delivered as deltas: each snapshot
+part is matched to the delivered part at the same member and array index. If
+that index was delivered as a recognized reasoning part, the snapshot part
+MUST have a recognized type for the member and `text` equal to the accumulated
+streamed text; a type or text mismatch is a structural error. If that index
+was delivered as a skipped part, the snapshot member already has its own loss
+and adds no second part loss. A reasoning summary or content part that appears
+in `output_item.done` or a matched terminal snapshot at an index not delivered
+by the stream records one `unsupported-semantic` loss at
+`output[i].summary[j]` or `output[i].content[j]` (terminal:
+`response.output[i].summary[j]` or `response.output[i].content[j]`) with
+field `type` and is not emitted as IR; its children are covered by that
+whole-part loss. A terminal snapshot repeating a snapshot-only part already
+reported on `output_item.done` records no second loss. The snapshot-only loss
+detail is `Responses reasoning summary part appears only in the output item
+snapshot and is not decoded from the stream`, with `summary` replaced by
+`content` for reasoning content and `output item snapshot` replaced by
+`terminal response snapshot` at the terminal event.
+
+Message item phases are carried on `output_item.added` and validated on
+`output_item.done` and terminal snapshots (spec/11 N-R-13a). A recognized
+phase value (`commentary` or `final_answer`) on an assistant message item
+attaches to every `ContentBlockStart` `TextBlock` of that item; absent or
+`null` means no phase with no loss; an unknown string records one
+`unmapped-value` loss per item at `output[i].phase` (repeated in `done` and
+terminal snapshots without a second loss) and leaves the block phase empty.
+Once a recognized phase is established, a later `output_item.done` or
+terminal snapshot that omits the phase (`null` or absent) or carries a
+different recognized phase is a structural error. If a recognized phase
+first appears on `output_item.done` after content blocks were already
+emitted, it cannot be attached retroactively and records one
+`unsupported-semantic` loss at `output[i].phase`; this late-phase loss is
+separate from any earlier unknown-value loss for the same item. A terminal
+snapshot phase is checked the same way against the matched streamed item,
+does not repeat a loss already recorded on `done`, and uses the source path
+`response.output[i].phase` when first observed there. A non-`message` item
+carrying `phase`, or an unknown member inside a phase object, remains subject
+to the ordinary raw-field audit.
 
 A terminal RE event uses the non-stream response status policy
 ([11, §4](11-mapping-openai-responses.md#4-response-field-mapping)) with no
-M6 tool-use completion. Its terminal `Response.usage` becomes final IR usage.
-`completed` therefore maps to `end_turn` in this profile; `incomplete` with
+M6 tool-use completion. Its terminal `Response.usage` becomes final IR usage,
+including the cache-write members defined by spec/11 N-R-13b; the same
+validation and loss rules apply as in the non-streaming response. `completed`
+therefore maps to `end_turn` in this profile; `incomplete` with
 `max_output_tokens` maps to `max_tokens`; other incomplete or failed states
 follow the established `other` plus loss policy. Those terminal losses are
 rooted at the event's `response` member (for example `response.error`), since
@@ -309,6 +379,20 @@ blocks emit only another content-part start on that item. A block stop emits
 accumulated native text. `MessageDelta` emits `response.output_item.done` if
 an item was opened, then the terminal response event; `MessageDone` emits no
 native event.
+
+The encoder splits message items when consecutive text blocks carry different
+`TextBlock.Phase` values: the previous message item emits
+`response.output_item.done`, and a new message item is opened with the new
+phase on `response.output_item.added`; both lifecycle snapshots and the
+terminal `response.output` entries carry the phase. An invalid non-empty phase
+is a structural error. A reasoning item encodes `ThinkingBlock{Kind:
+"reasoning_text"}` via `response.content_part.added` (`part.type =
+reasoning_text`), `response.reasoning_text.delta`,
+`response.reasoning_text.done`, and `response.content_part.done`, with
+independent summary/content counters and both `summary[]` and `content[]` on
+the completed item and terminal snapshot; summary blocks continue to use the
+`reasoning_summary_*` lifecycle. Terminal usage uses the same cache-write
+codec as the non-streaming encoder.
 
 On encode, `end_turn` and `tool_use` render `response.completed`,
 `max_tokens` renders `response.incomplete` with reason `max_output_tokens`,
@@ -379,6 +463,9 @@ carries `finishReason`; `Flush` only confirms, and a stream that reaches
 `Flush` without a terminal condition is a structural error. A chunk whose only
 content is `promptFeedback.blockReason` terminates as `refusal` and reports
 one `degraded` loss. Repeated field losses report once per field per stream.
+The decoder is transactional per chunk: a rejected chunk commits no state,
+events, or losses, so the caller can retry that chunk or continue from the
+prior state.
 
 The encoder emits no chunk for `MessageStart`. Each text or thinking delta
 emits one chunk holding that part; a tool block emits one completed
@@ -579,10 +666,19 @@ Face-specific stream behaviors:
   `e` is the 0-based event ordinal and the signature never appears in the
   detail.
 - **RE (N-R-13)**: `response.reasoning_summary_part.added` emits
-  `ContentBlockStart` with `ThinkingBlock{Thinking: ""}`;
-  `response.reasoning_summary_text.delta` emits `ThinkingDelta`;
-  `response.reasoning_summary_part.done` emits `ContentBlockStop`. The inverse
-  encoder synthesizes matching reasoning item/part events. A reasoning
+  `ContentBlockStart` with `ThinkingBlock{Thinking: part.Text}` (preserving
+  any initial part text); `response.reasoning_summary_text.delta` emits
+  `ThinkingDelta`; `response.reasoning_summary_part.done` emits
+  `ContentBlockStop`. Since 4.2.0 `response.content_part.added` with a
+  `reasoning_text` part emits `ContentBlockStart` with
+  `ThinkingBlock{Thinking: part.Text, Kind: "reasoning_text"}`;
+  `response.reasoning_text.delta` emits
+  `ThinkingDelta`; `response.reasoning_text.done` and
+  `response.content_part.done` close the part, using an independent
+  summary/content content-index counter. The inverse encoder synthesizes
+  matching reasoning item/part events and carries both `summary[]` and
+  `content[]` on snapshots; message item phases ride on
+  `output_item.added/done` and terminal snapshots. A reasoning
   `response.output_item.done` with non-empty `encrypted_content` then emits
   `ContentBlockStart`/`ContentBlockStop` for an `EncryptedContentBlock` and no
   delta (since 2.5.2). The Responses encoder attaches that ciphertext to the
@@ -590,9 +686,39 @@ Face-specific stream behaviors:
   one `unmapped-field` loss with detail
   `Responses carries no signature delta in streaming reasoning`.
 - **AN (N-AN-11)**: `content_block_start(type: "thinking")` emits
-  `ContentBlockStart` with `ThinkingBlock{Thinking: ""}`; `thinking_delta`
-  emits `ThinkingDelta`; `signature_delta` emits `SignatureDelta`;
-  `content_block_stop` emits `ContentBlockStop`. The inverse encoder maps 1:1.
+  `ContentBlockStart` with `ThinkingBlock{Thinking: content_block.thinking,
+  Signature: content_block.signature}`, preserving a non-empty native start
+  text (N-S-11.1a); `thinking_delta` emits `ThinkingDelta`; `signature_delta`
+  emits `SignatureDelta`; `content_block_stop` emits `ContentBlockStop`. The
+  inverse encoder maps 1:1, with a non-empty IR start text emitted as one
+  leading `thinking_delta` immediately after the native start (N-S-11.1a).
+
+### 11.1a Initial block text — N-S-11
+
+A `ContentBlockStart` block's `TextBlock.Text` or `ThinkingBlock.Thinking` is
+content already delivered at block start. It is independent of, and precedes,
+any later deltas in the same block: the block's semantic text is the start text
+followed by its delta fragments. An empty start text is the normal case and
+carries no loss.
+
+An encoder MUST preserve a non-empty start text in addition to later deltas,
+using the face's native content carrier:
+
+- **CC**: one leading `delta.content` chunk for a `TextBlock`, or one leading
+  `delta.reasoning_content` chunk for a `ThinkingBlock`, before any delta
+  chunks from the same block.
+- **RE**: the `part.text` of the synthesized `response.content_part.added`
+  (text) or reasoning part-added event.
+- **AN**: a text block's start text remains on `content_block_start`; a
+  thinking block emits one leading `thinking_delta` immediately after
+  `content_block_start` when its start text is non-empty.
+- **Gemini**: one `{text}` part chunk for a text block or one
+  `{text, thought: true}` part chunk for a thinking block at the block start.
+- **Interactions**: the first `step.delta` for the step, as already specified
+  in [22](22-mapping-gemini-interactions.md).
+
+A snapshot start text is not treated as a replacement for later deltas and is
+never silently dropped because deltas exist.
 
 ### 11.2 Loss catalog additions — N-S-11
 

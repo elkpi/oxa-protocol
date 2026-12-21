@@ -391,6 +391,32 @@ func TestCanonicalJSONValidatesAgainstSchema(t *testing.T) {
 			MessageDelta{StopReason: StopEndTurn, Usage: Usage{InputTokens: 1, OutputTokens: 1}},
 			MessageDone{},
 		}}),
+		"standardFieldsRequest": mustRequestDoc(t, &Request{
+			Model: "m",
+			Messages: []Message{{Role: RoleAssistant, Content: []Block{
+				ThinkingBlock{Thinking: "reasoning", Kind: ThinkingKindReasoningText},
+				TextBlock{Text: "answer", Phase: MessagePhaseFinalAnswer},
+				RefusalBlock{Refusal: "no", Phase: MessagePhaseCommentary},
+			}}},
+		}),
+		"standardFieldsResponse": mustResponseDoc(t, &Response{
+			ID:    "r",
+			Model: "m",
+			Content: []Block{
+				ThinkingBlock{Thinking: "reasoning", Kind: ThinkingKindReasoningText},
+				TextBlock{Text: "answer", Phase: MessagePhaseFinalAnswer},
+			},
+			StopReason: StopEndTurn,
+			Usage: Usage{
+				InputTokens:  10,
+				OutputTokens: 5,
+				InputTokensDetails: &InputTokensDetails{
+					CachedTokens:            ptr(int64(2)),
+					CacheWriteTokens:        ptr(int64(3)),
+					CacheWriteTokensDetails: &CacheWriteTokensDetails{TTL30mTokens: ptr(int64(0)), TTL12hTokens: ptr(int64(3))},
+				},
+			},
+		}),
 	}
 	for name, doc := range docs {
 		inst, err := jsonschema.UnmarshalJSON(strings.NewReader(string(doc)))

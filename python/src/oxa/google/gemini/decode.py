@@ -41,6 +41,8 @@ from oxa.ir import (
     Usage,
     response_signature_bindings,
 )
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import validate_usage
 from oxa.modelmap import Table
 
 DEFAULT_TOOL_ID_PREFIX = "gemini_call_"
@@ -819,6 +821,48 @@ def _decode_params(
 def _decode_usage(meta: dict[str, Any] | None, losses: list[Loss]) -> Usage:
     if meta is None:
         return Usage()
+    if not isinstance(meta, dict):
+        raise _GeminiError("gemini: usageMetadata must be an object")
+
+    def count(name: str) -> int | None:
+        value = meta.get(name)
+        if value is None:
+            return None
+        if type(value) is not int:
+            raise _GeminiError(f"gemini: usageMetadata.{name} must be an integer")
+        if value < 0:
+            raise _GeminiError(f"gemini: usageMetadata.{name} must be non-negative")
+        return value
+
+    prompt_count = count("promptTokenCount")
+    candidates_count = count("candidatesTokenCount")
+    thoughts_count = count("thoughtsTokenCount")
+    cached_count = count("cachedContentTokenCount")
+    count("totalTokenCount")
+    candidates = candidates_count or 0
+    thoughts = thoughts_count or 0
+    if candidates > 2**63 - 1 - thoughts:
+        raise _GeminiError(
+            "gemini: usageMetadata candidatesTokenCount + thoughtsTokenCount exceeds int64"
+        )
+    usage = Usage(
+        input_tokens=prompt_count or 0,
+        output_tokens=candidates + thoughts,
+        input_tokens_details=(
+            InputTokensDetails(cached_tokens=cached_count)
+            if cached_count is not None
+            else None
+        ),
+        output_tokens_details=(
+            OutputTokensDetails(reasoning_tokens=thoughts)
+            if thoughts != 0
+            else None
+        ),
+    )
+    try:
+        validate_usage(usage)
+    except CodecError as exc:
+        raise _GeminiError(f"gemini: {exc}") from exc
     for key in meta:
         if key not in {
             "promptTokenCount",
@@ -828,23 +872,7 @@ def _decode_usage(meta: dict[str, Any] | None, losses: list[Loss]) -> Usage:
             "totalTokenCount",
         }:
             losses.append(_unmapped(f"usageMetadata.{key}", key))
-    input_tokens = int(meta.get("promptTokenCount", 0))
-    candidates = int(meta.get("candidatesTokenCount", 0))
-    thoughts = int(meta.get("thoughtsTokenCount", 0))
-    return Usage(
-        input_tokens=input_tokens,
-        output_tokens=candidates + thoughts,
-        input_tokens_details=(
-            InputTokensDetails(cached_tokens=int(meta["cachedContentTokenCount"]))
-            if "cachedContentTokenCount" in meta
-            else None
-        ),
-        output_tokens_details=(
-            OutputTokensDetails(reasoning_tokens=thoughts)
-            if "thoughtsTokenCount" in meta
-            else None
-        ),
-    )
+    return usage
 
 
 def decode_request(
