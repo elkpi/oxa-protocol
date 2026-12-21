@@ -153,6 +153,53 @@ fn required_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String
     }
 }
 
+fn optional_string_member(pairs: &Extra, key: &str, what: &str) -> Result<String, Error> {
+    let Some(raw) = member(pairs, key) else {
+        return Ok(String::new());
+    };
+    let value: Value = serde_json::from_str(raw.get())
+        .map_err(|err| Error::new(format!("gemini: {what}.{key}: {err}")))?;
+    match value {
+        Value::Null => Ok(String::new()),
+        Value::String(text) => Ok(text),
+        _ => Err(Error::new(format!("gemini: {what}.{key} must be a string"))),
+    }
+}
+
+fn optional_f64_member(pairs: &Extra, key: &str, what: &str) -> Result<Option<f64>, Error> {
+    let Some(raw) = member(pairs, key) else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(raw.get())
+        .map_err(|err| Error::new(format!("gemini: {what}.{key}: {err}")))?;
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => number
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| Error::new(format!("gemini: {what}.{key} must be a number"))),
+        _ => Err(Error::new(format!("gemini: {what}.{key} must be a number"))),
+    }
+}
+
+fn optional_i64_member(pairs: &Extra, key: &str, what: &str) -> Result<Option<i64>, Error> {
+    let Some(raw) = member(pairs, key) else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(raw.get())
+        .map_err(|err| Error::new(format!("gemini: {what}.{key}: {err}")))?;
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| Error::new(format!("gemini: {what}.{key} must be an integer"))),
+        _ => Err(Error::new(format!(
+            "gemini: {what}.{key} must be an integer"
+        ))),
+    }
+}
+
 fn string_of(raw: &RawValue) -> String {
     serde_json::from_str::<Value>(raw.get())
         .ok()
@@ -1056,24 +1103,20 @@ impl Candidate {
     pub fn from_text(text: &str) -> Result<Self, Error> {
         let pairs = pairs_of(text, "candidate")?;
         Ok(Candidate {
-            index: member(&pairs, "index").and_then(i64_of).unwrap_or_default(),
+            index: optional_i64_member(&pairs, "index", "candidate")?.unwrap_or_default(),
             content: opt_object(&pairs, "content", "content")?,
             finish_reason: member(&pairs, "finishReason")
                 .map(string_of)
                 .unwrap_or_default(),
-            finish_message: member(&pairs, "finishMessage")
-                .map(string_of)
-                .unwrap_or_default(),
+            finish_message: optional_string_member(&pairs, "finishMessage", "candidate")?,
             safety_ratings: member(&pairs, "safetyRatings").map(value_of),
             citation_metadata: member(&pairs, "citationMetadata").map(value_of),
             grounding_metadata: member(&pairs, "groundingMetadata").map(value_of),
             url_context_metadata: member(&pairs, "urlContextMetadata").map(value_of),
-            avg_logprobs: member(&pairs, "avgLogprobs").and_then(f64_of),
+            avg_logprobs: optional_f64_member(&pairs, "avgLogprobs", "candidate")?,
             logprobs_result: member(&pairs, "logprobsResult").map(value_of),
-            token_count: member(&pairs, "tokenCount").and_then(i64_of),
-            continuation_token: member(&pairs, "continuationToken")
-                .map(string_of)
-                .unwrap_or_default(),
+            token_count: optional_i64_member(&pairs, "tokenCount", "candidate")?,
+            continuation_token: optional_string_member(&pairs, "continuationToken", "candidate")?,
             extra: unknown_pairs(pairs, Self::KNOWN),
         })
     }

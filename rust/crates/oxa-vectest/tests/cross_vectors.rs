@@ -12,14 +12,17 @@ use oxa_vectest::{Converter, Outcome, run_cross_in};
 
 macro_rules! converter {
     ($name:ident, $face:literal, $provider:ident) => {
-        converter!(@new $name, $face, $provider, with_strict);
+        converter!(@new $name, $face, $provider, with_strict, none);
+    };
+    ($name:ident, $face:literal, $provider:ident, citations) => {
+        converter!(@new $name, $face, $provider, with_strict, citations);
     };
     // Jev has no strict entry (spec/24 §1). The trait default refuses a strict
     // vector instead of calling the default encoder.
     (plain $name:ident, $face:literal, $provider:ident) => {
-        converter!(@new $name, $face, $provider, without_strict);
+        converter!(@new $name, $face, $provider, without_strict, none);
     };
-    (@new $name:ident, $face:literal, $provider:ident, $mode:ident) => {
+    (@new $name:ident, $face:literal, $provider:ident, $mode:ident, $extra:ident) => {
         struct $name {
             config: $provider::Config,
         }
@@ -64,8 +67,19 @@ macro_rules! converter {
             }
 
             converter!(@strict $mode, $provider);
+            converter!(@extra $extra, $provider);
         }
     };
+    (@extra citations, $provider:ident) => {
+        fn decode_response_wire_with_citations(
+            &self,
+            wire: &str,
+        ) -> Result<(oxa_ir::Response, Vec<oxa_ir::WebCitation>, Vec<oxa_ir::Loss>), String> {
+            $provider::decode_response_json_with_citations(wire, &self.config)
+                .map_err(|err| err.to_string())
+        }
+    };
+    (@extra none, $provider:ident) => {};
     // The strict adapter compares rendered JSON text, so every face goes
     // through its JSON strict entry and keeps schema source bytes (N-SC-13).
     (@strict with_strict, $provider:ident) => {
@@ -94,7 +108,7 @@ fn strict_document(
 }
 
 converter!(Anthropic, "anthropic", anthropic);
-converter!(Gemini, "gemini", gemini);
+converter!(Gemini, "gemini", gemini, citations);
 converter!(plain Jev, "jev", jev);
 
 /// Responses supports the spec/19 N-AUD-2 "official-audio-encode" vector tag.
@@ -145,6 +159,18 @@ impl Converter for Responses {
     ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
         let (wire, losses) = responses::encode_response(response, &self.live.borrow())
             .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+
+    fn encode_response_ir_with_citations(
+        &self,
+        response: &oxa_ir::Response,
+        citations: &[oxa_ir::WebCitation],
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) =
+            responses::encode_response_with_citations(response, citations, &self.live.borrow())
+                .map_err(|err| err.to_string())?;
         let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
         Ok((wire, losses))
     }
@@ -303,7 +329,7 @@ fn nonstream_cross_vectors() {
     };
     assert_cross(&gemini, &chatcompletions, 7);
     assert_cross(&chatcompletions, &gemini, 7);
-    assert_cross(&gemini, &responses, 5);
+    assert_cross(&gemini, &responses, 7);
     assert_cross(&responses, &gemini, 7);
     assert_cross(&gemini, &anthropic, 4);
     assert_cross(&anthropic, &gemini, 4);

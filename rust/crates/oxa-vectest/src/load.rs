@@ -82,6 +82,8 @@ pub struct Vector {
     pub input_raw: Option<Box<RawValue>>,
     #[serde(rename = "expected_ir", default)]
     pub expected_ir: Option<serde_json::Value>,
+    #[serde(rename = "expected_citations", default)]
+    pub expected_citations: Option<serde_json::Value>,
     #[serde(rename = "expected_output", default)]
     pub expected_output: Option<serde_json::Value>,
     #[serde(rename = "expected_losses", default)]

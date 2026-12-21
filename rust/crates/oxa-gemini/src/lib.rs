@@ -6,6 +6,7 @@
 
 pub mod interactions;
 
+mod citations;
 mod config;
 mod decode;
 mod encode;
@@ -18,7 +19,8 @@ mod usage;
 pub use config::Config;
 pub use decode::{
     decode_request, decode_request_json, decode_response, decode_response_json,
-    decode_response_json_with_signature_bindings, decode_response_with_signature_bindings,
+    decode_response_json_with_citations, decode_response_json_with_signature_bindings,
+    decode_response_with_citations, decode_response_with_signature_bindings,
 };
 pub use encode::{
     encode_request, encode_request_json, encode_request_json_strict_schema,

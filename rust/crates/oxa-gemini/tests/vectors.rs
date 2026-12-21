@@ -84,6 +84,7 @@ struct StreamVectorConverter {
     config: Config,
     decoder: StreamDecoder,
     encoder: StreamEncoder,
+    citations: bool,
 }
 
 impl StreamVectorConverter {
@@ -92,6 +93,7 @@ impl StreamVectorConverter {
             decoder: StreamDecoder::new(&config),
             encoder: StreamEncoder::new(&config),
             config,
+            citations: false,
         }
     }
 }
@@ -113,6 +115,14 @@ impl oxa_vectest::StreamConverter for StreamVectorConverter {
         self.decoder.losses().to_vec()
     }
 
+    fn decoder_citations(&self) -> Vec<oxa_ir::WebCitation> {
+        self.decoder.citations()
+    }
+
+    fn set_vector_tags(&mut self, tags: &[String]) {
+        self.citations = tags.iter().any(|tag| tag == "grounding-citations");
+    }
+
     fn apply_ir_event(
         &mut self,
         event: &oxa_ir::Event,
@@ -126,7 +136,11 @@ impl oxa_vectest::StreamConverter for StreamVectorConverter {
     }
 
     fn reset_stream_vector(&mut self) {
-        self.decoder = StreamDecoder::new(&self.config);
+        self.decoder = if self.citations {
+            StreamDecoder::new(&self.config).with_citations()
+        } else {
+            StreamDecoder::new(&self.config)
+        };
         self.encoder = StreamEncoder::new(&self.config);
     }
 }

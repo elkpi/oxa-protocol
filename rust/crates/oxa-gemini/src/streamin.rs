@@ -2,9 +2,12 @@
 
 use std::sync::Arc;
 
-use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage};
+use oxa_ir::{Block, Delta, Event, Loss, LossReason, StopReason, Usage, WebCitation};
 use serde_json::Value;
 
+use crate::citations::{
+    CitationMetadataRef, CitationPart, PendingCitationMetadata, extract_web_citations,
+};
 use crate::config::Config;
 use crate::error::Error;
 use crate::types::{Part, Response as Chunk};
@@ -30,19 +33,19 @@ struct BufferedCall {
 /// feed commits nothing, so its buffered calls, identities, open-block
 /// position, terminal flag, and losses are all restored).
 struct Snapshot {
-    id: String,
-    model: String,
     started: bool,
     done: bool,
     next_index: i64,
     open_index: i64,
     open_kind: &'static str,
-    buffered_calls: Vec<BufferedCall>,
-    skipped_calls: std::collections::HashSet<String>,
-    used_call_ids: std::collections::HashSet<String>,
+    buffered_calls_len: usize,
     usage: Usage,
     losses_len: usize,
-    loss_seen: Vec<String>,
+    loss_seen_len: usize,
+    pending_metadata_len: usize,
+    text_block_seen: bool,
+    stream_text_len: usize,
+    citations_len: usize,
 }
 
 /// Incrementally converts Gemini response chunks into ordered IR events.
@@ -63,7 +66,14 @@ pub struct StreamDecoder {
     usage: Usage,
     losses: Vec<Loss>,
     loss_seen: Vec<String>,
+    feed_added_skipped: Vec<String>,
+    feed_added_used_ids: Vec<String>,
     signature_collector: Option<oxa_ir::SignatureCollector>,
+    citations_enabled: bool,
+    pending_metadata: Vec<PendingCitationMetadata>,
+    text_block_seen: bool,
+    stream_text: String,
+    citations: Vec<WebCitation>,
 }
 
 impl StreamDecoder {
@@ -84,8 +94,28 @@ impl StreamDecoder {
             usage: Usage::default(),
             losses: Vec::new(),
             loss_seen: Vec::new(),
+            feed_added_skipped: Vec::new(),
+            feed_added_used_ids: Vec::new(),
             signature_collector: None,
+            citations_enabled: false,
+            pending_metadata: Vec::new(),
+            text_block_seen: false,
+            stream_text: String::new(),
+            citations: Vec::new(),
         }
+    }
+
+    /// Opts this decoder into the non-document WebCitation companion collected
+    /// from retained candidate metadata at the terminal chunk (spec/18 N-GM-66).
+    pub fn with_citations(mut self) -> Self {
+        self.citations_enabled = true;
+        self
+    }
+
+    /// A caller-owned snapshot of the citations collected at the terminal
+    /// chunk. Empty unless [`StreamDecoder::with_citations`] is enabled.
+    pub fn citations(&self) -> Vec<WebCitation> {
+        self.citations.clone()
     }
 
     /// Opts this decoder into collecting signature bindings for closed
@@ -112,7 +142,14 @@ impl StreamDecoder {
     }
 
     fn add(&mut self, item: Loss) {
-        let key = format!("{}|{}", dedupe_path(&item.path), item.reason.as_str());
+        // spec/20 §5, N-GM-60: repeated-field absorption keys on the
+        // index-free path, field name, and reason together.
+        let key = format!(
+            "{}|{}|{}",
+            dedupe_path(&item.path),
+            item.field,
+            item.reason.as_str()
+        );
         if self.loss_seen.contains(&key) {
             return;
         }
@@ -124,44 +161,111 @@ impl StreamDecoder {
         self.add(loss(path, field, reason, detail));
     }
 
+    /// Records the append-only state lengths one chunk may change (spec/20
+    /// §2.6). Keys the chunk adds to the id sets are tracked separately and
+    /// removed on rollback, so no per-chunk deep copy is needed.
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            id: self.id.clone(),
-            model: self.model.clone(),
             started: self.started,
             done: self.done,
             next_index: self.next_index,
             open_index: self.open_index,
             open_kind: self.open_kind,
-            buffered_calls: self.buffered_calls.clone(),
-            skipped_calls: self.skipped_calls.clone(),
-            used_call_ids: self.used_call_ids.clone(),
+            buffered_calls_len: self.buffered_calls.len(),
             usage: self.usage,
             losses_len: self.losses.len(),
-            loss_seen: self.loss_seen.clone(),
+            loss_seen_len: self.loss_seen.len(),
+            pending_metadata_len: self.pending_metadata.len(),
+            text_block_seen: self.text_block_seen,
+            stream_text_len: self.stream_text.len(),
+            citations_len: self.citations.len(),
         }
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
-        self.id = snapshot.id;
-        self.model = snapshot.model;
         self.started = snapshot.started;
         self.done = snapshot.done;
         self.next_index = snapshot.next_index;
         self.open_index = snapshot.open_index;
         self.open_kind = snapshot.open_kind;
-        self.buffered_calls = snapshot.buffered_calls;
-        self.skipped_calls = snapshot.skipped_calls;
-        self.used_call_ids = snapshot.used_call_ids;
+        self.buffered_calls.truncate(snapshot.buffered_calls_len);
         self.usage = snapshot.usage;
         self.losses.truncate(snapshot.losses_len);
-        self.loss_seen = snapshot.loss_seen;
+        self.loss_seen.truncate(snapshot.loss_seen_len);
+        self.pending_metadata
+            .truncate(snapshot.pending_metadata_len);
+        self.text_block_seen = snapshot.text_block_seen;
+        self.stream_text.truncate(snapshot.stream_text_len);
+        self.citations.truncate(snapshot.citations_len);
+        for key in self.feed_added_skipped.drain(..) {
+            self.skipped_calls.remove(&key);
+        }
+        for key in self.feed_added_used_ids.drain(..) {
+            self.used_call_ids.remove(&key);
+        }
+        // Only the first chunk assigns the identity; a later chunk cannot
+        // change it (identity changes are rejected before processing).
+        if !snapshot.started {
+            self.id.clear();
+            self.model.clear();
+        }
+    }
+
+    fn clone_citation_metadata(chunk: &Chunk) -> Option<PendingCitationMetadata> {
+        let candidate = chunk.candidates.first()?;
+        if candidate.grounding_metadata.is_none() && candidate.citation_metadata.is_none() {
+            return None;
+        }
+        Some(PendingCitationMetadata {
+            grounding: candidate.grounding_metadata.clone(),
+            citation: candidate.citation_metadata.clone(),
+        })
+    }
+
+    fn take_citation_metadata(chunk: &mut Chunk) -> Option<PendingCitationMetadata> {
+        let candidate = chunk.candidates.first_mut()?;
+        if candidate.grounding_metadata.is_none() && candidate.citation_metadata.is_none() {
+            return None;
+        }
+        Some(PendingCitationMetadata {
+            grounding: candidate.grounding_metadata.take(),
+            citation: candidate.citation_metadata.take(),
+        })
     }
 
     /// Pushes one parsed chunk. A chunk whose processing fails commits
     /// nothing: buffered calls, identities, and losses roll back so the
-    /// caller can correct and retry (spec/20 §2.6).
+    /// caller can correct and retry (spec/20 §2.6). The chunk is borrowed, so
+    /// the retained citation metadata is cloned into the accumulator;
+    /// [`Self::feed_json`] owns its chunk and moves the metadata instead.
     pub fn feed(&mut self, chunk: &Chunk) -> Result<Vec<Event>, Error> {
+        let metadata = if self.citations_enabled {
+            Self::clone_citation_metadata(chunk)
+        } else {
+            None
+        };
+        self.feed_with_metadata(chunk, metadata)
+    }
+
+    /// Parses one chunk and feeds it, moving retained metadata into the
+    /// citation accumulator instead of cloning it.
+    pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
+        oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
+        let mut chunk = Chunk::from_text_retained_candidate(raw)
+            .map_err(|err| Error::new(format!("gemini: chunk: {err}")))?;
+        let metadata = if self.citations_enabled {
+            Self::take_citation_metadata(&mut chunk)
+        } else {
+            None
+        };
+        self.feed_with_metadata(&chunk, metadata)
+    }
+
+    fn feed_with_metadata(
+        &mut self,
+        chunk: &Chunk,
+        metadata: Option<PendingCitationMetadata>,
+    ) -> Result<Vec<Event>, Error> {
         if self.done {
             return Err(Error::new("gemini: chunk after message_done"));
         }
@@ -177,7 +281,7 @@ impl StreamDecoder {
         // Validate usage before mutating any stream state so a rejected chunk
         // can be retried (spec/18 §7).
         let mut usage_losses = Vec::new();
-        let usage_update = if chunk.usage_metadata.is_some() {
+        let mut usage_update = if chunk.usage_metadata.is_some() {
             Some(crate::usage::decode_usage_metadata(
                 chunk.usage_metadata.as_ref(),
                 &mut usage_losses,
@@ -185,6 +289,9 @@ impl StreamDecoder {
         } else {
             None
         };
+        self.feed_added_skipped.clear();
+        self.feed_added_used_ids.clear();
+        let mut metadata = metadata;
         if !self.started {
             let snapshot = self.snapshot();
             self.started = true;
@@ -194,9 +301,16 @@ impl StreamDecoder {
                 id: self.id.clone(),
                 model: self.model.clone(),
             }];
-            match self.process(chunk, usage_update, usage_losses) {
+            match self.process(
+                chunk,
+                metadata.take(),
+                usage_update.take(),
+                std::mem::take(&mut usage_losses),
+            ) {
                 Ok(processed) => {
                     events.extend(processed);
+                    self.feed_added_skipped.clear();
+                    self.feed_added_used_ids.clear();
                     self.observe(&events);
                     return Ok(events);
                 }
@@ -207,8 +321,15 @@ impl StreamDecoder {
             }
         }
         let snapshot = self.snapshot();
-        match self.process(chunk, usage_update, usage_losses) {
+        match self.process(
+            chunk,
+            metadata.take(),
+            usage_update.take(),
+            std::mem::take(&mut usage_losses),
+        ) {
             Ok(events) => {
+                self.feed_added_skipped.clear();
+                self.feed_added_used_ids.clear();
                 self.observe(&events);
                 Ok(events)
             }
@@ -219,17 +340,10 @@ impl StreamDecoder {
         }
     }
 
-    /// Parses one chunk and feeds it.
-    pub fn feed_json(&mut self, raw: &str) -> Result<Vec<Event>, Error> {
-        oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
-        let chunk = Chunk::from_text_retained_candidate(raw)
-            .map_err(|err| Error::new(format!("gemini: chunk: {err}")))?;
-        self.feed(&chunk)
-    }
-
     fn process(
         &mut self,
         chunk: &Chunk,
+        metadata: Option<PendingCitationMetadata>,
         usage_update: Option<Usage>,
         usage_losses: Vec<Loss>,
     ) -> Result<Vec<Event>, Error> {
@@ -286,6 +400,9 @@ impl StreamDecoder {
             );
         }
         let candidate = &chunk.candidates[0];
+        if let Some(metadata) = metadata {
+            self.pending_metadata.push(metadata);
+        }
         if let Some(content) = &candidate.content {
             for (j, part) in content.parts.iter().enumerate() {
                 let path = format!("candidates[0].content.parts[{j}]");
@@ -316,6 +433,34 @@ impl StreamDecoder {
                     StopReason::Other
                 }
             };
+            if self.citations_enabled {
+                let (citations, metadata_losses) = {
+                    let docs: Vec<CitationMetadataRef<'_>> = self
+                        .pending_metadata
+                        .iter()
+                        .map(|doc| CitationMetadataRef {
+                            grounding: doc.grounding.as_ref(),
+                            citation: doc.citation.as_ref(),
+                        })
+                        .collect();
+                    let mut parts: Vec<CitationPart<'_>> = Vec::new();
+                    if self.text_block_seen
+                        && self.next_index == 1
+                        && self.buffered_calls.is_empty()
+                    {
+                        parts.push(CitationPart {
+                            block_index: 0,
+                            text: &self.stream_text,
+                            is_text: true,
+                        });
+                    }
+                    extract_web_citations(&docs, &parts)?
+                };
+                for item in metadata_losses {
+                    self.add(item);
+                }
+                self.citations = citations;
+            }
             events.extend(self.close_open());
             events.extend(self.replay_calls());
             events.push(Event::MessageDelta {
@@ -341,7 +486,8 @@ impl StreamDecoder {
                 .iter()
                 .any(|(key, _)| key == "partialArgs" || key == "willContinue");
             if self.skipped_calls.contains(&key) || preview {
-                if self.skipped_calls.insert(key) {
+                if self.skipped_calls.insert(key.clone()) {
+                    self.feed_added_skipped.push(key);
                     self.losses.push(loss(
                         path,
                         "functionCall",
@@ -388,6 +534,7 @@ impl StreamDecoder {
                 return Err(Error::new("gemini: duplicate function call id"));
             }
             self.used_call_ids.insert(id.clone());
+            self.feed_added_used_ids.push(id.clone());
             self.buffered_calls.push(BufferedCall {
                 id,
                 name: call.name.clone(),
@@ -470,6 +617,7 @@ impl StreamDecoder {
             self.open_kind = "text";
             self.open_index = self.next_index;
             self.next_index += 1;
+            self.text_block_seen = true;
         }
         if !text_value.is_empty() {
             let delta = if thought {
@@ -485,6 +633,9 @@ impl StreamDecoder {
                 index: self.open_index,
                 delta,
             });
+            if !thought && self.citations_enabled {
+                self.stream_text.push_str(text_value);
+            }
         }
         if !signature.is_empty() {
             if self.open_kind.is_empty() {

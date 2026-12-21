@@ -123,9 +123,16 @@ fn run_cross_vector(
     };
     let outcome: Result<(serde_json::Value, Vec<oxa_ir::Loss>), String> = (|| {
         let input = vector.input_text();
+        let tagged = vector.tags.iter().any(|tag| tag == "grounding-citations");
         let (out, losses) = if vector.is_request() {
             let (req, decode_losses) = source.decode_request_wire(&input)?;
             let (out, encode_losses) = target.encode_request_ir(&req)?;
+            (out, [decode_losses, encode_losses].concat())
+        } else if tagged {
+            let (resp, citations, decode_losses) =
+                source.decode_response_wire_with_citations(&input)?;
+            let (out, encode_losses) =
+                target.encode_response_ir_with_citations(&resp, &citations)?;
             (out, [decode_losses, encode_losses].concat())
         } else {
             let (resp, decode_losses) = source.decode_response_wire(&input)?;

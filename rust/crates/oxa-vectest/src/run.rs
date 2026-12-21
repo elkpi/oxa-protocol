@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use oxa_ir::{Loss, Request, Response};
+use oxa_ir::{Loss, Request, Response, WebCitation};
 use serde_json::Value;
 
 use crate::compare::{compare_json, compare_losses};
@@ -24,6 +24,24 @@ pub trait Converter {
     fn decode_response_wire(&self, wire: &str) -> Result<(Response, Vec<Loss>), String>;
     fn encode_request_ir(&self, req: &Request) -> Result<(String, Vec<Loss>), String>;
     fn encode_response_ir(&self, resp: &Response) -> Result<(String, Vec<Loss>), String>;
+    /// Explicit response decode entry carrying the non-document WebCitation
+    /// companion (spec/18 N-GM-63–65); the default has no companion.
+    fn decode_response_wire_with_citations(
+        &self,
+        wire: &str,
+    ) -> Result<(Response, Vec<WebCitation>, Vec<Loss>), String> {
+        let (response, losses) = self.decode_response_wire(wire)?;
+        Ok((response, Vec::new(), losses))
+    }
+    /// Explicit response encode entry consuming the non-document WebCitation
+    /// companion (spec/11 N-R-25); the default ignores the companion.
+    fn encode_response_ir_with_citations(
+        &self,
+        resp: &Response,
+        _citations: &[WebCitation],
+    ) -> Result<(String, Vec<Loss>), String> {
+        self.encode_response_ir(resp)
+    }
     /// The face's strict-schema request encoder (spec/24 N-SC-2). `fallback_name`
     /// is the caller-supplied name of an anonymous response format, or empty.
     /// A refusal is [`StrictEncode::Refused`]: no document, only refusal losses.
