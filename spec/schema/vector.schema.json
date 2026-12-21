@@ -45,6 +45,11 @@
       "type": "object",
       "description": "Expected IR document. Required when conversion is to-ir; MUST validate against spec/schema/ir.schema.json."
     },
+    "expected_citations": {
+      "type": "array",
+      "description": "Expected non-document WebCitation companion for an explicit streaming citation decode (spec/18 N-GM-66). Allowed only with mode stream, conversion to-ir, and tag grounding-citations.",
+      "items": { "$ref": "#/$defs/webCitation" }
+    },
     "expected_output": {
       "type": "object",
       "description": "Expected protocol wire document. Required when conversion is from-ir or protocol-to-protocol, unless expected_omitted is declared."
@@ -115,6 +120,27 @@
       "then": { "required": ["input", "expected_output"] }
     },
     {
+      "if": {
+        "properties": {
+          "mode": { "const": "stream" },
+          "conversion": { "const": "to-ir" },
+          "tags": { "contains": { "const": "grounding-citations" } }
+        },
+        "required": ["mode", "conversion", "tags"]
+      },
+      "then": { "required": ["expected_citations"] }
+    },
+    {
+      "if": { "required": ["expected_citations"] },
+      "then": {
+        "properties": {
+          "mode": { "const": "stream" },
+          "conversion": { "const": "to-ir" },
+          "tags": { "contains": { "const": "grounding-citations" } }
+        }
+      }
+    },
+    {
       "if": { "properties": { "mode": {"const": "nonstream"} }, "required": ["mode"] },
       "then": { "not": { "required": ["input_sse"] } }
     }
@@ -126,6 +152,18 @@
         "protocol": { "enum": ["chatcompletions", "responses", "anthropic", "jev", "gemini", "interactions"] }
       },
       "required": ["protocol"],
+      "additionalProperties": false
+    },
+    "webCitation": {
+      "type": "object",
+      "properties": {
+        "block_index": { "type": "integer", "minimum": 0 },
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "start_index": { "type": "integer", "minimum": 0 },
+        "end_index": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["block_index", "url", "title", "start_index", "end_index"],
       "additionalProperties": false
     }
   }

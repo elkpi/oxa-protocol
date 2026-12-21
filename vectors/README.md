@@ -43,6 +43,24 @@ drives the public stream and next-request APIs, including negative modes
 that must fail structurally or omit the credential. These companion cases
 use in-memory bindings and do not add a persistence format to IR JSON.
 
+## Grounding citation companions
+
+Cross vectors tagged `grounding-citations` run the explicit Gemini citation
+response decode into the explicit Responses citation encoder, combining the
+decode and encode losses. Stream `to-ir` vectors tagged `grounding-citations`
+run the explicit Gemini streaming decoder with citations enabled and declare
+`expected_citations`, an ordered array of `WebCitation` records
+(`block_index`, `url`, `title`, `start_index`, `end_index`); the harness
+compares it with the non-document companion delivered at the terminal delta,
+while the IR event JSON remains companion-free. The shared
+`testdata/grounding-citations/cases.json` fixture is an additional companion
+suite for the same behavior (including streaming and negative cases);
+`gemini.nonstream.additional-candidate-fields-response-to-ir` locks the default
+N-GM-17 candidate-field audit, and
+`gemini.stream.grounding-web-citations-to-ir` and
+`gemini.stream.grounding-web-citation-losses-to-ir` lock the streaming
+companion and its partial-loss path.
+
 ## Comparison rules (normative)
 
 These rules are the single source of truth for how expected and actual

@@ -64,7 +64,7 @@ IR 是各协议 face 之间的唯一枢纽，保持封闭的 Block/Delta 联合�
 - 选定方案：P1a 在显式转换入口的响应/流式结果上携带非文档 `Terminal` 伴随数据；P1b 把签名绑定到来源块与请求位置，只接受已核实的来源，不伪造签名；不扩充封闭 IR 事件/块联合，不修改 `StopReason` 或 `MessageDone`。
 - 放弃方案：更新默认行为并集中做 v4 迁移；把新事实塞进 `NativeAnnotation`、未知字段或 `Loss.Detail`。
 - 规范落点：`spec/01 §4.1/§3.10`、`spec/02 §4.2`、`spec/11`、`spec/20 §2.2`、`spec/21`、`spec/22`。
-- 验证与发布：P1a/P1b 已合入 main，待协调发布；P2a 仍在 `docs/decisions/google-gemini.md` 待实现。
+- 验证与发布：P1a/P1b 已合入 main，待协调发布；P2a 的 WebCitation 非文档伴随数据已实现（见 `docs/decisions/google-gemini.md`），待协调发布。
 
 ### Responses 音频输入形态（v4.0.0）
 

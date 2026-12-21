@@ -660,6 +660,38 @@ Each rule has a stable ID usable as a vector tag.
   - **Response.** Each item becomes a `CompactionItemBlock`. Canonical content order is those blocks in encounter order, then thinking, then text, then tool calls. Encode emits the compaction output items before other output items, in encounter order, and does not synthesize `id` or `status`. The block does not select `tool_use`. Other faces omit each block and record one `unsupported-semantic` loss at `content[i]`, field `type`, with the same detail.
   - **Stream.** `response.output_item.added` for `compaction` opens the item and emits no IR event. `response.output_item.done` emits `ContentBlockStart` and `ContentBlockStop` for that block and no deltas. A delta on the block is a structural error. Encode emits `output_item.added` then `output_item.done` carrying the same item. An empty block `id` renders as `cmp_abc123` (envelope default, no loss). Non-streaming encode does not synthesize an id. Other faces omit the block, record the same loss, and still consume its stop.
 
+- **N-R-25 (web citation companion, explicit entries).** The default response
+  encode entry is unchanged and reads no citation companion. The explicit
+  Responses response encode entry (`EncodeResponseWithCitations` in Go,
+  `encodeResponseWithCitations` in TypeScript, `encode_response_with_citations`
+  in Python, Rust, and C++) accepts a `WebCitation` companion
+  ([01 §4.3](01-intermediate-representation.md#43-web-citation-companion-explicit-entries-only)),
+  validates it against the IR response, and renders each citation as a
+  `url_citation` annotation on the `output_text` part of its bound `TextBlock`.
+  The annotation is a JSON object with `type: "url_citation"`, `url`, `title`
+  (the normalized title; the empty string when the native source provided no
+  title), `start_index`, and `end_index`. Companion offsets are Unicode scalar
+  value offsets in the bound block's `Text`; the encoder converts them to
+  UTF-16 code-unit offsets in that output_text part's text: `start_index` is
+  the code-unit index of the first cited scalar value (inclusive), and
+  `end_index` is the code-unit index immediately after the last cited scalar
+  value (exclusive). The conversion never splits a surrogate pair. Companion
+  citations for a part follow any annotations already produced from
+  `TextBlock.Citations`, in companion order. Valid companion citations produce
+  no loss. A malformed companion (missing or non-`TextBlock` block index, empty
+  `url`, or inverted/out-of-range offsets) is a structural error.
+  - **Streaming.** An explicit Responses streaming encoder option (Go
+    `WithCitations`, TypeScript `citations`, Python `citations=True`, C++
+    `Options::citations`; Rust `StreamEncoder::apply_with_companions` /
+    `apply_with_citations`) reads the `WebCitation` companion supplied with
+    the final `MessageDelta` (Rust passes it alongside the event). Every `output_text` part is closed before that event, so
+    the encoder cannot attach annotations; it records one
+    `unsupported-semantic` loss per citation at
+    `events[e].delta.citations[k]`, field `citations`, detail
+    `Responses streaming cannot attach citations after the text block closed`,
+    does not reopen the block, and continues emitting the normal terminal
+    events. Default streaming encoders ignore the companion.
+
 ## 8. Loss Catalog
 
 | `tool_change_groups[i].parts[j]` (text part) | unsupported-semantic | IR → request | positional system text has no equivalent on the target face |
@@ -667,6 +699,7 @@ Each rule has a stable ID usable as a vector tag.
 | `messages[i].content[j]` (compaction) | unsupported-semantic | IR → request | Anthropic compaction block cannot be represented on the target face |
 | `compaction_items[i]` | unsupported-semantic | IR → CC or AN request | Responses compaction item cannot be represented on the target face |
 | `content[i]` (`compaction_item`) | unsupported-semantic | IR → CC or AN | Responses compaction item cannot be represented on the target face |
+| `events[e].delta.citations[k]` (streaming citation companion) | unsupported-semantic | IR stream → RE | Responses streaming cannot attach citations after the text block closed |
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and
 ENVELOPE fields are exempt; everything else MUST record a loss.

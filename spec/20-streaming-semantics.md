@@ -462,10 +462,11 @@ A `thoughtSignature` belongs to the part that carries it. A classic
 carries `finishReason`; `Flush` only confirms, and a stream that reaches
 `Flush` without a terminal condition is a structural error. A chunk whose only
 content is `promptFeedback.blockReason` terminates as `refusal` and reports
-one `degraded` loss. Repeated field losses report once per field per stream.
-The decoder is transactional per chunk: a rejected chunk commits no state,
-events, or losses, so the caller can retry that chunk or continue from the
-prior state.
+one `degraded` loss. Repeated field losses report once per field per stream:
+occurrences whose deduplicated path (every array index replaced by `[]`),
+field name, and reason coincide are absorbed. The decoder is transactional per
+chunk: a rejected chunk commits no state, events, or losses, so the caller can
+retry that chunk or continue from the prior state.
 
 The encoder emits no chunk for `MessageStart`. Each text or thinking delta
 emits one chunk holding that part; a tool block emits one completed
@@ -522,6 +523,7 @@ Each rule has a stable ID usable as a streaming vector tag.
 | N-S-10 | M7 streaming tool-argument aggregation |
 | N-S-11 | M9 streaming reasoning profile |
 | N-S-12 | Google Gemini chunk profile, terminal and Flush behavior |
+| N-S-13 | explicit web citation streaming companion and target projection boundary |
 
 ## 9. Loss catalog
 
@@ -740,6 +742,33 @@ Anthropic 流式响应中的 `citations_delta` 映射为 `ContentBlockDelta` 且
 - 流式聚合器将累积的 `TextDelta.text` 拼接为最终的 `TextBlock.Text`，并将所有 `CitationDelta.citation` 收集为最终的 `TextBlock.Citations`。
 - 编码至 OpenAI 目标面（CC / RE）时：省略引文数据并照常转发 `TextDelta`；在打开该文本块并首次遇到引文（无论在 start 上预带还是在首个 `CitationDelta` 遇到）时记录恰好一条 `unsupported-semantic` 损失（`detail: "anthropic text citations; the target face cannot preserve source locations and replay metadata"`），同一块后续引文增量被吸收，不重复记录损失。
 - 编码至 Anthropic 目标面时：若 IR 文本块或 `CitationDelta` 携带 `source: "openai"` 引用/注释，Anthropic 流式编码器省略该引文（或吸收 `CitationDelta`，不发射 `citations_delta` 原生事件），并在打开该文本块并首次遇到 `openai` 引文时记录恰好一条 `unsupported-semantic` 损失（`detail: "openai text annotations; the target face cannot preserve source locations and replay metadata"`），同一块后续增量被吸收，不重复记录损失。
+
+### 11.5 Web citation streaming companion (explicit entries) — N-S-13
+
+The default Gemini streaming decoder's citation behavior is unchanged and
+produces no citation companion (the N-GM-60 repeated-loss key clarification
+applies independently to all stream losses). With the explicit citations option (spec/18 N-GM-66), text deltas
+continue to be forwarded in real time; the decoder accumulates the retained
+candidate's grounding chunks, grounding supports, and citation sources across
+chunks and processes them at the terminal chunk. Valid `WebCitation` entries
+are attached to the final `MessageDelta` as non-document companion data
+(spec/01 §4.3); no IR event is added, no closed block is reopened, and text is
+not buffered while waiting for metadata. Invalid metadata and range citations
+report the spec/18 N-GM-64/N-GM-65 losses (L31–L35). Rust exposes the same
+companion through `StreamDecoder::with_citations()` / `citations()` and
+consumes it through `StreamEncoder::apply_with_citations` /
+`apply_with_companions`; its `MessageDelta` event carries no companion field. A target encoder projects
+the companion only where its interface has a verified attachment position: a
+non-streaming Responses response can attach `url_citation` annotations to its
+output_text parts (spec/11 N-R-25); the Responses streaming encoder, whose
+output_text parts are closed before `MessageDelta`, reports the N-R-25
+streaming encoding-gap loss per citation instead of reopening a block. The
+existing `CitationDelta` event and `TextBlock.Citations` IR document behavior
+are unchanged. The shared stream golden vectors
+`gemini.stream.grounding-web-citations-to-ir` and
+`gemini.stream.grounding-web-citation-losses-to-ir` declare this companion in
+their optional `expected_citations` vector field while leaving the IR event
+JSON unchanged.
 
 ## 12. References
 
