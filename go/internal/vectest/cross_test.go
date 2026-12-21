@@ -232,6 +232,15 @@ func (*crossResponses) EncodeResponseIR(resp *ir.Response) (json.RawMessage, []i
 	return raw, losses, err
 }
 
+func (*crossResponses) EncodeResponseIRWithCitations(resp *ir.Response, citations []ir.WebCitation) (json.RawMessage, []ir.Loss, error) {
+	out, losses, err := responses.EncodeResponseWithCitations(resp, citations)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(out)
+	return raw, losses, err
+}
+
 // crossAnthropic binds the Anthropic Messages face to the cross runner.
 type crossAnthropic struct{}
 
@@ -677,6 +686,10 @@ func (crossGemini) DecodeRequestWire(w json.RawMessage) (*ir.Request, []ir.Loss,
 
 func (crossGemini) DecodeResponseWire(w json.RawMessage) (*ir.Response, []ir.Loss, error) {
 	return gemini.DecodeResponseJSON(w)
+}
+
+func (crossGemini) DecodeResponseWireWithCitations(w json.RawMessage) (*ir.Response, []ir.WebCitation, []ir.Loss, error) {
+	return gemini.DecodeResponseJSONWithCitations(w)
 }
 
 func (crossGemini) EncodeRequestIR(req *ir.Request) (json.RawMessage, []ir.Loss, error) {

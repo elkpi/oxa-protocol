@@ -1,6 +1,7 @@
 package vectest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -25,6 +26,25 @@ type StreamConverter interface {
 // vector ends with a conversion error.
 type streamVectorResetter interface {
 	ResetStreamVector()
+}
+
+// streamCitationDecoder is an optional test-adapter capability for vectors
+// carrying the non-document streaming citation companion (spec/18 N-GM-66).
+type streamCitationDecoder interface {
+	DecoderCitations() []ir.WebCitation
+}
+
+type streamCitationJSON struct {
+	BlockIndex int    `json:"block_index"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
+}
+
+func hasExpectedCitations(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 // RunStream executes every stream golden vector for conv's face. It skips when
@@ -62,6 +82,30 @@ func RunStream(t *testing.T, conv StreamConverter) {
 					t.Errorf("expected_ir mismatch: %v\nexpected: %s\nactual:   %s", err, v.ExpectedIR, actual)
 				}
 				compareLosses(t, v, losses)
+				if hasExpectedCitations(v.ExpectedCitations) {
+					provider, ok := conv.(streamCitationDecoder)
+					if !ok {
+						t.Fatalf("vector %s: expected_citations requires a citation-aware stream decoder", v.Name)
+					}
+					citations := provider.DecoderCitations()
+					encoded := make([]streamCitationJSON, 0, len(citations))
+					for _, citation := range citations {
+						encoded = append(encoded, streamCitationJSON{
+							BlockIndex: citation.BlockIndex,
+							URL:        citation.URL,
+							Title:      citation.Title,
+							StartIndex: citation.StartIndex,
+							EndIndex:   citation.EndIndex,
+						})
+					}
+					actualCitations, err := json.Marshal(encoded)
+					if err != nil {
+						t.Fatalf("marshal stream citations: %v", err)
+					}
+					if err := CompareJSON(v.ExpectedCitations, actualCitations); err != nil {
+						t.Errorf("expected_citations mismatch: %v\nexpected: %s\nactual:   %s", err, v.ExpectedCitations, actualCitations)
+					}
+				}
 			case "from-ir":
 				if _, err := unmarshalNativeEvents(v.ExpectedOut); err != nil {
 					t.Fatalf("expected_output events envelope: %v", err)

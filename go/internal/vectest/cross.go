@@ -1,6 +1,7 @@
 package vectest
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -145,6 +146,18 @@ func runCrossStreamVector(t *testing.T, source, target StreamConverter, v Vector
 	compareLosses(t, v, losses)
 }
 
+// citationResponseDecoder and citationResponseEncoder are optional adapter
+// capabilities used by vectors tagged "grounding-citations": the source
+// explicit decode returns the non-document WebCitation companion and the
+// target explicit encode consumes it (spec/18 N-GM-63–65, spec/11 N-R-25).
+type citationResponseDecoder interface {
+	DecodeResponseWireWithCitations(json.RawMessage) (*ir.Response, []ir.WebCitation, []ir.Loss, error)
+}
+
+type citationResponseEncoder interface {
+	EncodeResponseIRWithCitations(*ir.Response, []ir.WebCitation) (json.RawMessage, []ir.Loss, error)
+}
+
 func runCrossVector(t *testing.T, source, target Converter, v Vector) {
 	t.Helper()
 	if v.Conversion != "protocol-to-protocol" {
@@ -177,6 +190,18 @@ func runCrossVector(t *testing.T, source, target Converter, v Vector) {
 				t.Fatalf("vector %s: expected_omitted needs the %q tag", v.Name, TagStrictSchema)
 			}
 			out, encodeLosses, err = target.EncodeRequestIR(req)
+		}
+	} else if hasTag(v.Tags, "grounding-citations") {
+		decoder, decOK := source.(citationResponseDecoder)
+		encoder, encOK := target.(citationResponseEncoder)
+		if !decOK || !encOK {
+			t.Fatalf("vector %s: grounding-citations requires citation-aware source and target adapters", v.Name)
+		}
+		var resp *ir.Response
+		var citations []ir.WebCitation
+		resp, citations, decodeLosses, err = decoder.DecodeResponseWireWithCitations(v.Input)
+		if err == nil {
+			out, encodeLosses, err = encoder.EncodeResponseIRWithCitations(resp, citations)
 		}
 	} else {
 		var resp *ir.Response

@@ -122,7 +122,18 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 
 // DecodeResponse converts a GenerateContentResponse into the IR (spec/18 §5).
 func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, error) {
-	o := newOptions(opts...)
+	resp, _, losses, err := decodeResponse(wire, newOptions(opts...), false)
+	return resp, losses, err
+}
+
+// DecodeResponseWithCitations returns the IR response plus the non-document
+// WebCitation companion extracted from groundingMetadata and citationMetadata
+// (spec/18 N-GM-63–N-GM-65). Default DecodeResponse is unchanged.
+func DecodeResponseWithCitations(wire *Response, opts ...Option) (*ir.Response, []ir.WebCitation, []ir.Loss, error) {
+	return decodeResponse(wire, newOptions(opts...), true)
+}
+
+func decodeResponse(wire *Response, o *options, withCitations bool) (*ir.Response, []ir.WebCitation, []ir.Loss, error) {
 	if len(wire.Candidates) == 0 {
 		if wire.PromptFeedback != nil && wire.PromptFeedback.BlockReason != "" {
 			var losses []ir.Loss
@@ -139,9 +150,9 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			return &ir.Response{
 				ID: wire.ResponseID, Model: o.models.Map(wire.ModelVersion),
 				StopReason: ir.StopRefusal,
-			}, losses, nil
+			}, nil, losses, nil
 		}
-		return nil, nil, fmt.Errorf("gemini: response carries no candidates")
+		return nil, nil, nil, fmt.Errorf("gemini: response carries no candidates")
 	}
 	var losses []ir.Loss
 	for i := 1; i < len(wire.Candidates); i++ {
@@ -150,37 +161,65 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	}
 	candidate := &wire.Candidates[0]
 	out := &ir.Response{ID: wire.ResponseID, Model: o.models.Map(wire.ModelVersion)}
+	var partBlocks []ir.Block
+	var partBlockIndexes []int
 	// Only decode the first candidate's content; additional candidates are already
 	// reported as losses above and their content is not validated.
 	if candidate.Content != nil {
 		calls := &callRegistry{}
+		partBlocks = make([]ir.Block, len(candidate.Content.Parts))
 		for j := range candidate.Content.Parts {
 			block, l, err := decodePart(o, &candidate.Content.Parts[j], 0, j, ir.RoleAssistant, calls, len(out.Content),
 				fmt.Sprintf("candidates[0].content.parts[%d]", j), true)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			losses = append(losses, l...)
-			if block != nil {
-				out.Content = append(out.Content, block)
-			}
+			partBlocks[j] = block
 		}
-		out.Content = coalesceSignedEmptyText(out.Content)
+		out.Content, partBlockIndexes = coalesceSignedEmptyText(partBlocks)
 		for key := range candidate.Content.Extra {
 			losses = append(losses, unmappedField(fmt.Sprintf("candidates[0].content.%s", key), key))
 		}
 	}
 	stop, l, err := decodeFinishReason(candidate.FinishReason, out.Content)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out.StopReason = stop
 	losses = append(losses, l...)
 	for _, key := range []string{"finishMessage", "safetyRatings", "citationMetadata", "groundingMetadata", "urlContextMetadata", "avgLogprobs", "logprobsResult", "tokenCount", "continuationToken"} {
+		if withCitations && (key == "citationMetadata" || key == "groundingMetadata") {
+			continue
+		}
 		if candidateFieldPresent(candidate, key) {
 			losses = append(losses, loss("candidates[0]."+key, key, ir.LossUnmappedField,
 				fmt.Sprintf("Gemini candidate field %s has no IR equivalent", key)))
 		}
+	}
+	var citations []ir.WebCitation
+	if withCitations && (len(bytes.TrimSpace(candidate.GroundingMetadata)) > 0 || len(bytes.TrimSpace(candidate.CitationMetadata)) > 0) {
+		// N-GM-64 verifies the segment against the part's own text: a part
+		// whose empty text N-GM-26 merged into the previous block keeps its
+		// empty text, so a range inside it reports L31 instead of validating
+		// against the merged block. BlockIndex is still the final IR position.
+		parts := make([]citationPart, len(partBlocks))
+		for j := range partBlocks {
+			part := citationPart{blockIndex: -1}
+			if blockIndex := partBlockIndexes[j]; blockIndex >= 0 {
+				if text, ok := partBlocks[j].(ir.TextBlock); ok {
+					part = citationPart{blockIndex: blockIndex, text: text.Text, isText: true}
+				}
+			}
+			parts[j] = part
+		}
+		doc := pendingCitationMetadata{grounding: candidate.GroundingMetadata, citation: candidate.CitationMetadata}
+		var metadataLosses []ir.Loss
+		citations, metadataLosses, err = extractWebCitations([]pendingCitationMetadata{doc}, parts)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		losses = append(losses, metadataLosses...)
 	}
 	for key := range candidate.Extra {
 		losses = append(losses, loss("candidates[0]."+key, key, ir.LossUnmappedField,
@@ -189,7 +228,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 	if wire.UsageMetadata != nil {
 		usage, ul, err := decodeUsage(wire.UsageMetadata)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		out.Usage = usage
 		losses = append(losses, ul...)
@@ -198,7 +237,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 		losses = append(losses, unmappedField(key, key))
 	}
 	orderTypedLosses(losses)
-	return out, losses, nil
+	return out, citations, losses, nil
 }
 
 // maskExtraCandidates replaces candidates[1:] with empty objects before
@@ -261,22 +300,33 @@ func maskExtraCandidates(raw []byte) ([]byte, error) {
 
 // DecodeResponseJSON parses a response body and converts it.
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
+	resp, _, losses, err := decodeResponseJSON(raw, newOptions(opts...), false)
+	return resp, losses, err
+}
+
+// DecodeResponseJSONWithCitations parses a response body and returns the IR
+// response plus the non-document WebCitation companion (spec/18 N-GM-63–65).
+func DecodeResponseJSONWithCitations(raw []byte, opts ...Option) (*ir.Response, []ir.WebCitation, []ir.Loss, error) {
+	return decodeResponseJSON(raw, newOptions(opts...), true)
+}
+
+func decodeResponseJSON(raw []byte, o *options, withCitations bool) (*ir.Response, []ir.WebCitation, []ir.Loss, error) {
 	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	masked, err := maskExtraCandidates(raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("gemini: response: %w", err)
+		return nil, nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	var wire Response
 	if err := json.Unmarshal(masked, &wire); err != nil {
-		return nil, nil, fmt.Errorf("gemini: response: %w", err)
+		return nil, nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
-	resp, losses, err := DecodeResponse(&wire, opts...)
+	resp, citations, losses, err := decodeResponse(&wire, o, withCitations)
 	if err == nil {
 		ir.OrderJSONLosses(raw, losses)
 	}
-	return resp, losses, err
+	return resp, citations, losses, err
 }
 
 func candidateFieldPresent(c *Candidate, key string) bool {
@@ -859,21 +909,31 @@ func canonicalText(raw []byte) string {
 }
 
 // coalesceSignedEmptyText folds a trailing empty signed text part into the
-// preceding text block (spec/18 N-GM-4, F4).
-func coalesceSignedEmptyText(blocks []ir.Block) []ir.Block {
-	out := make([]ir.Block, 0, len(blocks))
-	for _, block := range blocks {
+// preceding text block (spec/18 N-GM-4, F4) and returns each input part's
+// final block index (-1 when the part produced no retained block).
+func coalesceSignedEmptyText(partBlocks []ir.Block) ([]ir.Block, []int) {
+	out := make([]ir.Block, 0, len(partBlocks))
+	indexes := make([]int, len(partBlocks))
+	for j := range indexes {
+		indexes[j] = -1
+	}
+	for j, block := range partBlocks {
+		if block == nil {
+			continue
+		}
 		text, ok := block.(ir.TextBlock)
 		if ok && text.Text == "" && text.Signature != "" && len(out) > 0 {
 			if prev, prevOK := out[len(out)-1].(ir.TextBlock); prevOK && prev.Signature == "" {
 				prev.Signature = text.Signature
 				out[len(out)-1] = prev
+				indexes[j] = len(out) - 1
 				continue
 			}
 		}
+		indexes[j] = len(out)
 		out = append(out, block)
 	}
-	return out
+	return out, indexes
 }
 
 // mergeScatteredToolResults groups each consecutive user run in one pass.

@@ -337,3 +337,36 @@ func TestGeminiStreamClassifiesUnsupportedParts(t *testing.T) {
 		t.Fatalf("unknown-only part committed losses: %+v", unknown.Losses())
 	}
 }
+
+func TestStreamDecodeValidatesCandidateFields(t *testing.T) {
+	chunks := []string{
+		`{"responseId":"r","modelVersion":"m","candidates":[{"index":"0","content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"index":9223372036854775808,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"finishMessage":5,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"continuationToken":[],"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"avgLogprobs":"x","content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"avgLogprobs":1e400,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"tokenCount":1.5,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+		`{"responseId":"r","modelVersion":"m","candidates":[{"tokenCount":9223372036854775808,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+	}
+	valid := []byte(`{"responseId":"r","modelVersion":"m","candidates":[{"index":0,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP","finishMessage":null}]}`)
+	for _, raw := range chunks {
+		if _, _, err := DecodeResponseJSON([]byte(raw)); err == nil {
+			t.Fatalf("DecodeResponseJSON accepted %s", raw)
+		}
+		d := NewStreamDecoder()
+		if _, err := d.FeedJSON([]byte(raw)); err == nil {
+			t.Fatalf("FeedJSON accepted %s", raw)
+		}
+		if _, err := d.FeedJSON(valid); err != nil {
+			t.Fatalf("FeedJSON retry: %v", err)
+		}
+		if len(d.Losses()) != 0 {
+			t.Fatalf("losses = %+v", d.Losses())
+		}
+	}
+	nulls := []byte(`{"candidates":[{"index":null,"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP","finishMessage":null,"continuationToken":null,"avgLogprobs":null,"tokenCount":null}]}`)
+	if _, losses, err := DecodeResponseJSON(nulls); err != nil || len(losses) != 0 {
+		t.Fatalf("nulls: losses=%+v err=%v", losses, err)
+	}
+}
