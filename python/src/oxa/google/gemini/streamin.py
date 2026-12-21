@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass
 from typing import Any
 
 from oxa._wire import RawDocument
+from oxa.google.gemini.citations import (
+    ABSENT,
+    CitationPart,
+    PendingCitationMetadata,
+    extract_web_citations,
+)
 from oxa.google.gemini.decode import (
     DEFAULT_TOOL_ID_PREFIX,
     FILTER_FINISH_REASONS,
     _GeminiError,
     _decode_usage,
+    _validate_candidate_fields,
 )
 from oxa.ir import (
     LOSS_DEGRADED,
@@ -41,6 +49,7 @@ from oxa.ir import (
     ThinkingDelta,
     ToolUseBlock,
     Usage,
+    WebCitation,
 )
 from oxa.modelmap import Table
 
@@ -65,15 +74,23 @@ class _GeminiSnapshot:
     buffered_len: int
     losses_len: int
     usage: Usage
+    pending_metadata_len: int
+    text_block_seen: bool
+    stream_text: str
 
 
 class StreamDecoder:
     """Incrementally converts Gemini response chunks into ordered IR events."""
 
     def __init__(
-        self, table: Table | None = None, *, signature_bindings: bool = False
+        self,
+        table: Table | None = None,
+        *,
+        signature_bindings: bool = False,
+        citations: bool = False,
     ) -> None:
         self._table = table
+        self._citations = citations
         self._id = ""
         self._model = ""
         self._started = False
@@ -86,6 +103,9 @@ class StreamDecoder:
         self._skipped_calls: set[str] = set()
         self._used_call_ids: set[str] = set()
         self._usage = Usage()
+        self._pending_metadata: list[PendingCitationMetadata] = []
+        self._text_block_seen = False
+        self._stream_text = ""
         self._losses: list[Loss] = []
         self._loss_seen: set[str] = set()
         self._feed_added_skipped_calls: list[str] = []
@@ -121,6 +141,9 @@ class StreamDecoder:
             buffered_len=len(self._buffered),
             losses_len=len(self._losses),
             usage=self._usage,
+            pending_metadata_len=len(self._pending_metadata),
+            text_block_seen=self._text_block_seen,
+            stream_text=self._stream_text,
         )
 
     def _reset_feed_additions(self) -> None:
@@ -143,6 +166,9 @@ class StreamDecoder:
         self._loss_seen.difference_update(self._feed_added_loss_seen)
         self._reset_feed_additions()
         self._usage = snapshot.usage
+        del self._pending_metadata[snapshot.pending_metadata_len:]
+        self._text_block_seen = snapshot.text_block_seen
+        self._stream_text = snapshot.stream_text
 
     def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
         """Pushes one parsed chunk. A failed chunk commits nothing so the
@@ -205,7 +231,7 @@ class StreamDecoder:
         return self._process(chunk, usage_update, usage_losses, document)
 
     def _transaction_copy(self) -> "StreamDecoder":
-        clone = StreamDecoder(self._table)
+        clone = StreamDecoder(self._table, citations=self._citations)
         clone._id = self._id
         clone._model = self._model
         clone._started = self._started
@@ -218,8 +244,14 @@ class StreamDecoder:
         clone._skipped_calls = set(self._skipped_calls)
         clone._used_call_ids = set(self._used_call_ids)
         clone._usage = self._usage
+        clone._pending_metadata = list(self._pending_metadata)
+        clone._text_block_seen = self._text_block_seen
+        clone._stream_text = self._stream_text
         clone._losses = list(self._losses)
         clone._loss_seen = set(self._loss_seen)
+        clone._feed_added_skipped_calls = list(self._feed_added_skipped_calls)
+        clone._feed_added_used_call_ids = list(self._feed_added_used_call_ids)
+        clone._feed_added_loss_seen = list(self._feed_added_loss_seen)
         clone._signature_collector = self._signature_collector
         return clone
 
@@ -270,6 +302,27 @@ class StreamDecoder:
                 )
             )
         candidate = _object(candidates[0], "candidates[0]")
+        _validate_candidate_fields(candidate, GeminiStreamError)
+        if self._citations and (
+            "groundingMetadata" in candidate or "citationMetadata" in candidate
+        ):
+            # The decoder retains metadata across chunks, so it deep-copies
+            # the caller's objects: mutating a fed chunk afterwards must not
+            # change the collected companion.
+            self._pending_metadata.append(
+                PendingCitationMetadata(
+                    grounding=(
+                        copy.deepcopy(candidate["groundingMetadata"])
+                        if "groundingMetadata" in candidate
+                        else ABSENT
+                    ),
+                    citation=(
+                        copy.deepcopy(candidate["citationMetadata"])
+                        if "citationMetadata" in candidate
+                        else ABSENT
+                    ),
+                )
+            )
         content = candidate.get("content")
         if content is not None:
             content = _object(content, "candidates[0].content")
@@ -310,15 +363,42 @@ class StreamDecoder:
                         detail=f"unmapped finish reason {finish}",
                     )
                 )
+            citations: list[WebCitation] = []
+            if self._citations:
+                parts: list[CitationPart] = []
+                if (
+                    self._text_block_seen
+                    and self._next_index == 1
+                    and not self._buffered
+                ):
+                    parts.append(
+                        CitationPart(
+                            block_index=0,
+                            text=self._stream_text,
+                            is_text=True,
+                        )
+                    )
+                metadata_citations, metadata_losses = extract_web_citations(
+                    self._pending_metadata, parts
+                )
+                for loss in metadata_losses:
+                    self._add(loss)
+                citations = metadata_citations
             events.extend(self._close_open())
             events.extend(self._replay_calls())
-            events.append(MessageDelta(stop_reason=stop, usage=self._usage))
+            events.append(
+                MessageDelta(
+                    stop_reason=stop,
+                    usage=self._usage,
+                    citations=tuple(citations) or None,
+                )
+            )
             events.append(MessageDone())
             self._done = True
         return events
 
     def _add(self, loss: Loss) -> None:
-        key = f"{_dedupe_path(loss.path)}|{loss.reason}"
+        key = f"{_dedupe_path(loss.path)}|{loss.field}|{loss.reason}"
         if key in self._loss_seen:
             return
         self._loss_seen.add(key)
@@ -452,11 +532,14 @@ class StreamDecoder:
             self._open_kind = "text"
             self._open_index = self._next_index
             self._next_index += 1
+            self._text_block_seen = True
         if text != "":
             delta: Any = (
                 ThinkingDelta(text=text) if thought else TextDelta(text=text)
             )
             events.append(ContentBlockDelta(index=self._open_index, delta=delta))
+            if not thought and self._citations:
+                self._stream_text += text
         if signature != "":
             if self._open_kind == "":
                 self._add(

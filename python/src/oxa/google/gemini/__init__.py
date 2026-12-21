@@ -11,7 +11,9 @@ from oxa.google.gemini.decode import (
     decode_request_json,
     decode_response,
     decode_response_json,
+    decode_response_json_with_citations,
     decode_response_json_with_signature_bindings,
+    decode_response_with_citations,
     decode_response_with_signature_bindings,
 )
 from oxa.google.gemini.encode import (
@@ -24,7 +26,7 @@ from oxa.google.gemini.encode import (
     encode_response_with_terminal,
     encode_response_json_with_terminal,
 )
-from oxa.google.gemini.streamin import StreamDecoder
+from oxa.google.gemini.streamin import GeminiStreamError, StreamDecoder
 from oxa.google.gemini.streamout import StreamEncoder
 
 __all__ = [
@@ -33,7 +35,9 @@ __all__ = [
     "decode_request_json",
     "decode_response",
     "decode_response_json",
+    "decode_response_json_with_citations",
     "decode_response_json_with_signature_bindings",
+    "decode_response_with_citations",
     "decode_response_with_signature_bindings",
     "encode_request",
     "encode_request_json",
@@ -43,6 +47,7 @@ __all__ = [
     "encode_response_json",
     "encode_response_with_terminal",
     "encode_response_json_with_terminal",
+    "GeminiStreamError",
     "StreamDecoder",
     "StreamEncoder",
 ]

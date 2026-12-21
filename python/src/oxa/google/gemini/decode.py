@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from oxa._wire import RawDocument, bind_raw_object, compact_json, parse_path
@@ -39,7 +40,14 @@ from oxa.ir import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    WebCitation,
     response_signature_bindings,
+)
+from oxa.google.gemini.citations import (
+    ABSENT,
+    CitationPart,
+    PendingCitationMetadata,
+    extract_web_citations,
 )
 from oxa.ir.native import CodecError
 from oxa.ir.standard_fields import validate_usage
@@ -81,6 +89,46 @@ def _string(value: Any, path: str) -> str:
     if not isinstance(value, str):
         raise _GeminiError(f"gemini: {path} must be a string")
     return value
+
+
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
+
+
+def _validate_candidate_fields(
+    candidate: dict[str, Any],
+    error_type: type[ValueError] = _GeminiError,
+) -> None:
+    """N-GM-17 type rules for the retained candidate, shared by response and
+    streaming chunk decode."""
+
+    def fail(message: str) -> None:
+        raise error_type(f"gemini: {message}")
+
+    def validate_int(value: Any, path: str) -> None:
+        if type(value) is not int or value < _INT64_MIN or value > _INT64_MAX:
+            fail(f"{path} must be an integer")
+
+    index = candidate.get("index")
+    if index is not None:
+        validate_int(index, "candidates[0].index")
+    for field in ("finishMessage", "continuationToken"):
+        value = candidate.get(field)
+        if value is not None and not isinstance(value, str):
+            fail(f"candidates[0].{field} must be a string")
+    avg_logprobs = candidate.get("avgLogprobs")
+    if avg_logprobs is not None:
+        if isinstance(avg_logprobs, bool) or not isinstance(avg_logprobs, (int, float)):
+            fail("candidates[0].avgLogprobs must be a number")
+        try:
+            finite = math.isfinite(float(avg_logprobs))
+        except OverflowError:
+            finite = False
+        if not finite:
+            fail("candidates[0].avgLogprobs must be a number")
+    token_count = candidate.get("tokenCount")
+    if token_count is not None:
+        validate_int(token_count, "candidates[0].tokenCount")
 
 
 def _raw(document: RawDocument | None, path: tuple[str | int, ...], value: Any) -> str:
@@ -1026,6 +1074,24 @@ def decode_response(
     wire: dict[str, Any], raw_text: str = "", table: Table | None = None
 ) -> tuple[Response, list[Loss]]:
     """Converts a Gemini GenerateContentResponse to the IR (face → IR)."""
+    response, _, losses = _decode_response(wire, raw_text, table, False)
+    return response, losses
+
+
+def decode_response_with_citations(
+    wire: dict[str, Any], raw_text: str = "", table: Table | None = None
+) -> tuple[Response, list[WebCitation], list[Loss]]:
+    """``decode_response`` plus the non-document WebCitation companion (spec/18 N-GM-63–65)."""
+    return _decode_response(wire, raw_text, table, True)
+
+
+def _decode_response(
+    wire: dict[str, Any],
+    raw_text: str,
+    table: Table | None,
+    with_citations: bool,
+) -> tuple[Response, list[WebCitation], list[Loss]]:
+    """Converts a Gemini GenerateContentResponse to the IR (face → IR)."""
     document = RawDocument(raw_text) if raw_text else None
     losses: list[Loss] = []
     response_id = _string(wire.get("responseId", ""), "responseId")
@@ -1077,6 +1143,7 @@ def decode_response(
                         stop_reason=STOP_REFUSAL,
                         usage=usage,
                     ),
+                    [],
                     losses,
                 )
         raise _GeminiError("gemini: response carries no candidates")
@@ -1091,7 +1158,10 @@ def decode_response(
             )
         )
     candidate = _object(candidates[0], "candidates[0]")
+    _validate_candidate_fields(candidate)
     blocks: list[Any] = []
+    part_blocks: list[Any] = []
+    part_block_indexes: list[int] = []
     if "content" in candidate:
         content = _object(candidate["content"], "candidates[0].content")
         calls = _CallRegistry()
@@ -1107,7 +1177,10 @@ def decode_response(
                 path_prefix=f"candidates[0].content.parts[{j}]",
                 in_response=True,
             )
+            part_blocks.append(block)
+        for block in part_blocks:
             if block is None:
+                part_block_indexes.append(-1)
                 continue
             last = blocks[-1] if blocks else None
             if (
@@ -1124,7 +1197,9 @@ def decode_response(
                     logprobs=last.logprobs,
                     native=last.native,
                 )
+                part_block_indexes.append(len(blocks) - 1)
             else:
+                part_block_indexes.append(len(blocks))
                 blocks.append(block)
         for key in content:
             if key not in {"role", "parts"}:
@@ -1158,15 +1233,59 @@ def decode_response(
             )
         )
     for key in candidate:
-        if key not in {"index", "content", "finishReason"}:
-            losses.append(
-                Loss(
-                    path=f"candidates[0].{key}",
-                    field=key,
-                    reason=LOSS_UNMAPPED_FIELD,
-                    detail=f"Gemini candidate field {key} has no IR equivalent",
-                )
+        if key in {"index", "content", "finishReason"}:
+            continue
+        if with_citations and key in {"citationMetadata", "groundingMetadata"}:
+            continue
+        value = candidate[key]
+        if key in {"finishMessage", "continuationToken"} and (value is None or value == ""):
+            continue
+        if key in {"avgLogprobs", "tokenCount"} and value is None:
+            continue
+        losses.append(
+            Loss(
+                path=f"candidates[0].{key}",
+                field=key,
+                reason=LOSS_UNMAPPED_FIELD,
+                detail=f"Gemini candidate field {key} has no IR equivalent",
             )
+        )
+    citations: list[WebCitation] = []
+    if with_citations and (
+        "groundingMetadata" in candidate or "citationMetadata" in candidate
+    ):
+        parts: list[CitationPart] = []
+        # N-GM-64 verifies against the part's own text: an empty signed part
+        # merged by N-GM-26 keeps its empty text, so a range inside it reports
+        # L31; BlockIndex still names the final IR TextBlock.
+        for j, block in enumerate(part_blocks):
+            block_index = part_block_indexes[j]
+            if block_index >= 0 and isinstance(block, TextBlock):
+                parts.append(
+                    CitationPart(
+                        block_index=block_index,
+                        text=block.text,
+                        is_text=True,
+                    )
+                )
+            else:
+                parts.append(
+                    CitationPart(block_index=-1, text="", is_text=False)
+                )
+        doc = PendingCitationMetadata(
+            grounding=(
+                candidate["groundingMetadata"]
+                if "groundingMetadata" in candidate
+                else ABSENT
+            ),
+            citation=(
+                candidate["citationMetadata"]
+                if "citationMetadata" in candidate
+                else ABSENT
+            ),
+        )
+        citations, metadata_losses = extract_web_citations([doc], parts)
+        losses.extend(metadata_losses)
     for key in wire:
         if key not in {
             "responseId",
@@ -1184,6 +1303,7 @@ def decode_response(
             stop_reason=stop,
             usage=usage,
         ),
+        citations,
         losses,
     )
 
@@ -1195,6 +1315,17 @@ def decode_response_json(
     response, losses = decode_response(document.data, document.text, table)
     _order_json_losses(document, losses)
     return response, losses
+
+
+def decode_response_json_with_citations(
+    raw_text: str, table: Table | None = None
+) -> tuple[Response, list[WebCitation], list[Loss]]:
+    document = RawDocument(raw_text)
+    response, citations, losses = _decode_response(
+        document.data, document.text, table, True
+    )
+    _order_json_losses(document, losses)
+    return response, citations, losses
 
 
 def decode_response_with_signature_bindings(
