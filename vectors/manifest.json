@@ -4814,6 +4814,32 @@
       "sha256": "4b1bb235383349f128bd3dd7e1da9eb60fc3f1a6632d183c0ed1b9ef284e57cf"
     },
     {
+      "name": "cross.nonstream.gemini-to-responses-grounding-citation-losses-response",
+      "file": "cross/nonstream/gemini-to-responses-grounding-citation-losses-response.json",
+      "tags": [
+        "response",
+        "cross",
+        "grounding-citations",
+        "loss",
+        "n-gm-63",
+        "n-r-25"
+      ],
+      "sha256": "4e3bbd987b7a9e94d26dcc66faf76da64a3529b065b6f23460f3c351cd27f76b"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-responses-grounding-web-citation-response",
+      "file": "cross/nonstream/gemini-to-responses-grounding-web-citation-response.json",
+      "tags": [
+        "response",
+        "cross",
+        "grounding-citations",
+        "unicode",
+        "n-gm-64",
+        "n-r-25"
+      ],
+      "sha256": "bbeb9820f6e436173cfbf5ea8e864ce9c6fcafc3bb75c6ddc5be03ac53a18349"
+    },
+    {
       "name": "cross.nonstream.gemini-to-responses-signed-text-response",
       "file": "cross/nonstream/gemini-to-responses-signed-text-response.json",
       "tags": [
@@ -6764,6 +6790,16 @@
       "sha256": "0224b623042c1144026643be6a2133b4c657075aaaf7e8a899f5f8eb3c1ae455"
     },
     {
+      "name": "gemini.nonstream.additional-candidate-fields-response-to-ir",
+      "file": "gemini/nonstream/additional-candidate-fields-response-to-ir.json",
+      "tags": [
+        "response",
+        "candidate-fields",
+        "n-gm-17"
+      ],
+      "sha256": "e789cbd3ae5e00f76c1c80cd83477a66c07d91c051d3e02ebc6cb0192cfbefc8"
+    },
+    {
       "name": "gemini.nonstream.audio-display-name-null-to-ir",
       "file": "gemini/nonstream/audio-display-name-null-to-ir.json",
       "tags": [
@@ -6873,6 +6909,17 @@
         "n-aud-3"
       ],
       "sha256": "19bc1e52f0e23e26f5f376d295ada6b35e2cea4be1d4ae0369fee3b5d7deabd4"
+    },
+    {
+      "name": "gemini.nonstream.candidate-field-presence-response-to-ir",
+      "file": "gemini/nonstream/candidate-field-presence-response-to-ir.json",
+      "tags": [
+        "response",
+        "candidate-fields",
+        "n-gm-17",
+        "presence"
+      ],
+      "sha256": "fa275d4272467453391a3e58f02129d5899be10650241751d176a2e036a11e87"
     },
     {
       "name": "gemini.nonstream.dropped-tool-choice-from-ir",
@@ -7429,6 +7476,32 @@
         "n-gm-9"
       ],
       "sha256": "55504afb8d113aa771b4ccc26462dfb943cb7c1c8eace4adcceea7d79ab15194"
+    },
+    {
+      "name": "gemini.stream.grounding-web-citation-losses-to-ir",
+      "file": "gemini/stream/grounding-web-citation-losses-to-ir.json",
+      "tags": [
+        "stream",
+        "text",
+        "grounding-citations",
+        "n-gm-64",
+        "n-gm-65",
+        "n-gm-66",
+        "n-s-13"
+      ],
+      "sha256": "89ac566b8881810a2b46eb85657fb0ed88dacef125f84956852cf4b5f27194ae"
+    },
+    {
+      "name": "gemini.stream.grounding-web-citations-to-ir",
+      "file": "gemini/stream/grounding-web-citations-to-ir.json",
+      "tags": [
+        "stream",
+        "text",
+        "grounding-citations",
+        "n-gm-66",
+        "n-s-13"
+      ],
+      "sha256": "b4e239d284d6cab7e96c1cd5c0a8ed75abe7a2fd905f38814363cee1067c48c3"
     },
     {
       "name": "gemini.stream.initial-content-from-ir",

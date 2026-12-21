@@ -1,0 +1,158 @@
+{
+  "name": "gemini.stream.grounding-web-citation-losses-to-ir",
+  "description": "Explicit citation streaming decode keeps valid grounding-support and citation-source companions while reporting invalid chunk, segment, and source losses at fixed paths.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_gc_loss",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "Hello " }]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_gc_loss",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "world." }]
+            },
+            "finishReason": "STOP",
+            "groundingMetadata": {
+              "groundingChunks": [
+                {
+                  "web": {
+                    "uri": "https://example.test/ok",
+                    "title": "OK"
+                  }
+                },
+                {
+                  "web": { "uri": "" }
+                }
+              ],
+              "groundingSupports": [
+                {
+                  "segment": {
+                    "partIndex": 0,
+                    "startIndex": 0,
+                    "endIndex": 5,
+                    "text": "Hello"
+                  },
+                  "groundingChunkIndices": [0, 1]
+                },
+                {
+                  "segment": {
+                    "partIndex": 0,
+                    "startIndex": 0,
+                    "endIndex": 999
+                  },
+                  "groundingChunkIndices": [0]
+                }
+              ]
+            },
+            "citationMetadata": {
+              "citationSources": [
+                {
+                  "uri": "https://example.test/src",
+                  "title": "Src",
+                  "startIndex": 6,
+                  "endIndex": 11
+                },
+                {
+                  "uri": ""
+                }
+              ]
+            }
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 3 }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_gc_loss", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "text", "text": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": "Hello " }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": "world." }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 4, "output_tokens": 3 }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_citations": [
+    {
+      "block_index": 0,
+      "url": "https://example.test/ok",
+      "title": "OK",
+      "start_index": 0,
+      "end_index": 5
+    },
+    {
+      "block_index": 0,
+      "url": "https://example.test/src",
+      "title": "Src",
+      "start_index": 6,
+      "end_index": 11
+    }
+  ],
+  "expected_losses": [
+    {
+      "path": "candidates[0].citationMetadata.citationSources[1]",
+      "field": "uri",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini citation source has no verifiable web URI"
+    },
+    {
+      "path": "candidates[0].groundingMetadata.groundingSupports[0].groundingChunkIndices[1]",
+      "field": "groundingChunkIndices",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini grounding chunk is not a verifiable web citation"
+    },
+    {
+      "path": "candidates[0].groundingMetadata.groundingSupports[1]",
+      "field": "segment",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini grounding support segment has no verifiable text range"
+    }
+  ],
+  "tags": [
+    "stream",
+    "text",
+    "grounding-citations",
+    "n-gm-64",
+    "n-gm-65",
+    "n-gm-66",
+    "n-s-13"
+  ]
+}

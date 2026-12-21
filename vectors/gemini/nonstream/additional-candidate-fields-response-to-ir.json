@@ -1,0 +1,118 @@
+{
+  "name": "gemini.nonstream.additional-candidate-fields-response-to-ir",
+  "description": "The default response decode reports one unmapped-field loss per additional candidate field (N-GM-17); index is structural position and reports none.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "responseId": "resp_fields",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Hello"
+            }
+          ]
+        },
+        "finishReason": "STOP",
+        "finishMessage": "m",
+        "safetyRatings": [],
+        "citationMetadata": {},
+        "groundingMetadata": {},
+        "urlContextMetadata": {},
+        "avgLogprobs": 0.5,
+        "logprobsResult": {},
+        "tokenCount": 3,
+        "continuationToken": "c"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 1,
+      "candidatesTokenCount": 1
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "resp_fields",
+    "model": "gemini-3-pro",
+    "content": [
+      {
+        "type": "text",
+        "text": "Hello"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 1,
+      "output_tokens": 1
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "candidates[0].finishMessage",
+      "field": "finishMessage",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field finishMessage has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].safetyRatings",
+      "field": "safetyRatings",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field safetyRatings has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].citationMetadata",
+      "field": "citationMetadata",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field citationMetadata has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].groundingMetadata",
+      "field": "groundingMetadata",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field groundingMetadata has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].urlContextMetadata",
+      "field": "urlContextMetadata",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field urlContextMetadata has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].avgLogprobs",
+      "field": "avgLogprobs",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field avgLogprobs has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].logprobsResult",
+      "field": "logprobsResult",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field logprobsResult has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].tokenCount",
+      "field": "tokenCount",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field tokenCount has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].continuationToken",
+      "field": "continuationToken",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field continuationToken has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "response",
+    "candidate-fields",
+    "n-gm-17"
+  ]
+}

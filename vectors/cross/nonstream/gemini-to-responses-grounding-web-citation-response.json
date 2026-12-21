@@ -1,0 +1,119 @@
+{
+  "name": "cross.nonstream.gemini-to-responses-grounding-web-citation-response",
+  "description": "Explicit Gemini citation decode converts verified UTF-8 byte ranges to Unicode scalar offsets and Responses encode renders url_citation annotations with UTF-16 code-unit offsets (spec/18 N-GM-63–65, spec/11 N-R-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "responseId": "resp_u",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "你好🌍世界"
+            }
+          ]
+        },
+        "finishReason": "STOP",
+        "groundingMetadata": {
+          "groundingChunks": [
+            {
+              "web": {
+                "uri": "https://example.test/u",
+                "title": "Unicode Docs"
+              }
+            }
+          ],
+          "groundingSupports": [
+            {
+              "segment": {
+                "partIndex": 0,
+                "startIndex": 3,
+                "endIndex": 10,
+                "text": "好🌍"
+              },
+              "groundingChunkIndices": [
+                0
+              ]
+            },
+            {
+              "segment": {
+                "partIndex": 0,
+                "startIndex": 6,
+                "endIndex": 10,
+                "text": "🌍"
+              },
+              "groundingChunkIndices": [
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 4,
+      "candidatesTokenCount": 4
+    }
+  },
+  "expected_output": {
+    "id": "resp_u",
+    "object": "response",
+    "status": "completed",
+    "model": "gemini-3-pro",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_abc123",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "你好🌍世界",
+            "annotations": [
+              {
+                "type": "url_citation",
+                "url": "https://example.test/u",
+                "title": "Unicode Docs",
+                "start_index": 1,
+                "end_index": 4
+              },
+              {
+                "type": "url_citation",
+                "url": "https://example.test/u",
+                "title": "Unicode Docs",
+                "start_index": 2,
+                "end_index": 4
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 4,
+      "output_tokens": 4,
+      "total_tokens": 8
+    }
+  },
+  "expected_losses": [],
+  "tags": [
+    "response",
+    "cross",
+    "grounding-citations",
+    "unicode",
+    "n-gm-64",
+    "n-r-25"
+  ]
+}

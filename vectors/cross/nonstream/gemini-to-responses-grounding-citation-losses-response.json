@@ -1,0 +1,138 @@
+{
+  "name": "cross.nonstream.gemini-to-responses-grounding-citation-losses-response",
+  "description": "Explicit Gemini citation decode reports unmapped metadata members and chunk index/citation losses (L32/L33 and L8) while keeping the verifiable citation; Responses encode renders the retained annotation (spec/18 N-GM-63–65, spec/11 N-R-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "responseId": "resp_d",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Hello world."
+            }
+          ]
+        },
+        "finishReason": "STOP",
+        "groundingMetadata": {
+          "groundingChunks": [
+            {
+              "web": {
+                "uri": "https://example.test/a",
+                "title": "A"
+              }
+            },
+            {
+              "retrievedContext": {
+                "uri": "https://example.test/r",
+                "title": "R"
+              }
+            }
+          ],
+          "groundingSupports": [
+            {
+              "segment": {
+                "partIndex": 0,
+                "startIndex": 0,
+                "endIndex": 5,
+                "text": "Hello"
+              },
+              "groundingChunkIndices": [
+                5,
+                1
+              ]
+            },
+            {
+              "segment": {
+                "partIndex": 0,
+                "startIndex": 6,
+                "endIndex": 11,
+                "text": "world"
+              },
+              "groundingChunkIndices": [
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 10,
+      "candidatesTokenCount": 3
+    }
+  },
+  "expected_output": {
+    "id": "resp_d",
+    "object": "response",
+    "status": "completed",
+    "model": "gemini-3-pro",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_abc123",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hello world.",
+            "annotations": [
+              {
+                "type": "url_citation",
+                "url": "https://example.test/a",
+                "title": "A",
+                "start_index": 6,
+                "end_index": 11
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 3,
+      "total_tokens": 13
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "candidates[0].groundingMetadata.groundingChunks[1].retrievedContext",
+      "field": "retrievedContext",
+      "reason": "unmapped-field",
+      "detail": "Gemini candidate field retrievedContext has no IR equivalent"
+    },
+    {
+      "path": "candidates[0].groundingMetadata.groundingSupports[0].groundingChunkIndices[0]",
+      "field": "groundingChunkIndices",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini grounding chunk index is out of range"
+    },
+    {
+      "path": "candidates[0].groundingMetadata.groundingSupports[0].groundingChunkIndices[1]",
+      "field": "groundingChunkIndices",
+      "reason": "unsupported-semantic",
+      "detail": "Gemini grounding chunk is not a verifiable web citation"
+    }
+  ],
+  "tags": [
+    "response",
+    "cross",
+    "grounding-citations",
+    "loss",
+    "n-gm-63",
+    "n-r-25"
+  ]
+}

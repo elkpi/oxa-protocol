@@ -1,0 +1,117 @@
+{
+  "name": "gemini.stream.grounding-web-citations-to-ir",
+  "description": "Explicit citation streaming decode accumulates late grounding metadata across chunks and returns grounding-support and citation-source WebCitation companions at the terminal delta without changing the IR event stream.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": { "protocol": "gemini" },
+  "input": {
+    "events": [
+      {
+        "responseId": "resp_gc",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "Hello " }]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_gc",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [{ "text": "world." }]
+            },
+            "finishReason": "STOP",
+            "groundingMetadata": {
+              "groundingChunks": [
+                {
+                  "web": {
+                    "uri": "https://example.test/hello",
+                    "title": "Hello Docs"
+                  }
+                }
+              ],
+              "groundingSupports": [
+                {
+                  "segment": {
+                    "partIndex": 0,
+                    "startIndex": 0,
+                    "endIndex": 5,
+                    "text": "Hello"
+                  },
+                  "groundingChunkIndices": [0]
+                }
+              ]
+            },
+            "citationMetadata": {
+              "citationSources": [
+                {
+                  "uri": "https://example.test/world",
+                  "title": "World Docs",
+                  "startIndex": 6,
+                  "endIndex": 11
+                }
+              ]
+            }
+          }
+        ],
+        "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 3 }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      { "type": "message_start", "id": "resp_gc", "model": "gemini-3-pro" },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": { "type": "text", "text": "" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": "Hello " }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": "world." }
+      },
+      { "type": "content_block_stop", "index": 0 },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 4, "output_tokens": 3 }
+      },
+      { "type": "message_done" }
+    ]
+  },
+  "expected_citations": [
+    {
+      "block_index": 0,
+      "url": "https://example.test/hello",
+      "title": "Hello Docs",
+      "start_index": 0,
+      "end_index": 5
+    },
+    {
+      "block_index": 0,
+      "url": "https://example.test/world",
+      "title": "World Docs",
+      "start_index": 6,
+      "end_index": 11
+    }
+  ],
+  "expected_losses": [],
+  "tags": ["stream", "text", "grounding-citations", "n-gm-66", "n-s-13"]
+}
