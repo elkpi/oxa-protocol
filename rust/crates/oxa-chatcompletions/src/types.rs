@@ -353,6 +353,8 @@ pub struct Choice {
 pub struct PromptTokensDetailsWire {
     #[serde(rename = "cached_tokens")]
     pub cached_tokens: i64,
+    #[serde(rename = "cache_write_tokens", skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<i64>,
 }
 
 /// Completion-token breakdown from a Chat Completions usage object.

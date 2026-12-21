@@ -1554,6 +1554,10 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     content_arr.push_back(std::move(bw));
                 } else if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
                     report_part_signature(losses, tb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]");
+                    for (auto& loss : ir::phase_omissions(
+                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].phase", tb->phase)) {
+                        losses.push_back(std::move(loss));
+                    }
                     json::Value bw = json::Value::object();
                     bw.set("type", json::Value::string("text"));
                     bw.set("text", json::Value::string(tb->text));
@@ -1606,6 +1610,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         losses.push_back(make_ant_loss(
                             block_path, "signature", ir::LOSS_DEGRADED,
                             "unsigned thinking block; Anthropic may reject on replay"));
+                    }
+                    for (auto& loss : ir::thinking_kind_omissions(
+                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].kind",
+                             thinking->kind)) {
+                        losses.push_back(std::move(loss));
                     }
                     if (auto cc = get_block_cache_control(thinking->native)) {
                         bw.set("cache_control", std::move(*cc));
@@ -1721,6 +1730,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                             const auto& inner = (*vec)[ci].block;
                             if (const auto* itb = std::get_if<ir::TextBlock>(&inner)) {
                                 report_part_signature(losses, itb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].output[" + std::to_string(ci) + "]");
+                                for (auto& loss : ir::phase_omissions(
+                                         "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) +
+                                             "].output[" + std::to_string(ci) + "].phase", itb->phase)) {
+                                    losses.push_back(std::move(loss));
+                                }
                                 json::Value ib = json::Value::object();
                                 ib.set("type", json::Value::string("text"));
                                 ib.set("text", json::Value::string(itb->text));
@@ -1780,6 +1794,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         }
                         if (const auto* itb = std::get_if<ir::TextBlock>(&inner.block)) {
                             report_part_signature(losses, itb->signature, "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]");
+                            for (auto& loss : ir::phase_omissions(
+                                     "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) +
+                                         "].content[" + std::to_string(ci) + "].phase", itb->phase)) {
+                                losses.push_back(std::move(loss));
+                            }
                             if (itb->citations.has_value() && !itb->citations->empty()) {
                                 return invalid_argument("anthropic: messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "].citations: citations are not permitted in tool_result");
                             }
@@ -2138,6 +2157,7 @@ StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_b
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     std::vector<ir::Loss> losses;
     json::Value out = json::Value::object();
     out.set("id", json::Value::string(resp.id));
@@ -2149,8 +2169,12 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     bool retained_tool_use = false;
     for (std::size_t i = 0; i < resp.content.size(); ++i) {
         const auto& b = resp.content[i];
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(b, "content[" + std::to_string(i) + "]"));
         if (const auto* tb = std::get_if<ir::TextBlock>(&b)) {
             report_part_signature(losses, tb->signature, "content[" + std::to_string(i) + "]");
+            for (auto& loss : ir::phase_omissions("content[" + std::to_string(i) + "].phase", tb->phase)) {
+                losses.push_back(std::move(loss));
+            }
             json::Value bw = json::Value::object();
             bw.set("type", json::Value::string("text"));
             bw.set("text", json::Value::string(tb->text));
@@ -2178,6 +2202,9 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                 losses.push_back(make_ant_loss(
                     "content[" + std::to_string(i) + "]", "signature", ir::LOSS_DEGRADED,
                     "unsigned thinking block; Anthropic may reject on replay"));
+            }
+            for (auto& loss : ir::thinking_kind_omissions("content[" + std::to_string(i) + "].kind", thinking->kind)) {
+                losses.push_back(std::move(loss));
             }
             content_arr.push_back(std::move(bw));
         } else if (const auto* tu = std::get_if<ir::ToolUseBlock>(&b)) {
@@ -2251,12 +2278,18 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             losses.push_back(make_ant_loss("content[" + std::to_string(i) + "]", "type",
                 ir::LOSS_UNSUPPORTED_SEMANTIC,
                 "Anthropic block type \"document\" has no IR equivalent"));
-        } else if (std::holds_alternative<ir::RefusalBlock>(b)) {
-            // omitted from content array per N-AN-20
+        } else if (const auto* refusal = std::get_if<ir::RefusalBlock>(&b)) {
+            // omitted from content array per N-AN-20; the phase has no carrier
+            for (auto& loss : ir::phase_omissions("content[" + std::to_string(i) + "].phase", refusal->phase)) {
+                losses.push_back(std::move(loss));
+            }
         }
     }
     out.set("content", std::move(content_arr));
 
+    for (auto& loss : ir::cache_write_usage_omissions(resp.usage)) {
+        losses.push_back(std::move(loss));
+    }
     const ir::RefusalBlock* refusal_block = nullptr;
     for (std::size_t i = 0; i < resp.content.size(); ++i) {
         if (const auto* r = std::get_if<ir::RefusalBlock>(&resp.content[i])) {
@@ -2796,6 +2829,8 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         // Validate the block's required fields before committing the IR index
         // or native block lifecycle, so a rejected start can be retried.
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+            cbs->block, "events[" + std::to_string(ordinal) + "].block"));
         if (const auto* custom_check = std::get_if<ir::CustomToolUseBlock>(&cbs->block);
             custom_check != nullptr &&
             (custom_check->id.empty() || custom_check->name.empty())) {
@@ -2931,6 +2966,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             open_thinking_ = true;
             open_redacted_ = false;
             thinking_input_ = thinking->thinking;
+            auto kind_losses = ir::thinking_kind_omissions(
+                "events[" + std::to_string(ordinal) + "].block.kind", thinking->kind);
+            losses.insert(losses.end(), kind_losses.begin(), kind_losses.end());
             thinking_signature_ = thinking->signature;
             thinking_parts_.clear();
             signature_seen_ = false;
@@ -2953,6 +2991,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                                                ir::LOSS_UNMAPPED_FIELD,
                                                "Anthropic carries no signature field on text or tool_use blocks"));
             }
+            auto phase_losses = ir::phase_omissions(
+                "events[" + std::to_string(ordinal) + "].block.phase", tb->phase);
+            losses.insert(losses.end(), phase_losses.begin(), phase_losses.end());
             cb.set("type", json::Value::string("text"));
             if (!tb->text.empty()) cb.set("text", json::Value::string(tb->text));
             if (tb->citations.has_value() && !tb->citations->empty()) {
@@ -2972,6 +3013,17 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         }
         chunk.set("content_block", std::move(cb));
         chunks.push_back(std::move(chunk));
+        if (open_thinking_ && !thinking_input_.empty()) {
+            json::Value delta = json::Value::object();
+            delta.set("type", json::Value::string("thinking_delta"));
+            delta.set("thinking", json::Value::string(thinking_input_));
+            json::Value initial = json::Value::object();
+            initial.set("type", json::Value::string("content_block_delta"));
+            initial.set("index", json::Value::integer(open_index_));
+            initial.set("delta", std::move(delta));
+            chunks.push_back(std::move(initial));
+            thinking_input_.clear();
+        }
         return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
     }
 
@@ -3185,10 +3237,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 } else if (companion->category != ir::TERMINAL_COMPLETED &&
                            companion->category != ir::TERMINAL_REFUSAL) {
                     terminal_refused_ = true;
-                    return Conversion<std::vector<json::Value>>{
-                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                        return Conversion<std::vector<json::Value>>{
+                            {}, {ir::terminal_not_encodable_loss(*companion)}};
                 }
             }
+            OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
             std::string effective_reason = md->stop_reason;
             if (effective_reason == ir::STOP_TOOL_USE && !tool_seen_) {
                 effective_reason = std::string(ir::STOP_END_TURN);
@@ -3196,6 +3249,9 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                     "tool_use was downgraded to end_turn because no supported tool call remains"));
             }
             OXA_ASSIGN_OR_RETURN(std::string asr, encode_stop_reason(effective_reason));
+            auto usage_losses = ir::cache_write_usage_omissions(md->usage);
+            losses.insert(losses.end(), usage_losses.begin(), usage_losses.end());
+            delta_seen_ = true;
             json::Value chunk = json::Value::object();
             chunk.set("type", json::Value::string("message_delta"));
             json::Value delta = json::Value::object();
@@ -3215,7 +3271,6 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             chunk.set("usage", std::move(usage));
             chunks.push_back(std::move(chunk));
-            delta_seen_ = true;
             return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         }();
         if (!result.ok()) {

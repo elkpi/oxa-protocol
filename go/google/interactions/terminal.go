@@ -21,7 +21,7 @@ func EncodeResponseJSONWithTerminal(resp *ir.Response, terminal *ir.Terminal, op
 	if err := ir.ValidateTerminal(terminal, resp.StopReason); err != nil {
 		return nil, nil, err
 	}
-	if err := ir.ValidateUsage(&resp.Usage); err != nil {
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
 		return nil, nil, err
 	}
 	switch terminal.Category {

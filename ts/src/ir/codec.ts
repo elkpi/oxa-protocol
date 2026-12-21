@@ -8,7 +8,12 @@ import {
   type JsonValue,
 } from "../json/index.js";
 import { assertEventSequence } from "./checker.js";
-import { validateCitation, validateCitationValue } from "./nonstream.js";
+import {
+  decodeInputTokensDetails,
+  encodeInputTokensDetails,
+  validateCitation,
+  validateCitationValue,
+} from "./nonstream.js";
 import {
   specVersion,
   type ApplyPatchOperation,
@@ -21,6 +26,15 @@ import {
   type MessageStart,
   type Usage,
 } from "./types.js";
+import {
+  decodeOptionalMessagePhase,
+  decodeOptionalThinkingKind,
+  presentMessagePhase,
+  presentThinkingKind,
+  validMessagePhase,
+  validThinkingKind,
+  validateUsage,
+} from "./standard-fields.js";
 
 export function encodeEventStream(stream: EventStream): JsonObject {
   assertEventSequence(stream.events);
@@ -135,11 +149,15 @@ function encodeBlock(block: Block): JsonObject {
       name: block.name,
       input: block.input,
     };
-  if (block.type === "text")
+  if (block.type === "text") {
+    if (!validMessagePhase(block.phase))
+      fail(`block.phase "${block.phase}" is not supported`);
+    const phase = presentMessagePhase(block.phase);
     return {
       type: "text",
       text: block.text,
       ...(block.signature === undefined ? {} : { signature: block.signature }),
+      ...(phase === undefined ? {} : { phase }),
       ...(block.citations && block.citations.length > 0
         ? {
             citations: block.citations.map((c) => ({
@@ -149,12 +167,18 @@ function encodeBlock(block: Block): JsonObject {
           }
         : {}),
     };
-  if (block.type === "thinking")
+  }
+  if (block.type === "thinking") {
+    if (!validThinkingKind(block.kind))
+      fail(`block.kind "${block.kind}" is not supported`);
+    const kind = presentThinkingKind(block.kind);
     return {
       type: "thinking",
       thinking: block.thinking,
       ...(block.signature === undefined ? {} : { signature: block.signature }),
+      ...(kind === undefined ? {} : { kind }),
     };
+  }
   if (block.type === "redacted_thinking")
     return {
       type: "redacted_thinking",
@@ -190,12 +214,17 @@ function encodeBlock(block: Block): JsonObject {
       input: block.input,
       ...(block.signature === undefined ? {} : { signature: block.signature }),
     };
-  if (block.type === "refusal")
+  if (block.type === "refusal") {
+    if (!validMessagePhase(block.phase))
+      fail(`block.phase "${block.phase}" is not supported`);
+    const phase = presentMessagePhase(block.phase);
     return {
       type: "refusal",
       refusal: block.refusal,
       ...(block.category === undefined ? {} : { category: block.category }),
+      ...(phase === undefined ? {} : { phase }),
     };
+  }
   throw new OxaError(
     "ir-invariant",
     `codec does not yet encode block ${block.type}`,
@@ -253,23 +282,28 @@ function decodeBlock(value: JsonValue | undefined): Block {
         return { source: source as "anthropic" | "openai", value: val };
       });
     }
+    const phase = decodeOptionalMessagePhase(block.phase, "block.phase");
     return {
       type: "text",
       text: string(block.text, "block.text"),
       ...(block.signature === undefined
         ? {}
         : { signature: nonEmptyString(block.signature, "block.signature") }),
+      ...(phase === undefined ? {} : { phase }),
       ...(cites && cites.length > 0 ? { citations: cites } : {}),
     };
   }
-  if (block.type === "thinking")
+  if (block.type === "thinking") {
+    const kind = decodeOptionalThinkingKind(block.kind, "block.kind");
     return {
       type: "thinking",
       thinking: string(block.thinking, "block.thinking"),
       ...(block.signature === undefined
         ? {}
         : { signature: nonEmptyString(block.signature, "block.signature") }),
+      ...(kind === undefined ? {} : { kind }),
     };
+  }
   if (block.type === "redacted_thinking")
     return {
       type: "redacted_thinking",
@@ -304,14 +338,17 @@ function decodeBlock(value: JsonValue | undefined): Block {
         ? {}
         : { signature: nonEmptyString(block.signature, "block.signature") }),
     };
-  if (block.type === "refusal")
+  if (block.type === "refusal") {
+    const phase = decodeOptionalMessagePhase(block.phase, "block.phase");
     return {
       type: "refusal",
       refusal: string(block.refusal, "block.refusal"),
       ...(block.category === undefined
         ? {}
         : { category: string(block.category, "block.category") }),
+      ...(phase === undefined ? {} : { phase }),
     };
+  }
   if (block.type === "compaction_item")
     return {
       type: "compaction_item",
@@ -442,6 +479,7 @@ function decodeDelta(value: JsonValue | undefined): Delta {
   fail("unsupported delta type");
 }
 function encodeUsage(usage: Usage): JsonObject {
+  validateUsage(usage);
   return {
     input_tokens: integer(usage.input_tokens),
     output_tokens: integer(usage.output_tokens),
@@ -458,9 +496,9 @@ function encodeUsage(usage: Usage): JsonObject {
     ...(usage.input_tokens_details === undefined
       ? {}
       : {
-          input_tokens_details: {
-            cached_tokens: integer(usage.input_tokens_details.cached_tokens),
-          },
+          input_tokens_details: encodeInputTokensDetails(
+            usage.input_tokens_details,
+          ),
         }),
     ...(usage.output_tokens_details === undefined
       ? {}
@@ -473,9 +511,10 @@ function encodeUsage(usage: Usage): JsonObject {
         }),
   };
 }
+
 function decodeUsage(value: JsonValue | undefined): Usage {
   const usage = object(value, "usage");
-  return {
+  const parsed: Usage = {
     input_tokens: token(usage.input_tokens, "usage.input_tokens"),
     output_tokens: token(usage.output_tokens, "usage.output_tokens"),
     ...(usage.cache_read_input_tokens === undefined
@@ -497,13 +536,9 @@ function decodeUsage(value: JsonValue | undefined): Usage {
     ...(usage.input_tokens_details === undefined
       ? {}
       : {
-          input_tokens_details: {
-            cached_tokens: token(
-              object(usage.input_tokens_details, "usage.input_tokens_details")
-                .cached_tokens,
-              "usage.input_tokens_details.cached_tokens",
-            ),
-          },
+          input_tokens_details: decodeInputTokensDetails(
+            usage.input_tokens_details,
+          ),
         }),
     ...(usage.output_tokens_details === undefined
       ? {}
@@ -517,7 +552,10 @@ function decodeUsage(value: JsonValue | undefined): Usage {
           },
         }),
   };
+  validateUsage(parsed);
+  return parsed;
 }
+
 function index(value: JsonValue | undefined): number {
   const result = token(value, "event.index");
   if (result < 0n || result > BigInt(Number.MAX_SAFE_INTEGER))

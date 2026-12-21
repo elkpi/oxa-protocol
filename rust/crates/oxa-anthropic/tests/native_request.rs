@@ -329,6 +329,7 @@ fn test_defer_loading_tool_native_option() {
                 citations: None,
                 native: vec![],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
@@ -379,6 +380,7 @@ fn test_defer_loading_tool_native_option() {
                 citations: None,
                 native: vec![],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {
@@ -516,6 +518,7 @@ fn test_eager_input_streaming_32_tools_and_validation() {
                 citations: None,
                 native: vec![],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -562,6 +565,7 @@ fn bare_request_with_native(native: Vec<oxa_ir::NativeAnnotation>) -> oxa_ir::Re
                 logprobs: None,
                 signature: None,
                 native: vec![],
+                phase: None,
             }],
         }],
         tools: None,

@@ -119,29 +119,79 @@ func (d *StreamDecoder) feed(chunk *Response) ([]ir.Event, error) {
 	if d.flushed {
 		return nil, fmt.Errorf("gemini: chunk after Flush")
 	}
-	if !d.started {
-		s := d.snapshot()
-		d.started = true
-		d.id = chunk.ResponseID
-		d.model = d.o.models.Map(chunk.ModelVersion)
-		events := []ir.Event{ir.MessageStart{ID: d.id, Model: d.model}}
-		rest, err := d.process(chunk)
-		if err != nil {
-			d.restore(s)
-			return nil, err
-		}
-		return append(events, rest...), nil
-	}
-	if chunk.ResponseID != d.id || d.o.models.Map(chunk.ModelVersion) != d.model {
+	if d.started && (chunk.ResponseID != d.id || d.o.models.Map(chunk.ModelVersion) != d.model) {
 		return nil, fmt.Errorf("gemini: chunk identity changed")
 	}
+	// Validate usage before mutating stream state so a rejected chunk can be
+	// retried (spec/18 §7, spec/20 N-S-1).
+	var usage *ir.Usage
+	var usageLosses []ir.Loss
+	if chunk.UsageMetadata != nil {
+		decoded, losses, err := decodeUsage(chunk.UsageMetadata)
+		if err != nil {
+			return nil, err
+		}
+		usage = &decoded
+		usageLosses = losses
+	}
+	// The first chunk and a terminal chunk are transactional; a rejected
+	// non-terminal chunk after the first requires the caller to discard the
+	// stream (spec/20 §2.2).
+	if !d.started || isTerminalGeminiChunk(chunk) {
+		starting := !d.started
+		next := d.transactionCopy()
+		rest, err := next.process(chunk, usage, usageLosses)
+		if err != nil {
+			return nil, err
+		}
+		if starting {
+			id := chunk.ResponseID
+			model := d.o.models.Map(chunk.ModelVersion)
+			next.started = true
+			next.id = id
+			next.model = model
+			*d = *next
+			events := make([]ir.Event, 0, len(rest)+1)
+			events = append(events, ir.MessageStart{ID: id, Model: model})
+			return append(events, rest...), nil
+		}
+		*d = *next
+		return rest, nil
+	}
+	// A rejected non-terminal chunk commits nothing: roll back so the caller
+	// can correct and retry (spec/20 §2.6).
 	s := d.snapshot()
-	events, err := d.process(chunk)
+	events, err := d.process(chunk, usage, usageLosses)
 	if err != nil {
 		d.restore(s)
 		return nil, err
 	}
 	return events, nil
+}
+
+func isTerminalGeminiChunk(chunk *Response) bool {
+	if len(chunk.Candidates) == 0 {
+		return chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != ""
+	}
+	return chunk.Candidates[0].FinishReason != ""
+}
+
+func cloneBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
+}
+
+func (d *StreamDecoder) transactionCopy() *StreamDecoder {
+	next := *d
+	next.bufferedCalls = append([]bufferedCall(nil), d.bufferedCalls...)
+	next.skippedCalls = cloneBoolMap(d.skippedCalls)
+	next.usedCallIDs = cloneBoolMap(d.usedCallIDs)
+	next.losses = append([]ir.Loss(nil), d.losses...)
+	next.lossSeen = cloneBoolMap(d.lossSeen)
+	return &next
 }
 
 // FeedJSON parses a chunk and pushes it.
@@ -165,26 +215,31 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	return events, err
 }
 
-func (d *StreamDecoder) process(chunk *Response) ([]ir.Event, error) {
+func (d *StreamDecoder) process(chunk *Response, usageUpdate *ir.Usage, usageLosses []ir.Loss) ([]ir.Event, error) {
 	var events []ir.Event
 	if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" && len(chunk.Candidates) == 0 {
+		if usageUpdate != nil {
+			d.usage = *usageUpdate
+		}
+		for _, l := range usageLosses {
+			d.add(l)
+		}
 		d.addLoss("promptFeedback.blockReason", "blockReason", ir.LossDegraded,
 			"promptFeedback block reason degrades to refusal")
 		for _, l := range safetyRatingLosses("promptFeedback.safetyRatings", chunk.PromptFeedback.SafetyRatings) {
 			d.add(l)
 		}
 		events = append(events, d.openEvents()...)
-		events = append(events, ir.MessageDelta{StopReason: ir.StopRefusal, Usage: d.currentUsage(chunk)})
+		events = append(events, ir.MessageDelta{StopReason: ir.StopRefusal, Usage: d.usage})
 		events = append(events, ir.MessageDone{})
 		d.done = true
 		return events, nil
 	}
-	if chunk.UsageMetadata != nil {
-		usage, ul := decodeUsage(chunk.UsageMetadata)
-		d.usage = usage
-		for _, l := range ul {
-			d.add(l)
-		}
+	if usageUpdate != nil {
+		d.usage = *usageUpdate
+	}
+	for _, l := range usageLosses {
+		d.add(l)
 	}
 	if len(chunk.Candidates) == 0 {
 		return events, nil
@@ -414,12 +469,4 @@ func (d *StreamDecoder) add(l ir.Loss) {
 
 func (d *StreamDecoder) addLoss(path, field string, reason ir.LossReason, detail string) {
 	d.add(loss(path, field, reason, detail))
-}
-
-func (d *StreamDecoder) currentUsage(chunk *Response) ir.Usage {
-	if chunk.UsageMetadata != nil {
-		usage, _ := decodeUsage(chunk.UsageMetadata)
-		return usage
-	}
-	return ir.Usage{}
 }

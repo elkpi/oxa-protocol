@@ -36,10 +36,10 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
     derived_usage_total,
 )
 from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
+from oxa.ir.standard_fields import validate_block_standard_fields, validate_usage
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
 )
@@ -59,6 +59,7 @@ from oxa.openai.chatcompletions.constants import (
     ROLE_USER,
     TOOL_TYPE_FUNCTION,
 )
+from oxa.openai.chatcompletions.usage_details import encode_prompt_tokens_details
 from oxa.openai.chatcompletions.normalize import (
     encode_assistant_message,
     encode_custom_tool_result,
@@ -352,6 +353,9 @@ def _encode_request(
             last_result: int | None = None
 
             for pos, block in enumerate(message.content):
+                validate_block_standard_fields(
+                    block, f"messages[{index}].content[{pos}]"
+                )
                 if isinstance(block, (ToolResultBlock, CustomToolResultBlock, ApplyPatchToolResultBlock)):
                     if isinstance(block, (ToolResultBlock, CustomToolResultBlock)):
                         results.append((pos, block))
@@ -509,15 +513,16 @@ def encode_response(
     if table is not None:
         model = table.map(model)
 
+    validate_usage(resp.usage)
     usage: dict[str, Any] = {
         "prompt_tokens": resp.usage.input_tokens,
         "completion_tokens": resp.usage.output_tokens,
         "total_tokens": derived_usage_total(resp.usage.input_tokens, resp.usage.output_tokens),
     }
-    if resp.usage.input_tokens_details is not None:
-        usage["prompt_tokens_details"] = {
-            "cached_tokens": resp.usage.input_tokens_details.cached_tokens
-        }
+    prompt_details, detail_losses = encode_prompt_tokens_details(resp.usage)
+    if prompt_details is not None:
+        usage["prompt_tokens_details"] = prompt_details
+    losses.extend(detail_losses)
     if resp.usage.output_tokens_details is not None:
         usage["completion_tokens_details"] = {
             "reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens

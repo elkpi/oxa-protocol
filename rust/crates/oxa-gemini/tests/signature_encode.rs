@@ -244,6 +244,7 @@ fn changed_calls_invalidate_saved_bindings() {
                         logprobs: None,
                         signature: None,
                         native: Vec::new(),
+                        phase: None,
                     }],
                 },
                 oxa_ir::Message {
@@ -260,6 +261,7 @@ fn changed_calls_invalidate_saved_bindings() {
                             logprobs: None,
                             signature: None,
                             native: Vec::new(),
+                            phase: None,
                         }],
                         is_error: None,
                         native: Vec::new(),

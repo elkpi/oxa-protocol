@@ -105,7 +105,17 @@ func stateFromIR(req *ir.Request, questions map[string]Question) (string, []ir.L
 	}
 	var losses []ir.Loss
 	for i, msg := range req.Messages {
+		for j, block := range msg.Content {
+			if err := ir.ValidateBlockStandardFields(block, fmt.Sprintf("messages[%d].content[%d]", i, j)); err != nil {
+				return "", nil, fmt.Errorf("jev: %w", err)
+			}
+		}
 		if msg.Role == ir.RoleUser && isDerivedQuestionRendering(msg, expected) {
+			for j, block := range msg.Content {
+				if tb, ok := block.(ir.TextBlock); ok {
+					losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("messages[%d].content[%d].phase", i, j), tb.Phase)...)
+				}
+			}
 			continue
 		}
 		losses = append(losses, ir.Loss{
@@ -396,13 +406,20 @@ func marshalCriteria(v any) json.RawMessage {
 // numeric answers report the noul/score ambiguity.
 func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, error) {
 	o := newOptions(opts...)
+	if err := ir.ValidateUsage(resp.Usage); err != nil {
+		return nil, nil, fmt.Errorf("jev: %w", err)
+	}
 	var losses []ir.Loss
 	var texts []string
 	for i, b := range resp.Content {
+		if err := ir.ValidateBlockStandardFields(b, fmt.Sprintf("content[%d]", i)); err != nil {
+			return nil, nil, fmt.Errorf("jev: %w", err)
+		}
 		if tb, ok := b.(ir.TextBlock); ok {
 			if tb.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("content[%d].signature", i)))
 			}
+			losses = append(losses, ir.PhaseOmissions(fmt.Sprintf("content[%d].phase", i), tb.Phase)...)
 			texts = append(texts, tb.Text)
 			continue
 		}

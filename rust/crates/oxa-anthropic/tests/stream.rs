@@ -109,6 +109,7 @@ fn stream_decoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         },
         Event::ContentBlockDelta {
@@ -234,6 +235,7 @@ fn stream_decoder_maps_thinking_signature_and_cache_usage() {
                     thinking: String::new(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             },
             Event::ContentBlockDelta {
@@ -267,7 +269,7 @@ fn stream_decoder_maps_thinking_signature_and_cache_usage() {
 }
 
 #[test]
-fn stream_encoder_synthesizes_thinking_and_signature_on_block_stop() {
+fn stream_encoder_emits_initial_thinking_at_start_and_signature_on_block_stop() {
     let config = Config::default();
     let mut encoder = StreamEncoder::new(&config);
     encoder
@@ -284,33 +286,36 @@ fn stream_encoder_synthesizes_thinking_and_signature_on_block_stop() {
                 thinking: "consider".to_string(),
                 signature: Some("opaque-signature".to_string()),
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
     assert!(losses.is_empty());
+    assert_eq!(start.len(), 2);
     assert_eq!(start[0].content_block.as_ref().unwrap().kind, "thinking");
     assert_eq!(
         start[0].content_block.as_ref().unwrap().thinking.as_deref(),
         None
     );
     assert_eq!(start[0].content_block.as_ref().unwrap().signature, None);
+    assert_eq!(start[1].kind, "content_block_delta");
+    assert_eq!(start[1].delta.as_ref().unwrap().kind, "thinking_delta");
+    assert_eq!(
+        start[1].delta.as_ref().unwrap().thinking.as_deref(),
+        Some("consider")
+    );
 
     let (stop, losses) = encoder
         .apply(&Event::ContentBlockStop { index: 0 })
         .unwrap();
     assert!(losses.is_empty());
-    assert_eq!(stop.len(), 3);
-    assert_eq!(stop[0].delta.as_ref().unwrap().kind, "thinking_delta");
+    assert_eq!(stop.len(), 2);
+    assert_eq!(stop[0].delta.as_ref().unwrap().kind, "signature_delta");
     assert_eq!(
-        stop[0].delta.as_ref().unwrap().thinking.as_deref(),
-        Some("consider")
-    );
-    assert_eq!(stop[1].delta.as_ref().unwrap().kind, "signature_delta");
-    assert_eq!(
-        stop[1].delta.as_ref().unwrap().signature.as_deref(),
+        stop[0].delta.as_ref().unwrap().signature.as_deref(),
         Some("opaque-signature")
     );
-    assert_eq!(stop[2].kind, "content_block_stop");
+    assert_eq!(stop[1].kind, "content_block_stop");
 }
 
 #[test]
@@ -330,6 +335,7 @@ fn stream_encoder_forwards_thinking_deltas_and_terminal_cache_usage() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -397,6 +403,7 @@ fn stream_encoder_rejects_thinking_delta_after_signature_delta() {
                 thinking: String::new(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             },
         })
         .unwrap();
@@ -445,6 +452,7 @@ fn stream_encoder_happy_path() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             },
         })
         .unwrap();

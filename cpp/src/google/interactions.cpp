@@ -675,6 +675,8 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
         auto flush = [&]() { if (!content.as_array().empty()) { json::Value step = json::Value::object(); step.set("type", json::Value::string("user_input")); step.set("content", content); input.push_back(std::move(step)); content = json::Value::array(); } };
         for (std::size_t j = 0; j < message.content.size(); ++j) {
             const ir::Block& block = message.content[j];
+            OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+                block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]"));
             if (message.role == "user") {
                 if (const auto* result = std::get_if<ir::ToolResultBlock>(&block)) {
                     flush();
@@ -690,6 +692,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                             if (text_result->citations.has_value() && !text_result->citations->empty()) {
                                 losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]"));
                             }
+                            for (auto& loss : ir::phase_omissions(
+                                     "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" +
+                                         std::to_string(k) + "].phase", text_result->phase)) {
+                                losses.push_back(std::move(loss));
+                            }
                             result_text += text_result->text;
                             ++kept;
                         } else if (std::holds_alternative<ir::AudioBlock>(part.block) && opts.input_audio) {
@@ -704,6 +711,10 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     input.push_back(std::move(step));
                 } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
                     if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions text content has no signature field"));
+                    for (auto& loss : ir::phase_omissions(
+                             "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].phase", text->phase)) {
+                        losses.push_back(std::move(loss));
+                    }
                     if (text->citations.has_value() && !text->citations->empty()) losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]"));
                     content.push_back(text_item(text->text));
                 } else if (const auto* image = std::get_if<ir::ImageBlock>(&block)) {
@@ -738,9 +749,17 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                 } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
                 if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
+                for (auto& loss : ir::phase_omissions(
+                         "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].phase", text->phase)) {
+                    losses.push_back(std::move(loss));
+                }
                 if (text->citations.has_value() && !text->citations->empty()) losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]"));
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); json::Value parts = json::Value::array(); parts.push_back(text_item(text->text)); step.set("content", std::move(parts)); input.push_back(std::move(step));
             } else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) {
+                for (auto& loss : ir::thinking_kind_omissions(
+                         "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].kind", thought->kind)) {
+                    losses.push_back(std::move(loss));
+                }
                 const std::string block_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]";
                 std::optional<std::string> signature = thought->signature;
                 bool rejected = false;
@@ -898,19 +917,30 @@ static StatusOr<Conversion<json::Value>> encode_response_with_status(
     const ir::Response& response, const std::optional<std::string>& status_override,
     const Options& opts) {
     if (response.stop_reason != "end_turn" && response.stop_reason != "tool_use") return invalid("interactions: stop reason " + response.stop_reason + " cannot be encoded");
+    OXA_RETURN_IF_ERROR(ir::validate_usage(response.usage));
     json::Value steps = json::Value::array();
     json::Value content = json::Value::array();
     std::vector<ir::Loss> losses;
     auto flush = [&]() { if (!content.as_array().empty()) { json::Value step = json::Value::object(); step.set("type", json::Value::string("model_output")); step.set("content", content); steps.push_back(std::move(step)); content = json::Value::array(); } };
     for (std::size_t index = 0; index < response.content.size(); ++index) {
         const ir::Block& block = response.content[index];
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(block, "content[" + std::to_string(index) + "]"));
         if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
             if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
+            for (auto& loss : ir::phase_omissions("content[" + std::to_string(index) + "].phase", text->phase)) {
+                losses.push_back(std::move(loss));
+            }
             if (text->citations.has_value() && !text->citations->empty()) losses.push_back(citation_loss_at("content[" + std::to_string(index) + "]"));
             if (text->logprobs.has_value() && !text->logprobs->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "logprobs", "unmapped-field", "Interactions has no logprobs field"));
             content.push_back(text_item(text->text));
         }
-        else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) { if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty"); flush(); json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
+        else if (const auto* thought = std::get_if<ir::ThinkingBlock>(&block)) {
+            for (auto& loss : ir::thinking_kind_omissions("content[" + std::to_string(index) + "].kind", thought->kind)) {
+                losses.push_back(std::move(loss));
+            }
+            if (thought->thinking.empty() && !thought->signature.has_value()) return invalid("interactions: thought is empty");
+            flush();
+            json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
         else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); if (call->id.empty() || call->name.empty()) return invalid("interactions: content[" + std::to_string(index) + "] tool_use requires id and name"); if (call->signature.has_value() && !call->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions function_call steps have no signature field")); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
         else losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
     }
@@ -1000,6 +1030,9 @@ std::vector<ir::Loss> usage_losses(const ir::Usage& usage) {
         losses.push_back(make_loss("usage.cache_creation_input_tokens", "cache_creation_input_tokens", "unmapped-field", "Interactions has no cache creation token field"));
     if (usage.input_tokens_details.has_value())
         losses.push_back(make_loss("usage.cached_tokens", "cached_tokens", "unmapped-field", "Interactions has no cached token detail field"));
+    for (auto& loss : ir::cache_write_usage_omissions(usage)) {
+        losses.push_back(std::move(loss));
+    }
     return losses;
 }
 

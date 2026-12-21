@@ -439,12 +439,7 @@ fn standard_members(name: &str) -> Option<&'static [&'static str]> {
     match name {
         "response" | "event" => Some(&["service_tier", "system_fingerprint"]),
         "choice" | "choice_delta" => Some(&["logprobs"]),
-        "input_detail" => Some(&[
-            "audio_tokens",
-            "cache_write_tokens",
-            "image_tokens",
-            "text_tokens",
-        ]),
+        "input_detail" => Some(&["audio_tokens", "image_tokens", "text_tokens"]),
         "output_detail" => Some(&[
             "accepted_prediction_tokens",
             "audio_tokens",
@@ -656,7 +651,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("prompt_tokens_details", "input_detail"),
             ("completion_tokens_details", "output_detail"),
         ]),
-        "input_detail" => Some(&[("cached_tokens", "")]),
+        "input_detail" => Some(&[("cached_tokens", ""), ("cache_write_tokens", "")]),
         "output_detail" => Some(&[("reasoning_tokens", "")]),
         _ => None,
     }

@@ -155,6 +155,7 @@ fn exact_binding_replays_and_stale_bindings_do_not() {
             thinking: thinking.clone(),
             signature: Some("ANTH_SIG!".to_string()),
             native: Vec::new(),
+            kind: None,
         },
         _ => panic!("expected thinking"),
     };

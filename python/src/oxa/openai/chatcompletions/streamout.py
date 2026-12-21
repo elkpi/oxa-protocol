@@ -42,8 +42,12 @@ from oxa.ir import (
     Terminal,
     terminal_not_encodable_loss,
     validate_terminal,
+)
+from oxa.ir.standard_fields import (
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
     validate_usage,
-    derived_usage_total,
 )
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import (
@@ -53,6 +57,7 @@ from oxa.openai.chatcompletions.constants import (
 )
 from oxa.openai.chatcompletions.encode import encode_finish_reason
 from oxa.openai.chatcompletions.normalize import loss
+from oxa.openai.chatcompletions.usage_details import encode_prompt_tokens_details
 
 
 @dataclass(slots=True)
@@ -183,6 +188,7 @@ class StreamEncoder:
                 raise ValueError(
                     f"chatcompletions: ContentBlockStart index {ev.index}, want {self._next_ir_index}"
                 )
+            validate_block_standard_fields(ev.block, f"events[{ordinal}].block")
             self._next_ir_index += 1
             if isinstance(ev.block, (ToolUseBlock, CustomToolUseBlock, ApplyPatchToolUseBlock)):
                 self._call_blocks_seen = True
@@ -205,6 +211,11 @@ class StreamEncoder:
                             _PART_SIGNATURE_DETAIL,
                         )
                     )
+                losses.extend(
+                    phase_omissions(
+                        f"events[{ordinal}].block.phase", ev.block.phase
+                    )
+                )
                 if ev.block.citations:
                     self._active.citation_loss_seen = True
                     losses.append(
@@ -215,6 +226,8 @@ class StreamEncoder:
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
                         )
                     )
+                if ev.block.text != "":
+                    return [self._chunk({"content": ev.block.text})], losses
                 return [], losses
             if isinstance(ev.block, WebSearchCallBlock):
                 self._active = _StreamEncodeBlock(kind="redacted", index=ev.index)
@@ -249,17 +262,27 @@ class StreamEncoder:
                 return [], [loss(f"events[{ordinal}].block", "type", LOSS_UNSUPPORTED_SEMANTIC, detail)]
             if isinstance(ev.block, ThinkingBlock):
                 self._active = _StreamEncodeBlock(kind="thinking", index=ev.index)
+                start_losses: list[Loss] = []
                 if ev.block.signature:
                     self._active.part_signature_reported = True
-                    return [], [
+                    start_losses.append(
                         loss(
                             f"events[{ordinal}].block",
                             "signature",
                             LOSS_UNMAPPED_FIELD,
                             _PART_SIGNATURE_DETAIL,
                         )
-                    ]
-                return [], []
+                    )
+                start_losses.extend(
+                    thinking_kind_omissions(
+                        f"events[{ordinal}].block.kind", ev.block.kind
+                    )
+                )
+                if ev.block.thinking != "":
+                    return [
+                        self._chunk({"reasoning_content": ev.block.thinking})
+                    ], start_losses
+                return [], start_losses
             if isinstance(ev.block, CustomToolUseBlock):
                 if not ev.block.id or not ev.block.name:
                     raise ValueError("chatcompletions: CustomToolUseBlock requires nonempty ID and name")
@@ -403,6 +426,21 @@ class StreamEncoder:
             if finish_loss is not None:
                 losses.append(finish_loss)
 
+            validate_usage(ev.usage)
+            usage: dict[str, Any] = {
+                "prompt_tokens": ev.usage.input_tokens,
+                "completion_tokens": ev.usage.output_tokens,
+                "total_tokens": ev.usage.input_tokens + ev.usage.output_tokens,
+            }
+            prompt_details, detail_losses = encode_prompt_tokens_details(ev.usage)
+            if prompt_details is not None:
+                usage["prompt_tokens_details"] = prompt_details
+            losses.extend(detail_losses)
+            if ev.usage.output_tokens_details is not None:
+                usage["completion_tokens_details"] = {
+                    "reasoning_tokens": ev.usage.output_tokens_details.reasoning_tokens
+                }
+
             if self._ordering_degrade:
                 losses.append(
                     loss(
@@ -416,20 +454,6 @@ class StreamEncoder:
             self._finished = True
             chunks = list(self._pending_tools)
             self._pending_tools.clear()
-
-            usage: dict[str, Any] = {
-                "prompt_tokens": ev.usage.input_tokens,
-                "completion_tokens": ev.usage.output_tokens,
-                "total_tokens": derived_usage_total(ev.usage.input_tokens, ev.usage.output_tokens),
-            }
-            if ev.usage.input_tokens_details is not None:
-                usage["prompt_tokens_details"] = {
-                    "cached_tokens": ev.usage.input_tokens_details.cached_tokens
-                }
-            if ev.usage.output_tokens_details is not None:
-                usage["completion_tokens_details"] = {
-                    "reasoning_tokens": ev.usage.output_tokens_details.reasoning_tokens
-                }
 
             chunks.append(
                 {

@@ -655,6 +655,7 @@ fn encoder_rejects_terminal_event_with_open_block() {
                 logprobs: None,
                 signature: None,
                 native: Vec::new(),
+                phase: None,
             },
         })
         .expect("block");
@@ -723,6 +724,7 @@ fn cc_and_responses_thinking_signature_loss_uses_the_part_path() {
                 thinking: String::new(),
                 signature: Some("SIG".into()),
                 native: Vec::new(),
+                kind: None,
             },
         })
         .expect("block");
@@ -789,6 +791,252 @@ fn malformed_extra_candidate_does_not_fail_the_retained_one() {
     assert!(!events.is_empty());
     assert_eq!(decoder.losses().len(), 1);
     assert_eq!(decoder.losses()[0].path, "candidates[1]");
+}
+
+#[test]
+fn stream_usage_validation_is_retryable_and_refusal_keeps_usage() {
+    let mut decoder = StreamDecoder::new(&config());
+    let invalid = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":-1}}"#;
+    assert!(decoder.feed_json(invalid).is_err());
+    assert!(decoder.losses().is_empty());
+
+    let first = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2,"vendor":3}}"#,
+        )
+        .expect("first chunk after retry");
+    assert!(first.len() >= 2);
+    assert!(decoder.losses().iter().any(|loss| {
+        loss.path == "usageMetadata.vendor" && loss.reason.as_str() == "unmapped-field"
+    }));
+
+    let refusal = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","promptFeedback":{"blockReason":"SAFETY"}}"#,
+        )
+        .expect("refusal chunk");
+    let Some((stop_reason, usage)) = refusal.iter().find_map(|event| match event {
+        oxa_ir::Event::MessageDelta {
+            stop_reason, usage, ..
+        } => Some((stop_reason, usage)),
+        _ => None,
+    }) else {
+        panic!("expected message_delta terminal event");
+    };
+    assert_eq!(*stop_reason, oxa_ir::StopReason::Refusal);
+    assert_eq!(usage.input_tokens, 1);
+    assert_eq!(usage.output_tokens, 2);
+    assert!(decoder.losses().iter().any(|loss| {
+        loss.path == "promptFeedback.blockReason" && loss.reason.as_str() == "degraded"
+    }));
+}
+
+#[test]
+fn usage_encode_rejects_reasoning_exceeding_output_and_overflow() {
+    let mut encoder = StreamEncoder::new(&config());
+    encoder
+        .apply(&oxa_ir::Event::MessageStart {
+            id: "r".into(),
+            model: "m".into(),
+        })
+        .unwrap();
+    let err = encoder.apply(&oxa_ir::Event::MessageDelta {
+        stop_reason: oxa_ir::StopReason::EndTurn,
+        stop_sequence: None,
+        usage: oxa_ir::Usage {
+            input_tokens: 1,
+            output_tokens: 2,
+            output_tokens_details: Some(oxa_ir::OutputTokensDetails {
+                reasoning_tokens: 3,
+            }),
+            ..oxa_ir::Usage::default()
+        },
+    });
+    assert!(err.is_err());
+
+    let response = oxa_ir::Response {
+        id: "r".into(),
+        model: "m".into(),
+        content: vec![oxa_ir::Block::Text {
+            logprobs: None,
+            text: "x".into(),
+            citations: None,
+            native: Vec::new(),
+            signature: None,
+            phase: None,
+        }],
+        stop_reason: oxa_ir::StopReason::EndTurn,
+        stop_sequence: None,
+        usage: oxa_ir::Usage {
+            input_tokens: i64::MAX,
+            output_tokens: 1,
+            ..oxa_ir::Usage::default()
+        },
+    };
+    assert!(oxa_gemini::encode_response(&response, &config()).is_err());
+}
+
+#[test]
+fn stream_first_chunk_part_error_is_retryable() {
+    let mut decoder = StreamDecoder::new(&config());
+    let invalid = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{}]}}]}"#;
+    assert!(decoder.feed_json(invalid).is_err());
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("retried first chunk");
+    assert!(matches!(
+        events.first(),
+        Some(oxa_ir::Event::MessageStart { .. })
+    ));
+}
+
+#[test]
+fn stream_refusal_invalid_usage_is_retryable() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}}"#,
+        )
+        .expect("first chunk");
+    assert!(
+        decoder
+            .feed_json(
+                r#"{"responseId":"r","modelVersion":"m","promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":-1}}"#,
+            )
+            .is_err()
+    );
+    assert!(decoder.losses().is_empty());
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":4,"vendor":1}}"#,
+        )
+        .expect("retried refusal");
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            oxa_ir::Event::MessageDelta { usage, .. } => Some(usage),
+            _ => None,
+        })
+        .expect("message_delta");
+    assert_eq!(usage.input_tokens, 3);
+    assert_eq!(usage.output_tokens, 4);
+    assert_eq!(decoder.losses().len(), 2);
+}
+
+#[test]
+fn usage_metadata_reports_typed_unmapped_fields() {
+    let mut decoder = StreamDecoder::new(&config());
+    let raw = r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2,"toolUsePromptTokenCount":1,"promptTokensDetails":[{"modality":"TEXT"}],"candidatesTokensDetails":[{"modality":"TEXT"}]}}"#;
+    decoder.feed_json(raw).expect("chunk");
+    let paths: Vec<_> = decoder
+        .losses()
+        .iter()
+        .map(|loss| loss.path.as_str())
+        .collect();
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    for path in [
+        "usageMetadata.toolUsePromptTokenCount",
+        "usageMetadata.promptTokensDetails",
+        "usageMetadata.candidatesTokensDetails",
+    ] {
+        assert!(paths.contains(&path), "{paths:?}");
+    }
+}
+
+#[test]
+fn stream_terminal_chunk_part_error_is_retryable() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}"#,
+        )
+        .expect("first chunk");
+    assert!(
+        decoder
+            .feed_json(
+                r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"vendor":1}}"#,
+            )
+            .is_err()
+    );
+    assert!(decoder.losses().is_empty());
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3}}"#,
+        )
+        .expect("retried terminal chunk");
+    assert!(decoder.losses().is_empty());
+}
+
+#[test]
+fn stream_terminal_chunk_restores_buffered_call_state() {
+    let mut decoder = StreamDecoder::new(&config());
+    decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}}]}}]}"#,
+        )
+        .expect("first chunk");
+    assert!(
+        decoder
+            .feed_json(
+                r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c2","name":"g","args":{}}},{}]},"finishReason":"STOP"}]}"#,
+            )
+            .is_err()
+    );
+    assert!(decoder.losses().is_empty());
+    let events = decoder
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c2","name":"g","args":{}}}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("retried terminal chunk");
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            oxa_ir::Event::ContentBlockStart {
+                block: oxa_ir::Block::ToolUse { id, .. },
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec!["c1", "c2"]);
+}
+
+#[test]
+fn stream_classifies_unsupported_parts() {
+    let mut server = StreamDecoder::new(&config());
+    server
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"toolCall":{}}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("server chunk");
+    assert_eq!(server.losses().len(), 1);
+    assert_eq!(server.losses()[0].path, "candidates[0].content.parts[0]");
+    assert_eq!(
+        server.losses()[0].detail,
+        "Gemini server tool history has no IR equivalent"
+    );
+    let mut media = StreamDecoder::new(&config());
+    media
+        .feed_json(
+            r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"video/mp4","data":"QQ=="}}]},"finishReason":"STOP"}]}"#,
+        )
+        .expect("media chunk");
+    assert_eq!(media.losses().len(), 1);
+    assert_eq!(
+        media.losses()[0].detail,
+        "Gemini part has no supported IR representation"
+    );
+    let mut unknown = StreamDecoder::new(&config());
+    assert!(
+        unknown
+            .feed_json(
+                r#"{"responseId":"r","modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"vendor":1}]}}]}"#,
+            )
+            .is_err()
+    );
+    assert!(unknown.losses().is_empty());
 }
 
 #[test]

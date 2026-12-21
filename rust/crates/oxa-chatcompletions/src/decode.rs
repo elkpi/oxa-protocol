@@ -208,6 +208,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                         thinking: reasoning.clone(),
                         signature: None,
                         native: Vec::new(),
+                        kind: None,
                     },
                 );
             }
@@ -227,6 +228,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             });
         }
         match message.role.as_str() {
@@ -268,6 +270,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                         refusal: r.clone(),
                         category: None,
                         native: Vec::new(),
+                        phase: None,
                     });
                 }
                 messages.push(oxa_ir::Message {
@@ -667,46 +670,37 @@ fn decode_reasoning_effort(value: Option<&str>, losses: &mut Vec<Loss>) -> Optio
     }
 }
 
+pub(crate) fn decode_prompt_tokens_details(
+    details: &crate::types::PromptTokensDetailsWire,
+) -> InputTokensDetails {
+    InputTokensDetails {
+        cached_tokens: details.cached_tokens,
+        cache_write_tokens: details.cache_write_tokens,
+        cache_write_tokens_details: None,
+    }
+}
+
 pub(crate) fn decode_usage(wire: Option<&crate::types::UsageWire>) -> Result<Usage, Error> {
     let Some(wire) = wire else {
         return Ok(Usage::default());
     };
-    Ok(Usage {
-        input_tokens: nonnegative_usage(wire.prompt_tokens, "usage.prompt_tokens")?,
-        output_tokens: nonnegative_usage(wire.completion_tokens, "usage.completion_tokens")?,
+    let usage = Usage {
+        input_tokens: wire.prompt_tokens,
+        output_tokens: wire.completion_tokens,
         input_tokens_details: wire
             .prompt_tokens_details
             .as_ref()
-            .map(|details| {
-                nonnegative_usage(
-                    details.cached_tokens,
-                    "usage.prompt_tokens_details.cached_tokens",
-                )
-                .map(|cached_tokens| InputTokensDetails { cached_tokens })
-            })
-            .transpose()?,
-        output_tokens_details: wire
-            .completion_tokens_details
-            .as_ref()
-            .map(|details| {
-                nonnegative_usage(
-                    details.reasoning_tokens,
-                    "usage.completion_tokens_details.reasoning_tokens",
-                )
-                .map(|reasoning_tokens| OutputTokensDetails { reasoning_tokens })
-            })
-            .transpose()?,
+            .map(decode_prompt_tokens_details),
+        output_tokens_details: wire.completion_tokens_details.as_ref().map(|details| {
+            OutputTokensDetails {
+                reasoning_tokens: details.reasoning_tokens,
+            }
+        }),
         ..Usage::default()
-    })
-}
-
-fn nonnegative_usage(value: i64, path: &str) -> Result<i64, Error> {
-    if value < 0 {
-        return Err(Error::new(format!(
-            "chatcompletions: {path} must be non-negative"
-        )));
-    }
-    Ok(value)
+    };
+    oxa_ir::validate_usage(&usage)
+        .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
+    Ok(usage)
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -755,6 +749,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
                     thinking: reasoning.clone(),
                     signature: None,
                     native: Vec::new(),
+                    kind: None,
                 },
             );
         }
@@ -794,6 +789,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
             refusal: r.clone(),
             category: None,
             native: Vec::new(),
+            phase: None,
         });
     }
     if choice.message.function_call.is_some() {

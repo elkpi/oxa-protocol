@@ -4,7 +4,14 @@ import json
 import unittest
 from dataclasses import replace
 
-from oxa.google.gemini import StreamDecoder, StreamEncoder, decode_request, encode_request
+from oxa.google.gemini import (
+    StreamDecoder,
+    StreamEncoder,
+    decode_request,
+    decode_response,
+    encode_request,
+    encode_response,
+)
 from oxa.ir import (
     AudioBlock,
     AudioSource,
@@ -16,8 +23,11 @@ from oxa.ir import (
     MessageStart,
     NativeAnnotation,
     Request,
+    Response,
     SignatureDelta,
+    TextBlock,
     ThinkingBlock,
+    Usage,
     ToolUseBlock,
     load_request,
 )
@@ -743,6 +753,106 @@ class GeminiFaceDetailsTest(unittest.TestCase):
         request = load_request(raw)
         with self.assertRaisesRegex(Exception, "duplicate tool-use id"):
             encode_request(request)
+
+
+    def test_stream_usage_preflight_and_terminal_rollback(self) -> None:
+        from oxa.google.gemini.streamin import GeminiStreamError
+
+        decoder = StreamDecoder()
+        invalid_usages = (
+            '{"promptTokenCount":1,"candidatesTokenCount":-1}',
+            '{"promptTokenCount":1,"candidatesTokenCount":2,"thoughtsTokenCount":-1}',
+            '{"promptTokenCount":1,"candidatesTokenCount":9223372036854775807,"thoughtsTokenCount":1}',
+        )
+        for usage in invalid_usages:
+            raw = (
+                '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+                '{"role":"model","parts":[{"text":"hi"}]}}],"usageMetadata":'
+                + usage
+                + "}"
+            )
+            with self.subTest(usage=usage), self.assertRaises(ValueError):
+                decoder.feed_json(raw)
+            self.assertEqual(decoder.losses(), [])
+        events = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"role":"model","parts":[{"text":"hi"}]}}],"usageMetadata":'
+            '{"promptTokenCount":1,"candidatesTokenCount":2,"vendor":3}}'
+        )
+        self.assertEqual(events[0].id, "r")
+        refusal = decoder.feed_json(
+            '{"responseId":"r","modelVersion":"m","promptFeedback":'
+            '{"blockReason":"SAFETY"}}'
+        )
+        delta = next(event for event in refusal if event.type == "message_delta")
+        self.assertEqual(delta.stop_reason, "refusal")
+        self.assertEqual(delta.usage.input_tokens, 1)
+        self.assertEqual(delta.usage.output_tokens, 2)
+        self.assertIn(
+            ("usageMetadata.vendor", "unmapped-field"),
+            {(loss.path, loss.reason) for loss in decoder.losses()},
+        )
+
+        retry = StreamDecoder()
+        with self.assertRaises(GeminiStreamError):
+            retry.feed_json(
+                '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+                '{"role":"model","parts":[{}]}}]}'
+            )
+        events = retry.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}'
+        )
+        self.assertEqual(events[0].id, "r")
+
+        rollback = StreamDecoder()
+        rollback.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}}]}}]}'
+        )
+        with self.assertRaises(GeminiStreamError):
+            rollback.feed_json(
+                '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+                '{"role":"model","parts":[{"functionCall":{"id":"c2","name":"g","args":{}}},'
+                '{}]},"finishReason":"STOP"}]}'
+            )
+        self.assertEqual(rollback.losses(), [])
+        events = rollback.feed_json(
+            '{"responseId":"r","modelVersion":"m","candidates":[{"content":'
+            '{"role":"model","parts":[{"functionCall":{"id":"c2","name":"g","args":{}}}]},'
+            '"finishReason":"STOP"}]}'
+        )
+        ids = [
+            event.block.id
+            for event in events
+            if isinstance(event, ContentBlockStart)
+            and isinstance(event.block, ToolUseBlock)
+        ]
+        self.assertEqual(ids, ["c1", "c2"])
+
+    def test_usage_bounds_are_structural(self) -> None:
+        with self.assertRaises(ValueError):
+            decode_response(
+                {
+                    "responseId": "r",
+                    "modelVersion": "m",
+                    "candidates": [{"finishReason": "STOP"}],
+                    "usageMetadata": {
+                        "candidatesTokenCount": 2**63 - 1,
+                        "thoughtsTokenCount": 1,
+                    },
+                }
+            )
+        with self.assertRaises(ValueError):
+            encode_response(
+                Response(
+                    id="r",
+                    model="m",
+                    content=[TextBlock(text="OK")],
+                    stop_reason="end_turn",
+                    usage=Usage(input_tokens=2**63 - 1, output_tokens=1),
+                )
+            )
 
 
 if __name__ == "__main__":

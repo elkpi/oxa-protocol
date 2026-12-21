@@ -8,6 +8,13 @@ from typing import Any
 from oxa._wire import _reject_constant
 from oxa.google.interactions.decode import _audit_unknown, _order_json_losses, _source_document
 from oxa.google.interactions.encode import _usage_losses
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import (
+    phase_omissions,
+    thinking_kind_omissions,
+    validate_block_standard_fields,
+    validate_usage,
+)
 from oxa.ir import (
     LOSS_UNMAPPED_FIELD,
     LOSS_UNMAPPED_VALUE,
@@ -46,7 +53,6 @@ from oxa.ir import (
 from oxa.ir.terminal import (
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_usage,
 )
 from oxa.modelmap import Table
 
@@ -118,7 +124,12 @@ def _usage(fields: Any) -> tuple[Usage, list[Loss]]:
                     f"Interactions {key} has no IR equivalent",
                 )
             )
-    return Usage(input_tokens=input_tokens, output_tokens=output_tokens), losses
+    usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens)
+    try:
+        validate_usage(usage)
+    except CodecError as exc:
+        raise InteractionsStreamError(f"interactions: {exc}") from exc
+    return usage, losses
 
 
 class StreamDecoder:
@@ -538,12 +549,15 @@ class StreamEncoder:
         self._started = False
         self._finished = False
         self._done = False
+        self._ordinal = 0
 
     def apply(self, event: Event) -> tuple[list[dict[str, Any]], list[Loss]]:
         if self._done or (self._finished and not isinstance(event, MessageDone)):
             raise InteractionsStreamError("interactions: event after stream termination")
         if not self._started and not isinstance(event, MessageStart):
             raise InteractionsStreamError("interactions: stream must start with message_start")
+        ordinal = self._ordinal
+        self._ordinal += 1
         if isinstance(event, MessageStart):
             if self._started:
                 raise InteractionsStreamError("interactions: duplicate message_start")
@@ -570,6 +584,9 @@ class StreamEncoder:
                 raise InteractionsStreamError(
                     f"interactions: content block index {event.index}, want {self._next}"
                 )
+            validate_block_standard_fields(
+                event.block, f"events[{ordinal}].block"
+            )
             self._signature_seen = False
             self._block_kind = _stream_block_kind(event.block)
             self._citation_lossed = False
@@ -581,8 +598,18 @@ class StreamEncoder:
                 self._signature = block.signature or ""
             if isinstance(block, TextBlock):
                 self._open = "model_output"
+                losses.extend(
+                    phase_omissions(
+                        f"events[{ordinal}].block.phase", block.phase
+                    )
+                )
             elif isinstance(block, ThinkingBlock):
                 self._open = "thought"
+                losses.extend(
+                    thinking_kind_omissions(
+                        f"events[{ordinal}].block.kind", block.kind
+                    )
+                )
             elif isinstance(block, ToolUseBlock):
                 if not block.id or not block.name:
                     raise InteractionsStreamError("interactions: tool block requires id and name")
@@ -700,6 +727,10 @@ class StreamEncoder:
                 status = "completed"
             else:
                 raise InteractionsStreamError(f"interactions: stop reason {event.stop_reason} cannot be encoded")
+            try:
+                validate_usage(event.usage)
+            except CodecError as exc:
+                raise InteractionsStreamError(f"interactions: {exc}") from exc
             self._finished = True
             losses = _usage_losses(event.usage)
             return [

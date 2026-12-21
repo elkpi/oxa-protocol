@@ -57,6 +57,7 @@ from oxa.ir import (
     Usage,
     response_signature_bindings,
 )
+from oxa.ir.standard_fields import validate_usage
 from oxa.ir.native import (
     NATIVE_KIND_CACHE_CONTROL,
     NATIVE_KIND_DEFER_LOADING,
@@ -463,6 +464,7 @@ def decode_response(
             else None
         ),
     )
+    validate_usage(usage)
 
     stop_seq = wire.get("stop_sequence")
 

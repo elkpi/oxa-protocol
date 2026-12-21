@@ -41,6 +41,7 @@ fn test_native_portable_round_trip() {
                     projection: None,
                 }],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -103,6 +104,7 @@ fn test_validate_native_request() {
                 citations: None,
                 native: vec![],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -157,6 +159,7 @@ fn test_cache_control_omission_loss_detail() {
                     projection: None,
                 }],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -194,6 +197,7 @@ fn test_cache_control_omission_loss_detail() {
                     projection: None,
                 }],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -235,6 +239,7 @@ fn test_cache_control_omission_loss_detail() {
                     projection: None,
                 }],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -310,6 +315,7 @@ fn test_validate_native_request_new_kinds() {
                 citations: None,
                 native: vec![],
                 signature: None,
+                phase: None,
             }],
         }],
         tools: Some(vec![Tool {
@@ -420,6 +426,7 @@ fn test_prompt_cache_breakpoint_host_and_null_value() {
         citations: None,
         native: vec![breakpoint_ann("null")],
         signature: None,
+        phase: None,
     });
     assert!(validate_native_request(&null_req).is_err());
 
@@ -428,6 +435,7 @@ fn test_prompt_cache_breakpoint_host_and_null_value() {
         thinking: "hmm".into(),
         signature: None,
         native: vec![breakpoint_ann(r#"{"mode":"explicit"}"#)],
+        kind: None,
     });
     assert!(validate_native_request(&thinking_req).is_err());
 }
@@ -467,6 +475,7 @@ fn test_validate_native_request_positional_and_compaction() {
                     citations: None,
                     native: vec![],
                     signature: None,
+                    phase: None,
                 }],
             }],
             tools: None,

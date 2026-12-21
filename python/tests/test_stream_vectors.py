@@ -111,7 +111,9 @@ class StreamVectorsTest(unittest.TestCase):
             return
 
         vectors = load_vectors(root, "cross", "stream")
-        self.assertEqual(len(vectors), 44, "expected 44 cross stream vectors")
+        manifest = json.loads((root / "vectors" / "manifest.json").read_text())
+        expected = sum(item["file"].startswith("cross/stream/") for item in manifest["vectors"])
+        self.assertEqual(len(vectors), expected, "all cross stream vectors must execute")
 
         seen_pairs: set[tuple[str, str]] = set()
         for vector in vectors:

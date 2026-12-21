@@ -44,6 +44,28 @@ type TextCitation struct {
 	Value  string
 }
 
+const (
+	// ThinkingKindSummary marks a Responses reasoning summary part.
+	ThinkingKindSummary = "summary"
+	// ThinkingKindReasoningText marks a Responses reasoning content part.
+	ThinkingKindReasoningText = "reasoning_text"
+
+	// MessagePhaseCommentary and MessagePhaseFinalAnswer are Responses message
+	// item phase values (spec/11).
+	MessagePhaseCommentary  = "commentary"
+	MessagePhaseFinalAnswer = "final_answer"
+)
+
+// ValidThinkingKind reports whether kind is an accepted ThinkingBlock kind.
+func ValidThinkingKind(kind string) bool {
+	return kind == "" || kind == ThinkingKindSummary || kind == ThinkingKindReasoningText
+}
+
+// ValidMessagePhase reports whether phase is an accepted message phase.
+func ValidMessagePhase(phase string) bool {
+	return phase == "" || phase == MessagePhaseCommentary || phase == MessagePhaseFinalAnswer
+}
+
 // TextBlock is a run of text.
 type TextBlock struct {
 	Text      string
@@ -53,6 +75,8 @@ type TextBlock struct {
 	Logprobs string
 	// Signature is an optional opaque provider signature (since 3.4.0).
 	Signature string
+	// Phase is an optional Responses message-item phase (since 4.2.0).
+	Phase string
 }
 
 // RedactedThinkingBlock is Anthropic encrypted thinking replay state (since 2.4.11).
@@ -97,14 +121,18 @@ const EncryptedContentLossDetail = "responses encrypted reasoning replay state; 
 type ThinkingBlock struct {
 	Thinking  string
 	Signature string
-	Native    []NativeAnnotation
+	// Kind distinguishes Responses reasoning summary/content parts (since 4.2.0).
+	Kind   string
+	Native []NativeAnnotation
 }
 
 // RefusalBlock is a model refusal content block (since 2.5.0).
 type RefusalBlock struct {
 	Refusal  string
 	Category string
-	Native   []NativeAnnotation
+	// Phase is an optional Responses message-item phase (since 4.2.0).
+	Phase  string
+	Native []NativeAnnotation
 }
 
 func (RefusalBlock) isBlock() {}

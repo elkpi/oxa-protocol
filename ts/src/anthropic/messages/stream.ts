@@ -4,6 +4,10 @@ import {
   createSignatureCollector,
   encodeUsageInteger,
   parseUsageInteger,
+  phaseOmissions,
+  thinkingKindOmissions,
+  cacheWriteUsageOmissions,
+  validateBlockStandardFields,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
@@ -532,7 +536,7 @@ export class AnthropicStreamDecoder {
   #decodeUsage(event: AnthropicStreamEvent): Usage {
     if (event.usage === undefined)
       this.#lifecycle("message_delta without usage");
-    return {
+    const usage: Usage = {
       input_tokens: parseUsageInteger(
         event.usage.input_tokens,
         "usage.input_tokens",
@@ -558,6 +562,8 @@ export class AnthropicStreamDecoder {
             ),
           }),
     };
+    validateUsage(usage);
+    return usage;
   }
 
   #inputText(input: JsonText | JsonObject | undefined): string {
@@ -714,7 +720,7 @@ export class AnthropicStreamEncoder {
           },
         ]);
       case "content_block_start": {
-        const result = this.#blockStart(event);
+        const result = this.#blockStart(event, ordinal);
         if (classifyToolCalls([event.block]).any) this.#callBlocksSeen = true;
         this.#partSignatureDeltaSeen = false;
         const hasSignature =
@@ -783,6 +789,7 @@ export class AnthropicStreamEncoder {
 
   #blockStart(
     event: Extract<Event, { type: "content_block_start" }>,
+    ordinal: number,
   ): ConversionResult<readonly AnthropicStreamEvent[]> {
     if (
       !this.#started ||
@@ -794,12 +801,15 @@ export class AnthropicStreamEncoder {
       this.#lifecycle(
         `content_block_start index ${event.index}, want ${this.#nextIndex}`,
       );
+    validateBlockStandardFields(event.block, `events[${ordinal}].block`);
     const nativeIndex = event.index - this.#skippedBlocks;
     this.#nextIndex += 1;
     if (event.block.type === "text") {
       let citationLossSeen = false;
       let cites: JsonValue[] | undefined;
-      const losses: Loss[] = [];
+      const losses: Loss[] = [
+        ...phaseOmissions(`events[${ordinal}].block.phase`, event.block.phase),
+      ];
       if (event.block.citations && event.block.citations.length > 0) {
         let hasOpenAI = false;
         const validAnthropic: JsonValue[] = [];
@@ -846,22 +856,39 @@ export class AnthropicStreamEncoder {
       );
     }
     if (event.block.type === "thinking") {
+      const hasInitialText = event.block.thinking !== "";
       this.#openBlock = {
         kind: "thinking",
         index: nativeIndex,
         irIndex: event.index,
         thinking: event.block.thinking,
         signature: event.block.signature,
-        sawThinkingDelta: false,
+        sawThinkingDelta: hasInitialText,
         sawSignatureDelta: false,
       };
-      return this.#result([
+      const events: AnthropicStreamEvent[] = [
         {
           type: "content_block_start",
           index: nativeIndex,
           content_block: { type: "thinking" },
         },
-      ]);
+      ];
+      if (hasInitialText)
+        events.push({
+          type: "content_block_delta",
+          index: nativeIndex,
+          delta: {
+            type: "thinking_delta",
+            thinking: event.block.thinking,
+          },
+        });
+      return this.#result(
+        events,
+        thinkingKindOmissions(
+          `events[${ordinal}].block.kind`,
+          event.block.kind,
+        ),
+      );
     }
     if (event.block.type === "redacted_thinking") {
       this.#openBlock = {
@@ -1202,12 +1229,14 @@ export class AnthropicStreamEncoder {
     }
     if (stopReason === "other")
       this.#lifecycle("stop reason other has no Anthropic equivalent");
+    validateUsage(event.usage);
     if (
       event.stop_reason === "stop_sequence" &&
       event.stop_sequence !== undefined &&
       event.stop_sequence === ""
     )
       this.#lifecycle("stop_sequence must be nonempty when present");
+    losses.push(...cacheWriteUsageOmissions(event.usage));
     const inputTokens = encodeUsageInteger(
       event.usage.input_tokens,
       "usage.input_tokens",

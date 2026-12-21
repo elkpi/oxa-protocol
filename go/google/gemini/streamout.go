@@ -62,18 +62,32 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		if v.Index != e.nextIndex {
 			return nil, nil, fmt.Errorf("gemini: block index %d, want %d", v.Index, e.nextIndex)
 		}
+		if err := ir.ValidateBlockStandardFields(v.Block, fmt.Sprintf("events[%d].block", ordinal)); err != nil {
+			return nil, nil, fmt.Errorf("gemini: %w", err)
+		}
 		e.activeIndex = v.Index
 		e.signatureDeltaSeen = false
 		e.toolFragments = ""
 		e.toolFragmentSeen = false
 		e.citationLossSeen = false
+		var blockLosses []ir.Loss
+		var initialChunks []*Response
 		switch b := v.Block.(type) {
 		case ir.TextBlock:
 			e.activeKind = "text"
 			e.signature = b.Signature
+			blockLosses = append(blockLosses, ir.PhaseOmissions(fmt.Sprintf("events[%d].block.phase", ordinal), b.Phase)...)
+			if b.Text != "" {
+				initialChunks = append(initialChunks, e.chunk(&Part{Text: stringPtr(b.Text)})...)
+			}
 		case ir.ThinkingBlock:
 			e.activeKind = "thinking"
 			e.signature = b.Signature
+			blockLosses = append(blockLosses, ir.ThinkingKindOmissions(fmt.Sprintf("events[%d].block.kind", ordinal), b.Kind)...)
+			if b.Thinking != "" {
+				thought := true
+				initialChunks = append(initialChunks, e.chunk(&Part{Text: stringPtr(b.Thinking), Thought: &thought})...)
+			}
 		case ir.ToolUseBlock:
 			if b.ID == "" || b.Name == "" {
 				return nil, nil, fmt.Errorf("gemini: functionCall requires non-empty id and name")
@@ -86,7 +100,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		default:
 			return nil, nil, fmt.Errorf("gemini: unsupported stream block %T", v.Block)
 		}
-		return nil, nil, nil
+		return initialChunks, blockLosses, nil
 	case ir.ContentBlockDelta:
 		if e.activeKind == "" || v.Index != e.activeIndex {
 			return nil, nil, fmt.Errorf("gemini: delta does not match open block")
@@ -195,10 +209,11 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		usage, _, err := encodeUsage(v.Usage)
+		usage, usageLosses, err := encodeUsage(v.Usage)
 		if err != nil {
 			return nil, nil, err
 		}
+		losses = append(losses, usageLosses...)
 		chunk := e.base()
 		chunk.Candidates = []Candidate{{Index: 0, FinishReason: reason}}
 		chunk.UsageMetadata = usage

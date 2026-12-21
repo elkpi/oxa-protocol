@@ -46,7 +46,7 @@ inline const detail::AuditProfile& wire_profile() {
          {"tool_delta", {{"index", ""}, {"id", ""}, {"type", ""}, {"function", "function_delta"}, {"custom", "custom_args"}, {"extra_content", "extra_content"}}},
          {"function_delta", {{"name", ""}, {"arguments", ""}}},
          {"usage", {{"prompt_tokens", ""}, {"completion_tokens", ""}, {"total_tokens", ""}, {"prompt_tokens_details", "input_detail"}, {"completion_tokens_details", "output_detail"}}},
-         {"input_detail", {{"cached_tokens", ""}}},
+         {"input_detail", {{"cached_tokens", ""}, {"cache_write_tokens", ""}}},
          {"output_detail", {{"reasoning_tokens", ""}}}},
         {{"part", {"type", {{CONTENT_PART_TYPE_TEXT, "text"},
                             {CONTENT_PART_TYPE_IMAGE_URL, "image"},
@@ -67,7 +67,7 @@ inline const detail::AuditProfile& wire_profile() {
             {"event", {"service_tier", "system_fingerprint"}},
             {"choice", {"logprobs"}},
             {"choice_delta", {"logprobs"}},
-            {"input_detail", {"audio_tokens", "cache_write_tokens", "image_tokens", "text_tokens"}},
+            {"input_detail", {"audio_tokens", "image_tokens", "text_tokens"}},
             {"output_detail", {"accepted_prediction_tokens", "audio_tokens", "rejected_prediction_tokens", "text_tokens"}},
         };
         return p;

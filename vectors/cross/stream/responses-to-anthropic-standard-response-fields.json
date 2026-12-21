@@ -1,0 +1,272 @@
+{
+  "name": "cross.stream.responses-to-anthropic-standard-response-fields",
+  "description": "Cross-stream: Responses reasoning content and message phase decode to IR and encode to anthropic with unmapped-field losses for the unrepresentable kind and phase.",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "events": [
+      {
+        "type": "response.created",
+        "response": {
+          "id": "resp_cross_stream",
+          "object": "response",
+          "status": "in_progress",
+          "model": "m",
+          "output": []
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": {
+          "type": "reasoning",
+          "id": "rs_1",
+          "summary": []
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "output_index": 0,
+        "item_id": "rs_1",
+        "content_index": 0,
+        "part": {
+          "type": "reasoning_text",
+          "text": ""
+        }
+      },
+      {
+        "type": "response.reasoning_text.delta",
+        "output_index": 0,
+        "item_id": "rs_1",
+        "content_index": 0,
+        "delta": "step"
+      },
+      {
+        "type": "response.reasoning_text.done",
+        "output_index": 0,
+        "item_id": "rs_1",
+        "content_index": 0,
+        "text": "step"
+      },
+      {
+        "type": "response.content_part.done",
+        "output_index": 0,
+        "item_id": "rs_1",
+        "content_index": 0,
+        "part": {
+          "type": "reasoning_text",
+          "text": "step"
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+          "type": "reasoning",
+          "id": "rs_1",
+          "status": "completed",
+          "content": [
+            {
+              "type": "reasoning_text",
+              "text": "step"
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 1,
+        "item": {
+          "type": "message",
+          "id": "msg_1",
+          "role": "assistant",
+          "phase": "commentary",
+          "content": []
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "output_index": 1,
+        "item_id": "msg_1",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_text.delta",
+        "output_index": 1,
+        "item_id": "msg_1",
+        "content_index": 0,
+        "delta": "answer"
+      },
+      {
+        "type": "response.output_text.done",
+        "output_index": 1,
+        "item_id": "msg_1",
+        "content_index": 0,
+        "text": "answer"
+      },
+      {
+        "type": "response.content_part.done",
+        "output_index": 1,
+        "item_id": "msg_1",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "answer",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 1,
+        "item": {
+          "type": "message",
+          "id": "msg_1",
+          "role": "assistant",
+          "status": "completed",
+          "phase": "commentary",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "answer",
+              "annotations": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.completed",
+        "response": {
+          "id": "resp_cross_stream",
+          "object": "response",
+          "status": "completed",
+          "model": "m",
+          "output": [],
+          "usage": {
+            "input_tokens": 2,
+            "output_tokens": 1,
+            "total_tokens": 3,
+            "input_tokens_details": {
+              "cached_tokens": 2,
+              "cache_write_tokens": 1,
+              "cache_write_tokens_details": {
+                "ttl_30m_tokens": 1
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "id": "resp_cross_stream",
+          "type": "message",
+          "role": "assistant",
+          "model": "m",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "thinking"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "step"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {
+          "type": "text"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "text_delta",
+          "text": "answer"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 2,
+          "output_tokens": 1
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[1].block.kind",
+      "field": "kind",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "events[4].block.phase",
+      "field": "phase",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "usage.input_tokens_details.cache_write_tokens",
+      "field": "cache_write_tokens",
+      "reason": "unmapped-field"
+    },
+    {
+      "path": "usage.input_tokens_details.cache_write_tokens_details",
+      "field": "cache_write_tokens_details",
+      "reason": "unmapped-field"
+    }
+  ],
+  "tags": [
+    "stream",
+    "cross",
+    "response",
+    "thinking",
+    "message-phase",
+    "loss"
+  ]
+}

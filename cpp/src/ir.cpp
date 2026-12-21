@@ -75,6 +75,22 @@ bool has(const json::Value& v, std::string_view key) {
     return f != nullptr && !f->is_null();
 }
 
+StatusOr<std::optional<std::string>> load_standard_enum(
+    const json::Value& value, std::string_view field, std::string_view first,
+    std::string_view second) {
+    const auto* member = value.find(field);
+    if (member == nullptr || member->is_null()) return std::optional<std::string>{};
+    if (!member->is_string()) {
+        return invalid_argument("ir: " + std::string(field) + " must be a string");
+    }
+    const auto& text = member->as_string();
+    if (text.empty()) return std::optional<std::string>{};
+    if (text != first && text != second) {
+        return invalid_argument("ir: unsupported " + std::string(field) + " value");
+    }
+    return std::optional<std::string>{text};
+}
+
 Status require_string_field(const json::Value& obj, std::string_view key, const char* ctx) {
     const auto* v = obj.find(key);
     if (!v || !v->is_string()) {
@@ -274,6 +290,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         }
         if (t->logprobs.has_value()) out.set("logprobs", json::Value::string(*t->logprobs));
         if (t->signature.has_value()) out.set("signature", json::Value::string(*t->signature));
+        if (t->phase && !t->phase->empty()) out.set("phase", json::Value::string(*t->phase));
         return out;
     }
     if (const auto* rt = std::get_if<RedactedThinkingBlock>(&b)) {
@@ -290,6 +307,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         out.set("type", json::Value::string(std::string(BLOCK_TYPE_THINKING)));
         out.set("thinking", json::Value::string(t->thinking));
         if (t->signature.has_value()) out.set("signature", json::Value::string(*t->signature));
+        if (t->kind && !t->kind->empty()) out.set("kind", json::Value::string(*t->kind));
         return out;
     }
     if (const auto* img = std::get_if<ImageBlock>(&b)) {
@@ -427,6 +445,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         if (r->category.has_value()) {
             out.set("category", json::Value::string(*r->category));
         }
+        if (r->phase && !r->phase->empty()) out.set("phase", json::Value::string(*r->phase));
         return out;
     }
     if (const auto* tr = std::get_if<ToolResultBlock>(&b)) {
@@ -577,6 +596,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
     if (kind == BLOCK_TYPE_TEXT) {
         OXA_ASSIGN_OR_RETURN(std::string txt, require_string(v, "text", "text block"));
         TextBlock block{std::move(txt), std::move(native)};
+        OXA_ASSIGN_OR_RETURN(block.phase,
+                             load_standard_enum(v, "phase", "commentary", "final_answer"));
         if (const auto* lp = v.find("logprobs")) {
             if (!lp->is_string()) return invalid_argument("text block logprobs must be a string");
             block.logprobs = lp->as_string();
@@ -618,6 +639,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
     if (kind == BLOCK_TYPE_THINKING) {
         OXA_ASSIGN_OR_RETURN(std::string thinking, require_string(v, "thinking", "thinking block"));
         ThinkingBlock block{std::move(thinking), std::nullopt, std::move(native)};
+        OXA_ASSIGN_OR_RETURN(block.kind,
+                             load_standard_enum(v, "kind", "summary", "reasoning_text"));
         if (has(v, "signature")) {
             OXA_ASSIGN_OR_RETURN(std::string signature, require_string(v, "signature", "thinking block"));
             block.signature = std::move(signature);
@@ -851,6 +874,8 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
     if (kind == BLOCK_TYPE_REFUSAL) {
         OXA_ASSIGN_OR_RETURN(std::string refusal, require_string(v, "refusal", "refusal block"));
         RefusalBlock block{std::move(refusal), std::nullopt, std::move(native)};
+        OXA_ASSIGN_OR_RETURN(block.phase,
+                             load_standard_enum(v, "phase", "commentary", "final_answer"));
         if (has(v, "category")) {
             OXA_ASSIGN_OR_RETURN(std::string category, require_string(v, "category", "refusal block"));
             block.category = std::move(category);
@@ -1647,6 +1672,115 @@ StatusOr<Request> load_request(const json::Value& v) {
 
 // ---- response ------------------------------------------------------------------
 
+Status validate_block_standard_fields(const Block& block, std::string_view path) {
+    const auto check = [path](const std::optional<std::string>& value, std::string_view field,
+                              std::string_view first, std::string_view second) -> Status {
+        if (value && !value->empty() && *value != first && *value != second) {
+            return invalid_argument("ir: " + std::string(path) + "." + std::string(field) +
+                                    " has an unsupported value");
+        }
+        return ok_status();
+    };
+    if (const auto* text = std::get_if<TextBlock>(&block)) {
+        return check(text->phase, "phase", "commentary", "final_answer");
+    }
+    if (const auto* refusal = std::get_if<RefusalBlock>(&block)) {
+        return check(refusal->phase, "phase", "commentary", "final_answer");
+    }
+    if (const auto* thinking = std::get_if<ThinkingBlock>(&block)) {
+        return check(thinking->kind, "kind", "summary", "reasoning_text");
+    }
+    const std::vector<BlockHolder>* nested = nullptr;
+    std::string member;
+    if (const auto* result = std::get_if<ToolResultBlock>(&block)) {
+        nested = &result->content;
+        member = ".content";
+    } else if (const auto* result = std::get_if<CustomToolResultBlock>(&block)) {
+        nested = std::get_if<std::vector<BlockHolder>>(&result->output);
+        member = ".output";
+    }
+    if (nested != nullptr) {
+        for (std::size_t i = 0; i < nested->size(); ++i) {
+            OXA_RETURN_IF_ERROR(validate_block_standard_fields(
+                (*nested)[i].block, std::string(path) + member + "[" + std::to_string(i) + "]"));
+        }
+    }
+    return ok_status();
+}
+
+Status validate_usage(const Usage& usage) {
+    const auto check = [](std::int64_t value, const char* path) -> Status {
+        if (value < 0) {
+            return invalid_argument("ir: " + std::string(path) + " must be a non-negative integer");
+        }
+        return ok_status();
+    };
+    OXA_RETURN_IF_ERROR(check(usage.input_tokens, "usage.input_tokens"));
+    OXA_RETURN_IF_ERROR(check(usage.output_tokens, "usage.output_tokens"));
+    if (usage.cache_read_input_tokens) {
+        OXA_RETURN_IF_ERROR(check(*usage.cache_read_input_tokens, "usage.cache_read_input_tokens"));
+    }
+    if (usage.cache_creation_input_tokens) {
+        OXA_RETURN_IF_ERROR(
+            check(*usage.cache_creation_input_tokens, "usage.cache_creation_input_tokens"));
+    }
+    if (usage.input_tokens_details) {
+        const auto& input = *usage.input_tokens_details;
+        OXA_RETURN_IF_ERROR(check(input.cached_tokens, "usage.input_tokens_details.cached_tokens"));
+        if (input.cache_write_tokens) {
+            OXA_RETURN_IF_ERROR(
+                check(*input.cache_write_tokens, "usage.input_tokens_details.cache_write_tokens"));
+        }
+        if (input.cache_write_tokens_details) {
+            if (input.cache_write_tokens_details->ttl_30m_tokens) {
+                OXA_RETURN_IF_ERROR(check(*input.cache_write_tokens_details->ttl_30m_tokens,
+                                          "usage.input_tokens_details.cache_write_tokens_details.ttl_30m_tokens"));
+            }
+            if (input.cache_write_tokens_details->ttl_12h_tokens) {
+                OXA_RETURN_IF_ERROR(check(*input.cache_write_tokens_details->ttl_12h_tokens,
+                                          "usage.input_tokens_details.cache_write_tokens_details.ttl_12h_tokens"));
+            }
+        }
+    }
+    if (usage.output_tokens_details) {
+        OXA_RETURN_IF_ERROR(
+            check(usage.output_tokens_details->reasoning_tokens, "usage.output_tokens_details.reasoning_tokens"));
+    }
+    return ok_status();
+}
+
+std::vector<Loss> phase_omissions(std::string path, const std::optional<std::string>& phase) {
+    if (!phase || phase->empty()) return {};
+    return {make_loss(std::move(path), "phase", LOSS_UNMAPPED_FIELD,
+                      "Responses message phase has no representation on the target face")};
+}
+
+std::vector<Loss> thinking_kind_omissions(std::string path, const std::optional<std::string>& kind) {
+    if (!kind || kind->empty()) return {};
+    return {make_loss(std::move(path), "kind", LOSS_UNMAPPED_FIELD,
+                      "Responses reasoning part kind has no representation on the target face")};
+}
+
+std::vector<Loss> cache_write_details_omissions(const Usage& usage) {
+    if (!usage.input_tokens_details || !usage.input_tokens_details->cache_write_tokens_details) return {};
+    return {make_loss("usage.input_tokens_details.cache_write_tokens_details",
+                      "cache_write_tokens_details", LOSS_UNMAPPED_FIELD,
+                      "cache-write token detail breakdown has no representation on the target face")};
+}
+
+std::vector<Loss> cache_write_usage_omissions(const Usage& usage) {
+    std::vector<Loss> losses;
+    if (!usage.input_tokens_details) return losses;
+    if (usage.input_tokens_details->cache_write_tokens) {
+        losses.push_back(make_loss("usage.input_tokens_details.cache_write_tokens", "cache_write_tokens",
+                                   LOSS_UNMAPPED_FIELD,
+                                   "cache-write token usage has no representation on the target face"));
+    }
+    auto detail_losses = cache_write_details_omissions(usage);
+    losses.insert(losses.end(), detail_losses.begin(), detail_losses.end());
+    return losses;
+}
+
 namespace {
 
 StatusOr<Usage> load_usage(const json::Value& v) {
@@ -1672,7 +1806,32 @@ StatusOr<Usage> load_usage(const json::Value& v) {
         OXA_ASSIGN_OR_RETURN(auto detail, require_object(f.get(), "input_tokens_details", "usage"));
         OXA_ASSIGN_OR_RETURN(std::int64_t cached, require_int(detail.get(), "cached_tokens", "input_tokens_details"));
         if (cached < 0) return invalid_argument("usage tokens must be non-negative");
-        usage.input_tokens_details = InputTokensDetails{cached};
+        InputTokensDetails input{cached};
+        if (has(detail.get(), "cache_write_tokens")) {
+            OXA_ASSIGN_OR_RETURN(std::int64_t value,
+                                 require_int(detail.get(), "cache_write_tokens", "input_tokens_details"));
+            if (value < 0) return invalid_argument("usage tokens must be non-negative");
+            input.cache_write_tokens = value;
+        }
+        if (has(detail.get(), "cache_write_tokens_details")) {
+            OXA_ASSIGN_OR_RETURN(auto breakdown,
+                                 require_object(detail.get(), "cache_write_tokens_details", "input_tokens_details"));
+            CacheWriteTokensDetails retention;
+            for (const auto& [key, target] : {
+                     std::pair<std::string_view, std::optional<std::int64_t>*>(
+                         "ttl_30m_tokens", &retention.ttl_30m_tokens),
+                     {"ttl_12h_tokens", &retention.ttl_12h_tokens},
+                 }) {
+                if (has(breakdown.get(), key)) {
+                    OXA_ASSIGN_OR_RETURN(std::int64_t value,
+                                         require_int(breakdown.get(), key, "cache_write_tokens_details"));
+                    if (value < 0) return invalid_argument("usage tokens must be non-negative");
+                    *target = value;
+                }
+            }
+            input.cache_write_tokens_details = std::move(retention);
+        }
+        usage.input_tokens_details = std::move(input);
     }
     if (has(f.get(), "output_tokens_details")) {
         OXA_ASSIGN_OR_RETURN(auto detail, require_object(f.get(), "output_tokens_details", "usage"));
@@ -1696,6 +1855,20 @@ json::Value dump_usage(const Usage& u) {
     if (u.input_tokens_details.has_value()) {
         json::Value details = json::Value::object();
         details.set("cached_tokens", json::Value::integer(u.input_tokens_details->cached_tokens));
+        if (u.input_tokens_details->cache_write_tokens) {
+            details.set("cache_write_tokens", json::Value::integer(*u.input_tokens_details->cache_write_tokens));
+        }
+        if (u.input_tokens_details->cache_write_tokens_details) {
+            const auto& retention = *u.input_tokens_details->cache_write_tokens_details;
+            json::Value breakdown = json::Value::object();
+            if (retention.ttl_30m_tokens) {
+                breakdown.set("ttl_30m_tokens", json::Value::integer(*retention.ttl_30m_tokens));
+            }
+            if (retention.ttl_12h_tokens) {
+                breakdown.set("ttl_12h_tokens", json::Value::integer(*retention.ttl_12h_tokens));
+            }
+            details.set("cache_write_tokens_details", std::move(breakdown));
+        }
         out.set("input_tokens_details", std::move(details));
     }
     if (u.output_tokens_details.has_value()) {

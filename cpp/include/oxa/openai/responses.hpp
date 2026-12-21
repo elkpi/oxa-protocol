@@ -44,6 +44,8 @@ inline constexpr std::string_view PART_TYPE_INPUT_TEXT = "input_text";
 inline constexpr std::string_view PART_TYPE_OUTPUT_TEXT = "output_text";
 inline constexpr std::string_view PART_TYPE_INPUT_IMAGE = "input_image";
 inline constexpr std::string_view PART_TYPE_INPUT_FILE = "input_file";
+inline constexpr std::string_view PART_TYPE_SUMMARY_TEXT = "summary_text";
+inline constexpr std::string_view PART_TYPE_REASONING_TEXT = "reasoning_text";
 
 inline constexpr std::string_view STATUS_IN_PROGRESS = "in_progress";
 inline constexpr std::string_view STATUS_COMPLETED = "completed";
@@ -67,6 +69,8 @@ inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADD
 inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE = "response.reasoning_summary_part.done";
 inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA = "response.reasoning_summary_text.delta";
 inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE = "response.reasoning_summary_text.done";
+inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA = "response.reasoning_text.delta";
+inline constexpr std::string_view EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE = "response.reasoning_text.done";
 inline constexpr std::string_view EVENT_TYPE_RESPONSE_FUNCTION_CALL_ARGS_DELTA =
     "response.function_call_arguments.delta";
 inline constexpr std::string_view EVENT_TYPE_RESPONSE_FUNCTION_CALL_ARGS_DONE =
@@ -154,6 +158,40 @@ private:
     std::string skipped_call_id_;
     std::int64_t output_index_ = 0;
     std::int64_t next_content_index_ = 0;
+    std::int64_t next_summary_index_ = 0;
+    bool reasoning_parts_seen_ = false;
+    std::string active_member_;
+    std::optional<std::string> item_phase_;
+    struct PhaseState {
+        std::optional<std::string> phase;
+        bool unknown_reported = false;
+        bool late_reported = false;
+    };
+    std::map<std::int64_t, PhaseState> item_phases_;
+    using PartKey = std::pair<std::string, std::int64_t>;
+    std::map<std::int64_t, std::map<PartKey, std::string>> reasoning_parts_;
+    Status inspect_reasoning_snapshot(const json::Value& item, std::int64_t output_index,
+                                      const std::string& path, const char* label,
+                                      std::vector<ir::Loss>& losses,
+                                      std::vector<std::pair<PartKey, std::string>>& pending) const;
+    struct PendingSkippedPart {
+        std::int64_t output_index = 0;
+        PartKey key;
+        std::string part_type;
+    };
+    // Terminal snapshot lookup: streamed indexes grouped by native identity
+    // plus snapshot identity counts, so a terminal output entry matches a
+    // streamed index only when that identity is unique on both sides
+    // (spec/20 N-S-11).
+    struct TerminalSnapshotLookup {
+        std::map<std::pair<std::string, std::string>, std::vector<std::int64_t>> identities;
+        std::map<std::pair<std::string, std::string>, int> snapshot_counts;
+        std::optional<std::int64_t> streamed_index(const json::Value& item) const;
+    };
+    TerminalSnapshotLookup terminal_lookup(const json::Value& response) const;
+    Status terminal_message_phase_losses(const json::Value& response, std::vector<ir::Loss>& losses) const;
+    Status terminal_reasoning_part_losses(const json::Value& response, std::vector<ir::Loss>& losses,
+                                          std::vector<PendingSkippedPart>& pending) const;
 
     struct StreamFunctionCall {
         std::string item_id;
@@ -179,13 +217,9 @@ private:
         std::string id;
         std::string kind;
     };
-    struct SkippedPartRecord {
-        std::string member;
-        std::string part_type;
-    };
     std::map<std::int64_t, OutputItemIdentity> item_identities_;
     std::set<std::int64_t> skipped_items_;
-    std::map<std::int64_t, std::map<std::int64_t, SkippedPartRecord>> skipped_parts_;
+    std::map<std::int64_t, std::map<PartKey, std::string>> skipped_parts_;
     std::int64_t block_index_ = 0;
     std::int64_t content_index_ = 0;
     bool text_done_ = false;
@@ -254,8 +288,11 @@ private:
         OutputItemKind kind;
         std::string id;
         std::int64_t output_index = 0;
+        std::vector<json::Value> summary;
         std::vector<json::Value> content;
+        std::int64_t next_summary_index = 0;
         std::int64_t next_content_index = 0;
+        std::string phase;
         std::string call_id;
         std::string name;
         std::string namespace_val;
@@ -272,6 +309,7 @@ private:
         std::string tool_input;
         std::vector<std::string> fragments;
         std::string signature;
+        bool reasoning_content = false;
         bool signature_seen = false;
         bool citation_loss_seen = false;
         bool part_signature_reported = false;
@@ -301,7 +339,7 @@ private:
     std::size_t event_ordinal_ = 0;
     std::size_t tool_calls_ = 0;
 
-    std::pair<StreamOutputItem, json::Value> open_message_item();
+    std::pair<StreamOutputItem, json::Value> open_message_item(std::string_view phase);
     std::pair<StreamOutputItem, json::Value> open_reasoning_item();
     std::pair<StreamOutputItem, json::Value> open_function_call_item(std::string_view call_id, std::string_view name);
     std::pair<StreamOutputItem, json::Value> open_custom_tool_call_item(std::string_view call_id, std::string_view name);

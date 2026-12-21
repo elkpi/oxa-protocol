@@ -391,6 +391,54 @@ pub(super) fn audit_unknown(value: &Value, known: &[&str], path: &str, losses: &
     }
 }
 
+fn validate_optional_string_field(
+    block: &Value,
+    field: &str,
+    path: &str,
+    valid: fn(&str) -> bool,
+) -> Result<(), Error> {
+    match block.get(field) {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) if valid(value) => Ok(()),
+        Some(Value::String(value)) => Err(Error::new(format!(
+            "interactions: {path}.{field} {value:?} is not supported"
+        ))),
+        Some(_) => Err(Error::new(format!(
+            "interactions: {path}.{field} must be a string"
+        ))),
+    }
+}
+
+fn validate_block_standard_fields(block: &Value, path: &str) -> Result<(), Error> {
+    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+        "text" | "refusal" => {
+            validate_optional_string_field(block, "phase", path, oxa_ir::valid_message_phase)?
+        }
+        "thinking" => {
+            validate_optional_string_field(block, "kind", path, oxa_ir::valid_thinking_kind)?
+        }
+        "tool_result" => {
+            if let Some(content) = block.get("content") {
+                let items = content.as_array().ok_or_else(|| {
+                    Error::new(format!("interactions: {path}.content must be an array"))
+                })?;
+                for (index, child) in items.iter().enumerate() {
+                    validate_block_standard_fields(child, &format!("{path}.content[{index}]"))?;
+                }
+            }
+        }
+        "custom_tool_result" => {
+            if let Some(Value::Array(items)) = block.get("output") {
+                for (index, child) in items.iter().enumerate() {
+                    validate_block_standard_fields(child, &format!("{path}.output[{index}]"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub fn decode_response_json(raw: &str, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
     let (response, _, losses) = decode_response_json_impl(raw, config, false)?;
     Ok((response, losses))
@@ -596,6 +644,7 @@ fn decode_response_json_impl(
             &format!("Interactions {key} has no IR equivalent"),
         ));
     }
+    oxa_ir::validate_usage(&usage).map_err(|error| Error::new(format!("interactions: {error}")))?;
     let response = serde_json::from_value(json!({
         "id": id,
         "model": config.map_model(model),
@@ -1089,6 +1138,8 @@ fn encode_response_json_with_status(
             serde_json::to_value(response.stop_reason)?
         )));
     }
+    oxa_ir::validate_usage(&response.usage)
+        .map_err(|error| Error::new(format!("interactions: {error}")))?;
     let value = serde_json::to_value(response)?;
     let status =
         status_override.unwrap_or(if response.stop_reason == oxa_ir::StopReason::ToolUse {
@@ -1164,6 +1215,7 @@ pub(crate) fn usage_losses(usage: &Usage) -> Vec<Loss> {
             "Interactions has no cached token detail field",
         ));
     }
+    losses.extend(oxa_ir::cache_write_usage_omissions(usage));
     losses
 }
 
@@ -1186,6 +1238,7 @@ fn request_steps(
             .enumerate()
         {
             let path = format!("messages[{i}].content[{j}]");
+            validate_block_standard_fields(block, &path)?;
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_result") => {
                     if !content.is_empty() {
@@ -1263,6 +1316,10 @@ fn request_steps(
                             "Interactions text content has no signature field",
                         ));
                     }
+                    losses.extend(oxa_ir::phase_omissions(
+                        &format!("{path}.phase"),
+                        block.get("phase").and_then(Value::as_str),
+                    ));
                     if block
                         .get("citations")
                         .and_then(Value::as_array)
@@ -1326,6 +1383,10 @@ fn request_steps(
                             "Interactions model_output steps have no signature field",
                         ));
                     }
+                    losses.extend(oxa_ir::phase_omissions(
+                        &format!("{path}.phase"),
+                        block.get("phase").and_then(Value::as_str),
+                    ));
                     if block
                         .get("citations")
                         .and_then(Value::as_array)
@@ -1340,6 +1401,10 @@ fn request_steps(
                     steps.push(json!({"type":"model_output","content":[{"type":"text","text":block["text"]}]}));
                 }
                 Some("thinking") => {
+                    losses.extend(oxa_ir::thinking_kind_omissions(
+                        &format!("{path}.kind"),
+                        block.get("kind").and_then(Value::as_str),
+                    ));
                     if !content.is_empty() {
                         steps.push(json!({"type":"user_input","content":content}));
                         content = Vec::new();
@@ -1417,6 +1482,7 @@ fn response_steps(
     let mut content = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         let path = format!("content[{index}]");
+        validate_block_standard_fields(block, &path)?;
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
                 if block
@@ -1431,6 +1497,10 @@ fn response_steps(
                         "Interactions model_output steps have no signature field",
                     ));
                 }
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{path}.phase"),
+                    block.get("phase").and_then(Value::as_str),
+                ));
                 if block
                     .get("citations")
                     .and_then(Value::as_array)
@@ -1453,6 +1523,10 @@ fn response_steps(
                 content.push(json!({"type":"text","text":block["text"]}));
             }
             Some("thinking") => {
+                losses.extend(oxa_ir::thinking_kind_omissions(
+                    &format!("{path}.kind"),
+                    block.get("kind").and_then(Value::as_str),
+                ));
                 if !content.is_empty() {
                     steps.push(json!({"type":"model_output","content":content}));
                     content = Vec::new();
@@ -1602,6 +1676,10 @@ fn function_result(
         {
             losses.push(citation_loss_at(&format!("{path}.content[{index}]")));
         }
+        losses.extend(oxa_ir::phase_omissions(
+            &format!("{path}.content[{index}].phase"),
+            part.get("phase").and_then(Value::as_str),
+        ));
         result_text.push_str(text);
         kept += 1;
     }

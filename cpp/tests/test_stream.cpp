@@ -356,15 +356,15 @@ int main() {
         run_pair(ant, cc, 1);
         run_pair(ant, ant, 1);
         run_pair(ant, resp, 1);
-        run_pair(resp, cc, 2);
-        run_pair(resp, ant, 2);
+        run_pair(resp, cc, 4);
+        run_pair(resp, ant, 4);
         run_pair(resp, resp, 1);
         {
             GeminiStreamConverter gemini_a;
             GeminiStreamConverter gemini_b;
             run_pair(cc, gemini_a, 3);
             run_pair(gemini_a, cc, 3);
-            run_pair(resp, gemini_a, 3);
+            run_pair(resp, gemini_a, 5);
             run_pair(gemini_b, resp, 3);
             run_pair(ant, gemini_a, 3);
             run_pair(gemini_b, ant, 3);
@@ -376,7 +376,7 @@ int main() {
             run_pair(interactions, cc, 1);
             run_pair(ant, interactions, 3);
             run_pair(interactions, ant, 1);
-            run_pair(resp, interactions, 1);
+            run_pair(resp, interactions, 3);
             run_pair(interactions, resp, 1);
             run_pair(gemini, interactions, 2);
             run_pair(interactions, gemini, 4);

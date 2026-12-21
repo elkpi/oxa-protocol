@@ -150,3 +150,25 @@ func TestEncodeFunctionResponseMultiTextParts(t *testing.T) {
 		t.Fatalf("response = %s", got)
 	}
 }
+
+func TestEncodeFunctionResponseRawProjectionReportsPhaseLoss(t *testing.T) {
+	req := toolResultRequest([]ir.Block{ir.TextBlock{Text: "18 C", Phase: ir.MessagePhaseCommentary}})
+	result := req.Messages[2].Content[0].(ir.ToolResultBlock)
+	result.Native = []ir.NativeAnnotation{{
+		Source: "google", Kind: "function_response", Value: `{"output":"18 C"}`,
+	}}
+	req.Messages[2].Content[0] = result
+
+	encoded, losses, err := EncodeRequestJSON(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := findFunctionResponsePart(t, encoded)
+	if got := string(part.FunctionResponse.Response); got != `{"output":"18 C"}` {
+		t.Fatalf("response = %s, want raw projection preserved", got)
+	}
+	if len(losses) != 1 || losses[0].Path != "messages[2].content[0].content[0].phase" ||
+		losses[0].Field != "phase" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v", losses)
+	}
+}

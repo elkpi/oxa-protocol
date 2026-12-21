@@ -6,7 +6,7 @@ import (
 )
 
 func TestValidateUsage(t *testing.T) {
-	if err := ValidateUsage(&Usage{}); err != nil {
+	if err := ValidateUsage(Usage{}); err != nil {
 		t.Fatalf("zero usage: %v", err)
 	}
 	cached := int64(-1)
@@ -23,8 +23,7 @@ func TestValidateUsage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			u := tc.usage
-			if err := ValidateUsage(&u); err == nil {
+			if err := ValidateUsage(tc.usage); err == nil {
 				t.Fatal("want error")
 			}
 		})

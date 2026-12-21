@@ -326,6 +326,7 @@ pub fn decode_request(
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             }],
             params: Some(params),
@@ -449,6 +450,15 @@ pub fn decode_response(
         return Err(fail("response answers must not be empty"));
     }
     let canon_text = answers_canon_text(&wire.answers, &mut losses)?;
+    let usage = Usage {
+        input_tokens: wire.usage.input_tokens,
+        output_tokens: wire.usage.output_tokens,
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        input_tokens_details: None,
+        output_tokens_details: None,
+    };
+    oxa_ir::validate_usage(&usage).map_err(|error| Error::new(format!("jev: {error}")))?;
 
     Ok((
         IrResponse {
@@ -460,17 +470,11 @@ pub fn decode_response(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             stop_reason: StopReason::EndTurn,
             stop_sequence: None,
-            usage: Usage {
-                input_tokens: wire.usage.input_tokens,
-                output_tokens: wire.usage.output_tokens,
-                cache_read_input_tokens: None,
-                cache_creation_input_tokens: None,
-                input_tokens_details: None,
-                output_tokens_details: None,
-            },
+            usage,
         },
         losses,
     ))

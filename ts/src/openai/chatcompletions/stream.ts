@@ -6,6 +6,10 @@ import {
   createSignatureCollector,
   encodeUsageInteger,
   parseUsageInteger,
+  phaseOmissions,
+  thinkingKindOmissions,
+  cacheWriteDetailsOmissions,
+  validateBlockStandardFields,
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
@@ -74,6 +78,7 @@ export interface ChatCompletionsUsage {
   readonly total_tokens: bigint | JsonNumber;
   readonly prompt_tokens_details?: {
     readonly cached_tokens: bigint | JsonNumber;
+    readonly cache_write_tokens?: bigint | JsonNumber;
   };
   readonly completion_tokens_details?: {
     readonly reasoning_tokens: bigint | JsonNumber;
@@ -324,8 +329,8 @@ export class ChatCompletionsStreamDecoder {
       (chunk.id !== this.#id || chunk.model !== this.#nativeModel)
     )
       this.#lifecycle("chunk has a conflicting stream identity");
-    if (chunk.usage !== undefined)
-      this.#usage = {
+    if (chunk.usage !== undefined) {
+      const usage: Usage = {
         input_tokens: parseUsageInteger(
           chunk.usage.prompt_tokens,
           "usage.prompt_tokens",
@@ -342,6 +347,16 @@ export class ChatCompletionsStreamDecoder {
                   chunk.usage.prompt_tokens_details.cached_tokens,
                   "usage.prompt_tokens_details.cached_tokens",
                 ),
+                ...(chunk.usage.prompt_tokens_details.cache_write_tokens ===
+                  undefined ||
+                chunk.usage.prompt_tokens_details.cache_write_tokens === null
+                  ? {}
+                  : {
+                      cache_write_tokens: parseUsageInteger(
+                        chunk.usage.prompt_tokens_details.cache_write_tokens,
+                        "usage.prompt_tokens_details.cache_write_tokens",
+                      ),
+                    }),
               },
             }),
         ...(chunk.usage.completion_tokens_details === undefined
@@ -355,6 +370,9 @@ export class ChatCompletionsStreamDecoder {
               },
             }),
       };
+      validateUsage(usage);
+      this.#usage = usage;
+    }
     const choice = chunk.choices[0];
     if (choice === undefined) return [];
     // delta.role is envelope metadata (spec/20 §3): the opening chunk
@@ -969,6 +987,7 @@ export class ChatCompletionsStreamEncoder {
   ): ConversionResult<readonly ChatCompletionsChunk[]> {
     if (!this.#started || this.#active !== undefined)
       this.#lifecycle("content_block_start out of grammar order");
+    validateBlockStandardFields(event.block, `events[${ordinal}].block`);
     if (event.index !== this.#nextIrIndex)
       this.#lifecycle(
         `content_block_start index ${event.index}, want ${this.#nextIrIndex}`,
@@ -981,7 +1000,9 @@ export class ChatCompletionsStreamEncoder {
         index: event.index,
         citationLossSeen: false,
       };
-      const losses: Loss[] = [];
+      const losses: Loss[] = [
+        ...phaseOmissions(`events[${ordinal}].block.phase`, event.block.phase),
+      ];
       if (event.block.citations && event.block.citations.length > 0) {
         this.#active.citationLossSeen = true;
         losses.push({
@@ -992,7 +1013,13 @@ export class ChatCompletionsStreamEncoder {
             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
         });
       }
-      return { value: [], losses };
+      return {
+        value:
+          event.block.text === ""
+            ? []
+            : [this.#chunk({ content: event.block.text })],
+        losses,
+      };
     }
     if (event.block.type === "web_search_call") {
       this.#active = { kind: "redacted_thinking", index: event.index };
@@ -1044,7 +1071,18 @@ export class ChatCompletionsStreamEncoder {
         index: event.index,
         sawSignatureDelta: false,
       };
-      return this.#result([]);
+      return {
+        value:
+          event.block.thinking === ""
+            ? []
+            : [this.#chunk({ reasoning_content: event.block.thinking })],
+        losses: [
+          ...thinkingKindOmissions(
+            `events[${ordinal}].block.kind`,
+            event.block.kind,
+          ),
+        ],
+      };
     }
     if (event.block.type === "custom_tool_use") {
       if (event.block.id === "" || event.block.name === "")
@@ -1282,6 +1320,7 @@ export class ChatCompletionsStreamEncoder {
       });
     }
     const finishReason = this.#finishReason(effectiveStopReason, losses);
+    losses.push(...cacheWriteDetailsOmissions(usage));
     if (this.#orderingDegrade)
       losses.push({
         path: "events",
@@ -1310,6 +1349,14 @@ export class ChatCompletionsStreamEncoder {
                   usage.input_tokens_details.cached_tokens,
                   "usage.input_tokens_details.cached_tokens",
                 ),
+                ...(usage.input_tokens_details.cache_write_tokens === undefined
+                  ? {}
+                  : {
+                      cache_write_tokens: encodeUsageInteger(
+                        usage.input_tokens_details.cache_write_tokens,
+                        "usage.input_tokens_details.cache_write_tokens",
+                      ),
+                    }),
               },
             }),
         ...(usage.output_tokens_details === undefined

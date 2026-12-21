@@ -12,9 +12,6 @@ import (
 // derivedTotalTokens recomputes usage.total_tokens and rejects a value outside
 // the signed 64-bit range (spec/11 §5).
 func derivedTotalTokens(input, output int64) (int64, error) {
-	if input < 0 || output < 0 {
-		return 0, fmt.Errorf("responses: usage tokens must be non-negative")
-	}
 	if input > math.MaxInt64-output {
 		return 0, fmt.Errorf("responses: derived total_tokens exceeds int64")
 	}
@@ -179,7 +176,8 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 
 	// N-R-2: the input string shorthand renders exactly the case of no system
 	// content and one user message whose content is exactly one text block.
-	if len(req.System) == 0 && len(items) == 1 && items[0].Role == RoleUser {
+	if len(req.System) == 0 && len(items) == 1 && items[0].Role == RoleUser &&
+		(items[0].Phase == nil || *items[0].Phase == "") {
 		if text, ok := items[0].Content.(string); ok {
 			out.Input = Input{Text: &text}
 		}
@@ -329,6 +327,9 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *o
 	var normalIndexes, resultIndexes []int
 	lastResult, firstNormal := -1, -1
 	for k, block := range message.Content {
+		if err := ir.ValidateBlockStandardFields(block, fmt.Sprintf("%s.content[%d]", path, k)); err != nil {
+			return nil, fmt.Errorf("responses: %w", err)
+		}
 		switch block.(type) {
 		case ir.ToolResultBlock, ir.CustomToolResultBlock, ir.ApplyPatchToolResultBlock:
 			results = append(results, block)
@@ -376,6 +377,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *o
 		hasNonText := false
 		var parts []ContentPart
 		for k, block := range result.Content {
+			blockPath := fmt.Sprintf("%s.content[%d].content[%d]", path, j, k)
 			switch value := block.(type) {
 			case ir.TextBlock:
 				text += value.Text
@@ -383,6 +385,7 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *o
 				if value.Signature != "" {
 					losses = append(losses, partSignatureLoss(fmt.Sprintf("%s.content[%d].content[%d].signature", path, j, k)))
 				}
+				losses = append(losses, ir.PhaseOmissions(blockPath+".phase", value.Phase)...)
 			case ir.AudioBlock:
 				part, audioLosses := encodeAudioPart(value, fmt.Sprintf("%s.content[%d].content[%d]", path, j, k), o)
 				losses = append(losses, audioLosses...)
@@ -411,9 +414,31 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *o
 		*items = append(*items, InputItem{Type: ItemTypeFunctionCallOutput, CallID: result.ToolUseID, Output: output})
 	}
 	if len(normal) > 0 || len(results) == 0 {
-		content, contentLosses := encodeUserContent(normal, normalIndexes, path+".content", o)
-		*items = append(*items, InputItem{Role: RoleUser, Content: content})
-		losses = append(losses, contentLosses...)
+		var groups []phaseRun[indexedBlock]
+		for idx, block := range normal {
+			phase := ""
+			switch value := block.(type) {
+			case ir.TextBlock:
+				phase = value.Phase
+			case ir.RefusalBlock:
+				phase = value.Phase
+			}
+			groups = appendPhaseRun(groups, phase, indexedBlock{block: block, index: normalIndexes[idx]})
+		}
+		if len(groups) == 0 {
+			groups = []phaseRun[indexedBlock]{{}}
+		}
+		for _, group := range groups {
+			blocks := make([]ir.Block, 0, len(group.items))
+			indexes := make([]int, 0, len(group.items))
+			for _, item := range group.items {
+				blocks = append(blocks, item.block)
+				indexes = append(indexes, item.index)
+			}
+			content, contentLosses := encodeUserContent(blocks, indexes, path+".content", o)
+			*items = append(*items, InputItem{Role: RoleUser, Content: content, Phase: phasePtr(group.phase)})
+			losses = append(losses, contentLosses...)
+		}
 	}
 	return losses, nil
 }
@@ -563,28 +588,30 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 	var losses []ir.Loss
 	var reasoning reasoningBuilder
 	var calls []InputItem
-	var parts []ContentPart
-	text := ""
-	hasText := false
-	hasRefusal := false
+	var groups []phaseRun[assistantMessagePart]
 	for i, block := range blocks {
+		blockPath := fmt.Sprintf("%s[%d]", path, i)
+		if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+			return nil, fmt.Errorf("responses: %w", err)
+		}
 		switch value := block.(type) {
 		case ir.RefusalBlock:
-			hasRefusal = true
 			if value.Category != "" {
 				losses = append(losses, loss(
 					fmt.Sprintf("%s[%d].category", path, i), "category", ir.LossUnsupportedSemantic,
 					"Anthropic refusal category has no Responses equivalent",
 				))
 			}
-			parts = append(parts, ContentPart{Type: "refusal", Refusal: value.Refusal})
+			groups = appendPhaseRun(groups, value.Phase, assistantMessagePart{
+				part: ContentPart{Type: "refusal", Refusal: value.Refusal}, isRefusal: true,
+			})
 		case ir.TextBlock:
 			if value.Signature != "" {
 				losses = append(losses, partSignatureLoss(fmt.Sprintf("%s[%d].signature", path, i)))
 			}
-			text += value.Text
-			hasText = true
-			parts = append(parts, ContentPart{Type: PartTypeOutputText, Text: value.Text})
+			groups = appendPhaseRun(groups, value.Phase, assistantMessagePart{
+				part: ContentPart{Type: PartTypeOutputText, Text: value.Text}, text: value.Text, isText: true,
+			})
 			if len(value.Citations) > 0 {
 				hasAnthropic := false
 				hasOpenAI := false
@@ -624,9 +651,7 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 				"anthropic encrypted thinking replay state; the target face cannot preserve this block",
 			))
 		case ir.ThinkingBlock:
-			reasoning.addThinking(OutputContent{
-				Type: PartTypeOutputText, Text: value.Thinking, Annotations: []json.RawMessage{},
-			})
+			reasoning.addThinking(thinkingPart(value, value.Thinking))
 			if value.Signature != "" {
 				losses = append(losses, loss(
 					fmt.Sprintf("%s[%d].signature", path, i), "signature", ir.LossUnmappedField,
@@ -696,12 +721,33 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 	}
 	// Reasoning, text, and tool calls preserve the normalized IR block order.
 	for _, part := range reasoning.items {
-		*items = append(*items, InputItem{Type: ItemTypeReasoning, Summary: part.summary, EncryptedContent: part.cipher})
+		item := InputItem{Type: ItemTypeReasoning, Summary: part.summary, EncryptedContent: part.cipher}
+		if len(part.content) > 0 {
+			item.Content = part.content
+		}
+		*items = append(*items, item)
 	}
-	if hasRefusal {
-		*items = append(*items, InputItem{Role: RoleAssistant, Content: parts})
-	} else if hasText || (len(blocks) == 0 && len(reasoning.items) == 0) {
-		*items = append(*items, InputItem{Role: RoleAssistant, Content: text})
+	for _, run := range groups {
+		var parts []ContentPart
+		text := ""
+		hasRefusal, hasText := false, false
+		for _, item := range run.items {
+			parts = append(parts, item.part)
+			hasRefusal = hasRefusal || item.isRefusal
+			if item.isText {
+				hasText = true
+				text += item.text
+			}
+		}
+		switch {
+		case hasRefusal:
+			*items = append(*items, InputItem{Role: RoleAssistant, Content: parts, Phase: phasePtr(run.phase)})
+		case hasText:
+			*items = append(*items, InputItem{Role: RoleAssistant, Content: text, Phase: phasePtr(run.phase)})
+		}
+	}
+	if len(groups) == 0 && len(blocks) == 0 && len(reasoning.items) == 0 {
+		*items = append(*items, InputItem{Role: RoleAssistant, Content: ""})
 	}
 	*items = append(*items, calls...)
 	return losses, nil
@@ -719,12 +765,19 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	var losses []ir.Loss
 	var output []OutputItem
 	var reasoning reasoningBuilder
-	var textParts []OutputContent
+	var messageGroups []phaseRun[OutputContent]
 	apcIndex := 0
 	apcoIndex := 0
 	var refusalMsg string
 	var compactionItems []OutputItem
+	appendMessagePart := func(phase string, part OutputContent) {
+		messageGroups = appendPhaseRun(messageGroups, phase, part)
+	}
 	for i, block := range resp.Content {
+		blockPath := fmt.Sprintf("content[%d]", i)
+		if err := ir.ValidateBlockStandardFields(block, blockPath); err != nil {
+			return nil, nil, fmt.Errorf("responses: %w", err)
+		}
 		switch value := block.(type) {
 		case ir.RefusalBlock:
 			if value.Category != "" {
@@ -733,7 +786,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 					"Anthropic refusal category has no Responses equivalent",
 				))
 			}
-			textParts = append(textParts, OutputContent{
+			appendMessagePart(value.Phase, OutputContent{
 				Type: "refusal", Refusal: value.Refusal,
 			})
 			if refusalMsg == "" {
@@ -771,7 +824,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 			if value.Logprobs != "" {
 				part.Logprobs = json.RawMessage(value.Logprobs)
 			}
-			textParts = append(textParts, part)
+			appendMessagePart(value.Phase, part)
 		case ir.EncryptedContentBlock:
 			if value.Data == "" {
 				return nil, nil, fmt.Errorf("responses: content[%d].data: encrypted_content data is required", i)
@@ -793,9 +846,7 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 				ir.WebSearchHistoryLossDetail,
 			))
 		case ir.ThinkingBlock:
-			reasoning.addThinking(OutputContent{
-				Type: PartTypeOutputText, Text: value.Thinking, Annotations: []json.RawMessage{},
-			})
+			reasoning.addThinking(thinkingPart(value, value.Thinking))
 			if value.Signature != "" {
 				losses = append(losses, loss(
 					fmt.Sprintf("content[%d].signature", i), "signature", ir.LossUnmappedField,
@@ -875,22 +926,26 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 			))
 		}
 	}
-	if len(textParts) > 0 || (len(resp.Content) == 0 && len(reasoning.items) == 0) {
-		if len(textParts) == 0 {
-			textParts = []OutputContent{{
+	if len(messageGroups) > 0 || (len(resp.Content) == 0 && len(reasoning.items) == 0) {
+		if len(messageGroups) == 0 {
+			messageGroups = []phaseRun[OutputContent]{{items: []OutputContent{{
 				Type: PartTypeOutputText, Text: "", Annotations: []json.RawMessage{},
-			}}
+			}}}}
 		}
-		output = append([]OutputItem{{
-			Type: ItemTypeMessage, ID: "msg_abc123", Status: StatusCompleted, Role: RoleAssistant,
-			Content: textParts,
-		}}, output...)
+		messageItems := make([]OutputItem, 0, len(messageGroups))
+		for n, group := range messageGroups {
+			messageItems = append(messageItems, OutputItem{
+				Type: ItemTypeMessage, ID: streamGeneratedItemID("msg", n), Status: StatusCompleted, Role: RoleAssistant,
+				Content: group.items, Phase: phasePtr(group.phase),
+			})
+		}
+		output = append(messageItems, output...)
 	}
 	for n := len(reasoning.items) - 1; n >= 0; n-- {
 		part := reasoning.items[n]
 		output = append([]OutputItem{{
 			Type: ItemTypeReasoning, ID: fmt.Sprintf("rs_abc%d", 123+n),
-			Summary: part.summary, EncryptedContent: part.cipher,
+			Summary: part.summary, Content: part.content, EncryptedContent: part.cipher,
 		}}, output...)
 	}
 	if len(compactionItems) > 0 {
@@ -915,24 +970,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		return nil, nil, fmt.Errorf("responses: stop reason %q has no Responses equivalent", resp.StopReason)
 	}
 
-	usage := &UsageWire{
-		InputTokens:  resp.Usage.InputTokens,
-		OutputTokens: resp.Usage.OutputTokens,
-	}
-	totalTokens, err := derivedTotalTokens(resp.Usage.InputTokens, resp.Usage.OutputTokens)
+	usage, err := encodeUsage(resp.Usage)
 	if err != nil {
 		return nil, nil, err
-	}
-	usage.TotalTokens = totalTokens
-	if resp.Usage.InputTokensDetails != nil && resp.Usage.InputTokensDetails.CachedTokens != nil {
-		usage.InputTokenDetails = &InputTokenDetailsWire{
-			CachedTokens: *resp.Usage.InputTokensDetails.CachedTokens,
-		}
-	}
-	if resp.Usage.OutputTokensDetails != nil && resp.Usage.OutputTokensDetails.ReasoningTokens != nil {
-		usage.OutputTokenDetails = &OutputTokenDetailsWire{
-			ReasoningTokens: *resp.Usage.OutputTokensDetails.ReasoningTokens,
-		}
 	}
 
 	o := newOptions(opts...)
@@ -1029,6 +1069,7 @@ func encodeSystemInstructions(blocks []ir.SystemBlock) (*string, []InputItem) {
 
 type reasoningWire struct {
 	summary []OutputContent
+	content []OutputContent
 	cipher  string
 }
 
@@ -1042,8 +1083,12 @@ func (b *reasoningBuilder) addThinking(content OutputContent) {
 		b.cur = nil
 	}
 	if b.cur == nil {
-		b.items = append(b.items, reasoningWire{summary: []OutputContent{}})
+		b.items = append(b.items, reasoningWire{})
 		b.cur = &b.items[len(b.items)-1]
+	}
+	if content.Type == PartTypeReasoningText {
+		b.cur.content = append(b.cur.content, content)
+		return
 	}
 	b.cur.summary = append(b.cur.summary, content)
 }
@@ -1053,7 +1098,7 @@ func (b *reasoningBuilder) addCipher(cipher string) {
 		b.cur = nil
 	}
 	if b.cur == nil {
-		b.items = append(b.items, reasoningWire{summary: []OutputContent{}})
+		b.items = append(b.items, reasoningWire{})
 		b.cur = &b.items[len(b.items)-1]
 	}
 	b.cur.cipher = cipher

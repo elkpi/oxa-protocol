@@ -1,0 +1,157 @@
+{
+  "name": "responses.stream.message-phase-late-done-to-ir",
+  "description": "A phase first observed on output_item.done records one unsupported-semantic loss, and a matching terminal snapshot does not repeat it (spec/20 N-S-11, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "responses"
+  },
+  "input": {
+    "events": [
+      {
+        "type": "response.created",
+        "response": {
+          "id": "r",
+          "object": "response",
+          "status": "in_progress",
+          "model": "m",
+          "output": []
+        }
+      },
+      {
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg",
+          "role": "assistant",
+          "content": []
+        }
+      },
+      {
+        "type": "response.content_part.added",
+        "output_index": 0,
+        "item_id": "msg",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_text.done",
+        "output_index": 0,
+        "item_id": "msg",
+        "content_index": 0,
+        "text": ""
+      },
+      {
+        "type": "response.content_part.done",
+        "output_index": 0,
+        "item_id": "msg",
+        "content_index": 0,
+        "part": {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      },
+      {
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+          "type": "message",
+          "id": "msg",
+          "role": "assistant",
+          "status": "completed",
+          "phase": "final_answer",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "",
+              "annotations": []
+            }
+          ]
+        }
+      },
+      {
+        "type": "response.completed",
+        "response": {
+          "id": "r",
+          "object": "response",
+          "status": "completed",
+          "model": "m",
+          "output": [
+            {
+              "type": "message",
+              "id": "msg",
+              "role": "assistant",
+              "status": "completed",
+              "phase": "final_answer",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "",
+                  "annotations": []
+                }
+              ]
+            }
+          ],
+          "usage": {
+            "input_tokens": 1,
+            "output_tokens": 0,
+            "total_tokens": 1
+          }
+        }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "r",
+        "model": "m"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 1,
+          "output_tokens": 0
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "output[0].phase",
+      "field": "phase",
+      "reason": "unsupported-semantic"
+    }
+  ],
+  "tags": [
+    "stream",
+    "message-phase",
+    "loss",
+    "n-r-13"
+  ]
+}

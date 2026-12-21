@@ -171,6 +171,14 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		case "", ItemTypeMessage:
 			switch item.Role {
 			case RoleSystem, RoleDeveloper:
+				phase, phaseLosses := decodeMessagePhase(item.Phase, fmt.Sprintf("input[%d]", i))
+				losses = append(losses, phaseLosses...)
+				if phase != "" {
+					losses = append(losses, loss(
+						fmt.Sprintf("input[%d].phase", i), "phase", ir.LossUnmappedField,
+						"Responses message phase cannot be carried on system content",
+					))
+				}
 				content, contentLosses, err := decodeItemContent(item.Content, fmt.Sprintf("input[%d].content", i), false)
 				if err != nil {
 					return nil, nil, err
@@ -192,6 +200,8 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 				losses = append(losses, contentLosses...)
 				i++
 			case RoleUser:
+				phase, phaseLosses := decodeMessagePhase(item.Phase, fmt.Sprintf("input[%d]", i))
+				losses = append(losses, phaseLosses...)
 				content, contentLosses, err := decodeItemContent(item.Content, fmt.Sprintf("input[%d].content", i), true)
 				if err != nil {
 					return nil, nil, err
@@ -199,6 +209,9 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 				losses = append(losses, contentLosses...)
 				if len(content) == 0 {
 					content = []ir.Block{ir.TextBlock{Text: ""}}
+				}
+				if phase != "" && !applyPhaseToBlocks(content, phase) {
+					losses = append(losses, messagePhaseNoCarrierLoss(fmt.Sprintf("input[%d]", i)))
 				}
 				req.Messages = append(req.Messages, ir.Message{Role: ir.RoleUser, Content: content})
 				i++
@@ -640,6 +653,16 @@ func decodeAssistantRun(items []InputItem, start int, decodedCalls map[int]ir.Bl
 				thinkingOrigins = append(thinkingOrigins, i)
 			}
 			losses = append(losses, summaryLosses...)
+			contentParts, contentErr := inputReasoningContent(item)
+			if contentErr != nil {
+				return nil, 0, nil, fmt.Errorf("responses: input[%d]: %w", i, contentErr)
+			}
+			contentBlocks, contentLosses := decodeReasoningContent(contentParts, fmt.Sprintf("input[%d].content", i))
+			thinkings = append(thinkings, contentBlocks...)
+			for range contentBlocks {
+				thinkingOrigins = append(thinkingOrigins, i)
+			}
+			losses = append(losses, contentLosses...)
 			if item.EncryptedContent != "" {
 				thinkings = append(thinkings, ir.EncryptedContentBlock{Data: item.EncryptedContent})
 				thinkingOrigins = append(thinkingOrigins, i)
@@ -652,9 +675,14 @@ func decodeAssistantRun(items []InputItem, start int, decodedCalls map[int]ir.Bl
 		if item.Role != RoleAssistant {
 			break
 		}
+		phase, phaseLosses := decodeMessagePhase(item.Phase, fmt.Sprintf("input[%d]", i))
+		losses = append(losses, phaseLosses...)
 		content, contentLosses, err := decodeItemContent(item.Content, fmt.Sprintf("input[%d].content", i), false)
 		if err != nil {
 			return nil, 0, nil, err
+		}
+		if phase != "" && !applyPhaseToBlocks(content, phase) {
+			losses = append(losses, messagePhaseNoCarrierLoss(fmt.Sprintf("input[%d]", i)))
 		}
 		losses = append(losses, contentLosses...)
 		texts = append(texts, content...)
@@ -993,7 +1021,7 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			losses = append(losses, partLosses...)
 			calls = append(calls, ir.CustomToolResultBlock{ToolUseID: item.CallID, Output: output})
 		case ItemTypeReasoning:
-			if len(item.Summary) == 0 {
+			if len(item.Summary) == 0 && len(item.Content) == 0 {
 				if item.EncryptedContent == "" {
 					losses = append(losses, loss(
 						fmt.Sprintf("output[%d]", i), "type", ir.LossUnsupportedSemantic,
@@ -1001,17 +1029,30 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 					))
 				}
 			} else {
-				blocks, summaryLosses := decodeReasoningSummary(item.Summary, fmt.Sprintf("output[%d].summary", i))
-				thinkings = append(thinkings, blocks...)
-				losses = append(losses, summaryLosses...)
+				if len(item.Summary) > 0 {
+					blocks, summaryLosses := decodeReasoningSummary(item.Summary, fmt.Sprintf("output[%d].summary", i))
+					thinkings = append(thinkings, blocks...)
+					losses = append(losses, summaryLosses...)
+				}
+				if len(item.Content) > 0 {
+					blocks, contentLosses := decodeReasoningContent(item.Content, fmt.Sprintf("output[%d].content", i))
+					thinkings = append(thinkings, blocks...)
+					losses = append(losses, contentLosses...)
+				}
 			}
 			if item.EncryptedContent != "" {
 				thinkings = append(thinkings, ir.EncryptedContentBlock{Data: item.EncryptedContent})
 			}
 		case ItemTypeMessage:
+			phase, phaseLosses := decodeMessagePhase(item.Phase, fmt.Sprintf("output[%d]", i))
+			losses = append(losses, phaseLosses...)
+			phaseApplied := false
 			for j, part := range item.Content {
 				if part.Type == "refusal" {
-					texts = append(texts, ir.RefusalBlock{Refusal: part.Refusal})
+					texts = append(texts, ir.RefusalBlock{Refusal: part.Refusal, Phase: phase})
+					if phase != "" {
+						phaseApplied = true
+					}
 					continue
 				}
 				if part.Type != PartTypeOutputText {
@@ -1021,11 +1062,14 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 					))
 					continue
 				}
+				if phase != "" {
+					phaseApplied = true
+				}
 				cites, err := decodeResponsesAnnotations(part.Annotations, fmt.Sprintf("output[%d].content[%d].annotations", i, j))
 				if err != nil {
 					return nil, nil, err
 				}
-				block := ir.TextBlock{Text: part.Text, Citations: cites}
+				block := ir.TextBlock{Text: part.Text, Citations: cites, Phase: phase}
 				if len(part.Logprobs) > 0 && string(part.Logprobs) != "null" {
 					canonical, err := canonicalizeOpaqueJSON(part.Logprobs)
 					if err != nil {
@@ -1034,6 +1078,9 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 					block.Logprobs = canonical
 				}
 				texts = append(texts, block)
+			}
+			if phase != "" && !phaseApplied {
+				losses = append(losses, messagePhaseNoCarrierLoss(fmt.Sprintf("output[%d]", i)))
 			}
 		case ItemTypeWebSearchCall:
 			block, callLosses, err := decodeWebSearchCall(item.ID, item.Status, item.Action, item.Extra, fmt.Sprintf("output[%d]", i))
@@ -1101,44 +1148,12 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 		Content:    content,
 		StopReason: stop,
 	}
-	if wire.Usage != nil {
-		if err := validateUsageCount(wire.Usage.InputTokens, "usage.input_tokens"); err != nil {
-			return nil, nil, err
-		}
-		if err := validateUsageCount(wire.Usage.OutputTokens, "usage.output_tokens"); err != nil {
-			return nil, nil, err
-		}
-		resp.Usage = ir.Usage{
-			InputTokens:  wire.Usage.InputTokens,
-			OutputTokens: wire.Usage.OutputTokens,
-		}
-		if wire.Usage.InputTokenDetails != nil {
-			cachedTokens := wire.Usage.InputTokenDetails.CachedTokens
-			if err := validateUsageCount(cachedTokens, "usage.input_tokens_details.cached_tokens"); err != nil {
-				return nil, nil, err
-			}
-			resp.Usage.InputTokensDetails = &ir.InputTokensDetails{
-				CachedTokens: &cachedTokens,
-			}
-		}
-		if wire.Usage.OutputTokenDetails != nil {
-			reasoningTokens := wire.Usage.OutputTokenDetails.ReasoningTokens
-			if err := validateUsageCount(reasoningTokens, "usage.output_tokens_details.reasoning_tokens"); err != nil {
-				return nil, nil, err
-			}
-			resp.Usage.OutputTokensDetails = &ir.OutputTokensDetails{
-				ReasoningTokens: &reasoningTokens,
-			}
-		}
+	usage, err := decodeUsage(wire.Usage)
+	if err != nil {
+		return nil, nil, err
 	}
+	resp.Usage = usage
 	return resp, losses, nil
-}
-
-func validateUsageCount(value int64, path string) error {
-	if value < 0 {
-		return fmt.Errorf("responses: %s must be a non-negative integer", path)
-	}
-	return nil
 }
 
 // decodeStatus maps the Responses status/incomplete_details/error triple to

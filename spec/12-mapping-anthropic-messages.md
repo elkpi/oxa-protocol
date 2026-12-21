@@ -171,6 +171,14 @@ unsupported-semantic losses.
 | `usage.cache_read_input_tokens` | `Usage.CacheReadInputTokens` | 1:1 (since 2.0) |
 | `type` (`"message"`), `role` (`"assistant"`) | — | ENVELOPE, exempt; rendered as fixed defaults on encode with no loss |
 
+Since 4.2.0 an IR response block carrying a non-empty `phase` (TextBlock or
+RefusalBlock) or reasoning `kind` (ThinkingBlock) has no Anthropic wire field:
+the block text still renders and one `unmapped-field` loss is recorded at its
+`.phase` or `.kind` path. IR cache-write usage detail members
+(`cache_write_tokens`, `cache_write_tokens_details`) report `unmapped-field`
+at their usage-detail paths on encode (spec/11 N-R-13 / N-R-13a / N-R-13b,
+spec/01 §3.4/§4.2).
+
 ## 6. Streaming Event Mapping
 
 Deferred to [spec/20](20-streaming-semantics.md) (streaming semantics). This document
@@ -243,7 +251,13 @@ Each rule has a stable ID usable as a vector tag.
   either way.
 - **N-AN-11 (thinking blocks, signatures, and budget mapping).**
   `thinking` content blocks map 1:1 including `signature` verbatim;
-  `thinking_delta` / `signature_delta` map directly. When `thinking.type` is `"enabled"`,
+  `thinking_delta` / `signature_delta` map directly. A non-empty native
+  `content_block_start` `thinking` value is preserved as the IR
+  `ThinkingBlock.Thinking` start text; a non-empty IR
+  `ThinkingBlock.Thinking` on `content_block_start` is emitted as one leading
+  `thinking_delta` after the native start, before later deltas (spec/20
+  N-S-11.1a). A text block's start text remains on the native
+  `content_block_start`. When `thinking.type` is `"enabled"`,
   a missing, non-integer, or non-positive `budget_tokens` (`<= 0`) is a structural error.
   Request `thinking.budget_tokens` ↔ `Params.ReasoningEffort` via:
   minimal → 1024, low → 2048, medium → 8192, high → 16384 (encode),

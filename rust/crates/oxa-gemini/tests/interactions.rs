@@ -142,6 +142,7 @@ fn stream_text(index: i64) -> oxa_ir::Event {
             logprobs: None,
             signature: None,
             native: Vec::new(),
+            phase: None,
         },
     }
 }
@@ -902,6 +903,7 @@ fn tool_call_with_text_run_and_thought_round_trips() {
                     logprobs: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             },
             oxa_ir::Message {
@@ -920,6 +922,7 @@ fn tool_call_with_text_run_and_thought_round_trips() {
                         logprobs: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                     oxa_ir::Block::Text {
                         text: "Still checking.".into(),
@@ -927,11 +930,13 @@ fn tool_call_with_text_run_and_thought_round_trips() {
                         logprobs: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                     oxa_ir::Block::Thinking {
                         thinking: "Hmm".into(),
                         signature: None,
                         native: Vec::new(),
+                        kind: None,
                     },
                 ],
             },
@@ -945,6 +950,7 @@ fn tool_call_with_text_run_and_thought_round_trips() {
                         logprobs: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     }],
                     is_error: None,
                     native: Vec::new(),
@@ -1089,6 +1095,7 @@ fn encoder_rejects_an_assistant_first_request() {
                 logprobs: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -1136,6 +1143,7 @@ fn tool_result_concatenates_text_blocks() {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     };
     let request = oxa_ir::Request {
         model: "m".into(),
@@ -1262,6 +1270,7 @@ fn response_logprobs_reports_loss() {
             logprobs: Some("[{\"token\":\"x\",\"logprob\":-1}]".into()),
             signature: None,
             native: Vec::new(),
+            phase: None,
         }],
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,

@@ -699,7 +699,8 @@ type UsageWire struct {
 
 // PromptTokensDetailsWire carries fine-grained prompt token counts.
 type PromptTokensDetailsWire struct {
-	CachedTokens int64 `json:"cached_tokens"`
+	CachedTokens     int64  `json:"cached_tokens"`
+	CacheWriteTokens *int64 `json:"cache_write_tokens,omitempty"`
 }
 
 // CompletionTokensDetailsWire carries fine-grained completion token counts.

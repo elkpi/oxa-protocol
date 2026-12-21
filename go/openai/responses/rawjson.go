@@ -354,9 +354,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 	}
 	switch t {
 	case reflect.TypeOf(InputTokenDetailsWire{}):
-		schema := rawObjectSchema(t, []string{"cached_tokens"}, nil, seen)
+		schema := rawObjectSchema(t, []string{"cached_tokens", "cache_write_tokens", "cache_write_tokens_details"}, map[string]*rawJSONSchema{
+			"cache_write_tokens_details": schemaForRawTypeSeen(reflect.TypeOf(CacheWriteTokensDetailsWire{}), seen),
+		}, seen)
 		seen[t] = schema
-		markStandardResponseMembers(schema, "cache_write_tokens", "cache_write_tokens_details")
 		return schema
 	case reflect.TypeOf(UsageWire{}):
 		// The usage detail members are audited under the protocol's spelling
@@ -364,7 +365,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		// (spec/11 s4).
 		schema := rawObjectSchema(t, []string{"input_tokens", "output_tokens", "total_tokens", "input_tokens_details", "output_tokens_details"}, nil, seen)
 		seen[t] = schema
-		schema.fields["input_token_details"] = &rawJSONSchema{fields: map[string]*rawJSONSchema{"cached_tokens": nil}}
+		schema.fields["input_token_details"] = schema.fields["input_tokens_details"]
 		schema.fields["output_token_details"] = schema.fields["output_tokens_details"]
 		return schema
 	case reflect.TypeOf(Input{}):
@@ -377,7 +378,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			kind, present := rawJSONStringField(node, "type")
 			if !present || kind == "" || kind == ItemTypeMessage {
-				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content"}, map[string]*rawJSONSchema{
+				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content", "phase"}, map[string]*rawJSONSchema{
 					"content": {items: schemaForRawTypeSeen(reflect.TypeOf(ContentPart{}), seen)},
 				}, seen)
 			}
@@ -399,7 +400,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 					"output": rawFunctionOutputSchema(seen),
 				}, seen)
 			case ItemTypeReasoning:
-				return rawObjectSchema(t, []string{"type", "id", "status", "summary", "encrypted_content"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "summary", "content", "encrypted_content"}, map[string]*rawJSONSchema{
+					"content": {items: schemaForRawTypeSeen(reflect.TypeOf(OutputContent{}), seen)},
+				}, seen)
 			case ItemTypeWebSearchCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "action"}, nil, seen)
 			case ItemTypeCompaction:
@@ -495,7 +498,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeApplyPatchCallOutput:
 				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "output"}, nil, seen)
 			case ItemTypeMessage:
-				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "role", "content", "phase"}, nil, seen)
 			case ItemTypeCustomToolCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "input"}, nil, seen)
 			case ItemTypeCustomToolCallOutput:
@@ -505,7 +508,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case ItemTypeFunctionCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "call_id", "name", "namespace", "arguments"}, nil, seen)
 			case ItemTypeReasoning:
-				return rawObjectSchema(t, []string{"type", "id", "status", "summary", "encrypted_content"}, nil, seen)
+				return rawObjectSchema(t, []string{"type", "id", "status", "summary", "content", "encrypted_content"}, map[string]*rawJSONSchema{
+					"content": {items: schemaForRawTypeSeen(reflect.TypeOf(OutputContent{}), seen)},
+				}, seen)
 			case ItemTypeWebSearchCall:
 				return rawObjectSchema(t, []string{"type", "id", "status", "action"}, nil, seen)
 			case ItemTypeCompaction:
@@ -527,6 +532,8 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			switch kind {
 			case PartTypeOutputText, PartTypeSummaryText:
 				return rawObjectSchema(t, []string{"type", "text", "annotations", "logprobs"}, nil, seen)
+			case PartTypeReasoningText:
+				return rawObjectSchema(t, []string{"type", "text"}, nil, seen)
 			case "refusal":
 				return rawObjectSchema(t, []string{"type", "refusal"}, nil, seen)
 			default:
@@ -547,9 +554,9 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case EventTypeResponseContentPartAdded, EventTypeResponseContentPartDone,
 				EventTypeResponseReasoningSummaryPartAdded, EventTypeResponseReasoningSummaryPartDone:
 				return rawObjectSchema(t, []string{"type", "item_id", "output_index", "content_index", "part", "sequence_number"}, nil, seen)
-			case EventTypeResponseOutputTextDelta, EventTypeResponseReasoningSummaryTextDelta:
+			case EventTypeResponseOutputTextDelta, EventTypeResponseReasoningSummaryTextDelta, EventTypeResponseReasoningTextDelta:
 				return rawObjectSchema(t, []string{"type", "item_id", "output_index", "content_index", "delta", "sequence_number"}, nil, seen)
-			case EventTypeResponseOutputTextDone, EventTypeResponseReasoningSummaryTextDone:
+			case EventTypeResponseOutputTextDone, EventTypeResponseReasoningSummaryTextDone, EventTypeResponseReasoningTextDone:
 				return rawObjectSchema(t, []string{"type", "item_id", "output_index", "content_index", "text", "sequence_number"}, nil, seen)
 			case EventTypeResponseCustomToolInputDone:
 				return rawObjectSchema(t, []string{"type", "item_id", "output_index", "input", "sequence_number"}, nil, seen)

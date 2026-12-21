@@ -113,7 +113,11 @@ class CrossVectorsTest(unittest.TestCase):
             return
 
         vectors = load_cross_vectors(root)
-        self.assertEqual(len(vectors), 237, "expected 237 cross nonstream vectors")
+        import json
+
+        manifest = json.loads((root / "vectors" / "manifest.json").read_text())
+        expected = sum(item["file"].startswith("cross/nonstream/") for item in manifest["vectors"])
+        self.assertEqual(len(vectors), expected, "all cross nonstream vectors must execute")
 
         for vector in vectors:
             with self.subTest(vector=vector.name):

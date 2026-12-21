@@ -414,6 +414,7 @@ impl StreamDecoder {
                         thinking: String::new(),
                         signature: None,
                         native: Vec::new(),
+                        kind: None,
                     },
                 });
             }
@@ -444,6 +445,7 @@ impl StreamDecoder {
                         citations: None,
                         native: Vec::new(),
                         signature: None,
+                        phase: None,
                     },
                 });
             }

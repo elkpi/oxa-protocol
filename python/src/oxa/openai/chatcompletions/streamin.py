@@ -17,7 +17,6 @@ from oxa.ir import (
     CustomToolUseBlock,
     Event,
     InputJsonDelta,
-    InputTokensDetails,
     Loss,
     MessageDelta,
     MessageDone,
@@ -35,7 +34,9 @@ from oxa.ir import (
     is_signature_origin,
 )
 from oxa.modelmap import Table
+from oxa.ir.standard_fields import validate_usage
 from oxa.openai.chatcompletions.constants import TOOL_TYPE_FUNCTION
+from oxa.openai.chatcompletions.usage_details import decode_prompt_tokens_details
 from oxa.openai.chatcompletions.decode import decode_finish_reason
 from oxa.openai.chatcompletions.normalize import _classify_extra_content, loss
 
@@ -311,15 +312,10 @@ class StreamDecoder:
         if isinstance(usage_raw, dict):
             prompt_details = usage_raw.get("prompt_tokens_details")
             completion_details = usage_raw.get("completion_tokens_details")
-            self._usage = Usage(
+            usage = Usage(
                 input_tokens=int(usage_raw.get("prompt_tokens", 0)),
                 output_tokens=int(usage_raw.get("completion_tokens", 0)),
-                input_tokens_details=(
-                    InputTokensDetails(cached_tokens=int(prompt_details["cached_tokens"]))
-                    if isinstance(prompt_details, dict)
-                    and prompt_details.get("cached_tokens") is not None
-                    else None
-                ),
+                input_tokens_details=decode_prompt_tokens_details(prompt_details),
                 output_tokens_details=(
                     OutputTokensDetails(
                         reasoning_tokens=int(completion_details["reasoning_tokens"])
@@ -329,6 +325,8 @@ class StreamDecoder:
                     else None
                 ),
             )
+            validate_usage(usage)
+            self._usage = usage
 
         choices = chunk.get("choices")
         if not choices or not isinstance(choices, list):

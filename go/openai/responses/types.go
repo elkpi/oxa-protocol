@@ -42,11 +42,15 @@ const (
 	ItemTypeWebSearchCall      = "web_search_call"
 	ItemTypeCompaction         = "compaction"
 
-	PartTypeInputText   = "input_text"
-	PartTypeOutputText  = "output_text"
-	PartTypeSummaryText = "summary_text"
-	PartTypeInputImage  = "input_image"
-	PartTypeInputFile   = "input_file"
+	PartTypeInputText     = "input_text"
+	PartTypeOutputText    = "output_text"
+	PartTypeSummaryText   = "summary_text"
+	PartTypeReasoningText = "reasoning_text"
+	PartTypeInputImage    = "input_image"
+	PartTypeInputFile     = "input_file"
+
+	MessagePhaseCommentary  = "commentary"
+	MessagePhaseFinalAnswer = "final_answer"
 
 	StatusInProgress = "in_progress"
 	StatusCompleted  = "completed"
@@ -71,6 +75,8 @@ const (
 	EventTypeResponseReasoningSummaryPartDone  = "response.reasoning_summary_part.done"
 	EventTypeResponseReasoningSummaryTextDelta = "response.reasoning_summary_text.delta"
 	EventTypeResponseReasoningSummaryTextDone  = "response.reasoning_summary_text.done"
+	EventTypeResponseReasoningTextDelta        = "response.reasoning_text.delta"
+	EventTypeResponseReasoningTextDone         = "response.reasoning_text.done"
 	EventTypeResponseFunctionCallArgsDelta     = "response.function_call_arguments.delta"
 	EventTypeResponseFunctionCallArgsDone      = "response.function_call_arguments.done"
 	EventTypeResponseCompleted                 = "response.completed"
@@ -81,6 +87,7 @@ const (
 	EventTypeResponseOutputTextPrefix           = "response.output_text."
 	EventTypeResponseReasoningSummaryPartPrefix = "response.reasoning_summary_part."
 	EventTypeResponseReasoningSummaryTextPrefix = "response.reasoning_summary_text."
+	EventTypeResponseReasoningTextPrefix        = "response.reasoning_text."
 )
 
 // Request is the Responses wire request for the supported non-streaming
@@ -226,6 +233,7 @@ type InputItem struct {
 	CreatedBy        string                     `json:"created_by,omitempty"`
 	Tools            []json.RawMessage          `json:"tools,omitempty"`
 	Action           json.RawMessage            `json:"action,omitempty"`
+	Phase            *string                    `json:"phase,omitempty"`
 	Extra            map[string]json.RawMessage `json:"-"`
 }
 
@@ -482,6 +490,7 @@ type OutputItem struct {
 	EncryptedContent string                     `json:"encrypted_content,omitempty"`
 	CreatedBy        string                     `json:"created_by,omitempty"`
 	Action           json.RawMessage            `json:"action,omitempty"`
+	Phase            *string                    `json:"phase,omitempty"`
 	Extra            map[string]json.RawMessage `json:"-"`
 }
 
@@ -502,6 +511,15 @@ func (c OutputContent) MarshalJSON() ([]byte, error) {
 		}{
 			Type:    c.Type,
 			Refusal: c.Refusal,
+		})
+	}
+	if c.Type == PartTypeReasoningText {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{
+			Type: c.Type,
+			Text: c.Text,
 		})
 	}
 	type shadow OutputContent
@@ -606,30 +624,81 @@ func legacyUsageDetail[T any](members map[string]json.RawMessage, name string) (
 
 // InputTokenDetailsWire carries fine-grained input token counts.
 type InputTokenDetailsWire struct {
-	CachedTokens int64 `json:"cached_tokens"`
+	CachedTokens            int64                        `json:"cached_tokens"`
+	CacheWriteTokens        *int64                       `json:"cache_write_tokens,omitempty"`
+	CacheWriteTokensDetails *CacheWriteTokensDetailsWire `json:"cache_write_tokens_details,omitempty"`
+}
+
+// CacheWriteTokensDetailsWire is the cache-write retention breakdown.
+type CacheWriteTokensDetailsWire struct {
+	TTL30mTokens *int64 `json:"ttl_30m_tokens,omitempty"`
+	TTL12hTokens *int64 `json:"ttl_12h_tokens,omitempty"`
+}
+
+func parseCacheWriteTokensDetails(data []byte, object string) (*CacheWriteTokensDetailsWire, error) {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return nil, fmt.Errorf("%s must be an object", object)
+	}
+	details := &CacheWriteTokensDetailsWire{}
+	if raw, ok := members["ttl_30m_tokens"]; ok {
+		if err := unmarshalOptionalUsageCount(raw, object, "ttl_30m_tokens", &details.TTL30mTokens); err != nil {
+			return nil, err
+		}
+	}
+	if raw, ok := members["ttl_12h_tokens"]; ok {
+		if err := unmarshalOptionalUsageCount(raw, object, "ttl_12h_tokens", &details.TTL12hTokens); err != nil {
+			return nil, err
+		}
+	}
+	return details, nil
 }
 
 // UnmarshalJSON requires an object and an integer count; a present null or a
 // non-integer value is a structural error (spec/11 s4).
 func (d *InputTokenDetailsWire) UnmarshalJSON(data []byte) error {
-	return unmarshalUsageCount(data, "responses: input_tokens_details", "cached_tokens", &d.CachedTokens)
-}
-
-// OutputTokenDetailsWire carries fine-grained output token counts.
-type OutputTokenDetailsWire struct {
-	ReasoningTokens int64 `json:"reasoning_tokens"`
-}
-
-// UnmarshalJSON requires an object and an integer count (spec/11 s4).
-func (d *OutputTokenDetailsWire) UnmarshalJSON(data []byte) error {
-	return unmarshalUsageCount(data, "responses: output_tokens_details", "reasoning_tokens", &d.ReasoningTokens)
-}
-
-func unmarshalUsageCount(data []byte, object, name string, dst *int64) error {
 	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return fmt.Errorf("%s must be an object", object)
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return fmt.Errorf("responses: input_tokens_details must be an object")
 	}
+	var parsed InputTokenDetailsWire
+	if err := unmarshalRequiredUsageCount(members, "responses: input_tokens_details", "cached_tokens", &parsed.CachedTokens); err != nil {
+		return err
+	}
+	if raw, ok := members["cache_write_tokens"]; ok {
+		if err := unmarshalOptionalUsageCount(raw, "responses: input_tokens_details", "cache_write_tokens", &parsed.CacheWriteTokens); err != nil {
+			return err
+		}
+	}
+	if raw, ok := members["cache_write_tokens_details"]; ok {
+		details, err := parseCacheWriteTokensDetails(raw, "responses: input_tokens_details.cache_write_tokens_details")
+		if err != nil {
+			return err
+		}
+		parsed.CacheWriteTokensDetails = details
+	}
+	*d = parsed
+	return nil
+}
+
+// UnmarshalJSON parses a cache-write retention breakdown.
+func (d *CacheWriteTokensDetailsWire) UnmarshalJSON(data []byte) error {
+	parsed, err := parseCacheWriteTokensDetails(data, "responses: input_tokens_details.cache_write_tokens_details")
+	if err != nil {
+		return err
+	}
+	if parsed == nil {
+		return fmt.Errorf("responses: input_tokens_details.cache_write_tokens_details must be an object")
+	}
+	*d = *parsed
+	return nil
+}
+
+func unmarshalRequiredUsageCount(members map[string]json.RawMessage, object, name string, dst *int64) error {
 	encoded, present := members[name]
 	if !present {
 		return fmt.Errorf("%s.%s must be an integer", object, name)
@@ -644,6 +713,40 @@ func unmarshalUsageCount(data []byte, object, name string, dst *int64) error {
 		return fmt.Errorf("%s.%s must be a non-negative integer", object, name)
 	}
 	return nil
+}
+
+func unmarshalOptionalUsageCount(encoded json.RawMessage, object, name string, dst **int64) error {
+	trimmed := bytes.TrimSpace(encoded)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var value int64
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return fmt.Errorf("%s.%s must be an integer", object, name)
+	}
+	if value < 0 {
+		return fmt.Errorf("%s.%s must be a non-negative integer", object, name)
+	}
+	*dst = &value
+	return nil
+}
+
+// OutputTokenDetailsWire carries fine-grained output token counts.
+type OutputTokenDetailsWire struct {
+	ReasoningTokens int64 `json:"reasoning_tokens"`
+}
+
+// UnmarshalJSON requires an object and an integer count (spec/11 s4).
+func (d *OutputTokenDetailsWire) UnmarshalJSON(data []byte) error {
+	return unmarshalUsageCount(data, "responses: output_tokens_details", "reasoning_tokens", &d.ReasoningTokens)
+}
+
+func unmarshalUsageCount(data []byte, object, name string, dst *int64) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return fmt.Errorf("%s must be an object", object)
+	}
+	return unmarshalRequiredUsageCount(members, object, name, dst)
 }
 
 // StreamEvent is one OpenAI Responses streaming SSE event. Type is the
@@ -747,7 +850,7 @@ func (e StreamEvent) MarshalJSON() ([]byte, error) {
 			CallID: e.CallID, Name: e.Name, Arguments: e.Arguments,
 			sequence: sequence{e.SequenceNumber},
 		})
-	case EventTypeResponseOutputTextDelta, EventTypeResponseReasoningSummaryTextDelta:
+	case EventTypeResponseOutputTextDelta, EventTypeResponseReasoningSummaryTextDelta, EventTypeResponseReasoningTextDelta:
 		return json.Marshal(struct {
 			Type         string `json:"type"`
 			ItemID       string `json:"item_id"`
@@ -759,7 +862,7 @@ func (e StreamEvent) MarshalJSON() ([]byte, error) {
 			Type: e.Type, ItemID: e.ItemID, OutputIndex: e.OutputIndex,
 			ContentIndex: e.ContentIndex, Delta: e.Delta, sequence: sequence{e.SequenceNumber},
 		})
-	case EventTypeResponseOutputTextDone, EventTypeResponseReasoningSummaryTextDone:
+	case EventTypeResponseOutputTextDone, EventTypeResponseReasoningSummaryTextDone, EventTypeResponseReasoningTextDone:
 		return json.Marshal(struct {
 			Type         string `json:"type"`
 			ItemID       string `json:"item_id"`

@@ -170,6 +170,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
             }],
             params: Some(params),
@@ -314,6 +315,15 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, V
         ));
     }
     let canon_text = format!("{{{}}}", entries.join(","));
+    let usage = oxa_ir::Usage {
+        input_tokens: usage.as_ref().map(|u| u.input_tokens).unwrap_or(0),
+        output_tokens: usage.as_ref().map(|u| u.output_tokens).unwrap_or(0),
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        input_tokens_details: None,
+        output_tokens_details: None,
+    };
+    oxa_ir::validate_usage(&usage).map_err(|error| Error::new(format!("jev: {error}")))?;
 
     Ok((
         IrResponse {
@@ -325,17 +335,11 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, V
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             stop_reason: oxa_ir::StopReason::EndTurn,
             stop_sequence: None,
-            usage: oxa_ir::Usage {
-                input_tokens: usage.as_ref().map(|u| u.input_tokens).unwrap_or(0),
-                output_tokens: usage.as_ref().map(|u| u.output_tokens).unwrap_or(0),
-                cache_read_input_tokens: None,
-                cache_creation_input_tokens: None,
-                input_tokens_details: None,
-                output_tokens_details: None,
-            },
+            usage,
         },
         losses,
     ))

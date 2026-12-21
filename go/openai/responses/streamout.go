@@ -31,8 +31,11 @@ type streamOutputItem struct {
 	kind             streamOutputItemKind
 	id               string
 	outputIndex      int
+	summary          []OutputContent
 	content          []OutputContent
+	nextSummaryIndex int
 	nextContentIndex int
+	phase            string
 	callID           string
 	name             string
 	namespace        string
@@ -40,13 +43,14 @@ type streamOutputItem struct {
 }
 
 type streamEncodeBlock struct {
-	index        int
-	kind         streamOutputItemKind
-	contentIndex int
-	text         string
-	toolInput    string
-	fragments    []string
-	signature    string
+	index            int
+	kind             streamOutputItemKind
+	contentIndex     int
+	text             string
+	toolInput        string
+	fragments        []string
+	signature        string
+	reasoningContent bool
 	// partSignatureLossSeen reports a part-level signature once per block;
 	// later carriers in the same block are absorbed.
 	partSignatureLossSeen bool
@@ -127,6 +131,9 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if event.Index != e.nextBlockIndex {
 			return nil, nil, fmt.Errorf("responses: ContentBlockStart index %d, want %d", event.Index, e.nextBlockIndex)
 		}
+		if err := ir.ValidateBlockStandardFields(event.Block, fmt.Sprintf("events[%d].block", ordinal)); err != nil {
+			return nil, nil, fmt.Errorf("responses: %w", err)
+		}
 		var (
 			out    []*StreamEvent
 			losses []ir.Loss
@@ -134,7 +141,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		)
 		switch block := event.Block.(type) {
 		case ir.TextBlock:
-			out, losses, err = e.startTextBlock(event.Index, block)
+			out, losses, err = e.startTextBlock(event.Index, block, ordinal)
 		case ir.ThinkingBlock:
 			out, losses, err = e.startThinkingBlock(event.Index, block, ordinal)
 		case ir.EncryptedContentBlock:
@@ -214,8 +221,12 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			switch delta := event.Delta.(type) {
 			case ir.ThinkingDelta:
 				e.activeBlock.text += delta.Text
+				eventType := EventTypeResponseReasoningSummaryTextDelta
+				if e.activeBlock.reasoningContent {
+					eventType = EventTypeResponseReasoningTextDelta
+				}
 				return []*StreamEvent{{
-					Type:         EventTypeResponseReasoningSummaryTextDelta,
+					Type:         eventType,
 					ItemID:       e.activeItem.id,
 					OutputIndex:  e.activeItem.outputIndex,
 					ContentIndex: e.activeBlock.contentIndex,
@@ -362,20 +373,22 @@ func (e *StreamEncoder) partSignatureDeltaLoss() []ir.Loss {
 	return []ir.Loss{partSignatureLoss(fmt.Sprintf("events[%d].delta", e.eventOrdinal-1))}
 }
 
-func (e *StreamEncoder) startTextBlock(index int, block ir.TextBlock) ([]*StreamEvent, []ir.Loss, error) {
+func (e *StreamEncoder) startTextBlock(index int, block ir.TextBlock, ordinal int) ([]*StreamEvent, []ir.Loss, error) {
 	var out []*StreamEvent
 	if e.activeItem != nil {
 		switch e.activeItem.kind {
 		case streamReasoningOutputItem:
 			out = append(out, e.closeReasoningItem())
 		case streamMessageOutputItem:
-			// message item remains active
+			if e.activeItem.phase != block.Phase {
+				out = append(out, e.closeMessageItem())
+			}
 		default:
 			return nil, nil, fmt.Errorf("responses: TextBlock cannot open before the active function_call item completes")
 		}
 	}
 	if e.activeItem == nil {
-		item, added := e.openMessageItem()
+		item, added := e.openMessageItem(block.Phase)
 		e.activeItem = item
 		out = append(out, added)
 	}
@@ -425,29 +438,49 @@ func (e *StreamEncoder) startThinkingBlock(index int, block ir.ThinkingBlock, or
 		e.activeItem = item
 		out = append(out, added)
 	}
-	contentIndex := e.activeItem.nextContentIndex
-	e.activeItem.nextContentIndex++
-	part := OutputContent{Type: PartTypeOutputText, Text: block.Thinking, Annotations: []json.RawMessage{}}
-	e.activeItem.content = append(e.activeItem.content, part)
+	reasoningContent := block.Kind == ir.ThinkingKindReasoningText
+	var contentIndex int
+	var part OutputContent
+	var partAdded *StreamEvent
+	if reasoningContent {
+		contentIndex = e.activeItem.nextContentIndex
+		e.activeItem.nextContentIndex++
+		part = OutputContent{Type: PartTypeReasoningText, Text: block.Thinking}
+		e.activeItem.content = append(e.activeItem.content, part)
+		partAdded = &StreamEvent{
+			Type:         EventTypeResponseContentPartAdded,
+			ItemID:       e.activeItem.id,
+			OutputIndex:  e.activeItem.outputIndex,
+			ContentIndex: contentIndex,
+			Part:         &part,
+		}
+	} else {
+		contentIndex = e.activeItem.nextSummaryIndex
+		e.activeItem.nextSummaryIndex++
+		part = OutputContent{Type: PartTypeOutputText, Text: block.Thinking, Annotations: []json.RawMessage{}}
+		e.activeItem.summary = append(e.activeItem.summary, part)
+		partAdded = &StreamEvent{
+			Type:         EventTypeResponseReasoningSummaryPartAdded,
+			ItemID:       e.activeItem.id,
+			OutputIndex:  e.activeItem.outputIndex,
+			ContentIndex: contentIndex,
+			Part:         &part,
+		}
+	}
 	e.activeBlock = &streamEncodeBlock{
-		index:        index,
-		kind:         streamReasoningOutputItem,
-		contentIndex: contentIndex,
-		text:         block.Thinking,
-		signature:    block.Signature,
+		index:            index,
+		kind:             streamReasoningOutputItem,
+		contentIndex:     contentIndex,
+		text:             block.Thinking,
+		signature:        block.Signature,
+		reasoningContent: reasoningContent,
 	}
 	var losses []ir.Loss
 	if block.Signature != "" {
 		e.activeBlock.partSignatureLossSeen = true
 		losses = append(losses, partSignatureLoss(fmt.Sprintf("events[%d].block", ordinal)))
 	}
-	out = append(out, &StreamEvent{
-		Type:         EventTypeResponseReasoningSummaryPartAdded,
-		ItemID:       e.activeItem.id,
-		OutputIndex:  e.activeItem.outputIndex,
-		ContentIndex: contentIndex,
-		Part:         &part,
-	})
+	out = append(out, partAdded)
 	return out, losses, nil
 }
 
@@ -514,8 +547,29 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 		return nil, nil, fmt.Errorf("responses: thinking block without an active reasoning item")
 	}
 	block := e.activeBlock
-	e.activeItem.content[block.contentIndex].Text = block.text
-	part := e.activeItem.content[block.contentIndex]
+	if block.reasoningContent {
+		e.activeItem.content[block.contentIndex].Text = block.text
+		part := e.activeItem.content[block.contentIndex]
+		e.activeBlock = nil
+		return []*StreamEvent{
+			{
+				Type:         EventTypeResponseReasoningTextDone,
+				ItemID:       e.activeItem.id,
+				OutputIndex:  e.activeItem.outputIndex,
+				ContentIndex: block.contentIndex,
+				Text:         block.text,
+			},
+			{
+				Type:         EventTypeResponseContentPartDone,
+				ItemID:       e.activeItem.id,
+				OutputIndex:  e.activeItem.outputIndex,
+				ContentIndex: block.contentIndex,
+				Part:         &part,
+			},
+		}, nil, nil
+	}
+	e.activeItem.summary[block.contentIndex].Text = block.text
+	part := e.activeItem.summary[block.contentIndex]
 	e.activeBlock = nil
 	return []*StreamEvent{
 		{
@@ -568,15 +622,15 @@ func (e *StreamEncoder) stopFunctionCallBlock() ([]*StreamEvent, []ir.Loss, erro
 	return out, nil, nil
 }
 
-func (e *StreamEncoder) openMessageItem() (*streamOutputItem, *StreamEvent) {
+func (e *StreamEncoder) openMessageItem(phase string) (*streamOutputItem, *StreamEvent) {
 	id := streamGeneratedItemID("msg", e.nextMessageItem)
 	e.nextMessageItem++
 	item := &streamOutputItem{
-		kind: streamMessageOutputItem, id: id, outputIndex: e.nextOutputIndex,
+		kind: streamMessageOutputItem, id: id, outputIndex: e.nextOutputIndex, phase: phase,
 	}
 	e.nextOutputIndex++
 	return item, &StreamEvent{Type: EventTypeResponseOutputItemAdded, OutputIndex: item.outputIndex, Item: &OutputItem{
-		ID: item.id, Type: ItemTypeMessage, Status: StatusInProgress, Role: RoleAssistant, Content: []OutputContent{},
+		ID: item.id, Type: ItemTypeMessage, Status: StatusInProgress, Role: RoleAssistant, Content: []OutputContent{}, Phase: phasePtr(phase),
 	}}
 }
 
@@ -602,7 +656,7 @@ func (e *StreamEncoder) closeMessageItem() *StreamEvent {
 	outputIndex := e.activeItem.outputIndex
 	completed := OutputItem{
 		ID: e.activeItem.id, Type: ItemTypeMessage, Status: StatusCompleted, Role: RoleAssistant,
-		Content: append([]OutputContent(nil), e.activeItem.content...),
+		Content: append([]OutputContent(nil), e.activeItem.content...), Phase: phasePtr(e.activeItem.phase),
 	}
 	e.completed = append(e.completed, completed)
 	e.activeItem = nil
@@ -625,7 +679,8 @@ func (e *StreamEncoder) closeReasoningItem() *StreamEvent {
 	outputIndex := e.activeItem.outputIndex
 	completed := OutputItem{
 		ID: e.activeItem.id, Type: ItemTypeReasoning, Status: StatusCompleted,
-		Summary:          append([]OutputContent(nil), e.activeItem.content...),
+		Summary:          append([]OutputContent(nil), e.activeItem.summary...),
+		Content:          append([]OutputContent(nil), e.activeItem.content...),
 		EncryptedContent: e.activeItem.encrypted,
 	}
 	e.completed = append(e.completed, completed)
@@ -652,29 +707,9 @@ func unwrapStreamIRString(raw json.RawMessage) (string, error) {
 }
 
 func (e *StreamEncoder) terminal(delta ir.MessageDelta) (*StreamEvent, []ir.Loss, error) {
-	totalTokens, err := derivedTotalTokens(delta.Usage.InputTokens, delta.Usage.OutputTokens)
+	usage, err := encodeUsage(delta.Usage)
 	if err != nil {
 		return nil, nil, err
-	}
-	if delta.Usage.InputTokensDetails != nil && delta.Usage.InputTokensDetails.CachedTokens != nil && *delta.Usage.InputTokensDetails.CachedTokens < 0 {
-		return nil, nil, fmt.Errorf("responses: usage.input_tokens_details.cached_tokens must be a non-negative integer")
-	}
-	if delta.Usage.OutputTokensDetails != nil && delta.Usage.OutputTokensDetails.ReasoningTokens != nil && *delta.Usage.OutputTokensDetails.ReasoningTokens < 0 {
-		return nil, nil, fmt.Errorf("responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer")
-	}
-	usage := &UsageWire{
-		InputTokens: delta.Usage.InputTokens, OutputTokens: delta.Usage.OutputTokens,
-		TotalTokens: totalTokens,
-	}
-	if delta.Usage.InputTokensDetails != nil && delta.Usage.InputTokensDetails.CachedTokens != nil {
-		usage.InputTokenDetails = &InputTokenDetailsWire{
-			CachedTokens: *delta.Usage.InputTokensDetails.CachedTokens,
-		}
-	}
-	if delta.Usage.OutputTokensDetails != nil && delta.Usage.OutputTokensDetails.ReasoningTokens != nil {
-		usage.OutputTokenDetails = &OutputTokenDetailsWire{
-			ReasoningTokens: *delta.Usage.OutputTokensDetails.ReasoningTokens,
-		}
 	}
 	response := &Response{
 		ID: e.id, Object: ObjectResponse, Model: e.model, Output: []OutputItem{},

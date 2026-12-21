@@ -818,7 +818,19 @@ StatusOr<std::pair<std::string, std::vector<ir::Loss>>> state_from_ir(
     std::vector<ir::Loss> losses;
     for (std::size_t index = 0; index < request.messages.size(); ++index) {
         const auto& message = request.messages[index];
+        for (std::size_t j = 0; j < message.content.size(); ++j) {
+            OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+                message.content[j], "messages[" + std::to_string(index) + "].content[" + std::to_string(j) + "]"));
+        }
         if (message.role == "user" && is_derived_question_rendering(message.content, expected)) {
+            for (std::size_t j = 0; j < message.content.size(); ++j) {
+                const auto* tb = std::get_if<ir::TextBlock>(&message.content[j]);
+                if (tb == nullptr) continue;
+                for (auto& loss : ir::phase_omissions(
+                         "messages[" + std::to_string(index) + "].content[" + std::to_string(j) + "].phase", tb->phase)) {
+                    losses.push_back(std::move(loss));
+                }
+            }
             continue;
         }
         losses.push_back(make_loss(
@@ -1258,6 +1270,7 @@ StatusOr<Conversion<ir::Response>> decode_response(const json::Value& wire, cons
     response.content.push_back(ir::TextBlock(canon_text));
     response.stop_reason = std::string(ir::STOP_END_TURN);
     response.usage = ir::Usage(usage_input, usage_output);
+    OXA_RETURN_IF_ERROR(ir::validate_usage(response.usage));
     return Conversion<ir::Response>{std::move(response), std::move(collector).sorted()};
 }
 
@@ -1268,13 +1281,19 @@ StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json,
 }
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     LossCollector collector;
     std::string aggregated;
     for (std::size_t index = 0; index < resp.content.size(); ++index) {
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(
+            resp.content[index], "content[" + std::to_string(index) + "]"));
         if (const auto* text = std::get_if<ir::TextBlock>(&resp.content[index])) {
             if (text->signature && !text->signature->empty()) {
                 collector.add(json::Value{}, "content[" + std::to_string(index) + "].signature", "signature",
                               ir::LOSS_UNMAPPED_FIELD, "Jev answers carry no text signature");
+            }
+            for (auto& loss : ir::phase_omissions("content[" + std::to_string(index) + "].phase", text->phase)) {
+                collector.add(json::Value{}, std::move(loss));
             }
             aggregated += text->text;
         } else {

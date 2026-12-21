@@ -17,6 +17,7 @@ mod request;
 mod response;
 mod schema_dialect;
 mod signature;
+mod standard_fields;
 mod terminal;
 mod tool_change;
 pub use tool_change::validate_tool_availability;
@@ -58,7 +59,9 @@ pub use request::{
     ToolChange, ToolChangeGroup, ToolChangeOp, ToolChangePart, ToolChangeRef, ToolChoice,
     ToolChoiceMode, ToolType, WEB_SEARCH_HISTORY_LOSS_DETAIL,
 };
-pub use response::{InputTokensDetails, OutputTokensDetails, Response, StopReason, Usage};
+pub use response::{
+    CacheWriteTokensDetails, InputTokensDetails, OutputTokensDetails, Response, StopReason, Usage,
+};
 pub use schema_dialect::{
     ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
     SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_TARGET_GEMINI,
@@ -74,7 +77,13 @@ pub use signature::{
     response_signature_bindings, response_signature_ref, signature_fingerprint, signature_subject,
     validate_tool_pairs,
 };
+pub use standard_fields::{
+    MESSAGE_PHASE_COMMENTARY, MESSAGE_PHASE_FINAL_ANSWER, THINKING_KIND_REASONING_TEXT,
+    THINKING_KIND_SUMMARY, cache_write_details_omissions, cache_write_usage_omissions,
+    phase_omissions, thinking_kind_omissions, valid_message_phase, valid_thinking_kind,
+    validate_block_standard_fields, validate_input_tokens_details, validate_usage,
+};
 pub use terminal::{
     Terminal, TerminalCategory, ToolCallPresence, classify_tool_calls, terminal_not_encodable_loss,
-    validate_terminal, validate_usage,
+    validate_terminal,
 };

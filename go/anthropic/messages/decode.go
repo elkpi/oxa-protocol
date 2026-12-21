@@ -986,6 +986,9 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			CacheCreationInputTokens: wire.Usage.CacheCreationInputTokens,
 			CacheReadInputTokens:     wire.Usage.CacheReadInputTokens,
 		}
+		if err := ir.ValidateUsage(resp.Usage); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: %w", err)
+		}
 	}
 	return resp, losses, nil
 }

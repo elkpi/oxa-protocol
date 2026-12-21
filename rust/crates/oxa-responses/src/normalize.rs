@@ -47,6 +47,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         ));
@@ -59,6 +60,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         )),
@@ -148,6 +150,7 @@ fn decode_content_part(
                     refusal: refusal.to_string(),
                     category: None,
                     native: Vec::new(),
+                    phase: None,
                 }],
                 Vec::new(),
             )
@@ -159,6 +162,7 @@ fn decode_content_part(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         ),
@@ -812,6 +816,7 @@ pub(crate) fn decode_assistant_run(
                             thinking: part.text.clone(),
                             signature: None,
                             native: Vec::new(),
+                            kind: None,
                         });
                     }
                 } else {
@@ -826,6 +831,13 @@ pub(crate) fn decode_assistant_run(
                     ));
                 }
             }
+            let content_parts =
+                crate::standard_fields::input_reasoning_content(item, &format!("input[{index}]"))?;
+            thinkings.extend(crate::standard_fields::decode_reasoning_content_input(
+                content_parts,
+                &format!("input[{index}].content"),
+                &mut losses,
+            ));
             if !item.encrypted_content.is_empty() {
                 thinkings.push(Block::EncryptedContent {
                     data: item.encrypted_content.clone(),
@@ -882,11 +894,22 @@ pub(crate) fn decode_assistant_run(
         {
             break;
         }
-        let (blocks, block_losses) = decode_content(
+        let phase = crate::standard_fields::decode_message_phase(
+            item.phase.as_deref(),
+            &format!("input[{index}]"),
+            &mut losses,
+        );
+        let (mut blocks, block_losses) = decode_content(
             item.content.as_ref(),
             &format!("input[{index}].content"),
             false,
         )?;
+        if !phase.is_empty() && !crate::standard_fields::apply_phase_to_blocks(&mut blocks, &phase)
+        {
+            losses.push(crate::standard_fields::message_phase_no_carrier_loss(
+                &format!("input[{index}]"),
+            ));
+        }
         text.extend(blocks);
         losses.extend(block_losses);
         index += 1;
@@ -984,6 +1007,7 @@ pub(crate) fn decode_output_run(
                     citations: None,
                     native: Vec::new(),
                     signature: None,
+                    phase: None,
                 }],
                 OutputValue::Parts(parts) => {
                     let mut blocks = Vec::new();
@@ -996,6 +1020,7 @@ pub(crate) fn decode_output_run(
                                 citations: None,
                                 native: Vec::new(),
                                 signature: None,
+                                phase: None,
                             }),
                             PART_TYPE_INPUT_AUDIO => {
                                 let (block, item_loss) = decode_audio_part(p, &path)?;
@@ -1056,6 +1081,7 @@ pub(crate) fn decode_output_run(
                                     citations: None,
                                     native: Vec::new(),
                                     signature: None,
+                                    phase: None,
                                 });
                             }
                             PART_TYPE_INPUT_AUDIO => {
@@ -1548,13 +1574,14 @@ pub(crate) fn encode_user_message(
     path: &str,
     offset: usize,
     official_audio_output: bool,
-) -> (Vec<InputItem>, Vec<Loss>) {
+) -> Result<(Vec<InputItem>, Vec<Loss>), Error> {
     let mut normal = Vec::new();
-    let mut normal_positions = Vec::new();
     let mut results = Vec::new();
     let mut first = None;
     let mut last = None;
     for (i, b) in message.content.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(b, &format!("{path}.content[{}]", i + offset))
+            .map_err(|error| Error::new(format!("responses: {error}")))?;
         if matches!(
             b,
             Block::ToolResult { .. }
@@ -1565,8 +1592,7 @@ pub(crate) fn encode_user_message(
             last = Some(i);
         } else {
             first.get_or_insert(i);
-            normal.push(b.clone());
-            normal_positions.push(i + offset);
+            normal.push((b, i + offset));
         }
     }
     let mut losses = Vec::new();
@@ -1594,7 +1620,10 @@ pub(crate) fn encode_user_message(
                 let mut has_non_text = false;
                 for (inner_idx, inner) in content.iter().enumerate() {
                     if let Block::Text {
-                        text, signature, ..
+                        text,
+                        signature,
+                        phase,
+                        ..
                     } = inner
                     {
                         out.push_str(text);
@@ -1606,6 +1635,10 @@ pub(crate) fn encode_user_message(
                         if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                             losses.push(loss(format!("{path}.content[{i}].content[{inner_idx}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
                         }
+                        losses.extend(oxa_ir::phase_omissions(
+                            &format!("{path}.content[{i}].content[{inner_idx}].phase"),
+                            phase.as_deref(),
+                        ));
                     } else if matches!(inner, Block::Audio { .. }) {
                         if let Some(part) = encode_audio_part(
                             inner,
@@ -1655,11 +1688,17 @@ pub(crate) fn encode_user_message(
                         let mut parts = Vec::new();
                         for (j, b) in bs.iter().enumerate() {
                             match b {
-                                Block::Text { text, .. } => parts.push(ContentPart {
-                                    kind: PART_TYPE_INPUT_TEXT.to_string(),
-                                    text: text.clone(),
-                                    ..Default::default()
-                                }),
+                                Block::Text { text, phase, .. } => {
+                                    parts.push(ContentPart {
+                                        kind: PART_TYPE_INPUT_TEXT.to_string(),
+                                        text: text.clone(),
+                                        ..Default::default()
+                                    });
+                                    losses.extend(oxa_ir::phase_omissions(
+                                        &format!("{path}.content[{i}].output[{j}].phase"),
+                                        phase.as_deref(),
+                                    ));
+                                }
                                 Block::Image {
                                     media_type,
                                     data,
@@ -1736,20 +1775,50 @@ pub(crate) fn encode_user_message(
         }
     }
     if !normal.is_empty() || results.is_empty() {
-        let (c, l) = encode_user_content(
-            &normal,
-            &normal_positions,
-            &format!("{path}.content"),
-            official_audio_output,
-        );
-        items.push(InputItem {
-            role: ROLE_USER.to_string(),
-            content: Some(c),
-            ..InputItem::default()
-        });
-        losses.extend(l);
+        let mut groups: Vec<crate::standard_fields::PhaseRun<(&Block, usize)>> = Vec::new();
+        for &(block, position) in &normal {
+            let phase = match block {
+                Block::Text { phase, .. } | Block::Refusal { phase, .. } => {
+                    phase.as_deref().unwrap_or("")
+                }
+                _ => "",
+            };
+            crate::standard_fields::append_phase_run(&mut groups, phase, (block, position));
+        }
+        if groups.is_empty() {
+            groups.push(crate::standard_fields::PhaseRun::default());
+        }
+        for group in groups {
+            let blocks: Vec<Block> = group
+                .items
+                .iter()
+                .map(|(block, _)| (**block).clone())
+                .collect();
+            let positions: Vec<usize> = group.items.iter().map(|(_, position)| *position).collect();
+            let (c, l) = encode_user_content(
+                &blocks,
+                &positions,
+                &format!("{path}.content"),
+                official_audio_output,
+            );
+            items.push(InputItem {
+                role: ROLE_USER.to_string(),
+                content: Some(c),
+                phase: crate::standard_fields::phase_ptr(&group.phase),
+                ..InputItem::default()
+            });
+            losses.extend(l);
+        }
     }
-    (items, losses)
+    Ok((items, losses))
+}
+
+#[derive(Clone)]
+struct AssistantMessagePart {
+    part: ContentPart,
+    text: String,
+    is_text: bool,
+    is_refusal: bool,
 }
 
 /// N-R-5 renders assistant text before function_call items and preserves the
@@ -1757,28 +1826,28 @@ pub(crate) fn encode_user_message(
 pub(crate) fn encode_assistant_message(
     blocks: &[Block],
     path: &str,
-) -> (Vec<InputItem>, Vec<Loss>) {
+) -> Result<(Vec<InputItem>, Vec<Loss>), Error> {
     let mut reasoning = ReasoningBuilder::new();
-    let mut text = String::new();
-    let mut has_text = false;
-    let mut has_refusal = false;
-    let mut parts = Vec::new();
+    let mut groups: Vec<crate::standard_fields::PhaseRun<AssistantMessagePart>> = Vec::new();
     let mut calls = Vec::new();
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(block, &format!("{path}[{index}]"))
+            .map_err(|error| Error::new(format!("responses: {error}")))?;
         match block {
-            Block::Text { text: value, citations, signature, .. } => {
+            Block::Text {
+                text: value,
+                citations,
+                signature,
+                phase,
+                ..
+            } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                     losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
                 }
-                text.push_str(value);
-                has_text = true;
-                parts.push(ContentPart {
-                    kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-                    text: value.clone(),
-                    ..Default::default()
-                });
-                if let Some(cites) = citations && !cites.is_empty() {
+                if let Some(cites) = citations
+                    && !cites.is_empty()
+                {
                     let has_anthropic = cites.iter().any(|c| c.source != "openai");
                     let has_openai = cites.iter().any(|c| c.source == "openai");
                     if has_anthropic {
@@ -1798,6 +1867,20 @@ pub(crate) fn encode_assistant_message(
                         ));
                     }
                 }
+                crate::standard_fields::append_phase_run(
+                    &mut groups,
+                    phase.as_deref().unwrap_or(""),
+                    AssistantMessagePart {
+                        part: ContentPart {
+                            kind: PART_TYPE_OUTPUT_TEXT.to_string(),
+                            text: value.clone(),
+                            ..Default::default()
+                        },
+                        text: value.clone(),
+                        is_text: true,
+                        is_refusal: false,
+                    },
+                );
             }
             Block::Compaction { .. } => losses.push(loss(
                 format!("{path}[{index}]"),
@@ -1825,14 +1908,13 @@ pub(crate) fn encode_assistant_message(
             Block::Thinking {
                 thinking,
                 signature,
+                kind,
                 ..
             } => {
-                reasoning.add_thinking(OutputPart {
-                    kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-                    text: thinking.clone(),
-                    annotations: Vec::new(),
-                    ..Default::default()
-                });
+                reasoning.add_thinking(crate::standard_fields::thinking_part(
+                    kind.as_deref(),
+                    thinking,
+                ));
                 if signature
                     .as_deref()
                     .is_some_and(|signature| !signature.is_empty())
@@ -1905,8 +1987,12 @@ pub(crate) fn encode_assistant_message(
             Block::WebSearchCall { id, status, action, extra } => calls.push(InputItem {
                 kind: "web_search_call".into(), id: id.clone(), status: status.clone(), action: Some(action.clone()), extra: extra.clone(), ..InputItem::default()
             }),
-            Block::Refusal { refusal, category, .. } => {
-                has_refusal = true;
+            Block::Refusal {
+                refusal,
+                category,
+                phase,
+                ..
+            } => {
                 if category.is_some() {
                     losses.push(loss(
                         format!("{path}[{index}].category"),
@@ -1915,11 +2001,20 @@ pub(crate) fn encode_assistant_message(
                         "Anthropic refusal category has no Responses equivalent",
                     ));
                 }
-                parts.push(ContentPart {
-                    kind: "refusal".to_string(),
-                    refusal: Some(refusal.clone()),
-                    ..Default::default()
-                });
+                crate::standard_fields::append_phase_run(
+                    &mut groups,
+                    phase.as_deref().unwrap_or(""),
+                    AssistantMessagePart {
+                        part: ContentPart {
+                            kind: "refusal".to_string(),
+                            refusal: Some(refusal.clone()),
+                            ..Default::default()
+                        },
+                        text: String::new(),
+                        is_text: false,
+                        is_refusal: true,
+                    },
+                );
             }
             Block::ToolReference { .. } => losses.push(loss(
                 format!("{path}[{index}]"),
@@ -1948,28 +2043,67 @@ pub(crate) fn encode_assistant_message(
     }
     let mut items = Vec::new();
     for item in reasoning.items {
+        let content = if item.content.is_empty() {
+            None
+        } else {
+            Some(ContentValue::Parts(
+                item.content
+                    .into_iter()
+                    .map(|part| ContentPart {
+                        kind: part.kind,
+                        text: part.text,
+                        ..ContentPart::default()
+                    })
+                    .collect(),
+            ))
+        };
         items.push(InputItem {
             kind: ITEM_TYPE_REASONING.to_string(),
             summary: item.summary,
+            content,
             encrypted_content: item.cipher.unwrap_or_default(),
             ..InputItem::default()
         });
     }
-    if has_refusal {
+    let groups_empty = groups.is_empty();
+    for run in groups {
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        let mut has_refusal = false;
+        let mut has_text = false;
+        for item in run.items {
+            parts.push(item.part);
+            has_refusal = has_refusal || item.is_refusal;
+            if item.is_text {
+                has_text = true;
+                text.push_str(&item.text);
+            }
+        }
+        if has_refusal {
+            items.push(InputItem {
+                role: ROLE_ASSISTANT.to_string(),
+                content: Some(ContentValue::Parts(parts)),
+                phase: crate::standard_fields::phase_ptr(&run.phase),
+                ..InputItem::default()
+            });
+        } else if has_text {
+            items.push(InputItem {
+                role: ROLE_ASSISTANT.to_string(),
+                content: Some(ContentValue::Text(text)),
+                phase: crate::standard_fields::phase_ptr(&run.phase),
+                ..InputItem::default()
+            });
+        }
+    }
+    if groups_empty && blocks.is_empty() && items.is_empty() {
         items.push(InputItem {
             role: ROLE_ASSISTANT.to_string(),
-            content: Some(ContentValue::Parts(parts)),
-            ..InputItem::default()
-        });
-    } else if has_text || (blocks.is_empty() && items.is_empty()) {
-        items.push(InputItem {
-            role: ROLE_ASSISTANT.to_string(),
-            content: Some(ContentValue::Text(text)),
+            content: Some(ContentValue::Text(String::new())),
             ..InputItem::default()
         });
     }
     items.extend(calls);
-    (items, losses)
+    Ok((items, losses))
 }
 
 pub(crate) fn content_system(blocks: Vec<Block>, path: &str) -> (Vec<SystemBlock>, Vec<Loss>) {
@@ -1993,25 +2127,26 @@ pub(crate) fn content_system(blocks: Vec<Block>, path: &str) -> (Vec<SystemBlock
     (out, losses)
 }
 
-struct ReasoningItem {
-    summary: Vec<OutputPart>,
-    cipher: Option<String>,
+pub(crate) struct ReasoningItem {
+    pub(crate) summary: Vec<OutputPart>,
+    pub(crate) content: Vec<OutputPart>,
+    pub(crate) cipher: Option<String>,
 }
 
-struct ReasoningBuilder {
-    items: Vec<ReasoningItem>,
+pub(crate) struct ReasoningBuilder {
+    pub(crate) items: Vec<ReasoningItem>,
     cur: Option<usize>,
 }
 
 impl ReasoningBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             items: Vec::new(),
             cur: None,
         }
     }
 
-    fn add_thinking(&mut self, part: OutputPart) {
+    pub(crate) fn add_thinking(&mut self, part: OutputPart) {
         if let Some(idx) = self.cur
             && self.items[idx].cipher.is_some()
         {
@@ -2022,6 +2157,7 @@ impl ReasoningBuilder {
             None => {
                 self.items.push(ReasoningItem {
                     summary: Vec::new(),
+                    content: Vec::new(),
                     cipher: None,
                 });
                 let i = self.items.len() - 1;
@@ -2029,10 +2165,14 @@ impl ReasoningBuilder {
                 i
             }
         };
+        if part.kind == crate::types::PART_TYPE_REASONING_TEXT {
+            self.items[idx].content.push(part);
+            return;
+        }
         self.items[idx].summary.push(part);
     }
 
-    fn add_cipher(&mut self, cipher: String) {
+    pub(crate) fn add_cipher(&mut self, cipher: String) {
         if let Some(idx) = self.cur
             && self.items[idx].cipher.is_some()
         {
@@ -2043,6 +2183,7 @@ impl ReasoningBuilder {
             None => {
                 self.items.push(ReasoningItem {
                     summary: Vec::new(),
+                    content: Vec::new(),
                     cipher: None,
                 });
                 self.items.len() - 1

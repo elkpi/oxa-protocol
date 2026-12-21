@@ -473,7 +473,7 @@ fn encode_request_impl(
                     &format!("messages[{index}].content"),
                     config.gemini_compat_output,
                     signature_gate.map(|gate| (gate, index as i64)),
-                );
+                )?;
                 out.messages.push(assistant);
                 losses.extend(message_losses);
             }
@@ -488,6 +488,11 @@ fn encode_request_impl(
                 let mut last_result: Option<usize> = None;
                 let mut first_normal: Option<usize> = None;
                 for (position, block) in message.content.iter().enumerate() {
+                    oxa_ir::validate_block_standard_fields(
+                        block,
+                        &format!("messages[{index}].content[{position}]"),
+                    )
+                    .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
                     if matches!(
                         block,
                         Block::ToolResult { .. }
@@ -707,7 +712,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
         .checked_add(resp.usage.output_tokens)
         .ok_or_else(|| Error::new("chatcompletions: derived total_tokens exceeds int64"))?;
     let (message, mut losses) =
-        encode_assistant_message(&resp.content, "content", config.gemini_compat_output, None);
+        encode_assistant_message(&resp.content, "content", config.gemini_compat_output, None)?;
     let has_native_call = resp
         .content
         .iter()
@@ -732,6 +737,8 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
     if let Some(l) = finish_loss {
         losses.push(l);
     }
+    let (prompt_details, detail_losses) = encode_prompt_tokens_details(&resp.usage);
+    losses.extend(detail_losses);
     Ok((
         Response {
             id: resp.id.clone(),
@@ -747,11 +754,7 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                 prompt_tokens: resp.usage.input_tokens,
                 completion_tokens: resp.usage.output_tokens,
                 total_tokens,
-                prompt_tokens_details: resp.usage.input_tokens_details.map(|details| {
-                    PromptTokensDetailsWire {
-                        cached_tokens: details.cached_tokens,
-                    }
-                }),
+                prompt_tokens_details: prompt_details,
                 completion_tokens_details: resp.usage.output_tokens_details.map(|details| {
                     CompletionTokensDetailsWire {
                         reasoning_tokens: details.reasoning_tokens,
@@ -764,37 +767,20 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
 }
 
 pub(crate) fn validate_usage(usage: &Usage) -> Result<(), Error> {
-    for (path, value) in [
-        ("usage.input_tokens", Some(usage.input_tokens)),
-        ("usage.output_tokens", Some(usage.output_tokens)),
-        (
-            "usage.cache_read_input_tokens",
-            usage.cache_read_input_tokens,
-        ),
-        (
-            "usage.cache_creation_input_tokens",
-            usage.cache_creation_input_tokens,
-        ),
-        (
-            "usage.input_tokens_details.cached_tokens",
-            usage
-                .input_tokens_details
-                .map(|details| details.cached_tokens),
-        ),
-        (
-            "usage.output_tokens_details.reasoning_tokens",
-            usage
-                .output_tokens_details
-                .map(|details| details.reasoning_tokens),
-        ),
-    ] {
-        if value.is_some_and(|value| value < 0) {
-            return Err(Error::new(format!(
-                "chatcompletions: {path} must be non-negative"
-            )));
-        }
-    }
-    Ok(())
+    oxa_ir::validate_usage(usage).map_err(|error| Error::new(format!("chatcompletions: {error}")))
+}
+
+pub(crate) fn encode_prompt_tokens_details(
+    usage: &Usage,
+) -> (Option<PromptTokensDetailsWire>, Vec<Loss>) {
+    let Some(details) = usage.input_tokens_details else {
+        return (None, Vec::new());
+    };
+    let wire = PromptTokensDetailsWire {
+        cached_tokens: details.cached_tokens,
+        cache_write_tokens: details.cache_write_tokens,
+    };
+    (Some(wire), oxa_ir::cache_write_details_omissions(usage))
 }
 
 pub(crate) fn encode_finish_reason(

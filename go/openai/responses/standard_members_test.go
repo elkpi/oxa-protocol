@@ -83,34 +83,32 @@ func TestEncodeResponseEmitsProtocolUsageDetailSpelling(t *testing.T) {
 
 // Standard Responses response members the IR does not model are reported with
 // unmapped-standard-field; a member no protocol schema declares stays
-// unmapped-field (spec/02 s4.1, spec/11 s4).
+// unmapped-field. Cache-write usage details are modeled since 4.2.0.
 func TestDecodeResponseStandardMembersAreDistinguishedFromUnknown(t *testing.T) {
 	raw := []byte(`{"id":"r","object":"response","status":"completed","model":"m","service_tier":"default","vendor_extension":true,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":60,"output_tokens":30,"total_tokens":90,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":5,"cache_write_tokens_details":{"ttl_12h_tokens":3}}}}`)
 	resp, losses, err := DecodeResponseJSON(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Usage.InputTokensDetails == nil || *resp.Usage.InputTokensDetails.CachedTokens != 50 {
-		t.Fatalf("cached tokens were not mapped: %#v", resp.Usage)
+	if resp.Usage.InputTokensDetails == nil || *resp.Usage.InputTokensDetails.CachedTokens != 50 ||
+		resp.Usage.InputTokensDetails.CacheWriteTokens == nil || *resp.Usage.InputTokensDetails.CacheWriteTokens != 5 ||
+		resp.Usage.InputTokensDetails.CacheWriteTokensDetails == nil ||
+		resp.Usage.InputTokensDetails.CacheWriteTokensDetails.TTL12hTokens == nil ||
+		*resp.Usage.InputTokensDetails.CacheWriteTokensDetails.TTL12hTokens != 3 {
+		t.Fatalf("cache-write tokens were not mapped: %#v", resp.Usage)
 	}
 	byPath := map[string]ir.LossReason{}
 	for _, l := range losses {
 		byPath[l.Path] = l.Reason
 	}
-	for _, path := range []string{
-		"service_tier",
-		"usage.input_tokens_details.cache_write_tokens",
-		"usage.input_tokens_details.cache_write_tokens_details",
-	} {
-		if byPath[path] != ir.LossUnmappedStandardField {
-			t.Errorf("%s reason = %q, want unmapped-standard-field (losses %+v)", path, byPath[path], losses)
-		}
+	if byPath["service_tier"] != ir.LossUnmappedStandardField {
+		t.Errorf("service_tier reason = %q, want unmapped-standard-field (losses %+v)", byPath["service_tier"], losses)
 	}
 	if byPath["vendor_extension"] != ir.LossUnmappedField {
 		t.Errorf("vendor_extension reason = %q, want unmapped-field", byPath["vendor_extension"])
 	}
-	if len(losses) != 4 {
-		t.Errorf("losses = %+v, want exactly four", losses)
+	if len(losses) != 2 {
+		t.Errorf("losses = %+v, want exactly two", losses)
 	}
 }
 
@@ -133,17 +131,15 @@ func TestStreamEventStandardMembersAreDistinguishedFromUnknown(t *testing.T) {
 	for _, l := range d.Losses() {
 		byPath[l.Path] = l.Reason
 	}
-	for _, path := range []string{"response.service_tier", "response.usage.input_tokens_details.cache_write_tokens"} {
-		if byPath[path] != ir.LossUnmappedStandardField {
-			t.Errorf("%s reason = %q, want unmapped-standard-field (losses %+v)", path, byPath[path], d.Losses())
-		}
+	if byPath["response.service_tier"] != ir.LossUnmappedStandardField {
+		t.Errorf("response.service_tier reason = %q, want unmapped-standard-field (losses %+v)", byPath["response.service_tier"], d.Losses())
 	}
 	if byPath["response.vendor_extension"] != ir.LossUnmappedField {
 		t.Errorf("response.vendor_extension reason = %q, want unmapped-field", byPath["response.vendor_extension"])
 	}
 	// Losses keep source encounter order; the shared vector set compares them
 	// as an unordered set, so this assertion is the ordering guard.
-	wantOrder := []string{"response.service_tier", "response.vendor_extension", "response.usage.input_tokens_details.cache_write_tokens"}
+	wantOrder := []string{"response.service_tier", "response.vendor_extension"}
 	if len(d.Losses()) != len(wantOrder) {
 		t.Fatalf("losses = %+v, want %d", d.Losses(), len(wantOrder))
 	}

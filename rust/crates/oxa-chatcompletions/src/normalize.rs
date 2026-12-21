@@ -46,6 +46,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         ));
@@ -58,6 +59,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         )),
@@ -78,6 +80,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         )),
@@ -144,6 +147,7 @@ fn decode_content_part(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         ),
@@ -787,10 +791,14 @@ pub(crate) fn encode_user_content(
     for (index, block) in blocks.iter().enumerate() {
         let original_index = positions.get(index).copied().unwrap_or(index);
         match block {
-            Block::Text { text: value, citations, native, signature, .. } => {
+            Block::Text { text: value, citations, native, signature, phase, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                     losses.push(loss(format!("{path}[{original_index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{path}[{original_index}].phase"),
+                    phase.as_deref(),
+                ));
                 let pcb = oxa_ir::openai_breakpoint_wire(native);
                 if pcb.is_some() {
                     has_image = true;
@@ -994,7 +1002,7 @@ pub(crate) fn encode_assistant_message(
     path: &str,
     gemini_compat_output: bool,
     signature_gate: Option<(&oxa_ir::SignatureGate, i64)>,
-) -> (Message, Vec<Loss>) {
+) -> Result<(Message, Vec<Loss>), Error> {
     let mut out = Message {
         role: ROLE_ASSISTANT.to_string(),
         ..Message::default()
@@ -1004,11 +1012,17 @@ pub(crate) fn encode_assistant_message(
     let mut has_reasoning = false;
     let mut losses = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
+        oxa_ir::validate_block_standard_fields(block, &format!("{path}[{index}]"))
+            .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
         match block {
-            Block::Text { text: value, citations, signature, .. } => {
+            Block::Text { text: value, citations, signature, phase, .. } => {
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                     losses.push(loss(format!("{path}[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{path}[{index}].phase"),
+                    phase.as_deref(),
+                ));
                 text.push_str(value);
                 if let Some(cites) = citations && !cites.is_empty() {
                     let has_anthropic = cites.iter().any(|c| c.source != "openai");
@@ -1057,7 +1071,10 @@ pub(crate) fn encode_assistant_message(
             )),
             Block::Thinking {
                 thinking,
-                signature, .. } => {
+                signature,
+                kind,
+                ..
+            } => {
                 has_reasoning = true;
                 reasoning.push_str(thinking);
                 if signature
@@ -1071,6 +1088,10 @@ pub(crate) fn encode_assistant_message(
                         "Chat Completions reasoning_content has no signature field; the opaque signature is dropped",
                     ));
                 }
+                losses.extend(oxa_ir::thinking_kind_omissions(
+                    &format!("{path}[{index}].kind"),
+                    kind.as_deref(),
+                ));
             }
             Block::ToolUse { id, name, input, signature, .. } => {
                 let mut extra_content = None;
@@ -1179,7 +1200,11 @@ pub(crate) fn encode_assistant_message(
                 LossReason::UnsupportedSemantic,
                 "IR apply_patch_tool_result block cannot be rendered in a Chat Completions assistant message",
             )),
-            Block::Refusal { refusal, category, .. } => {
+            Block::Refusal { refusal, category, phase, .. } => {
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{path}[{index}].phase"),
+                    phase.as_deref(),
+                ));
                 if out.refusal.is_none() {
                     out.refusal = Some(refusal.clone());
                     if category.is_some() {
@@ -1209,7 +1234,7 @@ pub(crate) fn encode_assistant_message(
     if has_reasoning {
         out.reasoning_content = Some(reasoning);
     }
-    (out, losses)
+    Ok((out, losses))
 }
 
 /// N-CC-10 renders tool_result blocks as role:tool messages and reports
@@ -1236,12 +1261,18 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                 let mut losses = Vec::new();
                 for (index, inner) in blocks.iter().enumerate() {
                     match inner {
-                        Block::Text { text: value, .. } => {
+                        Block::Text {
+                            text: value, phase, ..
+                        } => {
                             parts.push(ContentPart {
                                 kind: CONTENT_PART_TYPE_TEXT.to_string(),
                                 text: value.clone(),
                                 ..Default::default()
                             });
+                            losses.extend(oxa_ir::phase_omissions(
+                                &format!("{path}.output[{index}].phase"),
+                                phase.as_deref(),
+                            ));
                         }
                         Block::Image {
                             media_type,
@@ -1312,12 +1343,17 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
             Block::Text {
                 text: value,
                 signature,
+                phase,
                 ..
             } => {
                 text.push_str(value);
                 if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                     losses.push(loss(format!("{path}.content[{index}].signature"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                 }
+                losses.extend(oxa_ir::phase_omissions(
+                    &format!("{path}.content[{index}].phase"),
+                    phase.as_deref(),
+                ));
             }
             Block::Audio { .. } => losses.push(loss(
                 format!("{path}.content[{index}]"),

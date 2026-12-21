@@ -8,6 +8,8 @@ import json
 from typing import Any
 
 from oxa.ir import Loss, Message, Params, Request, Response, TextBlock, Usage
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import validate_usage
 
 from oxa.jev.constants import (
     INSTRUCTION_TEMPLATE,
@@ -493,15 +495,20 @@ def decode_response(
     model, answers, usage = _walk_response(wire, losses)
     canon_text = _answers_canon_text(answers)
     mapped = table.map(model) if table is not None else model
+    response_usage = Usage(
+        input_tokens=usage["input_tokens"],
+        output_tokens=usage["output_tokens"],
+    )
+    try:
+        validate_usage(response_usage)
+    except CodecError as exc:
+        raise _fail(str(exc)) from exc
     response = Response(
         id=SYNTHESIZED_ID,
         model=mapped,
         content=[TextBlock(text=canon_text)],
         stop_reason="end_turn",
-        usage=Usage(
-            input_tokens=usage["input_tokens"],
-            output_tokens=usage["output_tokens"],
-        ),
+        usage=response_usage,
     )
     return response, losses
 
@@ -521,14 +528,19 @@ def decode_response_json(
     model, answers, usage = _walk_response(wire, losses)
     canon_text = _answers_canon_text(answers)
     mapped = table.map(model) if table is not None else model
+    response_usage = Usage(
+        input_tokens=usage["input_tokens"],
+        output_tokens=usage["output_tokens"],
+    )
+    try:
+        validate_usage(response_usage)
+    except CodecError as exc:
+        raise _fail(str(exc)) from exc
     response = Response(
         id=SYNTHESIZED_ID,
         model=mapped,
         content=[TextBlock(text=canon_text)],
         stop_reason="end_turn",
-        usage=Usage(
-            input_tokens=usage["input_tokens"],
-            output_tokens=usage["output_tokens"],
-        ),
+        usage=response_usage,
     )
     return response, losses

@@ -1,5 +1,4 @@
 import { OxaError } from "../../error.js";
-import { validateUsage } from "../../ir/usage.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -37,6 +36,11 @@ import {
   parseUsageInteger,
   validateCitationValue,
   validateRequest,
+  phaseOmissions,
+  thinkingKindOmissions,
+  cacheWriteUsageOmissions,
+  validateBlockStandardFields,
+  validateUsage,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   COMPACTION_ITEM_LOSS_DETAIL,
   type ConversionResultWithSignatureBindings,
@@ -1339,11 +1343,13 @@ export function encodeResponse(
     response.stop_reason !== "refusal"
   )
     fail(`stop reason ${response.stop_reason} is unsupported`);
-  const losses: Loss[] = [];
+  validateUsage(response.usage);
+  const losses: Loss[] = [...cacheWriteUsageOmissions(response.usage)];
   let refusalBlock: RefusalBlock | undefined;
   for (let i = 0; i < response.content.length; i += 1) {
     const block = response.content[i]!;
     if (block.type === "refusal") {
+      losses.push(...phaseOmissions(`content[${i}].phase`, block.phase));
       if (refusalBlock === undefined) {
         refusalBlock = block;
       } else {
@@ -1933,6 +1939,7 @@ function encodeContent(
   const output: JsonValue[] = [];
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index]!;
+    validateBlockStandardFields(block, `${path}[${index}]`);
     if ("native" in block && block.native) {
       block.native.forEach((ann, bAnnIdx) => {
         if (
@@ -1988,6 +1995,7 @@ function encodeContent(
         losses.push(
           loss(`${path}[${index}].signature`, "signature", "unmapped-field"),
         );
+      losses.push(...phaseOmissions(`${path}[${index}].phase`, block.phase));
       let rawCitations: JsonValue[] | undefined;
       if (block.citations && block.citations.length > 0) {
         let hasOpenAI = false;
@@ -2059,6 +2067,9 @@ function encodeContent(
         ...(cc ? { cache_control: cc } : {}),
       });
     } else if (block.type === "thinking") {
+      losses.push(
+        ...thinkingKindOmissions(`${path}[${index}].kind`, block.kind),
+      );
       let signature = block.signature;
       let rejected = false;
       if (isRequest && gate !== undefined && messageIndex !== undefined) {
@@ -2150,6 +2161,12 @@ function encodeContent(
                 "unmapped-field",
               ),
             );
+          losses.push(
+            ...phaseOmissions(
+              `${path}[${index}].content[${child}].phase`,
+              nested.phase,
+            ),
+          );
           if (nested.citations && nested.citations.length > 0) {
             fail(
               `${path}[${index}].content[${child}].citations: citations are not permitted in tool_result`,
@@ -2242,13 +2259,19 @@ function encodeContent(
         for (let child = 0; child < block.output.length; child += 1) {
           const nested = block.output[child]!;
           const nestedCc = getBlockCacheControl(nested);
-          if (nested.type === "text")
+          if (nested.type === "text") {
+            losses.push(
+              ...phaseOmissions(
+                `${path}[${index}].output[${child}].phase`,
+                nested.phase,
+              ),
+            );
             content.push({
               type: "text",
               text: nested.text,
               ...(nestedCc ? { cache_control: nestedCc } : {}),
             });
-          else if (nested.type === "image") {
+          } else if (nested.type === "image") {
             const image = encodeImage(nested);
             if (image !== undefined)
               content.push({

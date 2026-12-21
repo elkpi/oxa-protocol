@@ -1,7 +1,10 @@
 #include "../json_source.hpp"
 #include "oxa/google/gemini.hpp"
+#include "gemini_internal.hpp"
 #include "oxa/schema_dialect.hpp"
 #include "gemini_json.hpp"
+
+#include <limits>
 
 #include <algorithm>
 #include <map>
@@ -149,6 +152,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         const std::string loc = original_paths ? (*original_paths)[i] : path + "[" + std::to_string(i) + "]";
         const ir::Block& block = blocks[i];
+        OXA_RETURN_IF_ERROR(ir::validate_block_standard_fields(block, loc));
         const auto gated_signature =
             [&](const std::optional<std::string>& original)
             -> StatusOr<std::optional<std::string>> {
@@ -172,6 +176,9 @@ StatusOr<std::vector<json::Value>> encode_parts(
                                             std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                             "Gemini has no text citations field"));
             }
+            for (auto& loss : ir::phase_omissions(loc + ".phase", text->phase)) {
+                losses->push_back(std::move(loss));
+            }
             for (const auto& ann : text->native) {
                 losses->push_back(unmapped(loc + ".native." + ann.kind, ann.kind));
             }
@@ -183,6 +190,9 @@ StatusOr<std::vector<json::Value>> encode_parts(
             parts.push_back(std::move(part));
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&block)) {
             OXA_ASSIGN_OR_RETURN(const auto signature, gated_signature(thinking->signature));
+            for (auto& loss : ir::thinking_kind_omissions(loc + ".kind", thinking->kind)) {
+                losses->push_back(std::move(loss));
+            }
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(thinking->thinking));
             part.set("thought", json::Value::boolean(true));
@@ -328,6 +338,9 @@ StatusOr<std::vector<json::Value>> encode_parts(
                         if (projected_text == text->text && projected_error == result->is_error) {
                             // INV-1: restore the original response text verbatim.
                             function_response.set("response", json::Value::raw(ann.value));
+                            for (auto& loss : ir::phase_omissions(loc + ".content[0].phase", text->phase)) {
+                                losses->push_back(std::move(loss));
+                            }
                             restored = true;
                         }
                         break;
@@ -367,6 +380,9 @@ StatusOr<std::vector<json::Value>> encode_parts(
         } else if (const auto* refusal = std::get_if<ir::RefusalBlock>(&block)) {
             losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_DEGRADED),
                                         "refusal content is rendered as text"));
+            for (auto& loss : ir::phase_omissions(loc + ".phase", refusal->phase)) {
+                losses->push_back(std::move(loss));
+            }
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(refusal->refusal));
             parts.push_back(std::move(part));
@@ -731,6 +747,34 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 
+StatusOr<json::Value> encode_usage_metadata(const ir::Usage& usage, std::vector<ir::Loss>& losses) {
+    OXA_RETURN_IF_ERROR(ir::validate_usage(usage));
+    const std::int64_t reasoning = usage.output_tokens_details.has_value()
+                                       ? usage.output_tokens_details->reasoning_tokens
+                                       : 0;
+    if (usage.output_tokens - reasoning < 0) {
+        return oxa::invalid_argument("gemini: reasoning tokens exceed output tokens");
+    }
+    if (usage.input_tokens > std::numeric_limits<std::int64_t>::max() - usage.output_tokens) {
+        return oxa::invalid_argument("gemini: usage total exceeds int64");
+    }
+    json::Value metadata = json::Value::object();
+    metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
+    metadata.set("candidatesTokenCount", json::Value::integer(usage.output_tokens - reasoning));
+    metadata.set("totalTokenCount", json::Value::integer(usage.input_tokens + usage.output_tokens));
+    if (usage.input_tokens_details.has_value()) {
+        metadata.set("cachedContentTokenCount",
+                     json::Value::integer(usage.input_tokens_details->cached_tokens));
+    }
+    if (reasoning != 0) {
+        metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
+    }
+    for (auto& loss : ir::cache_write_usage_omissions(usage)) {
+        losses.push_back(std::move(loss));
+    }
+    return metadata;
+}
+
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const Options& opts) {
     return encode_request_with_plan(req, opts, nullptr, nullptr);
 }
@@ -775,30 +819,7 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
                                      "\"");
     }
     const ir::Usage& usage = resp.usage;
-    OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
-                         ir::derived_usage_total(usage.input_tokens,
-                                                 usage.output_tokens));
-    const std::int64_t reasoning = usage.output_tokens_details.has_value()
-                                       ? usage.output_tokens_details->reasoning_tokens
-                                       : 0;
-    if (reasoning < 0) {
-        return oxa::invalid_argument("gemini: reasoning tokens must be non-negative");
-    }
-    if (reasoning > usage.output_tokens) {
-        return oxa::invalid_argument("gemini: reasoning tokens exceed output tokens");
-    }
-    json::Value usage_metadata = json::Value::object();
-    usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
-    usage_metadata.set("candidatesTokenCount",
-                       json::Value::integer(usage.output_tokens - reasoning));
-    usage_metadata.set("totalTokenCount", json::Value::integer(total_tokens));
-    if (usage.input_tokens_details.has_value()) {
-        usage_metadata.set("cachedContentTokenCount",
-                           json::Value::integer(usage.input_tokens_details->cached_tokens));
-    }
-    if (usage.output_tokens_details.has_value()) {
-        usage_metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
-    }
+    OXA_ASSIGN_OR_RETURN(json::Value usage_metadata, encode_usage_metadata(usage, losses));
     json::Value content = json::Value::object();
     content.set("role", json::Value::string("model"));
     json::Value array = json::Value::array();

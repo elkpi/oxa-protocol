@@ -103,6 +103,7 @@ fn text() -> oxa_ir::Block {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn encode_terminal_refuses_refusal_and_unrepresentable_requires_action() {
                 refusal: "no".to_string(),
                 category: None,
                 native: Vec::new(),
+                phase: None,
             }],
         ),
         &refusal,

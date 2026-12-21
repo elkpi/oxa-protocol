@@ -112,6 +112,7 @@ renders as `stop`; all other params render 1:1 with their omitempty semantics.
 | `usage.prompt_tokens` | `Usage.InputTokens` | |
 | `usage.completion_tokens` | `Usage.OutputTokens` | |
 | `usage.prompt_tokens_details.cached_tokens` | `Usage.InputTokensDetails.CachedTokens` | 1:1 (since 2.0) |
+| `usage.prompt_tokens_details.cache_write_tokens` | `Usage.InputTokensDetails.CacheWriteTokens` | 1:1 (since 4.2.0); explicit zero preserved as non-nil |
 | `usage.completion_tokens_details.reasoning_tokens` | `Usage.OutputTokensDetails.ReasoningTokens` | 1:1 (since 2.0) |
 | `usage.total_tokens` | — | DERIVED, exempt (recomputed on encode) |
 | `object`, `created`, `choices[].index`, `message.role` | — | ENVELOPE, exempt |
@@ -126,13 +127,23 @@ field that carries them. On decode each is dropped with one
 |---|---|
 | response | `service_tier`, `system_fingerprint` |
 | `choices[].logprobs` | the whole member, including `content[]`, `refusal` and their `top_logprobs` |
-| `usage.prompt_tokens_details` | `audio_tokens`, `cache_write_tokens`, `image_tokens`, `text_tokens` |
+| `usage.prompt_tokens_details` | `audio_tokens`, `image_tokens`, `text_tokens` |
 | `usage.completion_tokens_details` | `accepted_prediction_tokens`, `audio_tokens`, `rejected_prediction_tokens`, `text_tokens` |
 
-`usage.prompt_tokens_details.cached_tokens` and
+`usage.prompt_tokens_details.cached_tokens`,
+`usage.prompt_tokens_details.cache_write_tokens`, and
 `usage.completion_tokens_details.reasoning_tokens` are mapped and are not in
 this list. Every other unmodeled response member, including a member the
 protocol adds later, reports `unmapped-field`.
+
+Since 4.2.0 an IR response block carrying a non-empty `phase` (TextBlock or
+RefusalBlock) or reasoning `kind` (ThinkingBlock) has no Chat Completions
+wire field: the block still renders and one `unmapped-field` loss is recorded
+at its `.phase` or `.kind` path. `cache_write_tokens` maps 1:1 between
+Chat Completions and IR; `cache_write_tokens_details` has no Chat Completions
+equivalent and reports one `unmapped-field` loss at
+`usage.input_tokens_details.cache_write_tokens_details` on encode (spec/11
+N-R-13 / N-R-13a / N-R-13b, spec/01 §3.4/§4.2).
 
 `finish_reason` mapping: `stop` → `end_turn`, `length` → `max_tokens`,
 `content_filter` → `refusal`, `tool_calls` → `tool_use`; any other value

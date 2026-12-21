@@ -1,6 +1,5 @@
 import { OxaError } from "../error.js";
 import type { JsonNumber } from "../json/index.js";
-import type { Usage } from "./types.js";
 
 export const maxUsageTokens = 9_223_372_036_854_775_807n;
 
@@ -28,32 +27,6 @@ export function parseUsageInteger(
 
 export function encodeUsageInteger(value: bigint, path: string): bigint {
   return parseUsageInteger(value, path);
-}
-
-/** Validates every present usage count before a terminal event commits. */
-export function validateUsage(usage: Usage): void {
-  encodeUsageInteger(usage.input_tokens, "usage.input_tokens");
-  encodeUsageInteger(usage.output_tokens, "usage.output_tokens");
-  if (usage.cache_read_input_tokens !== undefined)
-    encodeUsageInteger(
-      usage.cache_read_input_tokens,
-      "usage.cache_read_input_tokens",
-    );
-  if (usage.cache_creation_input_tokens !== undefined)
-    encodeUsageInteger(
-      usage.cache_creation_input_tokens,
-      "usage.cache_creation_input_tokens",
-    );
-  if (usage.input_tokens_details?.cached_tokens !== undefined)
-    encodeUsageInteger(
-      usage.input_tokens_details.cached_tokens,
-      "usage.input_tokens_details.cached_tokens",
-    );
-  if (usage.output_tokens_details?.reasoning_tokens !== undefined)
-    encodeUsageInteger(
-      usage.output_tokens_details.reasoning_tokens,
-      "usage.output_tokens_details.reasoning_tokens",
-    );
 }
 
 /** Sums input and output tokens, rejecting a total beyond signed int64. */

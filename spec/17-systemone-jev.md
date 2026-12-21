@@ -133,6 +133,11 @@ The reverse direction parses model output back into typed answers:
   by its ID; a missing key is a structural error. Box and unsupported-type
   questions are excluded from this contract. An answer keyed beyond the
   requested questions carries and records one `unmapped-field` loss.
+- **4.2.0 block fields.** A `TextBlock` carrying a non-empty Responses
+  message `phase` records one `unmapped-field` loss at its `.phase` path in
+  request and response encoding; a `ThinkingBlock` is already a whole-block
+  `unsupported-semantic` loss in Jev, and the usage-detail `input_tokens_details`
+  loss covers the cache-write members (spec/11 N-R-13a / N-R-13b).
 - Answer objects are carried verbatim (`json.RawMessage` discipline,
   INV-1); the encoder never fabricates `probabilities`, `confidence`, or
   `legend` values that the upstream response did not contain.

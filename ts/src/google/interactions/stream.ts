@@ -1,7 +1,10 @@
 import { OxaError } from "../../error.js";
 import {
   createSignatureCollector,
+  phaseOmissions,
+  thinkingKindOmissions,
   terminalNotEncodableLoss,
+  validateBlockStandardFields,
   validateTerminal,
   validateUsage,
   type Block,
@@ -117,7 +120,9 @@ function usageOf(value: JsonValue | undefined): {
       });
     }
   }
-  return { usage: { input_tokens: input, output_tokens: output }, losses };
+  const usage: Usage = { input_tokens: input, output_tokens: output };
+  validateUsage(usage);
+  return { usage, losses };
 }
 
 /** Incrementally converts parsed Interactions events into IR events. */
@@ -600,6 +605,7 @@ export class InteractionsStreamEncoder {
   #started = false;
   #finished = false;
   #done = false;
+  #ordinal = 0;
   #terminalFacts = false;
 
   constructor(options: InteractionsOptions = {}) {
@@ -608,6 +614,7 @@ export class InteractionsStreamEncoder {
   }
 
   Apply(event: Event): ConversionResult<readonly JsonObject[]> {
+    const ordinal = this.#ordinal++;
     if (this.#done || (this.#finished && event.type !== "message_done"))
       fail("interactions: event after stream termination");
     if (!this.#started && event.type !== "message_start")
@@ -645,9 +652,16 @@ export class InteractionsStreamEncoder {
         );
       this.#signatureSeen = false;
       const block = event.block as Block;
+      validateBlockStandardFields(block, `events[${ordinal}].block`);
       this.#blockKind = streamBlockKind(block);
       this.#citationLossed = false;
-      const startLosses: Loss[] = [];
+      const startLosses: Loss[] = [
+        ...(block.type === "text"
+          ? phaseOmissions(`events[${ordinal}].block.phase`, block.phase)
+          : block.type === "thinking"
+            ? thinkingKindOmissions(`events[${ordinal}].block.kind`, block.kind)
+            : []),
+      ];
       if (block.type === "text" && block.citations?.length) {
         startLosses.push(citationLoss());
         this.#citationLossed = true;

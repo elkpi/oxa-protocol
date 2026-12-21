@@ -1,0 +1,25 @@
+{
+  "name": "responses.stream.reasoning-snapshot-only-loss",
+  "description": "Reasoning summary/content parts that appear only in output_item.done or terminal snapshots record unsupported-semantic losses without being emitted, and terminal repeats do not duplicate a loss (spec/20 N-S-11, spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "to-ir",
+  "source": {"protocol": "responses"},
+  "input": {"events": [
+    {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}},
+    {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"only-sum"}],"content":[{"type":"reasoning_text","text":"only-step"}]}},
+    {"type":"response.completed","sequence_number":3,"response":{"id":"r","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_1","status":"completed","summary":[{"type":"summary_text","text":"only-sum"},{"type":"summary_text","text":"late-sum"}],"content":[{"type":"reasoning_text","text":"only-step"}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_ir": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"r","model":"m"},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_losses": [
+    {"path":"output[0].summary[0]","field":"type","reason":"unsupported-semantic"},
+    {"path":"output[0].content[0]","field":"type","reason":"unsupported-semantic"},
+    {"path":"response.output[0].summary[1]","field":"type","reason":"unsupported-semantic"}
+  ],
+  "tags": ["stream", "reasoning", "reasoning-content", "loss", "n-r-13"]
+}

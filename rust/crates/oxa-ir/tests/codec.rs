@@ -139,7 +139,7 @@ fn rejects_present_empty_or_null_schema_name() {
 
 #[test]
 fn workspace_crate_version_is_3_1_0() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "4.1.1");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "4.2.0");
 }
 
 #[test]
@@ -266,6 +266,7 @@ fn thinking_blocks_and_deltas_use_locked_json_shapes() {
         thinking: "consider".to_string(),
         signature: Some("sig_opaque".to_string()),
         native: Vec::new(),
+        kind: None,
     };
     assert_eq!(
         serde_json::to_value(&signed).expect("encode thinking block"),
@@ -276,6 +277,7 @@ fn thinking_blocks_and_deltas_use_locked_json_shapes() {
         thinking: "reasoning".to_string(),
         signature: None,
         native: Vec::new(),
+        kind: None,
     };
     assert_eq!(
         serde_json::to_value(&unsigned).expect("encode unsigned thinking block"),
@@ -326,7 +328,11 @@ fn reasoning_effort_and_optional_usage_details_round_trip() {
     let mut response: Response = from_json(SPEC_RESPONSE).expect("decode response");
     response.usage.cache_read_input_tokens = Some(0);
     response.usage.cache_creation_input_tokens = Some(5);
-    response.usage.input_tokens_details = Some(oxa_ir::InputTokensDetails { cached_tokens: 0 });
+    response.usage.input_tokens_details = Some(oxa_ir::InputTokensDetails {
+        cached_tokens: 0,
+        cache_write_tokens: None,
+        cache_write_tokens_details: None,
+    });
     response.usage.output_tokens_details = Some(oxa_ir::OutputTokensDetails {
         reasoning_tokens: 7,
     });

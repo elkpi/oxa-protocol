@@ -12,6 +12,8 @@ from oxa.ir import (
     SignatureBinding,
     response_signature_bindings,
 )
+from oxa.ir.native import CodecError
+from oxa.ir.standard_fields import validate_usage
 from oxa.ir.native import NativeAnnotation, NativeOmission
 from oxa.ir.types import (
     AudioBlock,
@@ -34,7 +36,6 @@ from oxa.ir.types import (
     Usage,
     Terminal,
 )
-from oxa.ir.terminal import validate_usage
 from oxa.modelmap import Table
 
 _SERVER = {
@@ -580,7 +581,12 @@ def _usage(value: Any, losses: list[Loss]) -> Usage:
             losses.append(Loss("usage.total_thought_tokens", "total_thought_tokens", "unmapped-field", "Interactions total_thought_tokens has no confirmed IR equivalent"))
         elif key not in ("total_input_tokens", "total_output_tokens"):
             losses.append(Loss(f"usage.{key}", key, "unmapped-field", f"Interactions usage field {key} has no IR equivalent"))
-    return Usage(input_tokens=input_tokens, output_tokens=output_tokens)
+    usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens)
+    try:
+        validate_usage(usage)
+    except CodecError as exc:
+        raise InteractionsError(f"interactions: {exc}") from exc
+    return usage
 
 
 def _pairs(messages: list[Message]) -> None:

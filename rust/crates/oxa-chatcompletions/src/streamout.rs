@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::normalize::loss;
 use crate::types::{
     ChoiceDelta, Chunk, CompletionTokensDetailsWire, CustomCallWire, DeltaPayload, FunctionDelta,
-    OBJECT_CHAT_COMPLETION_CHUNK, PromptTokensDetailsWire, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM,
-    TOOL_TYPE_FUNCTION, ToolCallDelta, UsageWire,
+    OBJECT_CHAT_COMPLETION_CHUNK, ROLE_ASSISTANT, TOOL_TYPE_CUSTOM, TOOL_TYPE_FUNCTION,
+    ToolCallDelta, UsageWire,
 };
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -230,6 +230,8 @@ impl StreamEncoder {
                         index, self.next_ir_index
                     )));
                 }
+                oxa_ir::validate_block_standard_fields(block, &format!("events[{ordinal}].block"))
+                    .map_err(|error| Error::new(format!("chatcompletions: {error}")))?;
                 self.next_ir_index += 1;
                 self.part_signature_reported = false;
                 self.part_signature_delta_seen = false;
@@ -238,8 +240,10 @@ impl StreamEncoder {
                 self.deferred_losses.clear();
                 match block {
                     Block::Text {
+                        text,
                         citations,
                         signature,
+                        phase,
                         ..
                     } => {
                         if self.tool_seen {
@@ -250,6 +254,10 @@ impl StreamEncoder {
                             self.part_signature_reported = true;
                             start_losses.push(loss(format!("events[{ordinal}].block"), "signature", LossReason::UnmappedField, "Chat Completions carries no signature field on content parts or tool_calls"));
                         }
+                        start_losses.extend(oxa_ir::phase_omissions(
+                            &format!("events[{ordinal}].block.phase"),
+                            phase.as_deref(),
+                        ));
                         let mut citation_loss_seen = false;
                         if let Some(cites) = citations
                             && !cites.is_empty()
@@ -273,7 +281,15 @@ impl StreamEncoder {
                             tool_started: false,
                             citation_loss_seen,
                         });
-                        Ok((Vec::new(), start_losses))
+                        let value = if text.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![self.chunk(DeltaPayload {
+                                content: Some(text.clone()),
+                                ..Default::default()
+                            })]
+                        };
+                        Ok((value, start_losses))
                     }
                     Block::RedactedThinking { .. }
                     | Block::EncryptedContent { .. }
@@ -304,7 +320,12 @@ impl StreamEncoder {
                         );
                         Ok((Vec::new(), vec![l]))
                     }
-                    Block::Thinking { signature, .. } => {
+                    Block::Thinking {
+                        thinking,
+                        signature,
+                        kind,
+                        ..
+                    } => {
                         self.active = Some(StreamEncodeBlock {
                             kind: StreamBlockKind::Thinking,
                             index: *index,
@@ -316,18 +337,29 @@ impl StreamEncoder {
                             tool_started: false,
                             citation_loss_seen: false,
                         });
-                        let losses = if signature.as_ref().is_some_and(|s| !s.is_empty()) {
+                        let mut losses = Vec::new();
+                        if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                             self.part_signature_reported = true;
-                            vec![loss(
+                            losses.push(loss(
                                 format!("events[{ordinal}].block"),
                                 "signature",
                                 LossReason::UnmappedField,
                                 "Chat Completions carries no signature field on content parts or tool_calls",
-                            )]
-                        } else {
+                            ));
+                        }
+                        losses.extend(oxa_ir::thinking_kind_omissions(
+                            &format!("events[{ordinal}].block.kind"),
+                            kind.as_deref(),
+                        ));
+                        let value = if thinking.is_empty() {
                             Vec::new()
+                        } else {
+                            vec![self.chunk(DeltaPayload {
+                                reasoning_content: Some(thinking.clone()),
+                                ..Default::default()
+                            })]
                         };
-                        Ok((Vec::new(), losses))
+                        Ok((value, losses))
                     }
                     Block::ToolUse {
                         id,
@@ -724,6 +756,9 @@ impl StreamEncoder {
                         "N-S-10: the text block after a tool block is normalized ahead of the tool calls; IR source order is not preserved",
                     ));
                 }
+                let (prompt_details, detail_losses) =
+                    crate::encode::encode_prompt_tokens_details(usage);
+                losses.extend(detail_losses);
                 self.finished = true;
                 let mut chunks = std::mem::take(&mut self.pending_tools);
                 chunks.push(Chunk {
@@ -740,11 +775,7 @@ impl StreamEncoder {
                         prompt_tokens: usage.input_tokens,
                         completion_tokens: usage.output_tokens,
                         total_tokens,
-                        prompt_tokens_details: usage.input_tokens_details.map(|details| {
-                            PromptTokensDetailsWire {
-                                cached_tokens: details.cached_tokens,
-                            }
-                        }),
+                        prompt_tokens_details: prompt_details,
                         completion_tokens_details: usage.output_tokens_details.map(|details| {
                             CompletionTokensDetailsWire {
                                 reasoning_tokens: details.reasoning_tokens,

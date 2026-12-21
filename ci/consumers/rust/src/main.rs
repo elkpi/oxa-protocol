@@ -1,8 +1,8 @@
-use oxa::jev as oxa_jev;
 use oxa::chatcompletions::{
-    decode_request, ChoiceDelta, Chunk, Config, ContentValue, DeltaPayload, FunctionDelta, Message,
-    Request, StreamDecoder, ToolCallDelta, ROLE_USER, TOOL_TYPE_FUNCTION,
+    ChoiceDelta, Chunk, Config, ContentValue, DeltaPayload, FunctionDelta, Message, ROLE_USER,
+    Request, StreamDecoder, TOOL_TYPE_FUNCTION, ToolCallDelta, decode_request,
 };
+use oxa::jev as oxa_jev;
 
 fn chunk(delta: DeltaPayload, finish_reason: Option<&str>) -> Chunk {
     Chunk {
@@ -26,7 +26,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     assert_eq!(jev_request.messages.len(), 1);
     assert!(jev_losses.is_empty());
-
 
     let request = Request {
         model: "gpt-4o-mini".to_string(),
@@ -85,10 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         None,
     ))?);
-    events.extend(decoder.feed(&chunk(
-        DeltaPayload::default(),
-        Some("tool_calls"),
-    ))?);
+    events.extend(decoder.feed(&chunk(DeltaPayload::default(), Some("tool_calls")))?);
     events.extend(decoder.flush()?);
     assert!(!events.is_empty());
 
@@ -102,6 +98,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 logprobs: None,
                 signature: None,
                 native: Vec::new(),
+                phase: None,
             }],
         }],
         system: Vec::new(),
@@ -138,6 +135,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(flat.classification, "declared");
     assert!(flat.listed);
 
+    let details = oxa::responses::CacheWriteTokensDetailsWire {
+        ttl_30m_tokens: Some(0),
+        ttl_12h_tokens: Some(2),
+    };
+    let usage = oxa::responses::UsageWire {
+        input_tokens: 1,
+        output_tokens: 2,
+        total_tokens: 3,
+        input_token_details: Some(oxa::responses::InputTokenDetailsWire {
+            cached_tokens: 0,
+            cache_write_tokens: Some(2),
+            cache_write_tokens_details: Some(details),
+        }),
+        output_token_details: None,
+    };
+    assert_eq!(
+        usage
+            .input_token_details
+            .and_then(|details| details.cache_write_tokens_details)
+            .and_then(|details| details.ttl_12h_tokens),
+        Some(2)
+    );
     println!("rust consumer: OK");
     Ok(())
 }

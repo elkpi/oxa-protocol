@@ -158,6 +158,22 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
 
     fn check_block(block: &Value, allow_audio: bool) -> Result<(), Error> {
         match block.get("type").and_then(Value::as_str) {
+            Some("text") | Some("refusal") => {
+                if let Some(phase) = block.get("phase").and_then(Value::as_str)
+                    && !crate::standard_fields::valid_message_phase(phase)
+                {
+                    return Err(Error::Custom(format!(
+                        "ir: unknown message phase {phase:?}"
+                    )));
+                }
+            }
+            Some("thinking") => {
+                if let Some(kind) = block.get("kind").and_then(Value::as_str)
+                    && !crate::standard_fields::valid_thinking_kind(kind)
+                {
+                    return Err(Error::Custom(format!("ir: unknown thinking kind {kind:?}")));
+                }
+            }
             Some("compaction") => {
                 if block
                     .get("content")
@@ -647,6 +663,33 @@ fn check_metadata(val: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// Validates every usage object in the document through the shared IR usage
+/// invariants (spec/01 §4.2): non-negative counts, `input_tokens_details`
+/// implies `cached_tokens`, `output_tokens_details` implies `reasoning_tokens`.
+fn check_usage(document: &Value) -> Result<(), Error> {
+    let validate = |usage: &Value| -> Result<(), Error> {
+        let parsed: crate::Usage = serde_json::from_value(usage.clone()).map_err(|error| {
+            Error::Custom(format!("ir: usage does not match the IR shape: {error}"))
+        })?;
+        crate::standard_fields::validate_usage(&parsed).map_err(Error::Custom)
+    };
+    if let Some(usage) = document.get("usage")
+        && !usage.is_null()
+    {
+        validate(usage)?;
+    }
+    if let Some(events) = document.get("events").and_then(Value::as_array) {
+        for event in events {
+            if let Some(usage) = event.get("usage")
+                && !usage.is_null()
+            {
+                validate(usage)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Serializes one IR document (`Request`, `Response`, or `EventStream`) to
 /// its JSON form, inserting the `specVersion` property.
 pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
@@ -656,6 +699,7 @@ pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
     }
     check_no_document(&document)?;
     check_block_shapes(&document)?;
+    check_usage(&document)?;
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
@@ -684,6 +728,7 @@ pub fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
     }
     check_no_document(&document)?;
     check_block_shapes(&document)?;
+    check_usage(&document)?;
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;

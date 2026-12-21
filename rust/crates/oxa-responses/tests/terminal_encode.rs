@@ -29,6 +29,7 @@ fn text() -> Block {
         logprobs: None,
         signature: None,
         native: Vec::new(),
+        phase: None,
     }
 }
 
@@ -141,6 +142,7 @@ fn failed_with_refusal_content_round_trips_as_failed() {
         refusal: "no".to_string(),
         category: None,
         native: Vec::new(),
+        phase: None,
     };
     let (wire, _) = encode_response_with_terminal(
         &ir_response(StopReason::Other, vec![refusal]),

@@ -1,11 +1,11 @@
 # oxa Rust implementation
 
-The Rust workspace targets **4.1.1**. Rust emits IR documents
+The Rust workspace targets **4.2.0**. Rust emits IR documents
 with `specVersion: 0.3.0` and accepts `0.1.0`, `0.2.0`, and `0.3.0`; implementation
 and IR contract versions are independent version axes.
 
 It conforms to the **same shared `vectors/` golden set** as every other
-oxa implementation — Rust gets no vector set of its own, and CI runs all 898
+oxa implementation — Rust gets no vector set of its own, and CI runs all 1080
 shared vectors against it, including structured outputs, Custom Tools, Apply Patch,
 native request options, Responses reasoning-summary fidelity, and Anthropic native tool declarations.
 
@@ -58,6 +58,19 @@ can still build and test outside the monorepo.
 - [x] `oxa-sse` — byte-level SSE frame adapter (spec/20 §6)
 - [x] streaming text (M6), tool-argument aggregation (M7), and reasoning blocks
       with signatures (M9) across all three faces
+
+## 4.2.0 迁移说明
+
+Spec 4.2.0 为公开类型增加了可选字段，下游代码需要调整构造和匹配：
+
+- `oxa_ir::Block::Text`、`Block::Refusal` 增加 `phase`；`Block::Thinking` 增加 `kind`；
+  `oxa_ir::InputTokensDetails` 增加 `cache_write_tokens`、`cache_write_tokens_details`
+  （配套 `CacheWriteTokensDetails`）。
+- `oxa_responses::InputItem`、`OutputItem` 增加 `phase`；
+  `InputTokenDetailsWire` 增加 `cache_write_tokens`、`cache_write_tokens_details`；
+  `CacheWriteTokensDetailsWire` 从 crate root 导出。
+- 结构体字面量需要列出新字段或以 `..Default::default()` 结束；对受影响
+  `Block` 变体的穷尽匹配需要补 `phase`/`kind` 或 `..`。
 
 ## 原始 JSON 入口
 

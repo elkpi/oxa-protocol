@@ -1,0 +1,29 @@
+{
+  "name": "responses.stream.usage-cache-write-from-ir",
+  "description": "IR cache-write usage details render on the terminal streaming response with explicit zero preserved (spec/20 s2.2, spec/11 s4, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"resp_stream_usage","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"text","text":""}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}}}},
+    {"type":"message_done"}
+  ]},
+  "expected_output": {"events":[
+    {"type":"response.created","response":{"id":"resp_stream_usage","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_abc123","status":"in_progress","role":"assistant"}},
+    {"type":"response.content_part.added","item_id":"msg_abc123","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_text.delta","item_id":"msg_abc123","output_index":0,"content_index":0,"delta":"OK"},
+    {"type":"response.output_text.done","item_id":"msg_abc123","output_index":0,"content_index":0,"text":"OK"},
+    {"type":"response.content_part.done","item_id":"msg_abc123","output_index":0,"content_index":0,"part":{"type":"output_text","text":"OK","annotations":[]}},
+    {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"OK","annotations":[]}]}},
+    {"type":"response.completed","response":{"id":"resp_stream_usage","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"OK","annotations":[]}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":3}}}}}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "usage"]
+}

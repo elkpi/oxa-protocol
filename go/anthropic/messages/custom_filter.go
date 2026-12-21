@@ -175,7 +175,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 	// phase, so a rejected terminal can be retried (spec/20 §2.2).
 	if e.terminalFacts {
 		if delta, ok := ev.(ir.MessageDelta); ok && delta.Terminal != nil {
-			if err := ir.ValidateUsage(&delta.Usage); err != nil {
+			if err := ir.ValidateUsage(delta.Usage); err != nil {
 				return nil, nil, err
 			}
 			if err := ir.ValidateTerminal(delta.Terminal, delta.StopReason); err != nil {

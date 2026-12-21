@@ -200,11 +200,11 @@ fn cross_stream_vectors() {
 
     let mut source = Responses::new();
     let mut target = ChatCompletions::new();
-    assert_cross_stream(manifest_dir, &mut source, &mut target, 2);
+    assert_cross_stream(manifest_dir, &mut source, &mut target, 4);
 
     let mut source = Responses::new();
     let mut target = Anthropic::new();
-    assert_cross_stream(manifest_dir, &mut source, &mut target, 2);
+    assert_cross_stream(manifest_dir, &mut source, &mut target, 4);
 
     let mut source = Responses::new();
     let mut target = Responses::new();
@@ -212,13 +212,13 @@ fn cross_stream_vectors() {
 
     // Gemini cross-stream coverage: text, tool arguments, and thinking in
     // both directions of each face pair.
-    for (source, target) in [
-        ("gemini", "chatcompletions"),
-        ("chatcompletions", "gemini"),
-        ("gemini", "responses"),
-        ("responses", "gemini"),
-        ("gemini", "anthropic"),
-        ("anthropic", "gemini"),
+    for (source, target, expected) in [
+        ("gemini", "chatcompletions", 3),
+        ("chatcompletions", "gemini", 3),
+        ("gemini", "responses", 3),
+        ("responses", "gemini", 5),
+        ("gemini", "anthropic", 3),
+        ("anthropic", "gemini", 3),
     ] {
         let mut left: Box<dyn oxa_vectest::StreamConverter> = match source {
             "gemini" => Box::new(Gemini::new()),
@@ -232,12 +232,12 @@ fn cross_stream_vectors() {
             "responses" => Box::new(Responses::new()),
             _ => Box::new(Anthropic::new()),
         };
-        assert_cross_stream(manifest_dir, left.as_mut(), right.as_mut(), 3);
+        assert_cross_stream(manifest_dir, left.as_mut(), right.as_mut(), expected);
     }
     for (face, inbound, outbound) in [
         ("chatcompletions", 1, 1),
         ("anthropic", 3, 1),
-        ("responses", 1, 1),
+        ("responses", 3, 1),
         ("gemini", 2, 4),
     ] {
         let mut other: Box<dyn oxa_vectest::StreamConverter> = match face {

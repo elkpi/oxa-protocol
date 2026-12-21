@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,7 +187,10 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			fmt.Sprintf("Gemini candidate field %s has no IR equivalent", key)))
 	}
 	if wire.UsageMetadata != nil {
-		usage, ul := decodeUsage(wire.UsageMetadata)
+		usage, ul, err := decodeUsage(wire.UsageMetadata)
+		if err != nil {
+			return nil, nil, err
+		}
 		out.Usage = usage
 		losses = append(losses, ul...)
 	}
@@ -350,7 +354,21 @@ func decodeFinishReason(reason string, content []ir.Block) (ir.StopReason, []ir.
 		ir.LossUnmappedValue, fmt.Sprintf("unmapped finish reason %s", reason))}, nil
 }
 
-func decodeUsage(u *UsageMetadata) (ir.Usage, []ir.Loss) {
+func decodeUsage(u *UsageMetadata) (ir.Usage, []ir.Loss, error) {
+	for _, field := range []struct {
+		name  string
+		value *int64
+	}{
+		{"promptTokenCount", u.PromptTokenCount},
+		{"candidatesTokenCount", u.CandidatesTokenCount},
+		{"thoughtsTokenCount", u.ThoughtsTokenCount},
+		{"cachedContentTokenCount", u.CachedContentTokenCount},
+		{"totalTokenCount", u.TotalTokenCount},
+	} {
+		if field.value != nil && *field.value < 0 {
+			return ir.Usage{}, nil, fmt.Errorf("gemini: usageMetadata.%s must be non-negative", field.name)
+		}
+	}
 	var out ir.Usage
 	if u.PromptTokenCount != nil {
 		out.InputTokens = *u.PromptTokenCount
@@ -361,6 +379,9 @@ func decodeUsage(u *UsageMetadata) (ir.Usage, []ir.Loss) {
 	}
 	if u.ThoughtsTokenCount != nil {
 		thoughts = *u.ThoughtsTokenCount
+	}
+	if candidates > math.MaxInt64-thoughts {
+		return ir.Usage{}, nil, fmt.Errorf("gemini: usageMetadata candidatesTokenCount + thoughtsTokenCount exceeds int64")
 	}
 	out.OutputTokens = candidates + thoughts
 	if thoughts != 0 {
@@ -385,7 +406,10 @@ func decodeUsage(u *UsageMetadata) (ir.Usage, []ir.Loss) {
 		losses = append(losses, loss("usageMetadata."+key, key, ir.LossUnmappedField,
 			fmt.Sprintf("Gemini usage field %s has no IR equivalent", key)))
 	}
-	return out, losses
+	if err := ir.ValidateUsage(out); err != nil {
+		return ir.Usage{}, nil, fmt.Errorf("gemini: %w", err)
+	}
+	return out, losses, nil
 }
 
 func usageDetailRaw(u *UsageMetadata, key string) json.RawMessage {

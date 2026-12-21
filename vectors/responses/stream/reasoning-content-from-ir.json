@@ -1,0 +1,38 @@
+{
+  "name": "responses.stream.reasoning-content-from-ir",
+  "description": "An IR stream containing a reasoning_text ThinkingBlock encodes via reasoning content part and reasoning_text events without summary events (spec/20 N-S-11, spec/11 N-R-13, since 4.2.0).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {"protocol": "responses"},
+  "target": {"protocol": "responses"},
+  "input": {"specVersion":"0.3.0","events":[
+    {"type":"message_start","id":"resp_stream_content","model":"m"},
+    {"type":"content_block_start","index":0,"block":{"type":"thinking","thinking":"","kind":"reasoning_text"}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","text":"step"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"content_block_start","index":1,"block":{"type":"text","text":""}},
+    {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}},
+    {"type":"content_block_stop","index":1},
+    {"type":"message_delta","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}},
+    {"type":"message_done"}
+  ]},
+  "expected_output": {"events":[
+    {"type":"response.created","response":{"id":"resp_stream_content","object":"response","status":"in_progress","model":"m","output":[]}},
+    {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_abc123","status":"in_progress"}},
+    {"type":"response.content_part.added","item_id":"rs_abc123","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}},
+    {"type":"response.reasoning_text.delta","item_id":"rs_abc123","output_index":0,"content_index":0,"delta":"step"},
+    {"type":"response.reasoning_text.done","item_id":"rs_abc123","output_index":0,"content_index":0,"text":"step"},
+    {"type":"response.content_part.done","item_id":"rs_abc123","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"step"}},
+    {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_abc123","status":"completed","content":[{"type":"reasoning_text","text":"step"}]}},
+    {"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_abc123","status":"in_progress","role":"assistant"}},
+    {"type":"response.content_part.added","item_id":"msg_abc123","output_index":1,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
+    {"type":"response.output_text.delta","item_id":"msg_abc123","output_index":1,"content_index":0,"delta":"answer"},
+    {"type":"response.output_text.done","item_id":"msg_abc123","output_index":1,"content_index":0,"text":"answer"},
+    {"type":"response.content_part.done","item_id":"msg_abc123","output_index":1,"content_index":0,"part":{"type":"output_text","text":"answer","annotations":[]}},
+    {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}]}},
+    {"type":"response.completed","response":{"id":"resp_stream_content","object":"response","status":"completed","model":"m","output":[{"type":"reasoning","id":"rs_abc123","status":"completed","content":[{"type":"reasoning_text","text":"step"}]},{"type":"message","id":"msg_abc123","status":"completed","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+  ]},
+  "expected_losses": [],
+  "tags": ["stream", "reasoning", "reasoning-content", "n-r-13"]
+}

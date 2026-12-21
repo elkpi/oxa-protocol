@@ -5,9 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v4.2.0] - 2026-12-21
 
 ### Added
+
+- Spec 4.2.0: Responses standard reasoning content (`content[]` / `reasoning_text`), message item phase, and cache-write usage details are modeled in the IR and in response/request/stream conversion (Go reference implementation first; TypeScript, Rust, Python, and C++ ports landed). See spec/01 §3.4/§4.2 and spec/11 N-R-13/N-R-13a/N-R-13b.
 
 - Go adds explicit response and stream signature bindings, plus checked
   request encoding for GenerateContent, Chat Completions, Anthropic Messages
@@ -51,6 +53,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal. IR JSON is unchanged. Default entries keep their existing
   projections except the structural corrections listed under Fixed.
 
+### Changed
+
+- Rust migration (4.2.0): the public IR and Responses wire types gained optional fields. `oxa_ir::Block::Text` and `Block::Refusal` gain `phase`, `Block::Thinking` gains `kind`, and `oxa_ir::InputTokensDetails` gains `cache_write_tokens` and `cache_write_tokens_details` (with the new `CacheWriteTokensDetails` type). `oxa_responses::InputItem` and `OutputItem` gain `phase`; `InputTokenDetailsWire` gains `cache_write_tokens` and `cache_write_tokens_details`, and `CacheWriteTokensDetailsWire` is re-exported from the crate root. Downstream struct literals must list the new fields or end with `..Default::default()`, and exhaustive matches on the affected `Block` variants must add `phase`/`kind` or `..`.
+
+- The IR terminal companion is returned separately by the explicit
+  non-streaming entry and attached to the final streaming `MessageDelta`
+  only. It has no `Response` field and is excluded from standard-library
+  JSON. Code using positional `ir.MessageDelta` literals must use keyed
+  fields.
+- A permanently refused streaming terminal consumes the final `MessageDelta`:
+  `MessageDone` closes the stream without a native terminal. A structural
+  terminal rejection still leaves the stream position unchanged so the caller
+  can retry.
+- Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
+  whose nested container came before a direct child used to drop the child
+  with no loss. Grouped children now render in encounter order, two
+  containers that share a name but differ in type or description stay
+  distinct, and a child name keeps the segment the container chain removes,
+  so `ns` › `ops.read` round-trips as `ops.read`.
+- Python `encode_request` on each request face is typed as
+  `(wire | None, losses)`. The strict-schema flag can refuse the request and
+  return no wire; calling it without that flag still returns one.
+- Rust `oxa_ir::Tool` gains `input_schema_raw`. It is not part of the IR JSON.
+  A struct literal needs the field, or `..Tool::default()`.
+- Rust `oxa_gemini::Config` gains `input_audio` (spec/19 N-AUD-5). A
+  downstream struct literal must list the new field or end with
+  `..Default::default()`.
+
 ### Fixed
 
 - Explicit Responses refusal decoding now returns a stop reason and
@@ -87,32 +117,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   structural error for non-string document fields; TypeScript, Rust, and C++
   previously accepted an empty `data`). Callers relying on the previous
   default behavior must update their loss policies.
-
-### Changed
-
-- The IR terminal companion is returned separately by the explicit
-  non-streaming entry and attached to the final streaming `MessageDelta`
-  only. It has no `Response` field and is excluded from standard-library
-  JSON. Code using positional `ir.MessageDelta` literals must use keyed
-  fields.
-- A permanently refused streaming terminal consumes the final `MessageDelta`:
-  `MessageDone` closes the stream without a native terminal. A structural
-  terminal rejection still leaves the stream position unchanged so the caller
-  can retry.
-- Responses container grouping keeps every tool (spec/11 N-R-15). A namespace
-  whose nested container came before a direct child used to drop the child
-  with no loss. Grouped children now render in encounter order, two
-  containers that share a name but differ in type or description stay
-  distinct, and a child name keeps the segment the container chain removes,
-  so `ns` › `ops.read` round-trips as `ops.read`.
-- Python `encode_request` on each request face is typed as
-  `(wire | None, losses)`. The strict-schema flag can refuse the request and
-  return no wire; calling it without that flag still returns one.
-- Rust `oxa_ir::Tool` gains `input_schema_raw`. It is not part of the IR JSON.
-  A struct literal needs the field, or `..Tool::default()`.
-- Rust `oxa_gemini::Config` gains `input_audio` (spec/19 N-AUD-5). A
-  downstream struct literal must list the new field or end with
-  `..Default::default()`.
 
 ## [v4.1.1] - 2026-12-19
 

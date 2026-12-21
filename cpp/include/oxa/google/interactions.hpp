@@ -110,6 +110,7 @@ private:
     std::string custom_input_;
     std::vector<std::string> fragments_;
     int calls_ = 0;
+    std::size_t ordinal_ = 0;
     bool signature_seen_ = false;
     bool started_ = false;
     bool finished_ = false;

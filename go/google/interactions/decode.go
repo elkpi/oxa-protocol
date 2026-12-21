@@ -183,7 +183,7 @@ func decodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal,
 	if err != nil {
 		return nil, nil, d.losses, err
 	}
-	if err := ir.ValidateUsage(&usage); err != nil {
+	if err := ir.ValidateUsage(usage); err != nil {
 		return nil, nil, d.losses, err
 	}
 	for _, key := range sortedKeys(obj) {
@@ -885,6 +885,9 @@ func (d *decoder) usage(raw json.RawMessage) (ir.Usage, error) {
 		default:
 			d.loss("usage."+key, key, ir.LossUnmappedField, "Interactions usage field "+key+" has no IR equivalent")
 		}
+	}
+	if err := ir.ValidateUsage(usage); err != nil {
+		return ir.Usage{}, fmt.Errorf("interactions: %w", err)
 	}
 	return usage, nil
 }

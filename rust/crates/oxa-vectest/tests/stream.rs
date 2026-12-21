@@ -27,6 +27,7 @@ fn text_block_start(index: i64) -> Event {
             citations: None,
             native: Vec::new(),
             signature: None,
+            phase: None,
         },
     }
 }

@@ -165,6 +165,10 @@ impl StreamEncoder {
                 return Err(Error::new("anthropic: content delta after signature_delta"));
             }
         }
+        if let Event::ContentBlockStart { block, .. } = ev {
+            oxa_ir::validate_block_standard_fields(block, &format!("events[{ordinal}].block"))
+                .map_err(|error| Error::new(format!("anthropic: {error}")))?;
+        }
         let (events, mut losses) = self.apply_inner(ev, terminal)?;
         if let Event::ContentBlockStart { block, .. } = ev {
             self.part_signature_delta_seen = false;
@@ -182,6 +186,17 @@ impl StreamEncoder {
                     LossReason::UnmappedField,
                     "Anthropic carries no signature field on text or tool_use blocks",
                 ));
+            }
+            match block {
+                Block::Text { phase, .. } => losses.extend(oxa_ir::phase_omissions(
+                    &format!("events[{ordinal}].block.phase"),
+                    phase.as_deref(),
+                )),
+                Block::Thinking { kind, .. } => losses.extend(oxa_ir::thinking_kind_omissions(
+                    &format!("events[{ordinal}].block.kind"),
+                    kind.as_deref(),
+                )),
+                _ => {}
             }
         }
         Ok((events, losses))
@@ -295,19 +310,30 @@ impl StreamEncoder {
                         self.thinking_signature = signature.clone();
                         self.thinking_parts.clear();
                         self.signature_seen = false;
-                        Ok((
-                            vec![StreamEvent {
-                                kind: EVENT_TYPE_CONTENT_BLOCK_START.to_string(),
+                        let mut events = vec![StreamEvent {
+                            kind: EVENT_TYPE_CONTENT_BLOCK_START.to_string(),
+                            index: Some(self.open_index),
+                            content_block: Some(BlockWire {
+                                kind: BLOCK_TYPE_THINKING.to_string(),
+                                thinking: None,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }];
+                        if !thinking.is_empty() {
+                            events.push(StreamEvent {
+                                kind: EVENT_TYPE_CONTENT_BLOCK_DELTA.to_string(),
                                 index: Some(self.open_index),
-                                content_block: Some(BlockWire {
-                                    kind: BLOCK_TYPE_THINKING.to_string(),
-                                    thinking: None,
+                                delta: Some(StreamDelta {
+                                    kind: DELTA_TYPE_THINKING_DELTA.to_string(),
+                                    thinking: Some(thinking.clone()),
                                     ..Default::default()
                                 }),
                                 ..Default::default()
-                            }],
-                            Vec::new(),
-                        ))
+                            });
+                            self.thinking_input.clear();
+                        }
+                        Ok((events, Vec::new()))
                     }
                     Block::RedactedThinking { data, .. } => {
                         self.next_index += 1;
@@ -782,13 +808,15 @@ impl StreamEncoder {
                         return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
                     }
                 }
+                oxa_ir::validate_usage(usage)
+                    .map_err(|error| Error::new(format!("anthropic: {error}")))?;
                 let effective_stop = if *stop_reason == StopReason::ToolUse && !self.tool_seen {
                     StopReason::EndTurn
                 } else {
                     *stop_reason
                 };
                 let (reason, seq) = encode_stop_reason(effective_stop, stop_sequence.as_deref())?;
-                let mut losses = Vec::new();
+                let mut losses = oxa_ir::cache_write_usage_omissions(usage);
                 if *stop_reason == StopReason::ToolUse && !self.tool_seen && self.custom_seen {
                     losses.push(loss(
                         "stop_reason",

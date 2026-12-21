@@ -13,6 +13,7 @@ mod error;
 mod streamin;
 mod streamout;
 mod types;
+mod usage;
 
 pub use config::Config;
 pub use decode::{

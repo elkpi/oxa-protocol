@@ -31,9 +31,18 @@ pub const ITEM_TYPE_COMPACTION: &str = "compaction";
 
 pub const PART_TYPE_INPUT_TEXT: &str = "input_text";
 pub const PART_TYPE_OUTPUT_TEXT: &str = "output_text";
+pub const PART_TYPE_SUMMARY_TEXT: &str = "summary_text";
+pub const PART_TYPE_REASONING_TEXT: &str = "reasoning_text";
 pub const PART_TYPE_INPUT_IMAGE: &str = "input_image";
 pub const PART_TYPE_INPUT_FILE: &str = "input_file";
 pub const PART_TYPE_INPUT_AUDIO: &str = "input_audio";
+
+/// `commentary`, a Responses message-item phase value (spec/11 N-R-13a,
+/// since 4.2.0).
+pub const MESSAGE_PHASE_COMMENTARY: &str = "commentary";
+/// `final_answer`, a Responses message-item phase value (spec/11 N-R-13a,
+/// since 4.2.0).
+pub const MESSAGE_PHASE_FINAL_ANSWER: &str = "final_answer";
 
 pub const STATUS_IN_PROGRESS: &str = "in_progress";
 pub const STATUS_COMPLETED: &str = "completed";
@@ -61,6 +70,8 @@ pub const EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA: &str =
     "response.reasoning_summary_text.delta";
 pub const EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DONE: &str =
     "response.reasoning_summary_text.done";
+pub const EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA: &str = "response.reasoning_text.delta";
+pub const EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE: &str = "response.reasoning_text.done";
 pub const EVENT_TYPE_RESPONSE_FUNCTION_CALL_ARGS_DELTA: &str =
     "response.function_call_arguments.delta";
 pub const EVENT_TYPE_RESPONSE_FUNCTION_CALL_ARGS_DONE: &str =
@@ -245,6 +256,8 @@ pub struct InputItem {
     pub tools: Option<Vec<Value>>,
     #[serde(rename = "action", default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Value>,
+    #[serde(rename = "phase", default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
@@ -326,7 +339,7 @@ pub struct AudioInputWire {
 
 #[derive(Deserialize)]
 struct ContentPartWire {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default)]
     kind: String,
     #[serde(default)]
     text: String,
@@ -617,6 +630,8 @@ pub struct OutputItem {
     pub operation: Option<ApplyPatchOperationWire>,
     #[serde(rename = "action", default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Value>,
+    #[serde(rename = "phase", default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
@@ -659,7 +674,7 @@ where
 /// One Responses message-output content part.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct OutputPart {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default)]
     pub kind: String,
     #[serde(rename = "text", default)]
     pub text: String,
@@ -681,6 +696,12 @@ impl Serialize for OutputPart {
             let mut state = serializer.serialize_struct("OutputPart", 2)?;
             state.serialize_field("type", &self.kind)?;
             state.serialize_field("refusal", self.refusal.as_deref().unwrap_or(""))?;
+            state.end()
+        } else if self.kind == PART_TYPE_REASONING_TEXT {
+            // A reasoning_text part carries only text (spec/11 N-R-13a).
+            let mut state = serializer.serialize_struct("OutputPart", 2)?;
+            state.serialize_field("type", &self.kind)?;
+            state.serialize_field("text", &self.text)?;
             state.end()
         } else if self.logprobs.is_some() {
             let mut state = serializer.serialize_struct("OutputPart", 4)?;
@@ -724,11 +745,96 @@ where
         .collect())
 }
 
+/// Cache-write retention breakdown from Responses (since 4.2.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CacheWriteTokensDetailsWire {
+    #[serde(rename = "ttl_30m_tokens", skip_serializing_if = "Option::is_none")]
+    pub ttl_30m_tokens: Option<i64>,
+    #[serde(rename = "ttl_12h_tokens", skip_serializing_if = "Option::is_none")]
+    pub ttl_12h_tokens: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for CacheWriteTokensDetailsWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let details = parse_cache_write_tokens_details(&value)
+            .map_err(serde::de::Error::custom)?
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                    "input_tokens_details.cache_write_tokens_details must be an object",
+                )
+            })?;
+        Ok(details)
+    }
+}
+
+/// Parses a cache-write retention breakdown; a JSON null is absent and any
+/// other non-object is an error (spec/11 §4, since 4.2.0).
+fn parse_cache_write_tokens_details(
+    value: &Value,
+) -> Result<Option<CacheWriteTokensDetailsWire>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let fields = value.as_object().ok_or_else(|| {
+        "input_tokens_details.cache_write_tokens_details must be an object".to_string()
+    })?;
+    let mut details = CacheWriteTokensDetailsWire::default();
+    for (name, raw) in fields {
+        match name.as_str() {
+            "ttl_30m_tokens" => {
+                details.ttl_30m_tokens = parse_optional_usage_count(
+                    raw,
+                    "input_tokens_details.cache_write_tokens_details",
+                    "ttl_30m_tokens",
+                )?;
+            }
+            "ttl_12h_tokens" => {
+                details.ttl_12h_tokens = parse_optional_usage_count(
+                    raw,
+                    "input_tokens_details.cache_write_tokens_details",
+                    "ttl_12h_tokens",
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(details))
+}
+
+/// A present count member: a JSON null is absent, an integer is kept, and any
+/// other value is an error (spec/11 §4).
+fn parse_optional_usage_count(
+    value: &Value,
+    object: &str,
+    name: &str,
+) -> Result<Option<i64>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let count = serde_json::from_value::<i64>(value.clone())
+        .map_err(|_| format!("{object}.{name} must be an integer"))?;
+    if count < 0 {
+        return Err(format!("{object}.{name} must be a non-negative integer"));
+    }
+    Ok(Some(count))
+}
+
 /// Cached input-token breakdown from Responses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct InputTokenDetailsWire {
     #[serde(rename = "cached_tokens")]
     pub cached_tokens: i64,
+    #[serde(rename = "cache_write_tokens", skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<i64>,
+    #[serde(
+        rename = "cache_write_tokens_details",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_tokens_details: Option<CacheWriteTokensDetailsWire>,
 }
 
 impl<'de> Deserialize<'de> for InputTokenDetailsWire {
@@ -755,7 +861,25 @@ impl<'de> Deserialize<'de> for InputTokenDetailsWire {
                 "input_tokens_details.cached_tokens must be a non-negative integer",
             ));
         }
-        Ok(InputTokenDetailsWire { cached_tokens })
+        let cache_write_tokens = fields
+            .get("cache_write_tokens")
+            .map(|raw| {
+                parse_optional_usage_count(raw, "input_tokens_details", "cache_write_tokens")
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)?
+            .flatten();
+        let cache_write_tokens_details = fields
+            .get("cache_write_tokens_details")
+            .map(parse_cache_write_tokens_details)
+            .transpose()
+            .map_err(serde::de::Error::custom)?
+            .flatten();
+        Ok(InputTokenDetailsWire {
+            cached_tokens,
+            cache_write_tokens,
+            cache_write_tokens_details,
+        })
     }
 }
 

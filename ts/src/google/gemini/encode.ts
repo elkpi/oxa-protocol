@@ -1,5 +1,4 @@
 import { OxaError } from "../../error.js";
-import { validateUsage } from "../../ir/usage.js";
 import { audioNativeOmissionLosses } from "../../ir/native.js";
 import {
   classifyToolCalls,
@@ -12,6 +11,10 @@ import {
   toolHost,
   validateTerminal,
   validateRequest,
+  validateUsage,
+  phaseOmissions,
+  thinkingKindOmissions,
+  validateBlockStandardFields,
   SCHEMA_DIALECT_GEMINI_SCHEMA,
   SCHEMA_TARGET_GEMINI,
   type Block,
@@ -40,6 +43,7 @@ import type {
 } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import type { GeminiOptions } from "./request.js";
+import { encodeUsage } from "./response.js";
 
 export interface GeminiEncodeOptions extends GeminiOptions {
   /** Selects checked request encoding with these request-position bindings. */
@@ -91,6 +95,7 @@ function encodeParts(
   let sawCall = false;
   for (const [i, block] of blocks.entries()) {
     const loc = `${path}[${i}]`;
+    validateBlockStandardFields(block, loc);
     const resolved =
       gate !== undefined && messageIndex !== undefined
         ? gate.resolve(requestSignatureRef(messageIndex, i), block, loc)
@@ -128,6 +133,7 @@ function encodeParts(
             reason: "unsupported-semantic",
             detail: "Gemini has no text citations field",
           });
+        losses.push(...phaseOmissions(`${loc}.phase`, block.phase));
         parts.push({
           text: block.text,
           ...(signature === undefined ? {} : { thoughtSignature: signature }),
@@ -135,6 +141,7 @@ function encodeParts(
         break;
       }
       case "thinking":
+        losses.push(...thinkingKindOmissions(`${loc}.kind`, block.kind));
         parts.push({
           text: block.thinking,
           thought: true,
@@ -240,6 +247,12 @@ function encodeParts(
         let children: JsonObject[] | undefined;
         if (block.content.length === 1 && block.content[0]?.type === "text") {
           const text = block.content[0].text;
+          losses.push(
+            ...phaseOmissions(
+              `${loc}.content[0].phase`,
+              block.content[0].phase,
+            ),
+          );
           const ann = block.native?.find(
             (v) => v.source === "google" && v.kind === "function_response",
           );
@@ -296,6 +309,7 @@ function encodeParts(
           reason: "degraded",
           detail: "refusal content is rendered as text",
         });
+        losses.push(...phaseOmissions(`${loc}.phase`, block.phase));
         parts.push({ text: block.refusal });
         break;
       default:
@@ -748,6 +762,7 @@ export function encodeResponse(
   resp: Response,
   options: GeminiOptions = {},
 ): ConversionResult<JsonObject> {
+  validateUsage(resp.usage);
   const losses: Loss[] = [];
   const parts = encodeParts(resp.content, "content", new Map(), losses);
   let finishReason: string;
@@ -774,10 +789,8 @@ export function encodeResponse(
     default:
       return fail("unsupported stop reason");
   }
-  const u = resp.usage;
-  const reasoning = u.output_tokens_details?.reasoning_tokens ?? 0n;
-  if (reasoning > u.output_tokens)
-    fail("reasoning tokens exceed output tokens");
+  const usage = encodeUsage(resp.usage);
+  losses.push(...usage.losses);
   return {
     value: {
       responseId: resp.id,
@@ -785,21 +798,7 @@ export function encodeResponse(
       candidates: [
         { index: integer(0n), content: { role: "model", parts }, finishReason },
       ],
-      usageMetadata: {
-        promptTokenCount: integer(u.input_tokens),
-        candidatesTokenCount: integer(u.output_tokens - reasoning),
-        totalTokenCount: integer(u.input_tokens + u.output_tokens),
-        ...(u.input_tokens_details === undefined
-          ? {}
-          : {
-              cachedContentTokenCount: integer(
-                u.input_tokens_details.cached_tokens,
-              ),
-            }),
-        ...(u.output_tokens_details === undefined
-          ? {}
-          : { thoughtsTokenCount: integer(reasoning) }),
-      },
+      usageMetadata: usage.value,
     },
     losses,
   };

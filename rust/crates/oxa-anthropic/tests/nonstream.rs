@@ -130,6 +130,7 @@ fn tool_choice_named_requires_a_name() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -202,6 +203,7 @@ fn missing_max_tokens_defaults_to_4096_with_a_degraded_loss() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -232,6 +234,7 @@ fn single_text_message_renders_the_string_shorthand() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }],
         tools: None,
@@ -432,6 +435,7 @@ fn encodes_reasoning_effort_and_reports_unsigned_thinking_replay() {
                 thinking: "reasoning".to_string(),
                 signature: None,
                 native: Vec::new(),
+                kind: None,
             }],
         }],
         tools: None,
@@ -521,6 +525,7 @@ fn preserves_thinking_signature_and_optional_cache_usage() {
             thinking: "consider".to_string(),
             signature: Some("opaque-signature".to_string()),
             native: Vec::new(),
+            kind: None,
         }]
     );
     assert_eq!(
@@ -576,6 +581,7 @@ fn decodes_a_thinking_block_with_no_thinking_field_as_empty_text() {
             thinking: String::new(),
             signature: Some("sig_x".to_string()),
             native: Vec::new(),
+            kind: None,
         }]
     );
 }
@@ -589,6 +595,7 @@ fn empty_signature_is_treated_as_unsigned_on_encode() {
             thinking: "consider".to_string(),
             signature: Some(String::new()),
             native: Vec::new(),
+            kind: None,
         }],
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
@@ -652,6 +659,7 @@ fn test_grammar_format_loss_on_anthropic_encode() {
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
         }],
         tools: Some(vec![oxa_ir::Tool {

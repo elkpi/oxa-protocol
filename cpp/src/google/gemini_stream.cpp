@@ -1,4 +1,5 @@
 #include "oxa/google/gemini.hpp"
+#include "gemini_internal.hpp"
 
 #include <map>
 #include <optional>
@@ -459,14 +460,34 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         if (!started_ || !kind_.empty() || start->index != next_index_) {
             return oxa::invalid_argument("gemini: content_block_start out of grammar order");
         }
+        OXA_RETURN_IF_ERROR(
+            ir::validate_block_standard_fields(start->block, "events[" + std::to_string(ordinal) + "].block"));
         if (const auto* text = std::get_if<ir::TextBlock>(&start->block)) {
             kind_ = "text";
             signature_ = text->signature.value_or("");
             block_ = start->block;
+            for (auto& loss : ir::phase_omissions("events[" + std::to_string(ordinal) + "].block.phase", text->phase)) {
+                losses.push_back(std::move(loss));
+            }
+            if (!text->text.empty()) {
+                json::Value part = json::Value::object();
+                part.set("text", json::Value::string(text->text));
+                chunks.push_back(base_chunk(std::move(part)));
+            }
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&start->block)) {
             kind_ = "thinking";
             signature_ = thinking->signature.value_or("");
             block_ = start->block;
+            for (auto& loss :
+                 ir::thinking_kind_omissions("events[" + std::to_string(ordinal) + "].block.kind", thinking->kind)) {
+                losses.push_back(std::move(loss));
+            }
+            if (!thinking->thinking.empty()) {
+                json::Value part = json::Value::object();
+                part.set("text", json::Value::string(thinking->thinking));
+                part.set("thought", json::Value::boolean(true));
+                chunks.push_back(base_chunk(std::move(part)));
+            }
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&start->block)) {
             if (call->id.empty() || call->name.empty()) {
                 return oxa::invalid_argument(
@@ -594,33 +615,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 return oxa::invalid_argument("gemini: unsupported stop reason");
             }
             const ir::Usage& usage = terminal->usage;
-            OXA_ASSIGN_OR_RETURN(const std::int64_t total_tokens,
-                                 ir::derived_usage_total(usage.input_tokens,
-                                                         usage.output_tokens));
-            const std::int64_t reasoning =
-                usage.output_tokens_details.has_value()
-                    ? usage.output_tokens_details->reasoning_tokens
-                    : 0;
-            if (reasoning < 0) {
-                return oxa::invalid_argument(
-                    "gemini: reasoning tokens must be non-negative");
-            }
-            if (reasoning > usage.output_tokens) {
-                return oxa::invalid_argument(
-                    "gemini: reasoning tokens exceed output tokens");
-            }
-            json::Value usage_metadata = json::Value::object();
-            usage_metadata.set("promptTokenCount", json::Value::integer(usage.input_tokens));
-            usage_metadata.set("candidatesTokenCount",
-                               json::Value::integer(usage.output_tokens - reasoning));
-            usage_metadata.set("totalTokenCount", json::Value::integer(total_tokens));
-            if (usage.input_tokens_details.has_value()) {
-                usage_metadata.set("cachedContentTokenCount",
-                                   json::Value::integer(usage.input_tokens_details->cached_tokens));
-            }
-            if (usage.output_tokens_details.has_value()) {
-                usage_metadata.set("thoughtsTokenCount", json::Value::integer(reasoning));
-            }
+            OXA_ASSIGN_OR_RETURN(json::Value usage_metadata, encode_usage_metadata(usage, losses));
             json::Value candidate = json::Value::object();
             candidate.set("index", json::Value::integer(0));
             candidate.set("finishReason", json::Value::string(finish));

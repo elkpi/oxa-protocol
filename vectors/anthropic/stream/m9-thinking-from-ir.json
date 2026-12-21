@@ -10,7 +10,7 @@
     "specVersion": "0.2.0",
     "events": [
       { "type": "message_start", "id": "msg_think_from", "model": "claude-3-7-sonnet-20250219" },
-      { "type": "content_block_start", "index": 0, "block": { "type": "thinking", "thinking": "Thinking carefully.", "signature": "sig_abc" } },
+      { "type": "content_block_start", "index": 0, "block": { "type": "thinking", "thinking": "", "signature": "sig_abc" } },
       { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "text": "Thinking " } },
       { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "text": "carefully." } },
       { "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "sig_abc" } },

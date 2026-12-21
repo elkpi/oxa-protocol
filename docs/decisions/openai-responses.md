@@ -50,3 +50,12 @@ Responses face 覆盖请求/响应与流式转换，并承载 custom tools、app
 - 选定方案：非流式响应与流式最终 `MessageDelta` 携带 `Terminal` 伴随数据；Responses native `completed`/`requires_action`/`incomplete`/`failed`/`cancelled`/`budget_exceeded`/`refusal` 按可证实类别映射；目标无等价终态时输出 `response.status` loss，不写成功终态。
 - 规范落点：`spec/11` Extended terminal entries、`spec/01 §4.1`、`spec/20 §2.2`、`spec/21`。
 - 验证与发布：P1a 已合入 main，待协调发布。
+
+### Responses 标准响应成员（v4.2.0）
+
+- 日期：2026-12-20
+- 问题：`ReasoningItem.content[]`（`reasoning_text`）、消息项 `phase` 与 cache-write usage 是 Responses 标准成员，此前被当作未知字段或未建模字段报损，fail-closed 网关会拒绝合法响应。
+- 选定方案：IR 增加 `TextBlock.Phase`、`RefusalBlock.Phase`、`ThinkingBlock.Kind`（`summary`/`reasoning_text`）与 `InputTokensDetails.cache_write_tokens`/`cache_write_tokens_details`；Responses 非流式与流式保留 reasoning summary/content 顺序与独立索引、message phase 状态机（added/done/terminal 校验、晚到与未知 phase 报损）以及 cache-write usage；跨 face 对 phase/kind/cache-write 按目标能力报损：无对应载体的目标按 `unmapped-field` 报损，Jev 的 `ThinkingBlock` 为整块 `unsupported-semantic`，无输入明细载体的目标对 `input_tokens_details` 整体报损并覆盖其中的 cache-write 成员；Chat Completions 映射 `cache_write_tokens` 而仅对 TTL 明细报损；`ValidateBlockStandardFields`/`ValidateUsage` 统一校验嵌套块与 usage 形状和计数。
+- 放弃方案：把 `content[]` 视为 `summary[]` 的无损重复而丢弃；把 `phase` 当未知扩展字段；整体忽略 usage 报损以放行未知 usage 成员。
+- 规范落点：`spec/01 §3.4/§4.2`、`spec/11 N-R-13/N-R-13a/N-R-13b`、`spec/20 N-S-11`、`spec/21`。
+- 验证与发布：v4.2.0（Go/TypeScript/Rust 已落地，Python/C++ 分批跟进）。

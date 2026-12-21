@@ -556,6 +556,7 @@ impl SignatureGate {
 /// Observes successful decoder batches and publishes bindings at
 /// `content_block_stop` only (spec/20 §2.6). The IR grammar keeps one block
 /// open at a time, so one pending record suffices.
+#[derive(Clone)]
 pub struct SignatureCollector {
     origin: SignatureOrigin,
     pending: Option<SignatureBinding>,

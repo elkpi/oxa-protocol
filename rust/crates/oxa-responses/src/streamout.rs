@@ -1,7 +1,7 @@
 //! OpenAI Responses streaming encoder: converts IR events into Responses streaming events (IR → face).
 
 use oxa_ir::{
-    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory, Usage,
+    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory,
     terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 
@@ -18,12 +18,12 @@ use crate::types::{
     EVENT_TYPE_RESPONSE_OUTPUT_TEXT_DELTA, EVENT_TYPE_RESPONSE_OUTPUT_TEXT_DONE,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED,
     EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE,
-    EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA, ErrorWire,
-    INCOMPLETE_REASON_MAX_OUTPUT_TOKENS, ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_FUNCTION_CALL,
-    ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING, IncompleteWire, InputTokenDetailsWire, OBJECT_RESPONSE,
-    OutputItem, OutputPart, OutputTokenDetailsWire, OutputValue, PART_TYPE_OUTPUT_TEXT,
-    ROLE_ASSISTANT, Response, STATUS_COMPLETED, STATUS_FAILED, STATUS_IN_PROGRESS,
-    STATUS_INCOMPLETE, StreamEvent, UsageWire,
+    EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA, EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA,
+    EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE, ErrorWire, INCOMPLETE_REASON_MAX_OUTPUT_TOKENS,
+    ITEM_TYPE_CUSTOM_TOOL_CALL, ITEM_TYPE_FUNCTION_CALL, ITEM_TYPE_MESSAGE, ITEM_TYPE_REASONING,
+    IncompleteWire, OBJECT_RESPONSE, OutputItem, OutputPart, OutputValue, PART_TYPE_OUTPUT_TEXT,
+    PART_TYPE_REASONING_TEXT, ROLE_ASSISTANT, Response, STATUS_COMPLETED, STATUS_FAILED,
+    STATUS_IN_PROGRESS, STATUS_INCOMPLETE, StreamEvent,
 };
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -44,8 +44,11 @@ struct StreamOutputItem {
     kind: StreamOutputItemKind,
     id: String,
     output_index: i64,
+    summary: Vec<OutputPart>,
     content: Vec<OutputPart>,
+    next_summary_index: i64,
     next_content_index: i64,
+    phase: String,
     call_id: String,
     name: String,
     namespace: String,
@@ -62,6 +65,7 @@ struct StreamEncodeBlock {
     tool_input: String,
     fragments: Vec<String>,
     citation_loss_seen: bool,
+    reasoning_content: bool,
 }
 
 /// Incrementally converts an IR event stream into OpenAI Responses streaming events.
@@ -89,36 +93,6 @@ pub struct StreamEncoder {
     part_signature_reported: bool,
     part_signature_delta_seen: bool,
     tool_calls: usize,
-}
-
-// Recomputes the terminal usage.total_tokens; a value outside int64 is
-// structural (spec/11 §5).
-fn terminal_total(usage: &Usage) -> Result<i64, Error> {
-    if usage.input_tokens < 0 || usage.output_tokens < 0 {
-        return Err(Error::new(
-            "responses: usage tokens must be non-negative integers",
-        ));
-    }
-    if usage
-        .input_tokens_details
-        .is_some_and(|details| details.cached_tokens < 0)
-    {
-        return Err(Error::new(
-            "responses: usage.input_tokens_details.cached_tokens must be a non-negative integer",
-        ));
-    }
-    if usage
-        .output_tokens_details
-        .is_some_and(|details| details.reasoning_tokens < 0)
-    {
-        return Err(Error::new(
-            "responses: usage.output_tokens_details.reasoning_tokens must be a non-negative integer",
-        ));
-    }
-    usage
-        .input_tokens
-        .checked_add(usage.output_tokens)
-        .ok_or_else(|| Error::new("responses: derived total_tokens exceeds int64"))
 }
 
 impl StreamEncoder {
@@ -209,6 +183,8 @@ impl StreamEncoder {
                         index, self.next_block_index
                     )));
                 }
+                oxa_ir::validate_block_standard_fields(block, &format!("events[{ordinal}].block"))
+                    .map_err(|error| Error::new(format!("responses: {error}")))?;
                 self.next_block_index += 1;
                 self.part_signature_reported = false;
                 self.part_signature_delta_seen = false;
@@ -217,10 +193,16 @@ impl StreamEncoder {
                         text,
                         citations,
                         signature,
+                        phase,
                         ..
                     } => {
-                        let (events, mut losses) =
-                            self.start_text_block(*index, text, citations.as_deref(), ordinal)?;
+                        let (events, mut losses) = self.start_text_block(
+                            *index,
+                            text,
+                            citations.as_deref(),
+                            phase.as_deref().unwrap_or(""),
+                            ordinal,
+                        )?;
                         if signature.as_ref().is_some_and(|s| !s.is_empty()) {
                             self.part_signature_reported = true;
                             losses.push(loss(format!("events[{ordinal}].block"), "signature", LossReason::UnmappedField, "Responses carries no signature on message content parts or function_call items"));
@@ -250,6 +232,7 @@ impl StreamEncoder {
                             tool_input: String::new(),
                             fragments: Vec::new(),
                             citation_loss_seen: false,
+                            reasoning_content: false,
                         });
                         let l = loss(
                             format!("events[{ordinal}].block"),
@@ -262,8 +245,15 @@ impl StreamEncoder {
                     Block::Thinking {
                         thinking,
                         signature,
+                        kind,
                         ..
-                    } => self.start_thinking_block(*index, thinking, signature.as_deref(), ordinal),
+                    } => self.start_thinking_block(
+                        *index,
+                        thinking,
+                        signature.as_deref(),
+                        kind.as_deref(),
+                        ordinal,
+                    ),
                     Block::ToolUse {
                         id,
                         name,
@@ -383,10 +373,14 @@ impl StreamEncoder {
                                 ));
                             }
                             active_block.text.push_str(text);
+                            let event_type = if active_block.reasoning_content {
+                                EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA
+                            } else {
+                                EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA
+                            };
                             Ok((
                                 vec![StreamEvent {
-                                    kind: EVENT_TYPE_RESPONSE_REASONING_SUMMARY_TEXT_DELTA
-                                        .to_string(),
+                                    kind: event_type.to_string(),
                                     item_id: Some(active_item.id.clone()),
                                     output_index: Some(active_item.output_index),
                                     content_index: Some(active_block.content_index),
@@ -582,6 +576,7 @@ impl StreamEncoder {
         index: i64,
         text: &str,
         citations: Option<&[oxa_ir::TextCitation]>,
+        phase: &str,
         ordinal: usize,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         let mut out = Vec::new();
@@ -600,7 +595,11 @@ impl StreamEncoder {
         }
         if let Some(active) = &self.active_item {
             match active.kind {
-                StreamOutputItemKind::Message => {}
+                StreamOutputItemKind::Message => {
+                    if active.phase != phase {
+                        out.push(self.close_message_item());
+                    }
+                }
                 StreamOutputItemKind::Reasoning => out.push(self.close_reasoning_item()),
                 StreamOutputItemKind::FunctionCall
                 | StreamOutputItemKind::CustomToolCall
@@ -616,7 +615,7 @@ impl StreamEncoder {
             }
         }
         if self.active_item.is_none() {
-            let (item, added) = self.open_message_item();
+            let (item, added) = self.open_message_item(phase);
             self.active_item = Some(item);
             out.push(added);
         }
@@ -638,6 +637,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen,
+            reasoning_content: false,
         });
         out.push(StreamEvent {
             kind: EVENT_TYPE_RESPONSE_CONTENT_PART_ADDED.to_string(),
@@ -655,6 +655,7 @@ impl StreamEncoder {
         index: i64,
         thinking: &str,
         signature: Option<&str>,
+        kind: Option<&str>,
         ordinal: usize,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         let mut out = Vec::new();
@@ -683,15 +684,45 @@ impl StreamEncoder {
             out.push(added);
         }
         let active = self.active_item.as_mut().expect("reasoning item active");
-        let content_index = active.next_content_index;
-        active.next_content_index += 1;
-        let part = OutputPart {
-            kind: PART_TYPE_OUTPUT_TEXT.to_string(),
-            text: thinking.to_string(),
-            annotations: Vec::new(),
-            ..Default::default()
+        let reasoning_content = kind == Some(oxa_ir::THINKING_KIND_REASONING_TEXT);
+        let (content_index, part_added) = if reasoning_content {
+            let content_index = active.next_content_index;
+            active.next_content_index += 1;
+            let part = OutputPart {
+                kind: PART_TYPE_REASONING_TEXT.to_string(),
+                text: thinking.to_string(),
+                ..Default::default()
+            };
+            active.content.push(part.clone());
+            let part_added = StreamEvent {
+                kind: EVENT_TYPE_RESPONSE_CONTENT_PART_ADDED.to_string(),
+                item_id: Some(active.id.clone()),
+                output_index: Some(active.output_index),
+                content_index: Some(content_index),
+                part: Some(part.clone()),
+                ..Default::default()
+            };
+            (content_index, part_added)
+        } else {
+            let content_index = active.next_summary_index;
+            active.next_summary_index += 1;
+            let part = OutputPart {
+                kind: PART_TYPE_OUTPUT_TEXT.to_string(),
+                text: thinking.to_string(),
+                annotations: Vec::new(),
+                ..Default::default()
+            };
+            active.summary.push(part.clone());
+            let part_added = StreamEvent {
+                kind: EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED.to_string(),
+                item_id: Some(active.id.clone()),
+                output_index: Some(active.output_index),
+                content_index: Some(content_index),
+                part: Some(part.clone()),
+                ..Default::default()
+            };
+            (content_index, part_added)
         };
-        active.content.push(part.clone());
         self.active_block = Some(StreamEncodeBlock {
             index,
             kind: StreamOutputItemKind::Reasoning,
@@ -700,15 +731,9 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content,
         });
-        out.push(StreamEvent {
-            kind: EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_ADDED.to_string(),
-            item_id: Some(active.id.clone()),
-            output_index: Some(active.output_index),
-            content_index: Some(content_index),
-            part: Some(part),
-            ..Default::default()
-        });
+        out.push(part_added);
         let losses = if signature.is_some_and(|signature| !signature.is_empty()) {
             self.part_signature_reported = true;
             vec![loss(
@@ -764,6 +789,7 @@ impl StreamEncoder {
             tool_input: input.to_string(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         out.push(added);
         Ok((out, Vec::new()))
@@ -823,13 +849,40 @@ impl StreamEncoder {
         let content_index = usize::try_from(block.content_index)
             .map_err(|_| Error::new("responses: negative reasoning content index"))?;
         let active_item = self.active_item.as_mut().expect("reasoning item");
-        active_item.content[content_index].text = block.text;
-        let part = active_item.content[content_index].clone();
-        let item_id = active_item.id.clone();
-        let output_index = active_item.output_index;
         // The shared reasoning item stays open across consecutive thinking
         // blocks; close_reasoning_item emits output_item.done at the next
         // non-thinking block or at MessageDelta.
+        if block.reasoning_content {
+            active_item.content[content_index].text = block.text.clone();
+            let part = active_item.content[content_index].clone();
+            let item_id = active_item.id.clone();
+            let output_index = active_item.output_index;
+            return Ok((
+                vec![
+                    StreamEvent {
+                        kind: EVENT_TYPE_RESPONSE_REASONING_TEXT_DONE.to_string(),
+                        item_id: Some(item_id.clone()),
+                        output_index: Some(output_index),
+                        content_index: Some(block.content_index),
+                        text: Some(block.text),
+                        ..Default::default()
+                    },
+                    StreamEvent {
+                        kind: EVENT_TYPE_RESPONSE_CONTENT_PART_DONE.to_string(),
+                        item_id: Some(item_id),
+                        output_index: Some(output_index),
+                        content_index: Some(block.content_index),
+                        part: Some(part),
+                        ..Default::default()
+                    },
+                ],
+                Vec::new(),
+            ));
+        }
+        active_item.summary[content_index].text = block.text;
+        let part = active_item.summary[content_index].clone();
+        let item_id = active_item.id.clone();
+        let output_index = active_item.output_index;
         Ok((
             vec![StreamEvent {
                 kind: EVENT_TYPE_RESPONSE_REASONING_SUMMARY_PART_DONE.to_string(),
@@ -887,8 +940,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::CustomToolCall,
             id: item_id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: id.to_string(),
             name: raw_name.to_string(),
             namespace: namespace.to_string(),
@@ -904,6 +960,7 @@ impl StreamEncoder {
             tool_input: input.to_string(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         out.push(StreamEvent {
             kind: EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED.to_string(),
@@ -1083,8 +1140,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::ApplyPatchCall,
             id: item_id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: id.clone(),
             name: String::new(),
             namespace: String::new(),
@@ -1100,6 +1160,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         self.active_apply_patch_call = Some(block.clone());
         self.tool_calls += 1;
@@ -1198,8 +1259,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::ApplyPatchResult,
             id: item_id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: tool_use_id.clone(),
             name: String::new(),
             namespace: String::new(),
@@ -1215,6 +1279,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         self.active_apply_patch_result = Some(block.clone());
         let status_str = match status {
@@ -1278,7 +1343,7 @@ impl StreamEncoder {
         Ok((out, Vec::new()))
     }
 
-    fn open_message_item(&mut self) -> (StreamOutputItem, StreamEvent) {
+    fn open_message_item(&mut self, phase: &str) -> (StreamOutputItem, StreamEvent) {
         let id = stream_generated_item_id("msg", self.next_message_item);
         self.next_message_item += 1;
         let output_index = self.next_output_index;
@@ -1287,8 +1352,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::Message,
             id: id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: phase.to_string(),
             call_id: String::new(),
             name: String::new(),
             namespace: String::new(),
@@ -1304,6 +1372,7 @@ impl StreamEncoder {
                 kind: ITEM_TYPE_MESSAGE.to_string(),
                 status: STATUS_IN_PROGRESS.to_string(),
                 role: ROLE_ASSISTANT.to_string(),
+                phase: crate::standard_fields::phase_ptr(phase),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1335,8 +1404,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::FunctionCall,
             id: id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: call_id.to_string(),
             name: raw_name.to_string(),
             namespace: namespace.to_string(),
@@ -1375,8 +1447,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::Reasoning,
             id: id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: String::new(),
             name: String::new(),
             namespace: String::new(),
@@ -1407,7 +1482,8 @@ impl StreamEncoder {
             id: item.id,
             kind: ITEM_TYPE_REASONING.to_string(),
             status: STATUS_COMPLETED.to_string(),
-            summary: item.content,
+            summary: item.summary,
+            content: item.content,
             encrypted_content: item.encrypted_content,
             ..Default::default()
         };
@@ -1432,6 +1508,7 @@ impl StreamEncoder {
             status: STATUS_COMPLETED.to_string(),
             role: ROLE_ASSISTANT.to_string(),
             content: item.content,
+            phase: crate::standard_fields::phase_ptr(&item.phase),
             ..Default::default()
         };
         let event = StreamEvent {
@@ -1455,27 +1532,13 @@ impl StreamEncoder {
         else {
             return Err(Error::new("expected MessageDelta"));
         };
-        let total_tokens = terminal_total(usage)?;
+        let usage = crate::standard_fields::encode_usage(usage)?;
         let mut response = Response {
             id: self.id.clone(),
             object: OBJECT_RESPONSE.to_string(),
             model: self.model.clone(),
             output: Vec::new(),
-            usage: Some(UsageWire {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                total_tokens,
-                input_token_details: usage.input_tokens_details.map(|details| {
-                    InputTokenDetailsWire {
-                        cached_tokens: details.cached_tokens,
-                    }
-                }),
-                output_token_details: usage.output_tokens_details.map(|details| {
-                    OutputTokenDetailsWire {
-                        reasoning_tokens: details.reasoning_tokens,
-                    }
-                }),
-            }),
+            usage: Some(usage),
             ..Default::default()
         };
         if let Some(terminal) = terminal {
@@ -1620,6 +1683,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         Ok((out, Vec::new()))
     }
@@ -1665,8 +1729,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::Compaction,
             id: wire_item.id.clone(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: String::new(),
             name: String::new(),
             namespace: String::new(),
@@ -1682,6 +1749,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         out.push(StreamEvent {
             kind: EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED.to_string(),
@@ -1756,8 +1824,11 @@ impl StreamEncoder {
             kind: StreamOutputItemKind::WebSearchCall,
             id: id.to_string(),
             output_index,
+            summary: Vec::new(),
             content: Vec::new(),
+            next_summary_index: 0,
             next_content_index: 0,
+            phase: String::new(),
             call_id: String::new(),
             name: String::new(),
             namespace: String::new(),
@@ -1773,6 +1844,7 @@ impl StreamEncoder {
             tool_input: String::new(),
             fragments: Vec::new(),
             citation_loss_seen: false,
+            reasoning_content: false,
         });
         out.push(StreamEvent {
             kind: EVENT_TYPE_RESPONSE_OUTPUT_ITEM_ADDED.to_string(),

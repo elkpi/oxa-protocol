@@ -645,6 +645,7 @@ pub(crate) fn decode_content(
                 citations: None,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             }],
             Vec::new(),
         )),
@@ -711,6 +712,7 @@ pub(crate) fn decode_block(
                 citations,
                 native: Vec::new(),
                 signature: None,
+                phase: None,
             });
         }
         BLOCK_TYPE_REDACTED_THINKING => {
@@ -732,6 +734,7 @@ pub(crate) fn decode_block(
                 thinking: wire.thinking.clone().unwrap_or_default(),
                 signature: wire.signature.clone(),
                 native: Vec::new(),
+                kind: None,
             });
         }
         BLOCK_TYPE_IMAGE => {

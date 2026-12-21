@@ -83,9 +83,11 @@ JSON 字符串、转入 `Request.Native` 或回放到目标协议。需要检查
 | `input` (string) | one user message, one text block | N-R-2 |
 | `input[role=system/developer]` | `Request.System[]`, after instructions, in shared wire order | N-R-1; one `degraded` loss per developer item because IR cannot retain the role distinction |
 | `input[role=user/assistant].content` | `Messages[].Content` blocks | N-R-3 |
+| `input[role=user/assistant].phase` | `TextBlock.Phase` / `RefusalBlock.Phase` | N-R-13a (since 4.2.0); `commentary` and `final_answer` are carried; absent or `null` means no phase; unknown values record one `unmapped-value` loss at `input[i].phase`; non-strings are structural errors |
 | `input[type=function_call]` (consecutive run, incl. adjacent assistant message items) | one assistant message; `ToolUseBlock`s after any text blocks | N-R-5 |
 | `input[type=function_call_output]` (consecutive run) | one user message of `ToolResultBlock`s | N-R-6 |
 | `input[type=reasoning].summary[]` | assistant `ThinkingBlock`s | N-R-13; accepts `summary_text` and legacy `output_text` in encounter order |
+| `input[type=reasoning].content[]` | assistant `ThinkingBlock{Kind: "reasoning_text"}` | N-R-13 (since 4.2.0); accepts `reasoning_text`; summary blocks remain untagged and precede content blocks in the canonical IR order |
 | `input[type=message\|function_call\|function_call_output\|reasoning\|custom_tool_call\|custom_tool_call_output].id` and the same members on `output[]` and streamed output items | — | protocol item identity the IR does not carry; recognized and dropped with no loss (N-R-13) |
 | `input[type=message\|function_call\|function_call_output\|reasoning\|custom_tool_call\|custom_tool_call_output].status` and the same members on `output[]` and streamed output items | — | protocol item lifecycle state the IR does not carry; recognized and dropped with no loss (N-R-13) |
 | `input[type=web_search_call]` | assistant `WebSearchCallBlock` | N-R-16; joined to the surrounding assistant run and ordered with tool calls |
@@ -135,7 +137,9 @@ always renders as a string.
 | RE field | IR destination | Notes |
 |---|---|---|
 | `output[type=message].content[type=output_text].text` | `Response.Content` text blocks | N-R-3 |
-| `output[type=reasoning].summary[]` | `ThinkingBlock.Thinking` | N-R-13 (since 2.0); one block per summary text part. Non-empty `encrypted_content` is an `EncryptedContentBlock` (since 2.5.2) |
+| `output[type=message].phase` | `TextBlock.Phase` / `RefusalBlock.Phase` | N-R-13a (since 4.2.0); `commentary` and `final_answer` map 1:1; absent or `null` means no phase; unknown values record one `unmapped-value` loss at `output[i].phase`; non-strings are structural errors |
+| `output[type=reasoning].summary[]` | `ThinkingBlock.Thinking` | N-R-13 (since 2.0); one block per summary text part; summary blocks leave `Kind` absent |
+| `output[type=reasoning].content[]` | `ThinkingBlock{Kind: "reasoning_text"}` | N-R-13 (since 4.2.0); `reasoning_text` parts map in encounter order after the item's summary blocks; unknown part types records one `unsupported-semantic` loss per part at `output[i].content[j]`; unknown part properties remain `unmapped-field`. Non-empty `encrypted_content` is an `EncryptedContentBlock` (since 2.5.2) after summary and content blocks |
 | `output[type=function_call]` | `ToolUseBlock`s after the text blocks | N-R-5 |
 | `output[type=web_search_call]` | `WebSearchCallBlock` after the text blocks | N-R-16; `id` and `status` are semantic for this item, not envelope defaults |
 | `output[type=compaction]` | `CompactionItemBlock` before thinking and text | N-R-22; ciphertext stays opaque; does not change `stop_reason` |
@@ -146,19 +150,22 @@ always renders as a string.
 | `usage.input_tokens` | `Usage.InputTokens` | |
 | `usage.output_tokens` | `Usage.OutputTokens` | |
 | `usage.input_tokens_details.cached_tokens` | `Usage.InputTokensDetails.CachedTokens` | 1:1 (since 2.0) |
+| `usage.input_tokens_details.cache_write_tokens` | `Usage.InputTokensDetails.CacheWriteTokens` | 1:1 (since 4.2.0); explicit zero preserved as non-nil |
+| `usage.input_tokens_details.cache_write_tokens_details` | `Usage.InputTokensDetails.CacheWriteTokensDetails` | 1:1 (since 4.2.0); `ttl_30m_tokens` and `ttl_12h_tokens` are independent optional non-negative counts |
 | `usage.output_tokens_details.reasoning_tokens` | `Usage.OutputTokensDetails.ReasoningTokens` | 1:1 (since 2.0) |
 | `usage.total_tokens` | — | DERIVED, exempt (recomputed on encode) |
 | `usage` absent | zero usage | ENVELOPE-exempt, no loss |
 | `object`, `output[].id`, `output[].status`, `output[].role` | — | ENVELOPE, exempt |
 | empty `annotations` | — | ENVELOPE, exempt; non-empty `annotations` map to TextBlock.Citations (N-R-18, since 2.5.0) |
-| output content `type` ≠ `output_text` | — | unsupported-semantic loss |
+| output message content `type` ≠ `output_text` | — | unsupported-semantic loss |
 
 **Usage detail member names.** The Responses schema spells the usage detail
 members `input_tokens_details` and `output_tokens_details`. Earlier revisions
 of this mapping named them `input_token_details` and `output_token_details`,
 which the protocol does not define. A decoder accepts both spellings and maps
-either to the same IR fields, so a caller that sends the earlier spelling keeps
-working. An encoder emits the protocol's spelling. A `null` member is absent;
+either to the same IR fields, including the cache-write members, so a caller
+that sends the earlier spelling keeps working. An encoder emits the protocol's
+spelling. A `null` member is absent;
 a member that is not an object, or a detail value that is not an integer, is a
 structural error; two non-null spellings for the same detail are a structural
 error. `input_tokens_details` takes precedence only when the earlier spelling
@@ -166,7 +173,12 @@ is absent or null. A present detail object MUST carry its IR-known count
 (`cached_tokens` or `reasoning_tokens`) as a non-negative integer; a missing
 count is a structural error and is never synthesized as zero. An explicit
 zero is preserved as an IR zero detail, which is distinct from an absent
-detail ([01 §4.2](01-intermediate-representation.md#42-usage)). A `null`
+detail ([01 §4.2](01-intermediate-representation.md#42-usage)). The optional
+`cache_write_tokens` and `cache_write_tokens_details` members follow the same
+non-negative integer rule; a present detail breakdown must be an object, its
+TTL members are independently optional, and unknown members inside the
+modeled object are audited with `unmapped-field`. A `null` cache-write member
+is absent. A `null`
 `usage` member is absent and yields zero usage, not a structural error. Within a
 present usage object, omitted `input_tokens` or `output_tokens` defaults to zero;
 a present value, including `null`, MUST be a non-negative signed int64 integer.
@@ -180,14 +192,15 @@ loss at its source path:
 | Position | Members |
 |---|---|
 | response | `service_tier` |
-| `usage.input_tokens_details` | `cache_write_tokens`, `cache_write_tokens_details` |
 
-`usage.input_tokens_details.cached_tokens` and
+`usage.input_tokens_details.cached_tokens`,
+`usage.input_tokens_details.cache_write_tokens`,
+`usage.input_tokens_details.cache_write_tokens_details`, and
 `usage.output_tokens_details.reasoning_tokens` are mapped and are not in this
 list. Every other unmodeled response member, including a member the protocol
 adds later, reports `unmapped-field`. This includes extra members under the
-legacy `usage.input_token_details` spelling: only the protocol spelling has
-the standard-member classification listed above.
+legacy `usage.input_token_details` spelling: the known detail counts map under
+either spelling, but unknown members stay `unmapped-field`.
 
 `status` mapping (N-R-11): a non-null `error` member present or `status`
 `"failed"` → IR `other` plus an unsupported-semantic loss naming the error,
@@ -310,10 +323,11 @@ Each rule has a stable ID usable as a vector tag.
 - **N-R-2 (input string shorthand).** A string `input` converts to one
   IR user message with one text block. On encode, the string shorthand is
   rendered exactly when the IR conversation is one user message whose
-  content is exactly one text block AND there is no system content
-  (`instructions` would force the array form); every other conversation,
-  including one whose single user message has multiple text blocks, renders
-  as an item array. A user or assistant message whose decoded content is empty
+  content is exactly one text block, that text block carries no `Phase`
+  (N-R-13a), AND there is no system content (`instructions` would force the
+  array form); every other conversation, including one whose single user
+  message has multiple text blocks or a phased text block, renders as an item
+  array. A user or assistant message whose decoded content is empty
   MUST carry a single empty `TextBlock` (spec/01 §3.3).
 - **N-R-3 (content normalization).** String item content becomes one IR
   `TextBlock`. A parts array becomes one block per part (`input_text` and
@@ -356,6 +370,9 @@ Each rule has a stable ID usable as a vector tag.
   result's text blocks; non-text result content is an
   unsupported-semantic loss, and a true `IsError` records an
   unmapped-field loss (function_call_output items have no error marker).
+  A valid non-empty `TextBlock.Phase` in nested result content has no
+  `function_call_output` carrier and records one `unmapped-field` loss at the
+  block's `.phase` path; an invalid phase is a structural error.
 - **N-R-7 (parameter mapping and the stop-sequences loss).**
   `temperature` and `top_p` map 1:1. `max_output_tokens` ⇄
   `Params.MaxTokens` is a NAME mapping only and is loss-free in both
@@ -438,6 +455,71 @@ Each rule has a stable ID usable as a vector tag.
   maps 1:1 to `Params.ReasoningEffort` (`minimal`, `low`, `medium`, `high`,
   `xhigh`, `max`); other request `reasoning` properties (such as `summary`
   preference) are dropped with `unmapped-field` losses.
+  Since 4.2.0 both request and response `input[type=reasoning]` /
+  `output[type=reasoning]` also accept `content[]` `reasoning_text` parts
+  (`ReasoningTextContent`). Their text converts to
+  `ThinkingBlock{Kind: "reasoning_text"}` in encounter order, after the
+  item's summary blocks and before a non-empty `encrypted_content` block;
+  summary blocks leave `Kind` absent. An unknown or absent `content[]` part
+  type skips that part and records exactly one `unsupported-semantic` loss
+  at `output[i].content[j]` (or `input[i].content[j]`) with field `type`;
+  its children are covered by that whole-part loss. Unknown properties on a
+  recognized `reasoning_text` part follow the raw-field audit policy
+  (`unmapped-field`). A non-empty array of unsupported parts records only
+  the per-part losses, not an additional empty-reasoning loss; an empty
+  `content[]` is absent. A reasoning item records the existing item-level
+  `unsupported-semantic` loss only when it has no summary part, no content
+  part, and no non-empty `encrypted_content`. On encode,
+  `ThinkingBlock.Kind` `reasoning_text` renders as a `content[]` part of
+  type `reasoning_text` (with only `type` and `text`), while absent or
+  explicit `summary` renders as a summary part as before; an unknown Kind is
+  a structural error on every face encoder. A non-Responses face whose
+  reasoning channel has no summary/content distinction carries the text
+  normally and records one `unmapped-field` loss at the block's `.kind` path
+  when `Kind` is valid and non-empty.
+- **N-R-13a (message item phase, since 4.2.0).** A request or response
+  message item may carry `phase`, a nullable string with values `commentary`
+  or `final_answer`. On decode, a recognized non-null value is carried as
+  `TextBlock.Phase` / `RefusalBlock.Phase` on every content block derived
+  from that message item; an absent or `null` phase means no phase and
+  records no loss. An unknown string value is dropped and records one
+  `unmapped-value` loss at `input[i].phase` / `output[i].phase`; any other
+  JSON type is a structural error. On request decode, a known phase on a
+  system/developer message item has no system-block carrier and records one
+  `unmapped-field` loss at `input[i].phase`. An empty user message
+  synthesizes its default empty text block before phase placement, so that
+  block carries a recognized phase. A recognized phase on a request or
+  output message item whose decoded content contains no text or refusal
+  block has no IR carrier and records one `unmapped-field` loss at the
+  message's `.phase` path (`input[i].phase` / `output[i].phase`). On encode,
+  contiguous text/refusal blocks with the same phase render in one message
+  item; a phase change starts a new message item. Response message items get
+  deterministic ids (`msg_abc123`, `msg_abc456`, ...) when more than one
+  message item is rendered. An IR block with an invalid non-empty phase is a
+  structural error on every face encoder. A non-Responses face has no
+  message-phase field and records one `unmapped-field` loss at the block's
+  `.phase` path when the value is valid and non-empty. Streaming phase
+  handling is specified in spec/20 §4 and N-S-11.
+- **N-R-13b (cache-write usage details, since 4.2.0).**
+  `usage.input_tokens_details.cache_write_tokens` and
+  `usage.input_tokens_details.cache_write_tokens_details`
+  (`ttl_30m_tokens`, `ttl_12h_tokens`) map 1:1 to
+  `Usage.InputTokensDetails.CacheWriteTokens` and
+  `CacheWriteTokensDetails` under both detail spellings. Each present count
+  is a non-negative signed int64; an explicit zero is preserved as non-nil
+  and distinct from absence. A present details object must be an object;
+  either TTL member is independently optional; unknown members inside the
+  modeled details object record `unmapped-field`. They are mapped, not
+  standard-unmapped. On encode, the protocol spelling is emitted and
+  `cached_tokens` remains required whenever cache-write detail fields are
+  present; a negative count or a detail object with cache-write members but
+  no `cached_tokens` is a structural error. Chat Completions maps
+  `cache_write_tokens` 1:1 and omits `cache_write_tokens_details` with one
+  `unmapped-field` loss; a face with no equivalent usage detail member omits
+  each present cache-write member and records one `unmapped-field` loss at
+  `usage.input_tokens_details.cache_write_tokens` or
+  `usage.input_tokens_details.cache_write_tokens_details`. These rules
+  apply to non-streaming responses and terminal stream usage alike.
 - **N-R-14 (text format mapping).** `text.format` maps 1:1 to
   `Params.ResponseFormat` (since 2.1). `type: "text"` maps to text variant;
   `type: "json_object"` maps to json_object variant; `type: "json_schema"`
@@ -610,10 +692,14 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `tool_choice` unsupported forms | unsupported-semantic | both | see N-R-9 |
 | `params.stop_sequences` | unmapped-field | IR → request | Responses has no stop-sequences parameter; one loss when non-empty |
 | `output[i]` `type` other than `message`, `function_call`, `reasoning` | unsupported-semantic | response → IR | one loss per item |
-| output content `type` ≠ `output_text` | unsupported-semantic | response → IR | part has no IR equivalent |
+| output message content `type` ≠ `output_text` | unsupported-semantic | response → IR | part has no IR equivalent |
 | `text.citations` (cross-face: anthropic → responses) | unsupported-semantic | IR → response | anthropic text citations; the target face cannot preserve source locations and replay metadata (N-R-18, N-AN-18) |
 | non-empty `summary[i].annotations` on a recognized reasoning part | unmapped-field | request/response → IR | one loss at the annotations path; empty annotations remain exempt (N-R-13) |
 | reasoning `summary[i].type` unknown or absent | unsupported-semantic | request/response → IR | one whole-part loss at the part path with field `type`; no empty ThinkingBlock or additional empty-summary loss (N-R-13) |
+| reasoning `content[i].type` unknown or absent | unsupported-semantic | request/response → IR | one whole-part loss at the part path with field `type`; no empty ThinkingBlock or additional empty-reasoning loss (N-R-13) |
+| message item `phase` unknown string | unmapped-value | request/response → IR | dropped; content still converts (N-R-13a) |
+| message item `phase` on system/developer request content | unmapped-field | request → IR | no system-block carrier (N-R-13a) |
+| message phase / reasoning kind / cache-write usage on a non-Responses target | unmapped-field | IR → other faces | one loss per present block field/member with no target representation (N-R-13, N-R-13a, N-R-13b) |
 | `incomplete_details.reason` ≠ `max_output_tokens` | unmapped-value | response → IR | maps to IR `other` |
 | `error` / `status: "failed"` | unsupported-semantic | response → IR | maps to IR `other`; loss names the error code |
 | `stop_sequence` value | unmapped-value | IR → response | Responses status carries no stop-sequence identity |

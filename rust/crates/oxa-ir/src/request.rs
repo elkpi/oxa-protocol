@@ -102,6 +102,42 @@ pub struct TextCitation {
     pub value: String,
 }
 
+/// Reports whether a block-level `phase`/`kind` member is present: `None` and
+/// the empty string are both absent, matching the `omitempty` wire shape.
+fn is_absent_string(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(str::is_empty)
+}
+
+/// Deserializes an optional message phase, normalizing the empty string to an
+/// absent phase and rejecting unknown values (spec/11 N-R-13a).
+fn deserialize_message_phase<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None | Some("") => Ok(None),
+        Some(phase) if crate::standard_fields::valid_message_phase(phase) => Ok(Some(phase.into())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "ir: unknown message phase {other:?}"
+        ))),
+    }
+}
+
+/// Deserializes an optional thinking kind, normalizing the empty string to an
+/// absent kind and rejecting unknown values (spec/11 N-R-13a).
+fn deserialize_thinking_kind<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None | Some("") => Ok(None),
+        Some(kind) if crate::standard_fields::valid_thinking_kind(kind) => Ok(Some(kind.into())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "ir: unknown thinking kind {other:?}"
+        ))),
+    }
+}
+
 /// A content block (spec/01 §3.4). Sealed; includes the Spec 2.0 thinking variant.
 /// `ToolUseBlock::input` is opaque raw JSON text (INV-1): it is a plain
 /// string and is never parsed or re-serialized by any conversion path.
@@ -180,6 +216,13 @@ pub enum Block {
         logprobs: Option<String>,
         #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
+        #[serde(
+            rename = "phase",
+            default,
+            skip_serializing_if = "is_absent_string",
+            deserialize_with = "deserialize_message_phase"
+        )]
+        phase: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -189,6 +232,13 @@ pub enum Block {
         thinking: String,
         #[serde(rename = "signature", default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
+        #[serde(
+            rename = "kind",
+            default,
+            skip_serializing_if = "is_absent_string",
+            deserialize_with = "deserialize_thinking_kind"
+        )]
+        kind: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -369,6 +419,13 @@ pub enum Block {
         refusal: String,
         #[serde(rename = "category", default, skip_serializing_if = "Option::is_none")]
         category: Option<String>,
+        #[serde(
+            rename = "phase",
+            default,
+            skip_serializing_if = "is_absent_string",
+            deserialize_with = "deserialize_message_phase"
+        )]
+        phase: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -541,11 +598,13 @@ impl std::fmt::Debug for Block {
             Block::Thinking {
                 thinking,
                 signature,
+                kind,
                 native,
             } => f
                 .debug_struct("Thinking")
                 .field("thinking", thinking)
                 .field("signature", signature)
+                .field("kind", kind)
                 .field("native", native)
                 .finish(),
             Block::RedactedThinking { data, native } => f
@@ -675,11 +734,13 @@ impl std::fmt::Debug for Block {
             Block::Refusal {
                 refusal,
                 category,
+                phase,
                 native,
             } => f
                 .debug_struct("Refusal")
                 .field("refusal", refusal)
                 .field("category", category)
+                .field("phase", phase)
                 .field("native", native)
                 .finish(),
             Block::Compaction {
