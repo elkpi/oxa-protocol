@@ -11,10 +11,12 @@ import (
 // vectorConverter adapts the package-level conversion functions to the
 // vectest.Converter surface.
 type vectorConverter struct {
-	decoder     *StreamDecoder
-	decoderDone bool
-	encoder     *StreamEncoder
-	encoderDone bool
+	decoder          *StreamDecoder
+	decoderDone      bool
+	decoderCitations []ir.WebCitation
+	citations        bool
+	encoder          *StreamEncoder
+	encoderDone      bool
 }
 
 func (vectorConverter) Face() string { return "gemini" }
@@ -51,16 +53,33 @@ func newVectorStreamConverter() *vectorConverter {
 	return &vectorConverter{decoder: NewStreamDecoder(), encoder: NewStreamEncoder()}
 }
 
+func (c *vectorConverter) newDecoder() *StreamDecoder {
+	if c.citations {
+		return NewStreamDecoder(WithCitations())
+	}
+	return NewStreamDecoder()
+}
+
+func (c *vectorConverter) SetVectorTags(tags []string) {
+	c.citations = false
+	for _, tag := range tags {
+		if tag == "grounding-citations" {
+			c.citations = true
+		}
+	}
+}
+
 func (c *vectorConverter) ResetStreamVector() {
-	c.decoder = NewStreamDecoder()
+	c.decoder = c.newDecoder()
 	c.decoderDone = false
+	c.decoderCitations = nil
 	c.encoder = NewStreamEncoder()
 	c.encoderDone = false
 }
 
 func (c *vectorConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, error) {
 	if c.decoder == nil || c.decoderDone {
-		c.decoder = NewStreamDecoder()
+		c.decoder = c.newDecoder()
 		c.decoderDone = false
 	}
 	events, err := c.decoder.FeedJSON(raw)
@@ -68,6 +87,9 @@ func (c *vectorConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, er
 		return nil, err
 	}
 	for _, ev := range events {
+		if delta, ok := ev.(ir.MessageDelta); ok {
+			c.decoderCitations = append(c.decoderCitations, delta.Citations...)
+		}
 		if _, done := ev.(ir.MessageDone); done {
 			c.decoderDone = true
 		}
@@ -75,9 +97,13 @@ func (c *vectorConverter) DecodeNativeEvent(raw json.RawMessage) ([]ir.Event, er
 	return events, nil
 }
 
+func (c *vectorConverter) DecoderCitations() []ir.WebCitation {
+	return c.decoderCitations
+}
+
 func (c *vectorConverter) FlushDecoder() ([]ir.Event, error) {
 	if c.decoder == nil {
-		c.decoder = NewStreamDecoder()
+		c.decoder = c.newDecoder()
 	}
 	return c.decoder.Flush()
 }

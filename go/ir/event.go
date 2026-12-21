@@ -50,6 +50,9 @@ type MessageDelta struct {
 	// Terminal rides on the final delta only for an explicit streaming entry;
 	// it is not serialized and default entries leave it nil (spec/01 §5.1).
 	Terminal *Terminal `json:"-"`
+	// Citations is the non-document web citation companion (spec/01 §4.3,
+	// §5.1). Default entries leave it nil and it is never serialized.
+	Citations []WebCitation `json:"-"`
 }
 
 // MessageDone terminates the stream.

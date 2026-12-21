@@ -759,10 +759,21 @@ func encodeAssistantMessage(items *[]InputItem, blocks []ir.Block, path string) 
 // fc_abc123), item status "completed", and empty annotations; no loss is
 // recorded. usage.total_tokens is derived and recomputed.
 func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, error) {
+	return encodeResponse(resp, nil, opts...)
+}
+
+func encodeResponse(resp *ir.Response, citations []ir.WebCitation, opts ...Option) (*Response, []ir.Loss, error) {
 	if resp == nil {
 		return nil, nil, fmt.Errorf("responses: nil response")
 	}
 	var losses []ir.Loss
+	var citationsByBlock map[int][]ir.WebCitation
+	if len(citations) > 0 {
+		citationsByBlock = make(map[int][]ir.WebCitation)
+		for _, citation := range citations {
+			citationsByBlock[citation.BlockIndex] = append(citationsByBlock[citation.BlockIndex], citation)
+		}
+	}
 	var output []OutputItem
 	var reasoning reasoningBuilder
 	var messageGroups []phaseRun[OutputContent]
@@ -816,6 +827,13 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 					fmt.Sprintf("content[%d].citations", i), "citations", ir.LossUnsupportedSemantic,
 					"anthropic text citations; the target face cannot preserve source locations and replay metadata",
 				))
+			}
+			for _, citation := range citationsByBlock[i] {
+				annotation, err := encodeWebCitationAnnotation(value.Text, citation)
+				if err != nil {
+					return nil, nil, err
+				}
+				partAnnotations = append(partAnnotations, annotation)
 			}
 			if partAnnotations == nil {
 				partAnnotations = []json.RawMessage{}

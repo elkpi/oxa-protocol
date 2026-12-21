@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -23,12 +24,15 @@ type StreamDecoder struct {
 	openKind  string // text | thinking | none
 	sawDelta  bool
 
-	bufferedCalls []bufferedCall
-	skippedCalls  map[string]bool
-	usedCallIDs   map[string]bool
-	usage         ir.Usage
-	losses        []ir.Loss
-	lossSeen      map[string]bool
+	bufferedCalls   []bufferedCall
+	skippedCalls    map[string]bool
+	usedCallIDs     map[string]bool
+	usage           ir.Usage
+	losses          []ir.Loss
+	lossSeen        map[string]bool
+	pendingMetadata []pendingCitationMetadata
+	textBlockSeen   bool
+	streamText      string
 }
 
 type bufferedCall struct {
@@ -69,6 +73,9 @@ type geminiSnapshot struct {
 	usage                ir.Usage
 	lossesLen            int
 	lossSeen             map[string]bool
+	pendingMetadataLen   int
+	textBlockSeen        bool
+	streamText           string
 }
 
 func (d *StreamDecoder) snapshot() geminiSnapshot {
@@ -79,12 +86,15 @@ func (d *StreamDecoder) snapshot() geminiSnapshot {
 		started: d.started, done: d.done,
 		nextIndex: d.nextIndex, openIndex: d.openIndex,
 		openKind: d.openKind, sawDelta: d.sawDelta,
-		bufferedCalls: buffered,
-		skippedCalls:  cloneStringSet(d.skippedCalls),
-		usedCallIDs:   cloneStringSet(d.usedCallIDs),
-		usage:         d.usage,
-		lossesLen:     len(d.losses),
-		lossSeen:      cloneStringSet(d.lossSeen),
+		bufferedCalls:      buffered,
+		skippedCalls:       cloneStringSet(d.skippedCalls),
+		usedCallIDs:        cloneStringSet(d.usedCallIDs),
+		usage:              d.usage,
+		lossesLen:          len(d.losses),
+		lossSeen:           cloneStringSet(d.lossSeen),
+		pendingMetadataLen: len(d.pendingMetadata),
+		textBlockSeen:      d.textBlockSeen,
+		streamText:         d.streamText,
 	}
 }
 
@@ -107,6 +117,9 @@ func (d *StreamDecoder) restore(s geminiSnapshot) {
 	d.usage = s.usage
 	d.losses = d.losses[:s.lossesLen]
 	d.lossSeen = s.lossSeen
+	d.pendingMetadata = d.pendingMetadata[:s.pendingMetadataLen]
+	d.textBlockSeen = s.textBlockSeen
+	d.streamText = s.streamText
 }
 
 // feed pushes one chunk. A chunk whose processing fails commits nothing:
@@ -249,6 +262,12 @@ func (d *StreamDecoder) process(chunk *Response, usageUpdate *ir.Usage, usageLos
 			"additional candidates are not represented")
 	}
 	candidate := &chunk.Candidates[0]
+	if d.o.citations && (len(bytes.TrimSpace(candidate.GroundingMetadata)) > 0 || len(bytes.TrimSpace(candidate.CitationMetadata)) > 0) {
+		d.pendingMetadata = append(d.pendingMetadata, pendingCitationMetadata{
+			grounding: append(json.RawMessage(nil), candidate.GroundingMetadata...),
+			citation:  append(json.RawMessage(nil), candidate.CitationMetadata...),
+		})
+	}
 	if candidate.Content != nil {
 		for j := range candidate.Content.Parts {
 			partEvents, err := d.part(&candidate.Content.Parts[j], j)
@@ -276,9 +295,24 @@ func (d *StreamDecoder) process(chunk *Response, usageUpdate *ir.Usage, usageLos
 			d.addLoss("candidates[0].finishReason", "finishReason", ir.LossUnmappedValue,
 				fmt.Sprintf("unmapped finish reason %s", candidate.FinishReason))
 		}
+		var citations []ir.WebCitation
+		if d.o.citations {
+			var parts []citationPart
+			if d.textBlockSeen && d.nextIndex == 1 && len(d.bufferedCalls) == 0 {
+				parts = []citationPart{{blockIndex: 0, text: d.streamText, isText: true}}
+			}
+			metadataCitations, metadataLosses, err := extractWebCitations(d.pendingMetadata, parts)
+			if err != nil {
+				return nil, err
+			}
+			for _, l := range metadataLosses {
+				d.add(l)
+			}
+			citations = metadataCitations
+		}
 		events = append(events, d.closeOpen()...)
 		events = append(events, d.replayCalls()...)
-		events = append(events, ir.MessageDelta{StopReason: stop, Usage: d.usage})
+		events = append(events, ir.MessageDelta{StopReason: stop, Usage: d.usage, Citations: citations})
 		events = append(events, ir.MessageDone{})
 		d.done = true
 	}
@@ -390,6 +424,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 				d.openKind = "text"
 				d.openIndex = d.nextIndex
 				d.nextIndex++
+				d.textBlockSeen = true
 			}
 		}
 		if text != "" {
@@ -397,6 +432,9 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 				events = append(events, ir.ContentBlockDelta{Index: d.openIndex, Delta: ir.ThinkingDelta{Text: text}})
 			} else {
 				events = append(events, ir.ContentBlockDelta{Index: d.openIndex, Delta: ir.TextDelta{Text: text}})
+				if d.o.citations {
+					d.streamText += text
+				}
 			}
 		}
 		if signature != "" {
@@ -459,12 +497,47 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 func (d *StreamDecoder) Losses() []ir.Loss { return append([]ir.Loss(nil), d.losses...) }
 
 func (d *StreamDecoder) add(l ir.Loss) {
-	key := l.Path + "|" + string(l.Reason)
+	key := dedupeKey(l.Path, l.Field, string(l.Reason))
 	if d.lossSeen[key] {
 		return
 	}
 	d.lossSeen[key] = true
 	d.losses = append(d.losses, l)
+}
+
+// dedupeKey implements the repeated-loss rule (spec/20 §5, N-GM-60): two
+// occurrences coincide when their array-index-free path, field name, and
+// reason are all equal.
+func dedupeKey(path, field, reason string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); {
+		j := strings.IndexByte(path[i:], '[')
+		if j < 0 {
+			b.WriteString(path[i:])
+			break
+		}
+		b.WriteString(path[i : i+j])
+		end := strings.IndexByte(path[i+j:], ']')
+		if end < 0 {
+			b.WriteString(path[i+j:])
+			break
+		}
+		digits := end > 1
+		for k := i + j + 1; k < i+j+end; k++ {
+			if path[k] < '0' || path[k] > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			b.WriteString("[]")
+			i = i + j + end + 1
+			continue
+		}
+		b.WriteString(path[i : i+j+end+1])
+		i = i + j + end + 1
+	}
+	return b.String() + "|" + field + "|" + reason
 }
 
 func (d *StreamDecoder) addLoss(path, field string, reason ir.LossReason, detail string) {

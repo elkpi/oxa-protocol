@@ -32,5 +32,5 @@ package oxa
 // Version is the current release version of the oxa Go reference implementation.
 // v4.2.0 adds Responses reasoning content, message phase, and cache-write usage
 // coverage plus their IR fields (spec/01, spec/11 N-R-13a/N-R-13b).
-// Every language wave passes the shared 1080-vector suite (spec/README).
+// Every language wave passes the shared 1086-vector suite (spec/README).
 const Version = "4.2.0"

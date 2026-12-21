@@ -68,6 +68,7 @@ type streamEncodeBlock struct {
 type StreamEncoder struct {
 	models        modelmap.Table
 	terminalFacts bool
+	citations     bool
 	toolCalls     int
 
 	id      string
@@ -95,7 +96,7 @@ type StreamEncoder struct {
 // response.created and the terminal response envelope.
 func NewStreamEncoder(opts ...Option) *StreamEncoder {
 	o := newOptions(opts...)
-	return &StreamEncoder{models: o.models, terminalFacts: o.terminalFacts}
+	return &StreamEncoder{models: o.models, terminalFacts: o.terminalFacts, citations: o.citations}
 }
 
 // Apply pushes one IR event and emits its corresponding Responses event or
@@ -323,6 +324,18 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		if err != nil {
 			e.eventOrdinal--
 			return nil, nil, err
+		}
+		if e.citations && len(event.Citations) > 0 {
+			for k, citation := range event.Citations {
+				if err := ir.ValidateWebCitation(citation); err != nil {
+					e.eventOrdinal--
+					return nil, nil, err
+				}
+				losses = append(losses, loss(
+					fmt.Sprintf("events[%d].delta.citations[%d]", ordinal, k), "citations", ir.LossUnsupportedSemantic,
+					"Responses streaming cannot attach citations after the text block closed",
+				))
+			}
 		}
 		if terminal == nil {
 			e.delta = true

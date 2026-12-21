@@ -17,6 +17,9 @@ type options struct {
 	// terminalFacts enables the non-document terminal companion on streaming
 	// entries (spec/11 N-R-11 extension).
 	terminalFacts bool
+	// citations enables the streaming citation companion gap handling
+	// (spec/11 N-R-25). Off by default.
+	citations bool
 }
 
 // Option configures a converter.
@@ -27,6 +30,13 @@ type Option func(*options)
 // serialized field and is off by default.
 func WithTerminalFacts() Option {
 	return func(o *options) { o.terminalFacts = true }
+}
+
+// WithCitations enables reading the non-document WebCitation companion on
+// streaming MessageDelta input and reporting the target encoding gap
+// (spec/11 N-R-25). It adds no serialized field and is off by default.
+func WithCitations() Option {
+	return func(o *options) { o.citations = true }
 }
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 s2).

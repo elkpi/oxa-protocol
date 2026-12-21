@@ -29,6 +29,7 @@ type options struct {
 	toolIDPrefix  string
 	toolIDGen     ToolUseIDGenerator
 	terminalFacts bool
+	citations     bool
 }
 
 // Option configures a converter.
@@ -38,6 +39,13 @@ type Option func(*options)
 // encoding. It adds no serialized field and is off by default.
 func WithTerminalFacts() Option {
 	return func(o *options) { o.terminalFacts = true }
+}
+
+// WithCitations opts the streaming decoder into collecting the non-document
+// WebCitation companion (spec/18 N-GM-66). It adds no serialized field and is
+// off by default.
+func WithCitations() Option {
+	return func(o *options) { o.citations = true }
 }
 
 // WithModelMap installs a caller-supplied model-name table (spec/03 §2). It
