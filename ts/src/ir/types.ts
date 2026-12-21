@@ -1,4 +1,5 @@
 import type { JsonObject, JsonText } from "../json/index.js";
+import type { WebCitation } from "./citation.js";
 import type { Terminal } from "./terminal.js";
 
 export const specVersion = "0.3.0";
@@ -355,6 +356,9 @@ export interface MessageDelta {
   /** Non-document companion carried only by an explicit streaming entry; the
    * IR codec never serializes it (spec/01 §5.1). */
   readonly terminal?: Terminal;
+  /** Non-document web citation companion carried only by an explicit streaming
+   * entry; the IR codec never serializes it (spec/01 §4.3). */
+  readonly citations?: readonly WebCitation[];
 }
 export interface MessageDone {
   readonly type: "message_done";

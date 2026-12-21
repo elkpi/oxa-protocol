@@ -6,10 +6,12 @@ import {
   responseSignatureBindings,
   validateUsage,
   type Block,
+  type ConversionResultWithCitations,
   type ConversionResultWithSignatureBindings,
   type Response,
   type StopReason,
   type Usage,
+  type WebCitation,
 } from "../../ir/index.js";
 import {
   integer,
@@ -21,6 +23,7 @@ import {
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import { CallRegistry } from "./call-registry.js";
+import { extractWebCitations, type CitationPart } from "./citations.js";
 import { decodePart } from "./parts.js";
 import type { GeminiOptions } from "./request.js";
 
@@ -130,11 +133,80 @@ export function encodeUsage(
   };
 }
 
+function validateCandidateInteger(
+  value: JsonValue | undefined,
+  path: string,
+): void {
+  if (value === undefined || value === null) return;
+  if (!isJsonNumber(value) || !value.isInteger)
+    throw new OxaError("type-violation", `gemini: ${path} must be an integer`);
+  const parsed = BigInt(value.token);
+  if (parsed < -(1n << 63n) || parsed > (1n << 63n) - 1n)
+    throw new OxaError("type-violation", `gemini: ${path} must be an integer`);
+}
+
+/** N-GM-17 type rules for the retained candidate, shared by response decode
+ * and streaming chunk decode. */
+export function validateCandidateFieldTypes(candidate: JsonObject): void {
+  validateCandidateInteger(candidate.index, "candidates[0].index");
+  for (const field of ["finishMessage", "continuationToken"]) {
+    const value = candidate[field];
+    if (value !== undefined && value !== null && typeof value !== "string")
+      throw new OxaError(
+        "type-violation",
+        `gemini: candidates[0].${field} must be a string`,
+      );
+  }
+  const avg = candidate.avgLogprobs;
+  if (
+    avg !== undefined &&
+    avg !== null &&
+    (!isJsonNumber(avg) || !Number.isFinite(Number(avg.token)))
+  )
+    throw new OxaError(
+      "type-violation",
+      "gemini: candidates[0].avgLogprobs must be a number",
+    );
+  validateCandidateInteger(candidate.tokenCount, "candidates[0].tokenCount");
+}
+
+/** N-GM-17 presence rule: string fields need a non-empty value, numeric
+ * fields a non-null value, and raw JSON fields count whenever the member
+ * exists. */
+function candidateFieldPresent(
+  key: string,
+  value: JsonValue | undefined,
+): boolean {
+  if (key === "finishMessage" || key === "continuationToken")
+    return value !== undefined && value !== null && value !== "";
+  if (key === "avgLogprobs" || key === "tokenCount")
+    return value !== undefined && value !== null;
+  return true;
+}
+
 /** Decode one Gemini response candidate into the IR. */
 export function decodeResponse(
   wire: JsonObject,
   options: GeminiOptions = {},
 ): ConversionResult<Response> {
+  const result = decodeResponseInternal(wire, options, false);
+  return { value: result.value, losses: result.losses };
+}
+
+/** Explicit Gemini decode entry returning the non-document WebCitation
+ * companion (spec/18 N-GM-63–N-GM-65). Default decode is unchanged. */
+export function decodeResponseWithCitations(
+  wire: JsonObject,
+  options: GeminiOptions = {},
+): ConversionResultWithCitations<Response> {
+  return decodeResponseInternal(wire, options, true);
+}
+
+function decodeResponseInternal(
+  wire: JsonObject,
+  options: GeminiOptions,
+  withCitations: boolean,
+): ConversionResultWithCitations<Response> {
   if (
     (wire.responseId !== undefined && typeof wire.responseId !== "string") ||
     (wire.modelVersion !== undefined && typeof wire.modelVersion !== "string")
@@ -213,6 +285,7 @@ export function decodeResponse(
         stop_reason: "refusal",
         usage: usage.value,
       },
+      citations: [],
       losses: [...losses, ...usage.losses],
     };
   }
@@ -224,7 +297,10 @@ export function decodeResponse(
       detail: "additional candidates are not represented",
     });
   const candidate = object(wire.candidates[0], "candidates[0]");
+  validateCandidateFieldTypes(candidate);
   const blocks: Block[] = [];
+  const partBlocks: (Block | undefined)[] = [];
+  const partBlockIndexes: number[] = [];
   if (candidate.content !== undefined) {
     const content = object(candidate.content, "candidates[0].content");
     if (!isJsonArray(content.parts))
@@ -245,22 +321,31 @@ export function decodeResponse(
         "model",
         true,
       );
-      if (part.value !== undefined) {
-        const last = blocks[blocks.length - 1];
-        if (
-          part.value.type === "text" &&
-          part.value.text === "" &&
-          part.value.signature !== undefined &&
-          last?.type === "text" &&
-          last.signature === undefined
-        )
-          blocks[blocks.length - 1] = {
-            ...last,
-            signature: part.value.signature,
-          };
-        else blocks.push(part.value);
-      }
+      partBlocks.push(part.value);
       losses.push(...part.losses);
+    });
+    partBlocks.forEach((block) => {
+      if (block === undefined) {
+        partBlockIndexes.push(-1);
+        return;
+      }
+      const last = blocks[blocks.length - 1];
+      if (
+        block.type === "text" &&
+        block.text === "" &&
+        block.signature !== undefined &&
+        last?.type === "text" &&
+        last.signature === undefined
+      ) {
+        blocks[blocks.length - 1] = {
+          ...last,
+          signature: block.signature,
+        };
+        partBlockIndexes.push(blocks.length - 1);
+      } else {
+        partBlockIndexes.push(blocks.length);
+        blocks.push(block);
+      }
     });
   }
   if (typeof candidate.finishReason !== "string" || !candidate.finishReason)
@@ -302,14 +387,49 @@ export function decodeResponse(
       detail: `unmapped finish reason ${reason}`,
     });
   }
-  for (const key of Object.keys(candidate))
-    if (!["index", "content", "finishReason"].includes(key))
-      losses.push({
-        path: `candidates[0].${key}`,
-        field: key,
-        reason: "unmapped-field",
-        detail: `Gemini candidate field ${key} has no IR equivalent`,
-      });
+  for (const key of Object.keys(candidate)) {
+    if (["index", "content", "finishReason"].includes(key)) continue;
+    if (
+      withCitations &&
+      (key === "citationMetadata" || key === "groundingMetadata")
+    )
+      continue;
+    if (!candidateFieldPresent(key, candidate[key])) continue;
+    losses.push({
+      path: `candidates[0].${key}`,
+      field: key,
+      reason: "unmapped-field",
+      detail: `Gemini candidate field ${key} has no IR equivalent`,
+    });
+  }
+  let citations: WebCitation[] = [];
+  if (
+    withCitations &&
+    (candidate.groundingMetadata !== undefined ||
+      candidate.citationMetadata !== undefined)
+  ) {
+    // N-GM-64 verifies the segment against the part's own text: a part whose
+    // empty text the signed-empty merge folded into the previous block keeps
+    // its empty text, so a range inside it reports L31. BlockIndex is still
+    // the final IR position.
+    const parts: CitationPart[] = partBlocks.map((block, j) => {
+      const blockIndex = partBlockIndexes[j] ?? -1;
+      if (blockIndex >= 0 && block?.type === "text")
+        return { blockIndex, text: block.text, isText: true };
+      return { blockIndex: -1, text: "", isText: false };
+    });
+    const extracted = extractWebCitations(
+      [
+        {
+          grounding: candidate.groundingMetadata,
+          citation: candidate.citationMetadata,
+        },
+      ],
+      parts,
+    );
+    citations = extracted.citations;
+    losses.push(...extracted.losses);
+  }
   for (const key of Object.keys(wire))
     if (
       ![
@@ -335,6 +455,7 @@ export function decodeResponse(
       stop_reason: stop,
       usage: usage.value,
     },
+    citations,
     losses,
   };
 }

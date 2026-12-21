@@ -8,6 +8,7 @@ import {
   terminalNotEncodableLoss,
   validateTerminal,
   validateUsage,
+  validateWebCitation,
   type ApplyPatchOperation,
   type Block,
   type Event,
@@ -15,6 +16,7 @@ import {
   type StopReason,
   type Terminal,
   type Usage,
+  type WebCitation,
 } from "../../ir/index.js";
 import {
   isJsonNumber,
@@ -2186,6 +2188,9 @@ export interface ResponsesStreamEncoderOptions {
   readonly modelMapper?: ModelMapper;
   /** Enables the non-document terminal companion on message_delta input. */
   readonly terminalFacts?: boolean;
+  /** Reports the target encoding gap for the non-document WebCitation
+   * companion on message_delta input (spec/11 N-R-25). */
+  readonly citations?: boolean;
 }
 
 type EncoderItem =
@@ -2327,11 +2332,13 @@ export class ResponsesStreamEncoder {
   #partSignatureLossSeen = false;
   #partSignatureDeltaSeen = false;
   #terminalFacts = false;
+  #citations = false;
   #toolCalls = 0;
 
   constructor(options: ResponsesStreamEncoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
     this.#terminalFacts = options.terminalFacts === true;
+    this.#citations = options.citations === true;
   }
 
   Apply(event: Event): ConversionResult<readonly ResponsesStreamEvent[]> {
@@ -2413,6 +2420,7 @@ export class ResponsesStreamEncoder {
           event.stop_reason,
           event.usage,
           this.#terminalFacts ? event.terminal : undefined,
+          this.#citations ? event.citations : undefined,
         );
       case "message_done":
         if (!this.#terminal)
@@ -3204,6 +3212,7 @@ export class ResponsesStreamEncoder {
     stopReason: StopReason,
     usage: Usage,
     terminal?: Terminal,
+    citations?: readonly WebCitation[],
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     try {
       // Build and fully validate the terminal event before mutating any
@@ -3213,6 +3222,7 @@ export class ResponsesStreamEncoder {
       if (!this.#started || this.#terminal || this.#activeBlock !== undefined)
         this.#lifecycle("message_delta out of grammar order");
       validateUsage(usage);
+      let terminalLoss: Loss | undefined;
       if (this.#terminalFacts && terminal !== undefined) {
         validateTerminal(terminal, stopReason);
         switch (terminal.category) {
@@ -3228,22 +3238,31 @@ export class ResponsesStreamEncoder {
             if (
               terminal.native !== "max_output_tokens" &&
               terminal.native !== "content_filter"
-            ) {
-              this.#terminal = true;
-              return {
-                value: [],
-                losses: [terminalNotEncodableLoss(terminal)],
-              };
-            }
+            )
+              terminalLoss = terminalNotEncodableLoss(terminal);
             break;
           case "cancelled":
           case "budget_exceeded":
-            this.#terminal = true;
-            return {
-              value: [],
-              losses: [terminalNotEncodableLoss(terminal)],
-            };
+            terminalLoss = terminalNotEncodableLoss(terminal);
+            break;
         }
+      }
+      const citationLosses: Loss[] = [];
+      if (this.#citations && citations !== undefined) {
+        for (const [k, citation] of citations.entries()) {
+          validateWebCitation(citation);
+          citationLosses.push({
+            path: `events[${this.#eventOrdinal - 1}].delta.citations[${k}]`,
+            field: "citations",
+            reason: "unsupported-semantic",
+            detail:
+              "Responses streaming cannot attach citations after the text block closed",
+          });
+        }
+      }
+      if (terminalLoss !== undefined) {
+        this.#terminal = true;
+        return { value: [], losses: [terminalLoss, ...citationLosses] };
       }
       const result = this.#terminalEvent(
         stopReason,
@@ -3262,7 +3281,10 @@ export class ResponsesStreamEncoder {
       }
       events.push(result.value);
       this.#terminal = true;
-      return { value: events, losses: result.losses };
+      return {
+        value: events,
+        losses: [...result.losses, ...citationLosses],
+      };
     } catch (error) {
       this.#eventOrdinal--;
       throw error;

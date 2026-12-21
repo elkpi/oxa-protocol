@@ -7,6 +7,7 @@ import {
   type SignatureCollector,
   type StopReason,
   type Usage,
+  type WebCitation,
 } from "../../ir/index.js";
 type ToolUseBlock = Extract<Block, { type: "tool_use" }>;
 import {
@@ -19,8 +20,13 @@ import {
 import type { Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import { CallRegistry } from "./call-registry.js";
+import {
+  extractWebCitations,
+  type CitationPart,
+  type PendingCitationMetadata,
+} from "./citations.js";
 import { decodePart } from "./parts.js";
-import { decodeUsage } from "./response.js";
+import { decodeUsage, validateCandidateFieldTypes } from "./response.js";
 import type { GeminiOptions } from "./request.js";
 
 function object(value: JsonValue | undefined, path: string): JsonObject {
@@ -35,9 +41,31 @@ function object(value: JsonValue | undefined, path: string): JsonObject {
   return value;
 }
 
+/** Deep-copies a JSON value so the decoder's retained citation metadata
+ * cannot change when the caller mutates a fed chunk afterwards. */
+function deepCopyJsonValue(
+  value: JsonValue | undefined,
+): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  return deepCopyDefined(value);
+}
+
+function deepCopyDefined(value: JsonValue): JsonValue {
+  if (value === null || typeof value !== "object") return value;
+  if (isJsonNumber(value)) return { ...value };
+  if (isJsonArray(value)) return value.map(deepCopyDefined);
+  const result: Record<string, JsonValue> = {};
+  for (const [key, child] of Object.entries(value))
+    result[key] = deepCopyDefined(child);
+  return result;
+}
+
 export interface GeminiStreamDecoderOptions extends GeminiOptions {
   /** Opts the decoder into closed-block signature binding collection. */
   readonly signatureBindings?: boolean;
+  /** Opts the decoder into the non-document WebCitation companion collected
+   * from retained candidate metadata at the terminal chunk (spec/18 N-GM-66). */
+  readonly citations?: boolean;
 }
 
 interface GeminiStreamDecoderSnapshot {
@@ -56,11 +84,14 @@ interface GeminiStreamDecoderSnapshot {
   readonly openIndex: number;
   readonly openKind: "text" | "thinking" | undefined;
   readonly usage: Usage;
+  readonly pendingMetadata: readonly PendingCitationMetadata[];
+  readonly textBlockSeen: boolean;
+  readonly streamText: string;
 }
 
 /** Incrementally decode Gemini chunks into ordered IR events. */
 export class GeminiStreamDecoder {
-  readonly #options: GeminiOptions;
+  readonly #options: GeminiStreamDecoderOptions;
   readonly #signatures: SignatureCollector | undefined;
   #calls = new CallRegistry();
   readonly #buffered: ToolUseBlock[] = [];
@@ -86,6 +117,9 @@ export class GeminiStreamDecoder {
   #openIndex = -1;
   #openKind: "text" | "thinking" | undefined;
   #usage: Usage = { input_tokens: 0n, output_tokens: 0n };
+  #pendingMetadata: PendingCitationMetadata[] = [];
+  #textBlockSeen = false;
+  #streamText = "";
   constructor(options: GeminiStreamDecoderOptions = {}) {
     this.#options = options;
     this.#signatures = createSignatureCollector("generate_content", options);
@@ -138,9 +172,11 @@ export class GeminiStreamDecoder {
       openIndex: this.#openIndex,
       openKind: this.#openKind,
       usage: this.#usage,
+      pendingMetadata: [...this.#pendingMetadata],
+      textBlockSeen: this.#textBlockSeen,
+      streamText: this.#streamText,
     };
   }
-
   #restoreState(state: GeminiStreamDecoderSnapshot): void {
     this.#calls = state.calls ?? new CallRegistry();
     this.#buffered.length = 0;
@@ -165,6 +201,10 @@ export class GeminiStreamDecoder {
     this.#openIndex = state.openIndex;
     this.#openKind = state.openKind;
     this.#usage = state.usage;
+    this.#pendingMetadata.length = 0;
+    this.#pendingMetadata.push(...state.pendingMetadata);
+    this.#textBlockSeen = state.textBlockSeen;
+    this.#streamText = state.streamText;
   }
 
   #feedChunk(chunk: JsonObject): readonly Event[] {
@@ -227,6 +267,20 @@ export class GeminiStreamDecoder {
         detail: "additional candidates are not represented",
       });
     const candidate = object(chunk.candidates[0], "candidates[0]");
+    validateCandidateFieldTypes(candidate);
+    if (
+      this.#options.citations === true &&
+      (candidate.groundingMetadata !== undefined ||
+        candidate.citationMetadata !== undefined)
+    ) {
+      // The decoder retains metadata across chunks, so it deep-copies the
+      // caller's objects: mutating a fed chunk afterwards must not change
+      // the collected companion.
+      this.#pendingMetadata.push({
+        grounding: deepCopyJsonValue(candidate.groundingMetadata),
+        citation: deepCopyJsonValue(candidate.citationMetadata),
+      });
+    }
     if (candidate.content !== undefined) {
       const content = object(candidate.content, "candidate.content");
       if (!isJsonArray(content.parts))
@@ -334,6 +388,7 @@ export class GeminiStreamDecoder {
           events.push(...this.#close());
           this.#openIndex = this.#nextIndex++;
           this.#openKind = kind;
+          if (kind === "text") this.#textBlockSeen = true;
           events.push({
             type: "content_block_start",
             index: this.#openIndex,
@@ -343,7 +398,7 @@ export class GeminiStreamDecoder {
                 : { type: "text", text: "" },
           });
         }
-        if (part.text !== "")
+        if (part.text !== "") {
           events.push({
             type: "content_block_delta",
             index: this.#openIndex,
@@ -352,6 +407,9 @@ export class GeminiStreamDecoder {
                 ? { type: "thinking_delta", text: part.text }
                 : { type: "text_delta", text: part.text },
           });
+          if (kind === "text" && this.#options.citations === true)
+            this.#streamText += part.text;
+        }
         if (
           typeof part.thoughtSignature === "string" &&
           part.thoughtSignature !== ""
@@ -405,6 +463,20 @@ export class GeminiStreamDecoder {
           detail: `unmapped finish reason ${reason}`,
         });
       }
+      let citations: WebCitation[] = [];
+      if (this.#options.citations === true) {
+        const parts: CitationPart[] = [];
+        if (
+          this.#textBlockSeen &&
+          this.#nextIndex === 1 &&
+          this.#buffered.length === 0
+        ) {
+          parts.push({ blockIndex: 0, text: this.#streamText, isText: true });
+        }
+        const extracted = extractWebCitations(this.#pendingMetadata, parts);
+        this.#add(...extracted.losses);
+        citations = [...extracted.citations];
+      }
       events.push(...this.#close());
       for (const block of this.#buffered) {
         const index = this.#nextIndex++;
@@ -418,7 +490,12 @@ export class GeminiStreamDecoder {
         events.push({ type: "content_block_stop", index });
       }
       events.push(
-        { type: "message_delta", stop_reason: stop, usage: this.#usage },
+        {
+          type: "message_delta",
+          stop_reason: stop,
+          usage: this.#usage,
+          ...(citations.length ? { citations } : {}),
+        },
         { type: "message_done" },
       );
       this.#terminal = true;

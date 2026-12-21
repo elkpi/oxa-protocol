@@ -3,6 +3,7 @@ import {
   inspectWebSearchCall,
   validateWebSearchExtra,
 } from "../../ir/web-search.js";
+import { codePointLength } from "../../ir/citation.js";
 import {
   assertSourceMatches,
   fromValue,
@@ -38,6 +39,8 @@ import {
   parseUsageInteger,
   validateCitation,
   validateRequest,
+  validateWebCitation,
+  validateWebCitations,
   omittedNativeRequestLosses,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   DEFER_LOADING_LOSS_DETAIL,
@@ -84,6 +87,7 @@ import type {
   ToolChoice,
   ToolResultBlock,
   TextCitation,
+  WebCitation,
   WebSearchCallBlock,
 } from "../../ir/index.js";
 
@@ -2217,15 +2221,72 @@ export function encodeRequest(
   };
 }
 
+function utf16Offset(text: string, codePointOffset: number): number {
+  let index = 0;
+  let units = 0;
+  for (const character of text) {
+    if (index === codePointOffset) return units;
+    const codePoint = character.codePointAt(0)!;
+    units += codePoint > 0xffff ? 2 : 1;
+    index += 1;
+  }
+  return units;
+}
+
+function webCitationAnnotation(
+  text: string,
+  citation: WebCitation,
+): JsonObject {
+  validateWebCitation(citation);
+  if (citation.endIndex > codePointLength(text))
+    throw new OxaError(
+      "ir-invariant",
+      `responses: web citation range is out of bounds for block ${citation.blockIndex}`,
+    );
+  return {
+    type: "url_citation",
+    url: citation.url,
+    title: citation.title,
+    start_index: integer(BigInt(utf16Offset(text, citation.startIndex))),
+    end_index: integer(BigInt(utf16Offset(text, citation.endIndex))),
+  };
+}
+
 export function encodeResponse(
   response: Response,
   options: NonstreamOptions = {},
+): ConversionResult<JsonObject> {
+  return encodeResponseInternal(response, [], options);
+}
+
+/** Explicit Responses encode entry accepting a non-document WebCitation
+ * companion (spec/11 N-R-25). Default encode reads no companion. */
+export function encodeResponseWithCitations(
+  response: Response,
+  citations: readonly WebCitation[],
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject> {
+  validateWebCitations(response.content, citations);
+  return encodeResponseInternal(response, citations, options);
+}
+
+function encodeResponseInternal(
+  response: Response,
+  citations: readonly WebCitation[],
+  options: NonstreamOptions,
 ): ConversionResult<JsonObject> {
   response.content.forEach((block, index) =>
     validateBlockStandardFields(block, `content[${index}]`),
   );
   validateUsage(response.usage);
   const losses: Loss[] = [];
+  const citationsByBlock = new Map<number, WebCitation[]>();
+  for (const citation of citations) {
+    const bucket = citationsByBlock.get(citation.blockIndex);
+    if (bucket === undefined)
+      citationsByBlock.set(citation.blockIndex, [citation]);
+    else bucket.push(citation);
+  }
   const reasoning = new ReasoningBuilder();
   const messageGroups: {
     phase: MessagePhase | undefined;
@@ -2265,9 +2326,13 @@ export function encodeResponse(
       if (!refusalMsg) refusalMsg = block.refusal;
     } else if (block.type === "text") {
       if (block.signature !== undefined)
-        losses.push(
-          loss(`content[${index}].signature`, "signature", "unmapped-field"),
-        );
+        losses.push({
+          path: `content[${index}].signature`,
+          field: "signature",
+          reason: "unmapped-field",
+          detail:
+            "Responses carries no signature on message content parts or function_call items",
+        });
       const partAnnotations: JsonValue[] = [];
       if (block.citations && block.citations.length > 0) {
         let hasAnthropic = false;
@@ -2289,6 +2354,8 @@ export function encodeResponse(
           });
         }
       }
+      for (const citation of citationsByBlock.get(index) ?? [])
+        partAnnotations.push(webCitationAnnotation(block.text, citation));
       messageParts(block.phase).push({
         type: "output_text",
         text: block.text,
@@ -2367,9 +2434,13 @@ export function encodeResponse(
       });
     } else if (block.type === "tool_use") {
       if (block.signature !== undefined)
-        losses.push(
-          loss(`content[${index}].signature`, "signature", "unmapped-field"),
-        );
+        losses.push({
+          path: `content[${index}].signature`,
+          field: "signature",
+          reason: "unmapped-field",
+          detail:
+            "Responses carries no signature on message content parts or function_call items",
+        });
       const dotIdx = block.name.indexOf(".");
       calls.push({
         type: "function_call",

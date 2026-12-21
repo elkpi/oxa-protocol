@@ -8,6 +8,7 @@ export {
   encodeRequest,
   encodeRequestStrictSchema,
   encodeResponse,
+  encodeResponseWithCitations,
   encodeResponseWithTerminal,
   type NonstreamOptions,
 } from "./nonstream.js";

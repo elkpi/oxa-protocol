@@ -9,6 +9,7 @@ import { orderJsonLosses } from "../../json/loss-order.js";
 import { decodeRequest, type GeminiOptions } from "./request.js";
 import {
   decodeResponse,
+  decodeResponseWithCitations,
   decodeResponseWithSignatureBindings,
 } from "./response.js";
 
@@ -34,6 +35,14 @@ export function decodeResponseJSON(raw: string, options: GeminiOptions = {}) {
   const result = decodeResponse(wire, options);
   return { ...result, losses: orderJsonLosses(wire, result.losses) };
 }
+export function decodeResponseJSONWithCitations(
+  raw: string,
+  options: GeminiOptions = {},
+) {
+  const wire = parseObject(raw);
+  const result = decodeResponseWithCitations(wire, options);
+  return { ...result, losses: orderJsonLosses(wire, result.losses) };
+}
 export function decodeResponseJSONWithSignatureBindings(
   raw: string,
   options: GeminiOptions = {},
@@ -45,6 +54,7 @@ export function decodeResponseJSONWithSignatureBindings(
 export {
   decodeRequest,
   decodeResponse,
+  decodeResponseWithCitations,
   decodeResponseWithSignatureBindings,
   type GeminiOptions,
 };

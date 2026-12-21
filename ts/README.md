@@ -106,3 +106,7 @@ Apache-2.0. See `LICENSE` and `NOTICE`.
 stream decoder 支持 `feedJSON(raw)`。raw 入口使用 `parseJson` 保留原始数字 token、
 对象键序和工具参数文本；对象接口也执行相同字段审计。不要用原生 `JSON.parse`
 预先丢掉大整数精度。该能力自 v2.1.1 起已发布，当前 v2.2.0 源码保留支持。
+
+## Grounding 网页引用
+
+Gemini 显式引用入口为 `decodeResponseWithCitations` / `decodeResponseJSONWithCitations`（返回 `{ value, citations, losses }`），Responses 显式编码入口为 `encodeResponseWithCitations`；流式分别在 `GeminiStreamDecoder` 与 `ResponsesStreamEncoder` 的选项中传 `citations: true`。默认入口与 IR JSON 不变。
