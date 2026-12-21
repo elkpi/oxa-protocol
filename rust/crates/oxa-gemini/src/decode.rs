@@ -2,10 +2,11 @@
 
 use oxa_ir::{
     Block, Loss, LossReason, Message, NativeAnnotation, ReasoningEffort, Role, StopReason,
-    SystemBlock, Tool, ToolChoice, ToolChoiceMode, ToolType,
+    SystemBlock, Tool, ToolChoice, ToolChoiceMode, ToolType, WebCitation,
 };
 use serde_json::Value;
 
+use crate::citations::{CitationMetadataRef, CitationPart, extract_web_citations};
 use crate::config::Config;
 use crate::error::Error;
 use crate::types::{
@@ -189,6 +190,24 @@ pub fn decode_response(
     wire: &Response,
     config: &Config,
 ) -> Result<(oxa_ir::Response, Vec<Loss>), Error> {
+    let (response, _, losses) = decode_response_internal(wire, config, false)?;
+    Ok((response, losses))
+}
+
+/// [`decode_response`] plus the non-document WebCitation companion extracted
+/// from groundingMetadata/citationMetadata (spec/18 §5.1).
+pub fn decode_response_with_citations(
+    wire: &Response,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<WebCitation>, Vec<Loss>), Error> {
+    decode_response_internal(wire, config, true)
+}
+
+fn decode_response_internal(
+    wire: &Response,
+    config: &Config,
+    with_citations: bool,
+) -> Result<(oxa_ir::Response, Vec<WebCitation>, Vec<Loss>), Error> {
     let mut losses = Vec::new();
     let usage = crate::usage::decode_usage_metadata(wire.usage_metadata.as_ref(), &mut losses)?;
     if wire.candidates.is_empty() {
@@ -221,6 +240,7 @@ pub fn decode_response(
                     stop_sequence: None,
                     usage,
                 },
+                Vec::new(),
                 losses,
             ));
         }
@@ -235,11 +255,17 @@ pub fn decode_response(
         ));
     }
     let candidate = &wire.candidates[0];
+    let citations_with_metadata = with_citations
+        && (candidate.grounding_metadata.is_some() || candidate.citation_metadata.is_some());
     let mut content = Vec::new();
+    let mut part_block_indexes: Vec<i64> = Vec::new();
+    let mut part_is_text: Vec<bool> = Vec::new();
+    let mut part_own_text_empty: Vec<bool> = Vec::new();
     let mut calls = CallRegistry { calls: Vec::new() };
     if let Some(candidate_content) = &candidate.content {
+        let mut part_blocks: Vec<Option<Block>> = Vec::with_capacity(candidate_content.parts.len());
         for (j, part) in candidate_content.parts.iter().enumerate() {
-            if let Some(block) = decode_part(
+            let block = decode_part(
                 part,
                 0,
                 j,
@@ -250,16 +276,90 @@ pub fn decode_response(
                     in_response: true,
                 },
                 Some(&format!("candidates[0].content.parts[{j}]")),
-            )? {
-                content.push(block);
+            )?;
+            part_blocks.push(block);
+        }
+        if citations_with_metadata {
+            for block in &part_blocks {
+                let (is_text, own_text_empty) = match block {
+                    Some(Block::Text { text, .. }) => (true, text.is_empty()),
+                    _ => (false, false),
+                };
+                part_is_text.push(is_text);
+                part_own_text_empty.push(own_text_empty);
             }
         }
-        coalesce_signed_empty_text(&mut content);
+        (content, part_block_indexes) = coalesce_signed_empty_text(part_blocks);
         for (key, _) in &candidate_content.extra {
             losses.push(unmapped_field(&format!("candidates[0].content.{key}"), key));
         }
     }
     let stop = decode_finish_reason(&candidate.finish_reason, &content, &mut losses)?;
+    for (present, key) in [
+        (!candidate.finish_message.is_empty(), "finishMessage"),
+        (candidate.safety_ratings.is_some(), "safetyRatings"),
+        (
+            !with_citations && candidate.citation_metadata.is_some(),
+            "citationMetadata",
+        ),
+        (
+            !with_citations && candidate.grounding_metadata.is_some(),
+            "groundingMetadata",
+        ),
+        (
+            candidate.url_context_metadata.is_some(),
+            "urlContextMetadata",
+        ),
+        (candidate.avg_logprobs.is_some(), "avgLogprobs"),
+        (candidate.logprobs_result.is_some(), "logprobsResult"),
+        (candidate.token_count.is_some(), "tokenCount"),
+        (
+            !candidate.continuation_token.is_empty(),
+            "continuationToken",
+        ),
+    ] {
+        if present {
+            losses.push(loss(
+                &format!("candidates[0].{key}"),
+                key,
+                LossReason::UnmappedField,
+                &format!("Gemini candidate field {key} has no IR equivalent"),
+            ));
+        }
+    }
+    let mut citations: Vec<WebCitation> = Vec::new();
+    if citations_with_metadata {
+        let mut parts: Vec<CitationPart<'_>> = Vec::with_capacity(part_block_indexes.len());
+        for (j, &block_index) in part_block_indexes.iter().enumerate() {
+            let mut text: &str = "";
+            let mut is_text = false;
+            // N-GM-64 verifies against the part's own text: a signed empty part
+            // merged by N-GM-26 keeps its empty text, so a range inside it
+            // reports L31; BlockIndex is the final IR position.
+            if block_index >= 0 && part_is_text.get(j).copied().unwrap_or(false) {
+                is_text = true;
+                if !part_own_text_empty.get(j).copied().unwrap_or(false)
+                    && let Some(Block::Text {
+                        text: block_text, ..
+                    }) = content.get(block_index as usize)
+                {
+                    text = block_text.as_str();
+                }
+            }
+            parts.push(CitationPart {
+                block_index: if is_text { block_index } else { -1 },
+                text,
+                is_text,
+            });
+        }
+        let doc = CitationMetadataRef {
+            grounding: candidate.grounding_metadata.as_ref(),
+            citation: candidate.citation_metadata.as_ref(),
+        };
+        let (found, metadata_losses) = extract_web_citations(&[doc], &parts)?;
+        citations = found;
+        losses.extend(metadata_losses);
+    }
     for (key, _) in &candidate.extra {
         losses.push(loss(
             &format!("candidates[0].{key}"),
@@ -280,6 +380,7 @@ pub fn decode_response(
             stop_sequence: None,
             usage,
         },
+        citations,
         losses,
     ))
 }
@@ -449,6 +550,20 @@ pub fn decode_response_json(
     let (response, mut losses) = decode_response(&wire, config)?;
     order_json_losses(raw, &mut losses)?;
     Ok((response, losses))
+}
+
+/// [`decode_response_with_citations`] from retained JSON text, ordering
+/// losses by their source locations.
+pub fn decode_response_json_with_citations(
+    raw: &str,
+    config: &Config,
+) -> Result<(oxa_ir::Response, Vec<WebCitation>, Vec<Loss>), Error> {
+    oxa_ir::reject_duplicate_keys(raw).map_err(Error::new)?;
+    let wire = Response::from_text_retained_candidate(raw)
+        .map_err(|err| Error::new(format!("gemini: response: {err}")))?;
+    let (response, citations, mut losses) = decode_response_internal(&wire, config, true)?;
+    order_json_losses(raw, &mut losses)?;
+    Ok((response, citations, losses))
 }
 
 /// [`decode_response`] plus the non-document `generate_content` bindings of
@@ -1070,9 +1185,14 @@ fn compact(raw: &str) -> String {
     out
 }
 
-fn coalesce_signed_empty_text(blocks: &mut Vec<Block>) {
+fn coalesce_signed_empty_text(blocks: Vec<Option<Block>>) -> (Vec<Block>, Vec<i64>) {
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
-    for block in blocks.drain(..) {
+    let mut indexes: Vec<i64> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let Some(block) = block else {
+            indexes.push(-1);
+            continue;
+        };
         if let Block::Text {
             text,
             signature: Some(signature),
@@ -1086,11 +1206,13 @@ fn coalesce_signed_empty_text(blocks: &mut Vec<Block>) {
             && prev_signature.is_none()
         {
             *prev_signature = Some(signature.clone());
+            indexes.push(out.len() as i64 - 1);
             continue;
         }
+        indexes.push(out.len() as i64);
         out.push(block);
     }
-    *blocks = out;
+    (out, indexes)
 }
 
 fn merge_scattered_tool_results(messages: &mut Vec<Message>) {

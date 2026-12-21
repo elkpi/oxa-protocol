@@ -8,6 +8,7 @@
 //! `vectors/` golden set, not by this crate alone.
 
 mod checker;
+mod citation;
 mod codec;
 mod event;
 mod loss;
@@ -25,6 +26,7 @@ mod web_search;
 pub use web_search::{inspect_web_search_call, validate_web_search_extra};
 
 pub use checker::{Violation, validate_event_stream, validate_event_stream_for_encoder};
+pub use citation::{WebCitation, validate_web_citation, validate_web_citations};
 pub use codec::{Error, SPEC_VERSION, from_json, to_json};
 pub use event::{Delta, Event, EventStream};
 pub use loss::{Loss, LossReason};

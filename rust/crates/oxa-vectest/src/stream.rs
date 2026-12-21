@@ -24,6 +24,11 @@ pub trait StreamConverter {
     /// Returns the full loss list; the runner calls it only after all native
     /// events and [`StreamConverter::flush_decoder`] have run.
     fn decoder_losses(&self) -> Vec<Loss>;
+    /// Returns the non-document streaming citation companion collected at the
+    /// terminal chunk (spec/18 N-GM-66). Defaults to empty.
+    fn decoder_citations(&self) -> Vec<oxa_ir::WebCitation> {
+        Vec::new()
+    }
     /// Applies one canonical IR event, returning ordered native event
     /// documents plus reported losses.
     fn apply_ir_event(&mut self, event: &Event) -> Result<(Vec<Value>, Vec<Loss>), String>;
@@ -76,6 +81,15 @@ pub fn run_stream_in(dir: &Path, conv: &mut dyn StreamConverter) -> Result<Outco
                             ));
                         }
                         compare_reported_losses(vector, &losses, &mut report);
+                        if let Some(expected_citations) = vector.expected_citations.as_ref() {
+                            let actual_citations = citations_json(&conv.decoder_citations());
+                            if let Err(err) = compare_json(expected_citations, &actual_citations) {
+                                report.failures.push((
+                                    vector.name.clone(),
+                                    format!("expected_citations mismatch: {err}"),
+                                ));
+                            }
+                        }
                     }
                     Err(err) => report
                         .failures
@@ -122,6 +136,32 @@ pub fn run_stream_in(dir: &Path, conv: &mut dyn StreamConverter) -> Result<Outco
     conv.reset_stream_vector();
     report.executed = vectors.len();
     Ok(Outcome::Ran(report))
+}
+
+fn citations_json(citations: &[oxa_ir::WebCitation]) -> Value {
+    Value::Array(
+        citations
+            .iter()
+            .map(|citation| {
+                let mut object = serde_json::Map::new();
+                object.insert(
+                    "block_index".to_string(),
+                    Value::Number(citation.block_index.into()),
+                );
+                object.insert("url".to_string(), Value::String(citation.url.clone()));
+                object.insert("title".to_string(), Value::String(citation.title.clone()));
+                object.insert(
+                    "start_index".to_string(),
+                    Value::Number(citation.start_index.into()),
+                );
+                object.insert(
+                    "end_index".to_string(),
+                    Value::Number(citation.end_index.into()),
+                );
+                Value::Object(object)
+            })
+            .collect(),
+    )
 }
 
 #[derive(serde::Deserialize)]

@@ -1,7 +1,7 @@
 //! OpenAI Responses streaming encoder: converts IR events into Responses streaming events (IR → face).
 
 use oxa_ir::{
-    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory,
+    Block, Delta, Event, Loss, LossReason, StopReason, Terminal, TerminalCategory, WebCitation,
     terminal_not_encodable_loss, validate_terminal, validate_usage,
 };
 
@@ -127,7 +127,7 @@ impl StreamEncoder {
 
     /// Pushes one IR event and returns the emitted wire events and losses.
     pub fn apply(&mut self, ev: &Event) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
-        self.apply_with_terminal(ev, None)
+        self.apply_with_companions(ev, None, None)
     }
 
     /// Pushes one IR event with an optional non-document terminal companion on
@@ -137,6 +137,29 @@ impl StreamEncoder {
         &mut self,
         ev: &Event,
         terminal: Option<&Terminal>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        self.apply_with_companions(ev, terminal, None)
+    }
+
+    /// Pushes one IR event with an optional non-document WebCitation companion
+    /// on the final `MessageDelta` (spec/11 N-R-25). The encoder cannot attach
+    /// annotations after the text block closed, so each citation reports one
+    /// encoding-gap loss. `None` is exactly the default entry.
+    pub fn apply_with_citations(
+        &mut self,
+        ev: &Event,
+        citations: Option<&[WebCitation]>,
+    ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
+        self.apply_with_companions(ev, None, citations)
+    }
+
+    /// Pushes one IR event with both non-document companions. Default entries
+    /// pass `None` for both and ignore any companion.
+    pub fn apply_with_companions(
+        &mut self,
+        ev: &Event,
+        terminal: Option<&Terminal>,
+        citations: Option<&[WebCitation]>,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if self.done || (self.delta && !matches!(ev, Event::MessageDone {})) {
             return Err(Error::new(
@@ -480,7 +503,7 @@ impl StreamEncoder {
                     StreamOutputItemKind::ApplyPatchResult => self.stop_apply_patch_result_block(),
                 }
             }
-            Event::MessageDelta { .. } => match self.terminal_delta(ev, terminal) {
+            Event::MessageDelta { .. } => match self.terminal_delta(ev, terminal, citations) {
                 Ok(result) => Ok(result),
                 Err(error) => {
                     self.event_ordinal -= 1;
@@ -501,10 +524,30 @@ impl StreamEncoder {
     /// grammar order, usage shape, counts, derived total, or stop reason —
     /// happens before any state mutation, so the caller rolls the loss
     /// ordinal back and the event can be retried (spec/20 §2.2).
+    fn citation_losses(&self, citations: Option<&[WebCitation]>) -> Result<Vec<Loss>, Error> {
+        let Some(citations) = citations else {
+            return Ok(Vec::new());
+        };
+        let ordinal = self.event_ordinal.saturating_sub(1);
+        let mut losses = Vec::new();
+        for (k, citation) in citations.iter().enumerate() {
+            oxa_ir::validate_web_citation(citation)
+                .map_err(|error| Error::new(error.to_string()))?;
+            losses.push(loss(
+                format!("events[{ordinal}].delta.citations[{k}]"),
+                "citations",
+                LossReason::UnsupportedSemantic,
+                "Responses streaming cannot attach citations after the text block closed",
+            ));
+        }
+        Ok(losses)
+    }
+
     fn terminal_delta(
         &mut self,
         ev: &Event,
         terminal: Option<&Terminal>,
+        citations: Option<&[WebCitation]>,
     ) -> Result<(Vec<StreamEvent>, Vec<Loss>), Error> {
         if !self.started || self.active_block.is_some() || self.delta {
             return Err(Error::new("responses: MessageDelta out of grammar order"));
@@ -534,17 +577,22 @@ impl StreamEncoder {
                         Some("max_output_tokens" | "content_filter")
                     ) =>
                 {
+                    let mut losses = vec![terminal_not_encodable_loss(terminal)];
+                    losses.extend(self.citation_losses(citations)?);
                     self.delta = true;
-                    return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                    return Ok((Vec::new(), losses));
                 }
                 TerminalCategory::Failed | TerminalCategory::Incomplete => {}
                 TerminalCategory::Cancelled | TerminalCategory::BudgetExceeded => {
+                    let mut losses = vec![terminal_not_encodable_loss(terminal)];
+                    losses.extend(self.citation_losses(citations)?);
                     self.delta = true;
-                    return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                    return Ok((Vec::new(), losses));
                 }
             }
         }
-        let (mut terminal, losses) = self.terminal(ev, terminal)?;
+        let (mut terminal, mut losses) = self.terminal(ev, terminal)?;
+        losses.extend(self.citation_losses(citations)?);
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {

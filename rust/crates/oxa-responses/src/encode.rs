@@ -1,11 +1,13 @@
 //! IR → face conversions (spec/11 §4).
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use oxa_ir::{
     Block, CustomToolOutput, Loss, LossReason, ReasoningEffort, Request as IrRequest,
     Response as IrResponse, ResponseFormat, StopReason, Terminal, TerminalCategory, ToolType,
-    Usage, classify_tool_calls, terminal_not_encodable_loss, validate_terminal,
+    Usage, WebCitation, classify_tool_calls, terminal_not_encodable_loss, validate_terminal,
 };
 
 use crate::config::Config;
@@ -602,9 +604,64 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
     Ok((out, losses))
 }
 
+fn utf16_offset(text: &str, code_point_offset: i64) -> i64 {
+    let mut units = 0i64;
+    for (index, ch) in text.chars().enumerate() {
+        if index as i64 == code_point_offset {
+            return units;
+        }
+        units += if ch as u32 > 0xFFFF { 2 } else { 1 };
+    }
+    units
+}
+
+fn web_citation_annotation(text: &str, citation: &WebCitation) -> Result<Value, Error> {
+    oxa_ir::validate_web_citation(citation).map_err(|error| Error::new(error.to_string()))?;
+    if citation.end_index > text.chars().count() as i64 {
+        return Err(Error::new(format!(
+            "responses: web citation range is out of bounds for block {}",
+            citation.block_index
+        )));
+    }
+    Ok(serde_json::json!({
+        "type": "url_citation",
+        "url": citation.url.clone(),
+        "title": citation.title.clone(),
+        "start_index": utf16_offset(text, citation.start_index),
+        "end_index": utf16_offset(text, citation.end_index),
+    }))
+}
+
 /// Converts an IR response to a Responses wire response (IR → face). Envelope
 /// fields absent from the IR use N-R-12's documented defaults without loss.
 pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    encode_response_internal(resp, &[], config)
+}
+
+/// Explicit Responses encode entry accepting the non-document WebCitation
+/// companion (spec/11 N-R-25). Default encode reads no companion.
+pub fn encode_response_with_citations(
+    resp: &IrResponse,
+    citations: &[WebCitation],
+    config: &Config,
+) -> Result<(Response, Vec<Loss>), Error> {
+    oxa_ir::validate_web_citations(&resp.content, citations)
+        .map_err(|error| Error::new(error.to_string()))?;
+    encode_response_internal(resp, citations, config)
+}
+
+fn encode_response_internal(
+    resp: &IrResponse,
+    citations: &[WebCitation],
+    config: &Config,
+) -> Result<(Response, Vec<Loss>), Error> {
+    let mut citations_by_block: HashMap<i64, Vec<&WebCitation>> = HashMap::new();
+    for citation in citations {
+        citations_by_block
+            .entry(citation.block_index)
+            .or_default()
+            .push(citation);
+    }
     let mut losses = Vec::new();
     let mut reasoning = ReasoningBuilder::new();
     let mut message_groups: Vec<crate::standard_fields::PhaseRun<OutputPart>> = Vec::new();
@@ -669,6 +726,11 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                             LossReason::UnsupportedSemantic,
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
                         ));
+                    }
+                }
+                if let Some(entries) = citations_by_block.get(&(index as i64)) {
+                    for citation in entries.iter().copied() {
+                        part_annotations.push(web_citation_annotation(value, citation)?);
                     }
                 }
                 crate::standard_fields::append_phase_run(
