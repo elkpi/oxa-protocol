@@ -640,6 +640,32 @@ struct TerminalConversion {
     std::vector<Loss> losses;
 };
 
+// ---- web citation companion (spec/01 §4.3) ----------------------------------
+//
+// Non-document companion data returned only by explicit response entries. It
+// is never an IR document field and never appears in IR JSON.
+
+struct WebCitation {
+    std::int64_t block_index = 0;  // bound TextBlock index in Response.content
+    std::string url;               // native-provided, never synthesized
+    std::string title;             // empty when the native source has no title
+    std::int64_t start_index = 0;  // inclusive Unicode scalar offset
+    std::int64_t end_index = 0;    // exclusive Unicode scalar offset
+};
+
+// Explicit decode result: the same value and losses as the default entry plus
+// the non-document web citation companion.
+template <typename T>
+struct CitationConversion {
+    T value;
+    std::vector<WebCitation> citations;
+    std::vector<Loss> losses;
+};
+
+Status validate_web_citation(const WebCitation& citation);
+Status validate_web_citations(const std::vector<Block>& blocks,
+                              const std::vector<WebCitation>& citations);
+
 // Tool-call block forms present in content. `any` covers all three forms;
 // `function_like` covers ordinary and custom calls; `function` only ordinary
 // calls.
@@ -711,6 +737,9 @@ struct MessageDelta {
     // Non-document terminal companion (spec/01 §4.1, spec/20 §2.2). Never
     // serialized by dump_event and never read by a default encoder.
     std::optional<Terminal> terminal = std::nullopt;
+    // Non-document web citation companion (spec/01 §4.3). Never serialized by
+    // dump_event and never read by a default encoder.
+    std::vector<WebCitation> citations = {};
 };
 
 struct MessageDone {};

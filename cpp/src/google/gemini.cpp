@@ -1,4 +1,6 @@
 #include "oxa/google/gemini.hpp"
+#include "gemini_candidate.hpp"
+#include "gemini_citations.hpp"
 #include "gemini_json.hpp"
 #include "loss_order.hpp"
 
@@ -933,7 +935,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const Value& wire, const Option
 }
 
 
-StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Options& opts) {
+static StatusOr<ir::CitationConversion<ir::Response>> decode_response_internal(
+    const Value& wire, const Options& opts, bool with_citations) {
     if (!wire.is_object()) return err("response must be an object");
     std::vector<ir::Loss> losses;
     ir::Response response;
@@ -982,7 +985,8 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
                 }
                 response.stop_reason = std::string(ir::STOP_REFUSAL);
                 oxa::google::detail::order_losses_by_source(wire, losses);
-                return Conversion<ir::Response>{std::move(response), std::move(losses)};
+                return ir::CitationConversion<ir::Response>{std::move(response), {},
+                                                            std::move(losses)};
             }
         }
         return err("response carries no candidates");
@@ -994,6 +998,15 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
     }
     const Value& candidate = candidates->as_array()[0];
     if (!candidate.is_object()) return err("candidates[0] must be an object");
+    OXA_RETURN_IF_ERROR(detail::validate_candidate_fields(candidate));
+    const bool citations_with_metadata =
+        with_citations &&
+        (member(candidate, "groundingMetadata") != nullptr ||
+         member(candidate, "citationMetadata") != nullptr);
+    std::vector<std::optional<ir::Block>> part_blocks;
+    std::vector<std::int64_t> part_block_indexes;
+    std::vector<bool> part_own_text_empty;
+    std::vector<bool> part_is_text;
     if (const Value* content = member(candidate, "content")) {
         if (!content->is_object()) return err("candidates[0].content must be an object");
         const Value* parts = member(*content, "parts");
@@ -1001,21 +1014,47 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
             return err("candidates[0].content.parts must be an array");
         }
         CallRegistry calls;
+        part_blocks.reserve(parts->as_array().size());
+        if (citations_with_metadata) {
+            part_own_text_empty.assign(parts->as_array().size(), false);
+            part_is_text.assign(parts->as_array().size(), false);
+        }
         for (std::size_t j = 0; j < parts->as_array().size(); ++j) {
             OXA_ASSIGN_OR_RETURN(
                 auto block,
                 decode_part(parts->as_array()[j], 0, static_cast<std::int64_t>(j), &calls, &losses,
                             "candidates[0].content.parts[" + std::to_string(j) + "]", opts, "model", true));
-            if (!block.has_value()) continue;
+            part_blocks.push_back(std::move(block));
+        }
+        // Record each part's own text emptiness before blocks are moved into
+        // the response: a signed empty part merged by N-GM-26 must still
+        // validate its range against its own empty text.
+        if (citations_with_metadata) {
+            for (std::size_t j = 0; j < part_blocks.size(); ++j) {
+                if (!part_blocks[j].has_value()) continue;
+                if (const auto* text = std::get_if<ir::TextBlock>(&*part_blocks[j])) {
+                    part_own_text_empty[j] = text->text.empty();
+                    part_is_text[j] = true;
+                }
+            }
+        }
+        for (auto& block : part_blocks) {
+            if (!block.has_value()) {
+                part_block_indexes.push_back(-1);
+                continue;
+            }
             if (auto* text = std::get_if<ir::TextBlock>(&*block);
                 text != nullptr && text->text.empty() && text->signature.has_value() &&
                 !response.content.empty()) {
                 if (auto* last = std::get_if<ir::TextBlock>(&response.content.back());
                     last != nullptr && !last->signature.has_value()) {
                     last->signature = text->signature;
+                    part_block_indexes.push_back(
+                        static_cast<std::int64_t>(response.content.size()) - 1);
                     continue;
                 }
             }
+            part_block_indexes.push_back(static_cast<std::int64_t>(response.content.size()));
             response.content.push_back(std::move(*block));
         }
         for (const auto& [key, value] : content->as_object()) {
@@ -1051,11 +1090,47 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
     }
     static const std::set<std::string_view> known_candidate = {"index", "content", "finishReason"};
     for (const auto& [key, value] : candidate.as_object()) {
-        if (known_candidate.count(key) == 0) {
-            losses.push_back(make_loss("candidates[0]." + key, key,
-                                       std::string(ir::LOSS_UNMAPPED_FIELD),
-                                       "Gemini candidate field " + key + " has no IR equivalent"));
+        if (known_candidate.count(key) != 0) continue;
+        if (with_citations && (key == "citationMetadata" || key == "groundingMetadata")) {
+            continue;
         }
+        if (key == "finishMessage" || key == "continuationToken") {
+            if (value.is_null() || (value.is_string() && value.as_string().empty())) continue;
+        } else if (key == "avgLogprobs" || key == "tokenCount") {
+            if (value.is_null()) continue;
+        }
+        losses.push_back(make_loss("candidates[0]." + key, key,
+                                   std::string(ir::LOSS_UNMAPPED_FIELD),
+                                   "Gemini candidate field " + key + " has no IR equivalent"));
+    }
+    std::vector<ir::WebCitation> citations;
+    if (citations_with_metadata) {
+        const detail::CitationMetadataView doc{
+            member(candidate, "groundingMetadata"), member(candidate, "citationMetadata")};
+        std::vector<detail::CitationPart> parts;
+        parts.reserve(part_block_indexes.size());
+        for (std::size_t j = 0; j < part_block_indexes.size(); ++j) {
+            detail::CitationPart part;
+            const std::int64_t block_index = part_block_indexes[j];
+            // N-GM-64 verifies the segment against the part's own text: a
+            // signed empty part merged by N-GM-26 keeps its empty text, so a
+            // range inside it reports L31; BlockIndex is the final IR position.
+            if (block_index >= 0 && j < part_is_text.size() && part_is_text[j]) {
+                part.block_index = block_index;
+                part.is_text = true;
+                if (!part_own_text_empty[j]) {
+                    if (const auto* block = std::get_if<ir::TextBlock>(
+                            &response.content[static_cast<std::size_t>(block_index)])) {
+                        part.text = block->text;
+                    }
+                }
+            }
+            parts.push_back(part);
+        }
+        const std::vector<detail::CitationMetadataView> docs{doc};
+        OXA_ASSIGN_OR_RETURN(auto extracted, detail::extract_web_citations(docs, parts));
+        citations = std::move(extracted.citations);
+        losses.insert(losses.end(), extracted.losses.begin(), extracted.losses.end());
     }
     for (const auto& [key, value] : wire.as_object()) {
         if (key != "responseId" && key != "modelVersion" && key != "candidates" &&
@@ -1064,7 +1139,18 @@ StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Opti
         }
     }
     oxa::google::detail::order_losses_by_source(wire, losses);
-    return Conversion<ir::Response>{std::move(response), std::move(losses)};
+    return ir::CitationConversion<ir::Response>{std::move(response), std::move(citations),
+                                                std::move(losses)};
+}
+
+StatusOr<Conversion<ir::Response>> decode_response(const Value& wire, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto conversion, decode_response_internal(wire, opts, false));
+    return Conversion<ir::Response>{std::move(conversion.value), std::move(conversion.losses)};
+}
+
+StatusOr<ir::CitationConversion<ir::Response>> decode_response_with_citations(
+    const Value& wire, const Options& opts) {
+    return decode_response_internal(wire, opts, true);
 }
 
 StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json, const Options& opts) {
@@ -1075,6 +1161,12 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json, con
 StatusOr<Conversion<ir::Response>> decode_response(std::string_view wire_json, const Options& opts) {
     OXA_ASSIGN_OR_RETURN(auto wire, json::parse(wire_json));
     return decode_response(wire, opts);
+}
+
+StatusOr<ir::CitationConversion<ir::Response>> decode_response_with_citations(
+    std::string_view wire_json, const Options& opts) {
+    OXA_ASSIGN_OR_RETURN(auto wire, json::parse(wire_json));
+    return decode_response_with_citations(wire, opts);
 }
 
 StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_bindings(

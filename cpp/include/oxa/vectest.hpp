@@ -29,6 +29,7 @@ struct Vector {
     std::string target_protocol;
     json::Value input;
     std::optional<json::Value> expected_ir;
+    std::optional<json::Value> expected_citations;
     std::optional<json::Value> expected_output;
     std::vector<ir::Loss> expected_losses;
     bool expected_omitted = false;
@@ -71,6 +72,18 @@ public:
         return oxa::invalid_argument(std::string(face()) + " adapter has no strict-schema encoder");
     }
     virtual StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp) const = 0;
+    // Explicit response entries carrying the non-document WebCitation
+    // companion (spec/18 N-GM-63–65, spec/11 N-R-25); defaults add/drop none.
+    virtual StatusOr<ir::CitationConversion<ir::Response>> decode_response_with_citations(
+        const json::Value& wire) const {
+        OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire));
+        return ir::CitationConversion<ir::Response>{
+            std::move(conversion.value), {}, std::move(conversion.losses)};
+    }
+    virtual StatusOr<Conversion<json::Value>> encode_response_with_citations(
+        const ir::Response& resp, const std::vector<ir::WebCitation>&) const {
+        return encode_response(resp);
+    }
     // Optional per-vector tags so adapters can toggle per-vector options
     // (e.g. the N-CC-18 "gemini-compat-encode" tag). Const so the runners keep
     // their source-compatible const signatures; adapters hold the selected tag

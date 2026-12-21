@@ -9,6 +9,7 @@
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <variant>
 
 namespace oxa::vectest {
 
@@ -65,6 +66,9 @@ StatusOr<Vector> parse_vector_file(const std::filesystem::path& file_path) {
 
     if (const auto* eir = doc.find("expected_ir")) {
         vec.expected_ir = *eir;
+    }
+    if (const auto* ec = doc.find("expected_citations")) {
+        vec.expected_citations = *ec;
     }
     if (const auto* eout = doc.find("expected_output")) {
         vec.expected_output = *eout;
@@ -652,6 +656,20 @@ StatusOr<Report> run_cross(const std::vector<const Converter*>& converters,
             }
             combined_losses.insert(combined_losses.end(), enc->losses.begin(), enc->losses.end());
             actual_output = std::move(enc->value);
+        } else if (has_tag(vec, "grounding-citations")) {
+            auto dec = src->decode_response_with_citations(vec.input);
+            if (!dec.ok()) {
+                report.failures.push_back({vec.name, "source decode_response_with_citations failed: " + std::string(dec.status().message())});
+                continue;
+            }
+            combined_losses.insert(combined_losses.end(), dec->losses.begin(), dec->losses.end());
+            auto enc = tgt->encode_response_with_citations(dec->value, dec->citations);
+            if (!enc.ok()) {
+                report.failures.push_back({vec.name, "target encode_response_with_citations failed: " + std::string(enc.status().message())});
+                continue;
+            }
+            combined_losses.insert(combined_losses.end(), enc->losses.begin(), enc->losses.end());
+            actual_output = std::move(enc->value);
         } else {
             auto dec = src->decode_response(vec.input);
             if (!dec.ok()) {
@@ -720,6 +738,20 @@ bool decode_and_validate_stream(StreamConverter& conv,
     return true;
 }
 
+json::Value citations_json(const std::vector<ir::WebCitation>& citations) {
+    json::Value array = json::Value::array();
+    for (const auto& citation : citations) {
+        json::Value item = json::Value::object();
+        item.set("block_index", json::Value::integer(citation.block_index));
+        item.set("url", json::Value::string(citation.url));
+        item.set("title", json::Value::string(citation.title));
+        item.set("start_index", json::Value::integer(citation.start_index));
+        item.set("end_index", json::Value::integer(citation.end_index));
+        array.push_back(std::move(item));
+    }
+    return array;
+}
+
 StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& start) {
     auto root = find_repo_root(start);
     if (!root) {
@@ -758,6 +790,22 @@ StatusOr<Report> run_stream(StreamConverter& conv, const std::filesystem::path& 
             if (!loss_s.ok()) {
                 report.failures.push_back({vec.name, "stream loss mismatch: " + std::string(loss_s.message())});
                 continue;
+            }
+            if (vec.expected_citations.has_value()) {
+                std::vector<ir::WebCitation> actual_citations;
+                for (const auto& event : stream) {
+                    if (const auto* delta = std::get_if<ir::MessageDelta>(&event)) {
+                        actual_citations.insert(actual_citations.end(), delta->citations.begin(),
+                                                delta->citations.end());
+                    }
+                }
+                auto citation_s =
+                    compare_json(*vec.expected_citations, citations_json(actual_citations));
+                if (!citation_s.ok()) {
+                    report.failures.push_back(
+                        {vec.name, "stream citations mismatch: " + std::string(citation_s.message())});
+                    continue;
+                }
             }
         } else if (vec.conversion == "from-ir") {
             if (!vec.expected_output.has_value()) {

@@ -87,6 +87,10 @@ public:
     oxa::StatusOr<oxa::Conversion<oxa::ir::Response>> decode_response(const oxa::json::Value& wire) const override {
         return oxa::google::gemini::decode_response(wire);
     }
+    oxa::StatusOr<oxa::ir::CitationConversion<oxa::ir::Response>> decode_response_with_citations(
+        const oxa::json::Value& wire) const override {
+        return oxa::google::gemini::decode_response_with_citations(wire);
+    }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_request(const oxa::ir::Request& req) const override {
         return oxa::google::gemini::encode_request(req);
     }
@@ -162,6 +166,11 @@ public:
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::openai::responses::encode_response(resp);
+    }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response_with_citations(
+        const oxa::ir::Response& resp,
+        const std::vector<oxa::ir::WebCitation>& citations) const override {
+        return oxa::openai::responses::encode_response_with_citations(resp, citations);
     }
 
 private:

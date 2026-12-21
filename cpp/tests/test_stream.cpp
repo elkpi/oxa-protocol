@@ -127,8 +127,13 @@ private:
 class GeminiStreamConverter : public oxa::vectest::StreamConverter {
 public:
     std::string_view face() const override { return "gemini"; }
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        citations_ = std::find(tags.begin(), tags.end(), "grounding-citations") != tags.end();
+    }
     void reset_stream_vector() override {
-        decoder_ = oxa::google::gemini::StreamDecoder();
+        oxa::google::gemini::Options opts;
+        opts.citations = citations_;
+        decoder_ = oxa::google::gemini::StreamDecoder(opts);
         encoder_ = oxa::google::gemini::StreamEncoder();
     }
     oxa::StatusOr<std::vector<oxa::ir::Event>> decode_native_event(const oxa::json::Value& event) override {
@@ -145,6 +150,7 @@ public:
     }
 
 private:
+    mutable bool citations_ = false;
     oxa::google::gemini::StreamDecoder decoder_;
     oxa::google::gemini::StreamEncoder encoder_;
 };
