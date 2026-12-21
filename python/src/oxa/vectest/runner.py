@@ -10,6 +10,7 @@ from oxa.ir import (
     Event,
     EventStream,
     Loss,
+    MessageDelta,
     Request,
     Response,
     dump_event_stream,
@@ -64,6 +65,12 @@ TAGGED_DECODE_OPTIONS: dict[str, tuple[str, bool, dict[str, Any]]] = {
         "interactions",
         True,
         {"input_audio": True},
+    ),
+    # spec/18 N-GM-66
+    "grounding-citations": (
+        "gemini",
+        False,
+        {"citations": True},
     ),
 }
 
@@ -168,8 +175,15 @@ def run_cross_vector(
     target_encode_request: Callable[..., tuple[Any, list[Loss]]],
     target_encode_response: Callable[..., tuple[Any, list[Loss]]],
     table: Table | None = None,
+    *,
+    source_decode_response_with_citations: Callable[..., tuple[Response, list[Any], list[Loss]]] | None = None,
+    target_encode_response_with_citations: Callable[..., tuple[Any, list[Loss]]] | None = None,
 ) -> None:
-    """Executes a cross-protocol vector: source decode -> IR -> target encode."""
+    """Executes a cross-protocol vector: source decode -> IR -> target encode.
+
+    Vectors tagged ``grounding-citations`` use the explicit Gemini/Responses
+    citation companion callbacks (spec/18 N-GM-63–65, spec/11 N-R-25).
+    """
     # A vector's tags carry the target encoder's encode options.
     target_kwargs = _tagged_encode_options(
         vector.tags,
@@ -196,6 +210,17 @@ def run_cross_vector(
                 return
         else:
             actual_wire, enc_losses = target_encode_request(ir_req, table, **target_kwargs)
+    elif (
+        "grounding-citations" in vector.tags
+        and source_decode_response_with_citations is not None
+        and target_encode_response_with_citations is not None
+    ):
+        ir_resp, citations, dec_losses = source_decode_response_with_citations(
+            vector.input, vector.input_raw, table
+        )
+        actual_wire, enc_losses = target_encode_response_with_citations(
+            ir_resp, citations, table
+        )
     else:
         ir_resp, dec_losses = source_decode_response(vector.input, vector.input_raw, table)
         actual_wire, enc_losses = target_encode_response(ir_resp, table, **target_kwargs)
@@ -242,7 +267,16 @@ def run_stream_vector(
 ) -> None:
     """Executes a streaming vector in either direction."""
     if vector.conversion == "to-ir":
-        decoder = decoder_factory(table)
+        decode_options = _tagged_decode_options(
+            vector.tags,
+            vector.source.protocol if vector.source else None,
+            False,
+        )
+        decoder = (
+            decoder_factory(table, **decode_options)
+            if decode_options
+            else decoder_factory(table)
+        )
         input_events = vector.input.get("events", []) if isinstance(vector.input, dict) else []
         raw_events = _extract_events_raw(vector.input_raw)
         ir_events: list[Event] = []
@@ -261,6 +295,21 @@ def run_stream_vector(
         assert vector.expected_ir is not None, f"vector {vector.name}: expected_ir is missing"
         compare_json(vector.expected_ir, actual_ir)
         compare_losses(vector.expected_losses, losses)
+        if vector.expected_citations is not None:
+            actual_citations: list[dict[str, Any]] = []
+            for event in ir_events:
+                if isinstance(event, MessageDelta) and event.citations:
+                    for citation in event.citations:
+                        actual_citations.append(
+                            {
+                                "block_index": citation.block_index,
+                                "url": citation.url,
+                                "title": citation.title,
+                                "start_index": citation.start_index,
+                                "end_index": citation.end_index,
+                            }
+                        )
+            compare_json(vector.expected_citations, actual_citations)
 
     elif vector.conversion == "from-ir":
         # N-CC-18: tagged vectors opt into Gemini-compatible signature output.

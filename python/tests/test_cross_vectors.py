@@ -15,6 +15,9 @@ from oxa.google.gemini import (
     decode_response as gm_decode_response,
 )
 from oxa.google.gemini import (
+    decode_response_with_citations as gm_decode_response_with_citations,
+)
+from oxa.google.gemini import (
     encode_request as gm_encode_request,
 )
 from oxa.google.gemini import (
@@ -55,6 +58,9 @@ from oxa.openai.responses import (
 )
 from oxa.openai.responses import (
     encode_response as resp_encode_response,
+)
+from oxa.openai.responses import (
+    encode_response_with_citations as resp_encode_response_with_citations,
 )
 from oxa.jev import (
     decode_request_json as jev_decode_request_json,
@@ -130,12 +136,24 @@ class CrossVectorsTest(unittest.TestCase):
                 src_dec_req, src_dec_resp = DECODERS[src_proto]
                 tgt_enc_req, tgt_enc_resp = ENCODERS[tgt_proto]
 
+                source_citations = (
+                    gm_decode_response_with_citations if src_proto == "gemini" else None
+                )
+                target_citations = (
+                    lambda resp, citations, table: resp_encode_response_with_citations(
+                        resp, citations, table
+                    )
+                    if tgt_proto == "responses"
+                    else None
+                )
                 run_cross_vector(
                     vector,
                     source_decode_request=src_dec_req,
                     source_decode_response=src_dec_resp,
                     target_encode_request=tgt_enc_req,
                     target_encode_response=tgt_enc_resp,
+                    source_decode_response_with_citations=source_citations,
+                    target_encode_response_with_citations=target_citations,
                 )
 
 

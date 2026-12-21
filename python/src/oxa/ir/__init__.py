@@ -188,6 +188,7 @@ from oxa.ir.types import (
     ToolResultBlock,
     ToolUseBlock,
     Usage,
+    WebCitation,
     Terminal,
     TerminalCategory,
     TERMINAL_COMPLETED,
@@ -197,6 +198,10 @@ from oxa.ir.types import (
     TERMINAL_CANCELLED,
     TERMINAL_BUDGET_EXCEEDED,
     TERMINAL_REFUSAL,
+)
+from oxa.ir.citation import (
+    validate_web_citation,
+    validate_web_citations,
 )
 from oxa.ir.terminal import (
     ToolCallPresence,
@@ -326,6 +331,9 @@ __all__ = [
     "ResponseFormatJsonObject",
     "ResponseFormatJsonSchema",
     "Usage",
+    "WebCitation",
+    "validate_web_citation",
+    "validate_web_citations",
     "Terminal",
     "TerminalCategory",
     "TERMINAL_COMPLETED",

@@ -144,3 +144,7 @@ Chat 兼容流输出仍需 `encode_request(..., gemini_compat_output=True)`。�
 所有未绑定的签名宿主，混合历史建议只传逐块绑定。指纹用于发现编辑，不能鉴别
 伪造的绑定或验证提供方签名。完整示例见
 [跨回合测试](tests/test_signature_fixtures.py)。
+
+## Grounding 网页引用
+
+显式入口 `gemini.decode_response_with_citations(wire, ...)`（及 `decode_response_json_with_citations(raw, ...)`）返回 `(response, citations, losses)`，其中 `citations` 是 `WebCitation` 列表；`responses.encode_response_with_citations(response, citations)` 将其渲染为 `url_citation` 注释。流式解码使用 `StreamDecoder(..., citations=True)`，在终态 `MessageDelta.citations` 上携带引用；`responses.StreamEncoder(..., citations=True)` 报告无法附着的编码缺口 loss。默认入口与 IR JSON 不变；失败范围/索引报 L31–L35。

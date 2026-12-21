@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -41,6 +42,7 @@ from oxa.ir import (
     WebSearchCallBlock,
     RefusalBlock,
     ToolReferenceBlock,
+    WebCitation,
     Terminal,
     TERMINAL_COMPLETED,
     TERMINAL_REQUIRES_ACTION,
@@ -50,6 +52,8 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    validate_web_citation,
+    validate_web_citations,
 )
 from oxa.ir.native import omitted_native_request_losses
 from oxa.ir.codec import validate_citation
@@ -658,13 +662,62 @@ def encode_text_format(rf: ResponseFormat) -> dict[str, Any]:
     raise ValueError(f"responses: unknown response format type: {type(rf)}")
 
 
+def _utf16_offset(text: str, code_point_offset: int) -> int:
+    index = 0
+    units = 0
+    for character in text:
+        if index == code_point_offset:
+            return units
+        units += 2 if ord(character) > 0xFFFF else 1
+        index += 1
+    return units
+
+
+def _web_citation_annotation(
+    text: str, citation: WebCitation
+) -> dict[str, Any]:
+    validate_web_citation(citation)
+    if citation.end_index > len(text):
+        raise ValueError(
+            f"responses: web citation range is out of bounds for block {citation.block_index}"
+        )
+    return {
+        "type": "url_citation",
+        "url": citation.url,
+        "title": citation.title,
+        "start_index": _utf16_offset(text, citation.start_index),
+        "end_index": _utf16_offset(text, citation.end_index),
+    }
+
+
 def encode_response(
     resp: Response,
     table: Table | None = None,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Converts an IR response to a Responses wire response (IR → face)."""
+    return _encode_response(resp, (), table)
+
+
+def encode_response_with_citations(
+    resp: Response,
+    citations: Sequence[WebCitation],
+    table: Table | None = None,
+) -> tuple[dict[str, Any], list[Loss]]:
+    """``encode_response`` plus the non-document WebCitation companion (spec/11 N-R-25)."""
+    validate_web_citations(resp.content, citations)
+    return _encode_response(resp, citations, table)
+
+
+def _encode_response(
+    resp: Response,
+    citations: Sequence[WebCitation],
+    table: Table | None,
+) -> tuple[dict[str, Any], list[Loss]]:
     validate_usage(resp.usage)
     losses: list[Loss] = []
+    citations_by_block: dict[int, list[WebCitation]] = {}
+    for citation in citations:
+        citations_by_block.setdefault(citation.block_index, []).append(citation)
     reasoning_items: list[dict[str, Any]] = []
     cur_reasoning: dict[str, Any] | None = None
     message_runs: list[tuple[str | None, list[dict[str, Any]]]] = []
@@ -724,6 +777,10 @@ def encode_response(
                             "anthropic text citations; the target face cannot preserve source locations and replay metadata",
                         )
                     )
+            for citation in citations_by_block.get(index, ()):
+                part_annotations.append(
+                    _web_citation_annotation(block.text, citation)
+                )
             text_part = {
                 "type": PART_TYPE_OUTPUT_TEXT,
                 "text": block.text,

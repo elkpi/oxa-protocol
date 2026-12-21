@@ -68,7 +68,7 @@ FACES = {
         lambda table: ResponsesStreamEncoder(table=table),
     ),
     "gemini": (
-        lambda table: GeminiStreamDecoder(table=table),
+        lambda table, **kwargs: GeminiStreamDecoder(table=table, **kwargs),
         lambda table: GeminiStreamEncoder(table=table),
     ),
     **INTERACTIONS,

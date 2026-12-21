@@ -735,6 +735,22 @@ class Terminal:
 
 
 @dataclass(frozen=True, slots=True)
+class WebCitation:
+    """Non-document web citation companion for an explicit response entry (spec/01 §4.3).
+
+    It is never serialized into IR JSON, and default entries neither return nor
+    read it. ``start_index`` is inclusive and ``end_index`` exclusive, both in
+    Unicode scalar values relative to the bound TextBlock's text.
+    """
+
+    block_index: int
+    url: str
+    title: str
+    start_index: int
+    end_index: int
+
+
+@dataclass(frozen=True, slots=True)
 class Response:
     """A completed (aggregated) model response (spec/01 §4.1)."""
 
@@ -852,7 +868,12 @@ class MessageDelta:
     usage: Usage
     stop_sequence: str | None = None
     terminal: Terminal | None = None
+    citations: tuple[WebCitation, ...] | None = None
     type: str = field(default=EVENT_TYPE_MESSAGE_DELTA, init=False)
+
+    def __post_init__(self) -> None:
+        if self.citations is not None and not isinstance(self.citations, tuple):
+            object.__setattr__(self, "citations", tuple(self.citations))
 
 
 @dataclass(frozen=True, slots=True)

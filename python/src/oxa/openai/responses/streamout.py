@@ -8,6 +8,7 @@ from typing import Any
 from oxa.ir import (
     EncryptedContentBlock,
     LOSS_UNMAPPED_FIELD,
+    LOSS_UNSUPPORTED_SEMANTIC,
     LOSS_UNMAPPED_VALUE,
     STOP_END_TURN,
     STOP_MAX_TOKENS,
@@ -41,6 +42,7 @@ from oxa.ir import (
     Terminal,
     validate_terminal,
     validate_usage,
+    validate_web_citation,
     terminal_not_encodable_loss,
 )
 from oxa.modelmap import Table
@@ -194,11 +196,19 @@ class StreamEncoder:
         "_completed",
         "_event_ordinal",
         "_terminal_facts",
+        "_citations",
     )
 
-    def __init__(self, table: Table | None = None, *, terminal_facts: bool = False) -> None:
+    def __init__(
+        self,
+        table: Table | None = None,
+        *,
+        terminal_facts: bool = False,
+        citations: bool = False,
+    ) -> None:
         self._table = table
         self._terminal_facts = terminal_facts
+        self._citations = citations
         self._id = ""
         self._model = ""
         self._started = False
@@ -454,8 +464,10 @@ class StreamEncoder:
                     or self._delta
                 ):
                     raise ValueError("responses: MessageDelta out of grammar order")
+                citation_losses = self._citation_losses(ev)
                 if self._terminal_facts and ev.terminal is not None:
-                    return self._terminal_companion(ev)
+                    out, losses = self._terminal_companion(ev)
+                    return out, [*losses, *citation_losses]
                 terminal, losses = self._terminal(ev)
                 out = self._close_active_item_for_terminal()
                 resp = terminal.get("response")
@@ -463,7 +475,7 @@ class StreamEncoder:
                     resp["output"] = list(self._completed)
                 self._delta = True
                 out.append(terminal)
-                return out, losses
+                return out, [*losses, *citation_losses]
             except (TypeError, ValueError):
                 self._event_ordinal -= 1
                 raise
@@ -1038,6 +1050,23 @@ class StreamEncoder:
         }
         self._completed.append(completed)
         return event
+
+    def _citation_losses(self, ev: MessageDelta) -> list[Loss]:
+        if not self._citations or not ev.citations:
+            return []
+        losses: list[Loss] = []
+        ordinal = self._event_ordinal - 1
+        for k, citation in enumerate(ev.citations):
+            validate_web_citation(citation)
+            losses.append(
+                loss(
+                    f"events[{ordinal}].delta.citations[{k}]",
+                    "citations",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "Responses streaming cannot attach citations after the text block closed",
+                )
+            )
+        return losses
 
     def _terminal(self, delta: MessageDelta) -> tuple[dict[str, Any], list[Loss]]:
         _terminal_stop_reason(delta.stop_reason)
