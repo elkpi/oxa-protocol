@@ -8,7 +8,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 - Gemini is a conversational face: `contents[]` maps to `Message[]`, `parts[]` to `Block[]`.
 - Included: text, thinking summaries, part-level thought signatures, images, PDFs, function declarations, function calls and responses, built-in tool declarations as `source: "google"` native tools, generation settings, tool choice, safety settings, and both stream profiles.
-- Excluded: the OpenAI-compatible endpoint, the Interactions API, JSON-array stream framing (the caller supplies one parsed chunk at a time, `N-GM-27`), grounding citation projection, server-tool history, OpenAPI dialect translation, and model aliases.
+- Excluded: the OpenAI-compatible endpoint, the Interactions API, JSON-array stream framing (the caller supplies one parsed chunk at a time, `N-GM-27`), server-tool history, OpenAPI dialect translation, and model aliases. Grounding citation projection is not a default mapping; it is an explicit-entry companion (§5.1).
 - Only `candidates[0]` enters the IR (`N-GM-15`).
 
 ## 2. Wire facts
@@ -72,7 +72,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-16.** `responseId` → `Response.ID`; `modelVersion` → `Response.Model`. Both are envelopes and report no loss when absent.
 
-**N-GM-17.** Additional candidate fields (`safetyRatings`, `citationMetadata`, `groundingMetadata`, `urlContextMetadata`, `avgLogprobs`, `logprobsResult`, `tokenCount`, `continuationToken`, `finishMessage`, `index`) each report one `unmapped-field` loss; `responseId`, `modelVersion`, `modelStatus`, and `serviceTier` follow the same rule when outside the mapped set.
+**N-GM-17.** Additional candidate fields (`safetyRatings`, `citationMetadata`, `groundingMetadata`, `urlContextMetadata`, `avgLogprobs`, `logprobsResult`, `tokenCount`, `continuationToken`, `finishMessage`) each report one `unmapped-field` loss; `responseId`, `modelVersion`, `modelStatus`, and `serviceTier` follow the same rule when outside the mapped set. For the retained candidate, `candidates[0].index` is structural position, not a mapping candidate: its value is ignored and it reports no loss. When present and non-null, `candidates[0].index` MUST be a signed 64-bit JSON integer; any other value type is a structural error. Additional candidate contents are not validated (N-GM-15). For these losses, `finishMessage` and `continuationToken` count as present only when non-empty, and `avgLogprobs` and `tokenCount` only when non-null; the remaining fields count as present whenever the member exists, including JSON `null` or empty containers. A non-null `finishMessage` or `continuationToken` MUST be a string, `avgLogprobs` MUST be a finite number that does not overflow IEEE-754 binary64 (a JSON number token whose parsed value is non-finite or overflows binary64 is a structural error; a token that underflows parses as zero and is a finite number, locked by the shared `grounding-underflow-logprob` fixture case), and `tokenCount` MUST be a signed 64-bit JSON integer; any other value type is a structural error. The remaining additional candidate fields are opaque JSON and accept any value. The explicit citation entry below replaces the whole-field losses for `citationMetadata` and `groundingMetadata` only; the default entry keeps them unchanged. The `candidates[0]` type rules in this paragraph (including `index`) apply to response decode and to every streaming chunk's retained candidate; the whole-field `unmapped-field` losses in this paragraph are response-decode behavior, while streaming keeps its existing loss behavior and applies N-GM-66 metadata auditing when the explicit citation option is enabled.
 
 **N-GM-18.** Unsupported media and server-tool history (`toolCall`, `toolResponse`, `executableCode`, `codeExecutionResult`) report one whole-part `unsupported-semantic` loss and are dropped. A dropped part produces no further field losses. A part object with no content member recognized by the profile (an empty object, a metadata-only object, or an object containing only unrecognized members) is a structural error, not a loss.
 
@@ -117,6 +117,99 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-34.** `usageMetadata` maps per the Global Constraints: `OutputTokens` is the sum of the candidate and thought counts, and the reasoning detail is the thought count. `toolUsePromptTokenCount`, modality details, and any other field report `unmapped-field`.
 
+### 5.1 Explicit grounding citation companion
+
+The default response decode entry keeps N-GM-17 unchanged and returns no
+citation companion. The explicit Gemini response decode entries
+(`DecodeResponseWithCitations` / `DecodeResponseJSONWithCitations` in Go,
+`decodeResponseWithCitations` / `decodeResponseJSONWithCitations` in
+TypeScript, `decode_response_with_citations` in Python, Rust, and C++) return
+the same IR `Response` plus a non-document `WebCitation` companion
+([01 §4.3](01-intermediate-representation.md#43-web-citation-companion-explicit-entries-only))
+and losses, replacing the whole-field `unmapped-field` losses for
+`citationMetadata` and `groundingMetadata` with N-GM-63 through N-GM-65.
+Only `candidates[0]` is processed; additional candidates keep L7. The IR
+response content and its `TextBlock.Citations` are unchanged.
+
+**N-GM-63 (citation metadata parsing and audit).** Mapped integer members
+are signed 64-bit JSON integers; a non-integer or a value outside the signed
+64-bit range is a structural error. When `groundingMetadata`
+or `citationMetadata` is present on the retained candidate it MUST be a JSON
+object; otherwise structural error. `groundingMetadata` mapped members are
+`groundingChunks` and `groundingSupports`; any other member reports one
+`unmapped-field` loss at `candidates[0].groundingMetadata.<member>` with L8's
+detail. `citationMetadata` mapped member is `citationSources`; any other
+member reports `unmapped-field` at `candidates[0].citationMetadata.<member>`
+with L8's detail. A present mapped array MUST be an array and each element
+MUST be an object; wrong types for mapped fields are structural errors.
+- Each `groundingChunks[i]` MUST be an object. A member `web` MUST be an
+  object when present; its mapped members are `uri` and `title` (strings when
+  present), and any other `web` member reports `unmapped-field` at
+  `candidates[0].groundingMetadata.groundingChunks[i].web.<member>` (L8
+  detail). Every member of the chunk other than `web` (including
+  `retrievedContext`, `maps`, or an unknown member) reports `unmapped-field`
+  at `candidates[0].groundingMetadata.groundingChunks[i].<member>` (L8
+  detail). A web source is usable only with a present non-empty string `uri`;
+  an absent web source or absent/empty `uri` makes the chunk unusable without
+  a chunk-level loss.
+- Each `groundingSupports[i]` MUST be an object. Its mapped members are
+  `segment` and `groundingChunkIndices`; any other member reports
+  `unmapped-field` at `candidates[0].groundingMetadata.groundingSupports[i].<member>`
+  (L8 detail). `groundingChunkIndices`, when present, MUST be an array of
+  integers; an absent array is treated as empty. `segment`, when present,
+  MUST be an object; its mapped members are `partIndex`, `startIndex`,
+  `endIndex`, and `text` (`partIndex`/`startIndex`/`endIndex` integers when
+  present, `text` a string when present; `partIndex` defaults to 0). Any other
+  segment member reports `unmapped-field` at
+  `candidates[0].groundingMetadata.groundingSupports[i].segment.<member>`
+  (L8 detail).
+- Each `citationMetadata.citationSources[i]` MUST be an object. Its mapped
+  members are `uri`, `title`, `startIndex`, and `endIndex` (`uri` and `title`
+  strings when present, offsets integers when present); any other member
+  (including `license` and `publicationDate`) reports `unmapped-field` at
+  `candidates[0].citationMetadata.citationSources[i].<member>` (L8 detail).
+  `title` is accepted only as a native title and is never synthesized; an
+  absent `title` normalizes to the empty string.
+
+**N-GM-64 (grounding support citations).** A support with an empty or absent
+`groundingChunkIndices` array yields no citations and no segment loss. A
+support with at least one chunk index verifies its segment first. The segment
+is valid only when `segment` is present, `partIndex` names a retained
+candidate content part that became a retained IR `TextBlock`, `startIndex`
+and `endIndex` are present integers with
+`0 <= startIndex < endIndex <= len(part text in UTF-8 bytes)`, both offsets
+are UTF-8 code-point boundaries, and, when `text` is present, it equals the
+decoded part-text slice. Otherwise the support reports exactly one
+`unsupported-semantic` loss at
+`candidates[0].groundingMetadata.groundingSupports[i]`, field `segment`,
+detail `Gemini grounding support segment has no verifiable text range`, and
+emits no citations. For a valid segment, the UTF-8 byte offsets convert to
+Unicode scalar value offsets in the bound `TextBlock`. Each
+`groundingChunkIndices[k]` resolves in order against the accumulated chunk
+list: a negative or out-of-range index reports L33; a chunk that is not a
+usable web source reports L32 at the same path; a usable web source emits
+`WebCitation{BlockIndex, URL: uri, Title: title-or-empty, StartIndex,
+EndIndex}` where `BlockIndex` is the bound `TextBlock`'s index in
+`Response.Content`. Duplicate indices are not removed. Citations follow
+support order and then index order.
+
+**N-GM-65 (citationMetadata citations).** After all grounding citations,
+`citationSources` entries are processed in array order. A source is verifiable
+only when `uri` is a present non-empty string, the retained candidate content
+contains exactly one retained IR `TextBlock` (the bound block), and
+`startIndex`/`endIndex` are present integers with
+`0 <= startIndex < endIndex <= len(bound text in UTF-8 bytes)` on UTF-8
+code-point boundaries. An absent or empty `uri` reports one
+`unsupported-semantic` loss at
+`candidates[0].citationMetadata.citationSources[i]`, field `uri`, detail
+`Gemini citation source has no verifiable web URI`. A missing range, invalid
+range, or candidate content without exactly one retained `TextBlock` reports
+one `unsupported-semantic` loss at the same path, field `startIndex`, detail
+`Gemini citation source has no verifiable text range`. A verifiable source
+emits `WebCitation{BlockIndex, URL: uri, Title: title-or-empty, StartIndex,
+EndIndex}` using the same byte-to-scalar conversion. Citations follow
+`citationSources` order.
+
 ## 6. Response encode — IR → Gemini
 
 **N-GM-35.** The document has one candidate with `index: 0` and `content.parts` from the response blocks, in `N-GM-26` order. `responseId` is the IR ID; `modelVersion` the IR model.
@@ -143,7 +236,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-59.** `message_delta` and `message_done` are emitted when the retained candidate carries `finishReason`; `Flush` only confirms. `Flush` before a terminal condition is a structural error. A chunk whose only content is `promptFeedback.blockReason` terminates as `refusal`. The decoder guarantees state atomicity for the first chunk and for a rejected terminal or refusal chunk; if it rejects a non-terminal chunk after the first chunk, the caller must discard the stream instead of retrying that chunk.
 
-**N-GM-60.** A loss caused by a repeated field reports once per field per stream; later occurrences are absorbed.
+**N-GM-60.** A loss caused by a repeated field reports once per field per stream; later occurrences are absorbed. Two occurrences coincide when their deduplicated path (every array index replaced by `[]`), field name, and reason are all equal; a loss with a different field or reason reports separately.
 
 **N-GM-61.** The encoder emits no chunk for `message_start`. A non-empty
 `TextBlock.Text` or `ThinkingBlock.Thinking` carried on `content_block_start`
@@ -152,6 +245,38 @@ deltas; each `text_delta`/`thinking_delta` then emits one chunk holding that
 part. A tool block emits one completed `functionCall` chunk at `content_block_stop`. `message_delta` emits the terminal chunk with `finishReason` and `usageMetadata`. Every chunk carries `responseId` and `modelVersion`.
 
 **N-GM-62.** IR stream grammar is that of [20](20-streaming-semantics.md). `signature_delta` closes a text or tool_use block and emits nothing.
+
+**N-GM-66 (streaming citation companion).** The default streaming decoder's
+citation handling is unchanged (the N-GM-60 repeated-loss key clarification
+applies independently to all stream losses). With the explicit citations option (Go `WithCitations`,
+TypeScript `citations`, Python `citations=True`, C++ `Options::citations`, Rust
+`StreamDecoder::with_citations` and `citations()`), the decoder retains
+`groundingMetadata.groundingChunks`, `groundingMetadata.groundingSupports`,
+and `citationMetadata.citationSources` from the retained candidate of every
+chunk in arrival order. Grounding chunks from all chunks are appended to one
+accumulated list in arrival order; every `groundingChunkIndices` entry
+resolves against that list, as Google defines streaming chunk indices across
+all responses. N-GM-63 structural and audit rules apply to each retained
+metadata object. At the terminal chunk the accumulated metadata is processed
+with N-GM-64/N-GM-65, with one verified streaming restriction: the stream
+MUST have produced exactly one retained IR `TextBlock` and no other retained
+content block (including buffered function calls); that block's stream index
+is its `BlockIndex`, and `segment.partIndex` MUST be absent or 0. Otherwise
+the segment/citation range losses use the same paths and details as
+N-GM-64/N-GM-65. Valid citations are attached to the final `MessageDelta` as
+the non-document companion of [01 §4.3](01-intermediate-representation.md#43-web-citation-companion-explicit-entries-only);
+Rust exposes the same companion through `StreamDecoder::with_citations()` /
+`citations()` and passes it to `StreamEncoder::apply_with_citations` /
+`apply_with_companions`.
+They add no IR event, leave `TextBlock.Citations` and `CitationDelta`
+unchanged, and are never serialized. No closed block is reopened and text is
+not buffered while awaiting metadata. Metadata losses use the N-GM-63 through
+N-GM-65 paths and details, deduplicated by the stream's existing repeated-loss
+rule. The shared stream golden vectors
+`gemini.stream.grounding-web-citations-to-ir` and
+`gemini.stream.grounding-web-citation-losses-to-ir`, together with the shared
+grounding fixture,
+lock this companion across implementations.
 
 **N-GM-26/27, explicit signature origins.** Explicit response and stream
 decoders bind native text, thought and function-call signatures to
@@ -199,6 +324,11 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L28 | includeThoughts on another face | `native[i]` | `thinking_include_thoughts` | `unmapped-field` | `Gemini thinking includeThoughts has no target equivalent` |
 | L29 | topK on Chat Completions or Responses | `native[i]` | `top_k` | `unmapped-field` | `Gemini topK has no target equivalent` |
 | L30 | tool choice naming a dropped tool (E) | `tool_choice` | `tool_choice` | `unsupported-semantic` | `Gemini tool choice names a dropped tool` |
+| L31 | grounding support segment not verifiable (explicit citation decode) | `candidates[0].groundingMetadata.groundingSupports[i]` | `segment` | `unsupported-semantic` | `Gemini grounding support segment has no verifiable text range` |
+| L32 | grounding chunk is not a usable web source (explicit citation decode) | `candidates[0].groundingMetadata.groundingSupports[i].groundingChunkIndices[k]` | `groundingChunkIndices` | `unsupported-semantic` | `Gemini grounding chunk is not a verifiable web citation` |
+| L33 | grounding chunk index out of range (explicit citation decode) | `candidates[0].groundingMetadata.groundingSupports[i].groundingChunkIndices[k]` | `groundingChunkIndices` | `unsupported-semantic` | `Gemini grounding chunk index is out of range` |
+| L34 | citationMetadata source has no web URI (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `uri` | `unsupported-semantic` | `Gemini citation source has no verifiable web URI` |
+| L35 | citationMetadata source range not verifiable (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `startIndex` | `unsupported-semantic` | `Gemini citation source has no verifiable text range` |
 
 L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 

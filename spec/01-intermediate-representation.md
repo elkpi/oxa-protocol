@@ -466,6 +466,35 @@ The type system permits all block variants, and unused combinations are harmless
 
 Each present cache-write member is a non-negative signed int64; an explicit zero is preserved and distinct from absence. The `cache_write_tokens_details` object may carry either TTL member independently. When an `input_tokens_details` object is present in an IR document, `cached_tokens` remains required; cache-write members are additional optional counts, so a cache-write-only detail object is not a valid IR shape. A face without an equivalent usage detail member omits the corresponding present cache-write member and reports one `unmapped-field` loss at `usage.input_tokens_details.cache_write_tokens` / `usage.input_tokens_details.cache_write_tokens_details` (Chat Completions maps `cache_write_tokens` but not `cache_write_tokens_details`).
 
+### 4.3 Web citation companion (explicit entries only)
+
+A `WebCitation` is non-document companion data for an explicit response
+entry: one native web citation normalized to a URL, a title, and a verified
+range bound to a retained `TextBlock`. It is not an IR field, never appears in
+IR JSON, and `specVersion` is unchanged. Default entries neither return nor
+read it.
+
+| Go field | Type | Notes |
+|----------|------|-------|
+| `BlockIndex` | integer ≥ 0 | 0-based index of the bound `TextBlock` in the response `Content` (for streaming companion data, the IR block index). The block MUST be a `TextBlock`. |
+| `URL` | string, non-empty | native-provided source URL, carried verbatim; never synthesized |
+| `Title` | string | native-provided title; empty when the native source provides no title; never synthesized |
+| `StartIndex` | integer ≥ 0 | inclusive offset in the bound block's `Text`, counted in Unicode scalar values |
+| `EndIndex` | integer | exclusive offset in the same unit; MUST satisfy `StartIndex < EndIndex` and MUST NOT exceed the bound text's scalar-value count |
+
+The range MUST land on character boundaries of the bound text. A malformed
+companion — an out-of-range or non-`TextBlock` `BlockIndex`, an empty `URL`, or
+an inverted or out-of-range range — is a structural error for an explicit
+entry. A source decoder that cannot verify a native citation reports the
+mapping loss defined by its face document instead of emitting an entry.
+
+An explicit streaming entry MAY attach a `WebCitation` list to the final
+`MessageDelta` as non-document companion data; it adds no event and is never
+serialized. An implementation whose `MessageDelta` cannot carry a non-document
+field (Rust) exposes the same streaming companion through an explicit decoder
+accessor instead of a field. Default streaming entries leave it absent and
+ignore a companion supplied on their input.
+
 ## 5. Event types
 
 ### 5.1 Event
@@ -497,7 +526,10 @@ JSON `type` property:
 (INV-5); its `StopReason` and `Usage` are the final values of the stream.
 An explicit streaming entry MAY attach the same non-document `Terminal` to
 the final `MessageDelta`; it is not serialized and adds no event. Default
-streaming entries leave it absent.
+streaming entries leave it absent. An explicit streaming entry MAY likewise
+attach the non-document `WebCitation` companion of §4.3 to the final
+`MessageDelta`; it is not serialized, adds no event, and default streaming
+entries leave it absent.
 
 ### 5.2 Delta
 

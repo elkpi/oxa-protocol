@@ -28,15 +28,11 @@ Gemini GenerateContent face 覆盖请求、响应与流式转换，支持 part �
 - 规范落点：`spec/10 N-CC-18`、`spec/18`。
 - 验证与发布：v3.7.0。
 
-## 待实现设计：Grounding 与引用（P2a）
+### Grounding 网页引用伴随数据（P2a / 未发布）
 
-> 状态：待实现。以下内容来自已确认的 v3.8 设计，尚未形成规范条文或向量；正式立项时先输出 `spec/` 文档。
-
-**公开入口：** 扩展 Gemini 响应解码和 Responses 响应编码；从现有 `groundingMetadata` / `citationMetadata` 提取可验证的网页引用。先做非流，之后用已核实的原生流片段扩展同一投影。初期跨面目标是 Responses 可证明等价的 URL 引用，不声称每种来源、位置或重放元数据都可跨面承载。
-
-- 归一化数据包含 URL、原生提供的标题和可验证的文本范围；不合成标题、URL 或出处。范围明确绑定对应文本块，按已核实的源与目的 offset 定义转换，不切断 UTF-8 或 UTF-16 字符；落不到合法文本范围的引用报损，不猜测插入点。使用含中文及非 BMP 字符的 fixture 锁定偏移。候选选择仍按原规范，只处理保留候选。未映射的 metadata 子成员保持审计，不把服务端检索执行历史转成函数调用。
-- 流里前置正文仍实时转发。只在目标接口允许已核实的引用附着位置时投影；原生 metadata 到得太晚时，以显式终态伴随数据交付给调用方并报告目标编码缺口，不重开已结束的块，不整流缓冲。旧 `CitationDelta` 与旧 IR 文档行为不变。
-
-**首个红→绿案例：** 带明确原生文本范围的单条 Gemini 网页引用转为 Responses 注释，同时保留原正文。再覆盖失效索引、跨字符偏移、多个引用、流中晚到 metadata 及默认行为。对应 `spec/18`、`spec/11`、`spec/20`、`spec/21`。
-
-**规范落点（待创建）：** `spec/18` 新增 grounding/citation 规则；`spec/11` 增加 Responses 注释映射；`spec/20` 增加流式投影规则；`spec/21` 更新覆盖矩阵。
+- 日期：2026-12-20
+- 问题：Gemini `groundingMetadata` 与 `citationMetadata` 携带带原生标题、URL 和文本范围的网页引用，但默认解码把它们整项作为 `unmapped-field` 丢弃；Responses 的 `url_citation` 注释是当前可证明等价的跨面投影。
+- 选定方案：新增非文档 `WebCitation` 伴随数据类型（绑定 `TextBlock` 的 `blockIndex`、原生 `url`/`title`、Unicode scalar value 半开范围）。显式 Gemini 响应解码入口（Go/TypeScript 的 `DecodeResponseWithCitations`/`decodeResponseWithCitations` 与 JSON 变体，Python/Rust 的 `decode_response_with_citations` 与 JSON 变体，C++ 的 `decode_response_with_citations` 两个重载）在保留 `Response` 与 `TextBlock.Citations` 不变的前提下解析 `groundingMetadata`/`citationMetadata`，按 N-GM-63–65 审计未映射成员；文本范围按 UTF-8 字节边界核验（可选 `segment.text` 必须逐字节匹配）后换算为 Unicode scalar 偏移，无法验证的引用报 L31–L35 loss。显式 Responses 响应编码入口（`encodeResponseWithCitations`/`encode_response_with_citations` 等）把伴随引用渲染为绑定 `output_text` part 的 `url_citation` 注释，把 scalar 偏移换算为 UTF-16 code unit 偏移且不切开代理对，标题缺失保持空串，非法伴随数据为结构错误。流式只在显式选项下累计 metadata，在终态产出伴随引用：Go/TypeScript/Python 附在最终 `MessageDelta` 的非文档字段上，Rust 通过 `StreamDecoder::with_citations`/`citations()` 及 `StreamEncoder::apply_with_citations`/`apply_with_companions` 交付，C++ 通过 `Options::citations` 与 `MessageDelta::citations` 交付；受限条件下（必须恰好一个保留 IR `TextBlock`、无其他保留块、`partIndex` 缺省或 0）解析，否则按 N-GM-64/65 报损；不重开已结束块、不整流缓冲。该流式限制意味着带 thinking 或 functionCall 的混合流在显式流式入口不会产出引用（仍可在非流式显式入口取得），这是有意的边界。Responses 流式编码器在显式选项下对最终 `MessageDelta` 的每条引用报 N-R-25 编码缺口 loss。
+- 放弃方案：把引用塞进 `TextBlock.Citations` 或 `CitationDelta`（改变旧 IR 文档行为）；新增 IR 事件或块联合；在 metadata 晚到时重开已关闭的 `output_text` part 或缓冲全部正文；从 Gemini 的 `retrievedContext`/`maps` 或服务端检索历史合成 URL/标题/函数调用。
+- 规范落点：`spec/01 §4.3/§5.1`、`spec/11 N-R-25`、`spec/18 §5.1/§7 N-GM-63–66/§8 L31–L35`、`spec/20 §11.5 N-S-13`、`spec/21 §5.1/§9`。
+- 验证与发布：共享夹具 `testdata/grounding-citations/cases.json`（13 个非流式、7 个流式用例，含中文与非 BMP 字符偏移、跨字节边界、失效索引、缺 URI/范围、晚到 metadata 与多块流）及 6 条 golden vectors（两条默认 N-GM-17/候选字段审计、两条显式 Gemini→Responses 转换与两条流式 `gemini.stream.grounding-web-citations-to-ir`、`gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 锁定）；Go/TypeScript/Python/Rust/C++ 五语言实现与夹具测试；待协调发布。默认入口和 IR JSON 保持不变。

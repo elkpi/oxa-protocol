@@ -138,6 +138,16 @@ part 是一个 union，取其一：`text`、`inlineData`、`fileData`、`functio
 - 转移来自其他模型的历史时，可以填 `skip_thought_signature_validator`，文档称这是最后手段。
 - 不能把带签名的 part 与不带的合并，也不能合并两个带签名的 part。
 
+### 2.9 Grounding 与网页引用（P2a 补充，2026-12-20）
+
+- 外部事实来自 Gemini `GenerateContentResponse` 的 `groundingMetadata` / `citationMetadata` 与 Responses `url_citation` annotation 文档；条目按 2026-12-20 基线记录。
+- `GroundingSupport.Segment.partIndex` 指向 candidate `content.parts` 的 0-based 下标；`segment.startIndex` / `endIndex` 是 part 文本内 UTF-8 字节半开偏移（start 含、end 不含），`segment.text` 是原文切片。
+- `groundingChunks[i].web` 提供 `uri` 与可选 `title`；`retrievedContext`、`maps` 或其他 chunk 成员没有网页 URL 等价。`groundingSupports[i].groundingChunkIndices` 引用 chunk 列表，重复索引不去重。
+- 流式响应中 `groundingChunks` 只含当前 chunk 的增量，`groundingChunkIndices` 按跨所有 chunk 累积的全局列表解析；metadata 可以晚于正文 chunk 到达。
+- `citationMetadata.citationSources[i]` 的映射成员为 `uri`、`title`、`startIndex`、`endIndex`；`startIndex`/`endIndex` 同为 UTF-8 字节偏移，`title` 并非所有官方来源都提供，`license`/`publicationDate` 等成员无 IR 等价。
+- Responses `url_citation` annotation 使用 `type`、`url`、`title`、`start_index`、`end_index`；官方文档未明确 offset 单位与包含性，本仓库为跨面确定性采用 `output_text` 文本的 UTF-16 code unit 半开范围，不切开代理对。
+- 设计影响：只投影可核实的网页 URL 与范围，不合成标题、URL 或出处；失效范围与不可用 chunk/source 报 loss；默认入口不做投影；流式 metadata 晚到时以非文档伴随数据交付，并在 Responses 流式编码器报编码缺口。
+
 ## 3. 方向与链路（共识）
 
 ```
@@ -353,7 +363,7 @@ spec/01 §5.2 放宽：`TextBlock` 与 `ToolUseBlock` 在各自 delta 之后接�
 
 - Gemini 的 OpenAI 兼容端点（CC face 已覆盖）、Interactions API（另立 face）。
 - JSON 数组流式分帧；Vertex 专属字段的保真。
-- 方言翻译、grounding 引用投影、服务端工具历史保真、签名来源标记。
+- 方言翻译、grounding 引用默认投影（P2a 起仅通过显式伴随入口投影）、服务端工具历史保真、签名来源标记。
 - 模型别名与能力判断（modelmap identity）。
 
 ## 8. 风险与待实测
@@ -397,7 +407,7 @@ spec/01 §5.2 放宽：`TextBlock` 与 `ToolUseBlock` 在各自 delta 之后接�
 
 附加交付物（Q31）：`docs/gateway-openai-client-to-gemini-upstream.md`、`testdata/stream-fragment-corpus.json` 的 Gemini SSE 分片样本、README 支持矩阵与 `ci/consumers` 示例、`spec/90` 的 GM 词条。
 
-**后续候选（不在 3.4.0）**：OpenAPI 方言翻译器、grounding 引用投影、服务端工具历史保真、签名来源标记、Gemini Interactions API。
+**后续候选（不在 3.4.0）**：OpenAPI 方言翻译器、grounding 引用投影（P2a 已以显式入口实现，见 §2.9）、服务端工具历史保真、签名来源标记、Gemini Interactions API。
 
 ## 10. 来源
 
@@ -476,7 +486,7 @@ spec/01 §5.2 放宽：`TextBlock` 与 `ToolUseBlock` 在各自 delta 之后接�
 | Q30 | spec/18 语言 | 英文 |
 | Q31 | 附加交付物 | 网关指南、分片语料、README、术语表 |
 | Q32 | 跨 provider 签名 | 原样携带；网关清除；来源标记为后续候选 |
-| Q33 | grounding 引用 | 不投影，后续候选 |
+| Q33 | grounding 引用 | 3.4.0 不投影；P2a（2026-12-20）改为显式入口的非文档伴随投影，默认仍不投影（见 §2.9） |
 | Q34 | 规范快照 | Developer API `v1beta` |
 
 **访谈中没有以问题形式提出、在复核时直接更正的事项**：第二轮 Q12 / Q13 的选项正文出现输出乱码，已当场重述；第二轮获批的 8 条中有 4 条经复核修订（Q10 的理由、Q11、Q12、Q13）。

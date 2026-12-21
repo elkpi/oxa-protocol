@@ -5,6 +5,84 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Gemini grounding web citations (spec/01 §4.3, spec/11 N-R-25,
+  spec/18 §5.1/§7, spec/20 §11.5, spec/21 §5.1/§9): Go, TypeScript, Python,
+  Rust, and C++ add explicit Gemini response decode entries that return a
+  non-document `WebCitation` companion extracted from `groundingMetadata` and
+  `citationMetadata`, and explicit Responses response encode entries that
+  render `url_citation` annotations with UTF-16 code-unit offsets. Verified
+  UTF-8 byte ranges convert to Unicode scalar offsets; unverifiable ranges
+  and metadata gaps use the new L31–L35 losses and preserve audit of
+  unmapped metadata members. Explicit Gemini streaming options accumulate
+  metadata across chunks and deliver citations at the terminal delta (Rust
+  through decoder/encoder companion methods); the Responses streaming encoder
+  reports the N-R-25 encoding-gap loss per citation. Default entries,
+  `TextBlock.Citations`, `CitationDelta`, and IR JSON are unchanged. Shared
+  fixtures live in `testdata/grounding-citations/cases.json`; `grounding-citations`
+  tagged cross vectors, the streaming golden vectors
+  `gemini.stream.grounding-web-citations-to-ir` and
+  `gemini.stream.grounding-web-citation-losses-to-ir` (using the optional
+  `expected_citations` field), and default N-GM-17 candidate-field vectors
+  cover the golden set.
+
+### Fixed
+
+- Streaming repeated-field loss absorption now follows spec/20 §5 and N-GM-60
+  across Go, Python, C++, and Rust: the key is the index-free path, field name,
+  and reason together, matching TypeScript. Distinct fields at one path now
+  report separately, and repeated chunk/support indices collapse. Callers
+  matching loss counts on Gemini streams should re-check expected sets.
+- Rust Gemini response decode now reports the N-GM-17 `unmapped-field` losses
+  for every additional candidate field (`finishMessage`, `safetyRatings`,
+  `citationMetadata`, `groundingMetadata`, `urlContextMetadata`,
+  `avgLogprobs`, `logprobsResult`, `tokenCount`, `continuationToken`); these
+  were previously dropped silently. `candidates[i].index` reports no loss in
+  every implementation, matching the clarified N-GM-17. TypeScript Responses
+  response encode now carries the shared detailed text on its text/tool
+  signature `unmapped-field` loss.
+- Gemini explicit citation decode verifies a grounding support segment against
+  the referencing part's own text: an empty signed part merged by N-GM-26 keeps
+  its empty text, so a range inside it reports L31 rather than validating
+  against the merged block. TypeScript accepts any integer token for citation
+  offsets (large magnitudes fail range verification like the other languages)
+  and the five implementations use one unique retained `TextBlock` count for
+  `citationMetadata`; the shared fixture covers coalesced parts, duplicate
+  indices, streamed function calls, malformed companions, and encoder retries.
+- Gemini retained-candidate field validation now applies to every streaming
+  chunk as well as response decode across all five implementations: non-null
+  `finishMessage`/`continuationToken` must be strings, `avgLogprobs` a finite
+  number that does not overflow IEEE-754 binary64,
+  and `candidates[0].index`/`tokenCount` signed 64-bit integers; malformed
+  values are structural errors and a failed streaming chunk rolls back.
+  `candidates[0].index` is ignored for mapping and reports no loss.
+
+### Changed
+
+- Explicit Gemini citation parsing now encodes or scans each referenced text
+  part once for all of its byte offsets instead of rescanning the prefix per
+  citation. TypeScript and Python reuse one UTF-8 byte encoding per part,
+  C++/Rust borrow citation text views instead of copying it, pending
+  citations reference their grounding chunk or source instead of copying
+  url/title per citation, the C++ streaming decoder drops its duplicated
+  metadata struct and terminal JSON copy and its `feed(string)` entry moves
+  metadata out of the parsed chunk, Rust nonstream citation extraction and
+  `feed_json` borrow or move metadata instead of cloning it, TypeScript and
+  Python deep-copy retained metadata so mutating a fed chunk cannot change
+  the collected companion, and C++/Rust streaming snapshots roll back state
+  by length and undo logs instead of copying it each chunk. The resulting
+  `WebCitation` values are unchanged.
+- The C++ JSON parser now normalizes a double token that underflows binary64
+  (below ~4.9e-324) to signed zero, matching Go, TypeScript, Rust, and
+  Python; overflow to infinity remains a structural error. A non-null Gemini
+  `avgLogprobs` must be a finite number under N-GM-17, and the shared
+  `grounding-underflow-logprob` fixture case locks the boundary on all five.
+- The shared suite now carries 1086 vectors including the Gemini grounding
+  citation additions.
+
 ## [v4.2.0] - 2026-12-21
 
 ### Added
