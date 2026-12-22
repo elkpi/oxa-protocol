@@ -110,3 +110,58 @@ func TestStrictSchemaRewritesGeminiToolSchema(t *testing.T) {
 		t.Fatalf("tool = %s, want parameters %s", encoded, want)
 	}
 }
+
+// N-SC-18: WithHostSchemaValidation checks strict-flagged sites against
+// Table O and leaves the rest untouched (spec/24 §5a).
+func TestStrictSchemaHostValidationGates(t *testing.T) {
+	strict := true
+	req := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Tools:    []ir.Tool{{Name: "g", Strict: &strict, InputSchema: json.RawMessage(`{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`)}},
+	}
+	out, losses, err := EncodeRequestStrictSchema(req, WithHostSchemaValidation())
+	if err != nil || out != nil {
+		t.Fatalf("(%+v, %v), want a refusal", out, err)
+	}
+	want := ir.Loss{Path: "tools[0].input_schema/properties/x/oneOf", Field: "oneOf", Reason: ir.LossUnsupportedSemantic, Detail: `schema keyword "oneOf" is not supported by the target host`}
+	if len(losses) != 1 || losses[0] != want {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+	loose := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Params: ir.Params{ResponseFormat: &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Name: "raw",
+			Schema: json.RawMessage(`{"type":"object","properties":{"v":{"title":"V"}},"required":["v"],"additionalProperties":false}`)}},
+	}
+	out, losses, err = EncodeRequestStrictSchema(loose, WithHostSchemaValidation())
+	if err != nil || out == nil || len(losses) != 0 {
+		t.Fatalf("gated-off format: (%+v, %+v, %v), want a clean encode", out, losses, err)
+	}
+}
+
+// N-SC-11 with N-SC-16 and N-SC-18: a strict anonymous format that fails
+// the host check without a fallback name reports the schema loss before
+// the response-format name loss. A strict wire format always carries a
+// name, so this combination is pinned on the IR directly.
+func TestStrictSchemaHostLossOrderedBeforeNameLoss(t *testing.T) {
+	req := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Params: ir.Params{ResponseFormat: &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Strict: boolPtr(true),
+			Schema: json.RawMessage(`{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`)}},
+	}
+	out, losses, err := EncodeRequestStrictSchema(req, WithHostSchemaValidation())
+	if err != nil || out != nil {
+		t.Fatalf("(%v, %v), want a refusal", out, err)
+	}
+	want := []ir.Loss{
+		{Path: "params.response_format.schema/properties/x/oneOf", Field: "oneOf", Reason: ir.LossUnsupportedSemantic, Detail: `schema keyword "oneOf" is not supported by the target host`},
+		{Path: "params.response_format", Field: "name", Reason: ir.LossUnsupportedSemantic, Detail: "Responses requires a non-empty schema name"},
+	}
+	if len(losses) != 2 || losses[0] != want[0] || losses[1] != want[1] {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }

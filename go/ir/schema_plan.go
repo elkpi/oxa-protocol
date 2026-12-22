@@ -1,6 +1,9 @@
 package ir
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // schemaPlanner walks one parsed schema against the keyword table of a
 // target host dialect and collects its violations (spec/24 §7).
@@ -9,6 +12,7 @@ type schemaPlanner struct {
 	rewrite bool   // source gemini-schema to json-schema: apply R1–R5
 	upper   bool   // source json-schema to gemini-schema: apply R1
 	rules   bool   // apply the Table GJ structural rules (N-SC-6)
+	host    string // host profile of N-SC-18: "" off, or a SchemaHost value
 	issues  []SchemaIssue
 	changed bool
 }
@@ -105,11 +109,37 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 			}
 		}
 		shape, known := shapeTable(p.dialect)[keyword]
+		hostAllowed := p.host == "" || hostTables[p.host][keyword]
 		if !known {
-			p.issue(at, keyword, schemaNoEquivalent(keyword))
-			continue
+			if p.host != "" {
+				// A keyword neither table knows is reported in the host's
+				// own wording, unless Table A rule 3 covers it beside an
+				// anyOf (the structural pass reports that combination).
+				if !(hostAnyOfSiblings[keyword] && object.index("anyOf") >= 0) {
+					p.issue(at, keyword, schemaHostNoEquivalent(keyword))
+					continue
+				}
+			} else {
+				p.issue(at, keyword, schemaNoEquivalent(keyword))
+				continue
+			}
+		} else if !hostAllowed {
+			// In Table J but outside the host table (spec/24 N-SC-19/20).
+			// A constraint keyword beside an anyOf stays for the
+			// structural pass's single rule 3 loss (N-SC-22); everything
+			// else is refused here. Either way the shape still runs so
+			// the subschemas keep their own checks.
+			if !(hostAnyOfSiblings[keyword] && object.index("anyOf") >= 0) {
+				p.issue(at, keyword, schemaHostNoEquivalent(keyword))
+				continue
+			}
+		} else if p.host != "" {
+			p.hostMember(keyword, value, at)
 		}
 		children = append(children, p.checkShape(value, shape, at, keyword)...)
+	}
+	if p.host != "" {
+		p.hostStructural(object, pointer, atRoot)
 	}
 	if p.rewrite && (dropFormat || dropNullable || widenType) {
 		if dropFormat {
@@ -229,4 +259,196 @@ func commonIssues(preferred, fallback []SchemaIssue) []SchemaIssue {
 		return preferred
 	}
 	return common
+}
+
+// hostMember checks one member against the host profile's table: the
+// whitelist, the format value domain, the Table A scalar domains, and
+// the mandatory false of additionalProperties (spec/24 N-SC-19, N-SC-20).
+func (p *schemaPlanner) hostMember(keyword string, value schemaValue, at string) {
+	if !hostTables[p.host][keyword] {
+		return // reported by the whitelist branch above
+	}
+	switch keyword {
+	case "format":
+		if s := scalarOf(value); !s.isString() || !hostFormatValues[p.host][s.text] {
+			p.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	case "minItems":
+		if p.host == SchemaHostAnthropic {
+			if s := scalarOf(value); !s.is('n') || (s.raw != "0" && s.raw != "1") {
+				p.issue(at, keyword, schemaInvalidValue(keyword))
+			}
+		}
+	case "enum":
+		if p.host == SchemaHostAnthropic {
+			if arr, ok := value.(*schemaArray); ok {
+				for _, item := range arr.items {
+					if !hostScalarEnum(item) {
+						p.issue(at, keyword, schemaInvalidValue(keyword))
+						break
+					}
+				}
+			}
+		}
+	case "const":
+		if p.host == SchemaHostAnthropic && !hostScalarEnum(value) {
+			p.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	case "additionalProperties":
+		if s := scalarOf(value); !s.is('f') {
+			p.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	}
+}
+
+// hostIsObjectSchema reports whether a subschema is an object schema for
+// the structural rules (spec/24 N-SC-18): a type naming object, or no
+// type with properties.
+func hostIsObjectSchema(object *schemaObject) bool {
+	ti := object.index("type")
+	if ti < 0 {
+		return object.index("properties") >= 0
+	}
+	switch value := object.values[ti].(type) {
+	case *schemaScalar:
+		return value.isString() && value.text == "object"
+	case *schemaArray:
+		for _, item := range value.items {
+			if s := scalarOf(item); s.isString() && s.text == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hostStructural applies the structural rules of the host profile to one
+// subschema, after its members are checked (spec/24 N-SC-19 rules 1–3,
+// N-SC-20 rules 1 and 3–5). Cycle members come from the reference-graph
+// pass of N-SC-21, not from here.
+func (p *schemaPlanner) hostStructural(object *schemaObject, pointer string, atRoot bool) {
+	if p.host == SchemaHostAnthropic {
+		// Rule 3: one loss for the combination, at the anyOf member
+		// position (N-SC-22).
+		if object.index("anyOf") >= 0 {
+			for _, keyword := range object.keys {
+				if keyword != "anyOf" && hostAnyOfSiblings[keyword] {
+					p.issue(pointer+"/anyOf", "anyOf", schemaAnyOfSiblingDetail)
+					break
+				}
+			}
+		}
+		// Rules 4 and 5: allOf composition, on two or more members.
+		if ai := object.index("allOf"); ai >= 0 {
+			if arr, ok := object.values[ai].(*schemaArray); ok && len(arr.items) >= 2 {
+				members := make([]*schemaObject, 0, len(arr.items))
+				for _, item := range arr.items {
+					member, _ := item.(*schemaObject)
+					members = append(members, member)
+				}
+				for mi, member := range members {
+					if member == nil {
+						continue
+					}
+					// Rule 5: a member directly carrying a composition keyword.
+					for _, nested := range []string{"$ref", "anyOf", "allOf"} {
+						if member.index(nested) >= 0 {
+							at := pointer + "/allOf/" + strconv.Itoa(mi) + "/" + nested
+							p.issue(at, nested, schemaAllOfNestedDetail(nested))
+						}
+					}
+					// Rule 4: directly declared types disjoint from an earlier
+					// member's, reported once at the later member.
+					if types := hostTypeSet(member); len(types) != 0 {
+						for _, earlier := range members[:mi] {
+							if earlier == nil {
+								continue
+							}
+							other := hostTypeSet(earlier)
+							if len(other) == 0 {
+								continue
+							}
+							disjoint := true
+							for name := range other {
+								if types[name] {
+									disjoint = false
+									break
+								}
+							}
+							if disjoint {
+								p.issue(pointer+"/allOf/"+strconv.Itoa(mi), "allOf", schemaAllOfConflictDetail)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// Rules on every object schema: an explicit additionalProperties: false
+	// (Table O rule 2, Table A rule 1) and, on OpenAI, every property in
+	// required (Table O rule 3).
+	if hostIsObjectSchema(object) {
+		if object.index("additionalProperties") < 0 {
+			p.issue(pointer, "additionalProperties", schemaHostAdditionalPropertiesDetail)
+		}
+		if p.host == SchemaHostOpenAIStrict {
+			required := map[string]bool{}
+			if ri := object.index("required"); ri >= 0 {
+				if arr, ok := object.values[ri].(*schemaArray); ok {
+					for _, item := range arr.items {
+						if s := scalarOf(item); s.isString() {
+							required[s.text] = true
+						}
+					}
+				}
+			}
+			if pi := object.index("properties"); pi >= 0 {
+				if props, ok := object.values[pi].(*schemaObject); ok {
+					for _, name := range props.keys {
+						if !required[name] {
+							p.issue(pointer+"/properties/"+escapePointer(name), "required", schemaHostRequiredDetail)
+						}
+					}
+				}
+			}
+		}
+	}
+	// Table O rule 1: the root is a single-type object and not an anyOf.
+	if atRoot && p.host == SchemaHostOpenAIStrict {
+		rootObject := false
+		if ti := object.index("type"); ti >= 0 {
+			if s := scalarOf(object.values[ti]); s.isString() && s.text == "object" {
+				rootObject = true
+			}
+		}
+		if object.index("anyOf") >= 0 {
+			rootObject = false
+		}
+		if !rootObject {
+			p.issue("", "type", schemaHostRootDetail)
+		}
+	}
+}
+
+// hostTypeSet collects the type names a subschema directly declares.
+func hostTypeSet(object *schemaObject) map[string]bool {
+	ti := object.index("type")
+	if ti < 0 {
+		return nil
+	}
+	set := map[string]bool{}
+	switch value := object.values[ti].(type) {
+	case *schemaScalar:
+		if value.isString() {
+			set[value.text] = true
+		}
+	case *schemaArray:
+		for _, item := range value.items {
+			if s := scalarOf(item); s.isString() {
+				set[s.text] = true
+			}
+		}
+	}
+	return set
 }

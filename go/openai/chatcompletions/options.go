@@ -18,6 +18,8 @@ type options struct {
 	// a ToolUseBlock signature is omitted with an unmapped-field loss so
 	// standard Chat Completions targets never receive the non-standard field.
 	geminiCompatOutput bool
+	// hostSchemaValidation enables the host check of spec/24 N-SC-18.
+	hostSchemaValidation bool
 	// schemaFallbackName names an anonymous response format. Only the
 	// strict-schema entry point reads it (spec/24 N-SC-17).
 	schemaFallbackName string
@@ -60,6 +62,13 @@ func WithSchemaFallbackName(name string) Option {
 	return func(o *options) {
 		o.schemaFallbackName = name
 	}
+}
+
+// WithHostSchemaValidation enables the host keyword-subset check of
+// spec/24 N-SC-18 on the strict-schema encoder. It checks a site only
+// where its own strict flag is true and is off by default.
+func WithHostSchemaValidation() Option {
+	return func(o *options) { o.hostSchemaValidation = true }
 }
 
 func newOptions(opts ...Option) *options {

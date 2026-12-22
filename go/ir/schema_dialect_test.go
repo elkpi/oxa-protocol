@@ -453,3 +453,248 @@ func TestPlanSchemaRejectsEmptyTypeArrayInDocumentOrder(t *testing.T) {
 		t.Fatalf("Issues = %+v, want /x-vendor then /type", issues)
 	}
 }
+
+// --- spec/24 §5a: host keyword-subset checks (N-SC-18..22) ---
+
+func hostedIssues(t *testing.T, site SchemaSite, target, host string) []SchemaIssue {
+	t.Helper()
+	plan, err := PlanSchemaHosted(site, target, host)
+	if err != nil {
+		t.Fatalf("PlanSchemaHosted() error = %v", err)
+	}
+	return plan.Issues
+}
+
+// PlanSchema keeps its two-argument signature and matches the hosted
+// variant with the check off (five-language public API, spec/24 §11).
+func TestPlanSchemaHostedOpenAI(t *testing.T) {
+	site := SchemaSite{Path: "tools[0].input_schema", Schema: []byte(`{"type":"object","properties":{"x":{"oneOf":[{"type":"string"},{"type":"number"}]}},"required":["x"],"additionalProperties":false}`), Source: SchemaDialectJSONSchema}
+	issues := hostedIssues(t, site, SchemaTargetJSONSchema, SchemaHostOpenAIStrict)
+	want := []SchemaIssue{{Pointer: "/properties/x/oneOf", Keyword: "oneOf", Detail: schemaHostNoEquivalent("oneOf")}}
+	if len(issues) != 1 || issues[0] != want[0] {
+		t.Fatalf("Issues = %+v, want %+v", issues, want)
+	}
+	off := hostedIssues(t, site, SchemaTargetJSONSchema, "")
+	if len(off) != 0 {
+		t.Fatalf("hosted with the check off: Issues = %+v, want none", off)
+	}
+	base, err := PlanSchema(site, SchemaTargetJSONSchema)
+	if err != nil {
+		t.Fatalf("PlanSchema() error = %v", err)
+	}
+	if len(base.Issues) != 0 || base.Schema == nil {
+		t.Fatalf("PlanSchema() = %+v, want a clean plan", base)
+	}
+	hosted, err := PlanSchemaHosted(site, SchemaTargetJSONSchema, "")
+	if err != nil {
+		t.Fatalf("PlanSchemaHosted() error = %v", err)
+	}
+	if string(hosted.Schema) != string(base.Schema) || len(hosted.Issues) != 0 {
+		t.Fatalf("hosted-off plan = %+v, want it to match PlanSchema %+v", hosted, base)
+	}
+}
+
+// Table O structural rules: root object, explicit additionalProperties:
+// false, every property in required, and the format value domain
+// (spec/24 N-SC-19, N-SC-22).
+func TestPlanSchemaHostedOpenAIStructure(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema string
+		want   SchemaIssue
+	}{
+		{"root array", `{"type":"array","items":{"type":"string"}}`,
+			SchemaIssue{"", "type", schemaHostRootDetail}},
+		{"root anyOf", `{"anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}`,
+			SchemaIssue{"", "type", schemaHostRootDetail}},
+		{"missing additionalProperties", `{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}`,
+			SchemaIssue{"", "additionalProperties", schemaHostAdditionalPropertiesDetail}},
+		{"additionalProperties not false", `{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":true}`,
+			SchemaIssue{"/additionalProperties", "additionalProperties", schemaInvalidValue("additionalProperties")}},
+		{"property not in required", `{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":["a"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/b", "required", schemaHostRequiredDetail}},
+		{"format outside the domain", `{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/w/format", "format", schemaInvalidValue("format")}},
+		{"annotation outside the table", `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/a/title", "title", schemaHostNoEquivalent("title")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := hostedIssues(t, SchemaSite{Schema: []byte(tc.schema), Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostOpenAIStrict)
+			if len(issues) != 1 || issues[0] != tc.want {
+				t.Fatalf("Issues = %+v, want exactly %+v", issues, tc.want)
+			}
+		})
+	}
+	// A Table O pass: recursion via $defs on a required path, uuid, const,
+	// description, array bounds, and nested objects all stay clean.
+	pass := []byte(`{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false}`)
+	if issues := hostedIssues(t, SchemaSite{Schema: pass, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostOpenAIStrict); len(issues) != 0 {
+		t.Fatalf("Issues = %+v, want none", issues)
+	}
+}
+
+// Table A: value domains and the structural rules, with the loss
+// positions of N-SC-22 (spec/24 N-SC-20).
+func TestPlanSchemaHostedAnthropic(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema string
+		want   SchemaIssue
+	}{
+		{"anyOf beside type", `{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`,
+			SchemaIssue{"/anyOf", "anyOf", schemaAnyOfSiblingDetail}},
+		{"anyOf beside properties only", `{"properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false,"anyOf":[{"type":"string"}]}`,
+			SchemaIssue{"/anyOf", "anyOf", schemaAnyOfSiblingDetail}},
+		{"allOf conflicting types", `{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/u/allOf/1", "allOf", schemaAllOfConflictDetail}},
+		{"allOf member holding a ref", `{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/u/allOf/0/$ref", "$ref", schemaAllOfNestedDetail("$ref")}},
+		{"minItems beyond one", `{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/i/minItems", "minItems", schemaInvalidValue("minItems")}},
+		{"enum with an object element", `{"type":"object","properties":{"e":{"enum":["a",{}]}},"required":["e"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/e/enum", "enum", schemaInvalidValue("enum")}},
+		{"missing additionalProperties", `{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}`,
+			SchemaIssue{"", "additionalProperties", schemaHostAdditionalPropertiesDetail}},
+		{"numeric constraint", `{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/n/minimum", "minimum", schemaHostNoEquivalent("minimum")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := hostedIssues(t, SchemaSite{Schema: []byte(tc.schema), Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+			if len(issues) != 1 || issues[0] != tc.want {
+				t.Fatalf("Issues = %+v, want exactly %+v", issues, tc.want)
+			}
+		})
+	}
+	pass := []byte(`{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}`)
+	if issues := hostedIssues(t, SchemaSite{Schema: pass, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic); len(issues) != 0 {
+		t.Fatalf("Issues = %+v, want none", issues)
+	}
+}
+
+// Table A refuses every subschema on a reference cycle, in pre-order
+// document order (spec/24 N-SC-20 rule 2, N-SC-21, N-SC-22).
+func TestPlanSchemaAnthropicCycles(t *testing.T) {
+	schema := []byte(`{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}`)
+	site := SchemaSite{Schema: schema, Source: SchemaDialectJSONSchema}
+	issues := hostedIssues(t, site, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	want := []SchemaIssue{
+		{Pointer: "/$defs/node", Keyword: "$ref", Detail: schemaHostRecursiveDetail},
+		{Pointer: "/$defs/node/properties/next", Keyword: "$ref", Detail: schemaHostRecursiveDetail},
+	}
+	if len(issues) != len(want) {
+		t.Fatalf("Issues = %+v, want %d issues", issues, len(want))
+	}
+	for i := range want {
+		if issues[i] != want[i] {
+			t.Fatalf("Issues[%d] = %+v, want %+v", i, issues[i], want[i])
+		}
+	}
+	if issues := hostedIssues(t, site, SchemaTargetJSONSchema, ""); len(issues) != 0 {
+		t.Fatalf("with the host check off: Issues = %+v, want none", issues)
+	}
+}
+
+// Table GJ (the default Gemini path, no option) refuses a cycle entered
+// through required properties and accepts one entered only through
+// non-required properties (spec/24 Table GJ fourth rule, N-SC-21).
+func TestPlanSchemaGJCyclicRefs(t *testing.T) {
+	required := SchemaSite{Schema: []byte(`{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}`), Source: SchemaDialectJSONSchema}
+	issues := planIssues(t, required, SchemaTargetGemini)
+	want := []SchemaIssue{
+		{Pointer: "/$defs/node", Keyword: "$ref", Detail: schemaCyclicRequiredDetail},
+		{Pointer: "/$defs/node/properties/next", Keyword: "$ref", Detail: schemaCyclicRequiredDetail},
+	}
+	if len(issues) != len(want) {
+		t.Fatalf("Issues = %+v, want %d issues", issues, len(want))
+	}
+	for i := range want {
+		if issues[i] != want[i] {
+			t.Fatalf("Issues[%d] = %+v, want %+v", i, issues[i], want[i])
+		}
+	}
+	optional := SchemaSite{Schema: []byte(`{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}`), Source: SchemaDialectJSONSchema}
+	plan := planOrFail(t, optional, SchemaTargetGemini)
+	if plan.Host != SchemaDialectGeminiJSONSchema || len(plan.Issues) != 0 {
+		t.Fatalf("plan = %+v, want the GJ host with no issues", plan)
+	}
+}
+
+// The host check is gated by the site strict flag; the Anthropic profile
+// checks the response format unconditionally (spec/24 N-SC-18).
+func TestPlanStrictRequestHostGate(t *testing.T) {
+	strictTrue := true
+	newReq := func(toolStrict, formatStrict *bool) *Request {
+		return &Request{
+			Model: "m",
+			Tools: []Tool{{Name: "gated", Strict: toolStrict, InputSchema: json.RawMessage(`{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`)}},
+			Params: Params{ResponseFormat: &ResponseFormat{
+				Type:   ResponseFormatJSONSchema,
+				Name:   "answer",
+				Strict: formatStrict,
+				Schema: json.RawMessage(`{"type":"object","properties":{"y":{"oneOf":[{"type":"string"}]}},"required":["y"],"additionalProperties":false}`),
+			}},
+		}
+	}
+	wantLoss := Loss{Path: "params.response_format.schema/properties/y/oneOf", Field: "oneOf", Reason: LossUnsupportedSemantic, Detail: schemaHostNoEquivalent("oneOf")}
+	t.Run("openai gates both sites", func(t *testing.T) {
+		plan, err := PlanStrictRequest(newReq(&strictTrue, &strictTrue), SchemaTargetJSONSchema, StrictOptions{HostSchema: SchemaHostOpenAIStrict})
+		if err != nil {
+			t.Fatalf("PlanStrictRequest() error = %v", err)
+		}
+		if plan.Request != nil || len(plan.Losses) != 2 {
+			t.Fatalf("plan = %+v with %d losses, want a refusal with 2 losses", plan.Request, len(plan.Losses))
+		}
+		plan, err = PlanStrictRequest(newReq(nil, &strictTrue), SchemaTargetJSONSchema, StrictOptions{HostSchema: SchemaHostOpenAIStrict})
+		if err != nil {
+			t.Fatalf("PlanStrictRequest() error = %v", err)
+		}
+		if plan.Request != nil || len(plan.Losses) != 1 || plan.Losses[0] != wantLoss {
+			t.Fatalf("gated tool: plan = %+v with losses %+v, want only the format loss", plan.Request, plan.Losses)
+		}
+		plan, err = PlanStrictRequest(newReq(nil, nil), SchemaTargetJSONSchema, StrictOptions{HostSchema: SchemaHostOpenAIStrict})
+		if err != nil {
+			t.Fatalf("PlanStrictRequest() error = %v", err)
+		}
+		if plan.Request == nil || len(plan.Losses) != 0 {
+			t.Fatalf("no strict flags: plan = %+v, want a clean encode", plan.Request)
+		}
+	})
+	t.Run("anthropic format is unconditional", func(t *testing.T) {
+		plan, err := PlanStrictRequest(newReq(nil, nil), SchemaTargetJSONSchema, StrictOptions{HostSchema: SchemaHostAnthropic})
+		if err != nil {
+			t.Fatalf("PlanStrictRequest() error = %v", err)
+		}
+		if plan.Request != nil || len(plan.Losses) != 1 || plan.Losses[0] != wantLoss {
+			t.Fatalf("plan = %+v with losses %+v, want only the format loss", plan.Request, plan.Losses)
+		}
+	})
+	t.Run("check off changes nothing", func(t *testing.T) {
+		plan, err := PlanStrictRequest(newReq(&strictTrue, &strictTrue), SchemaTargetJSONSchema, StrictOptions{})
+		if err != nil {
+			t.Fatalf("PlanStrictRequest() error = %v", err)
+		}
+		if plan.Request == nil || len(plan.Losses) != 0 {
+			t.Fatalf("plan = %+v, want a clean encode with the check off", plan.Request)
+		}
+	})
+}
+
+// Cycle analysis terminates on root recursion, mutual recursion, and a
+// deep chain, and reports each cycle member once (spec/24 N-SC-21).
+func TestSchemaRefCyclesTermination(t *testing.T) {
+	root := `{"type":"object","properties":{"self":{"$ref":"#"}},"required":["self"],"additionalProperties":false}`
+	if issues := hostedIssues(t, SchemaSite{Schema: []byte(root), Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic); len(issues) != 2 {
+		t.Fatalf("root recursion: Issues = %+v, want the root and the property subschema", issues)
+	}
+	mutual := []byte(`{"$defs":{"a":{"type":"object","properties":{"b":{"$ref":"#/$defs/b"}},"required":["b"],"additionalProperties":false},"b":{"type":"object","properties":{"a":{"$ref":"#/$defs/a"}},"required":["a"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/a"}},"required":["s"],"additionalProperties":false}`)
+	issues := hostedIssues(t, SchemaSite{Schema: mutual, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	if len(issues) != 4 {
+		t.Fatalf("mutual recursion: Issues = %+v (%d), want 4 members", issues, len(issues))
+	}
+	chain := `{"$defs":{"n0":{"type":"object","properties":{"out":{"$ref":"#/$defs/n0"}},"required":["out"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/n0"}},"required":["s"],"additionalProperties":false}`
+	if issues := hostedIssues(t, SchemaSite{Schema: []byte(chain), Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic); len(issues) != 2 {
+		t.Fatalf("chain: Issues = %+v, want 2 members", issues)
+	}
+}

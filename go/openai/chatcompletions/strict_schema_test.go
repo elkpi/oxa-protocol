@@ -242,3 +242,36 @@ func TestStrictSchemaKeepsStructuralErrorsAheadOfRefusals(t *testing.T) {
 		t.Fatalf("EncodeRequestStrictSchema() = (%+v, %+v, %v), want unknown role", out, losses, err)
 	}
 }
+
+// N-SC-18: the host check is off by default and, with WithHostSchemaValidation,
+// gates each site on its strict flag (spec/24 §5a).
+func TestStrictSchemaHostValidationGates(t *testing.T) {
+	strict := true
+	oneOf := json.RawMessage(`{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`)
+	titled := json.RawMessage(`{"type":"object","properties":{"b":{"type":"string","title":"B"}},"required":["b"],"additionalProperties":false}`)
+	req := strictSchemaRequest(
+		[]ir.Tool{{Name: "g", Strict: &strict, InputSchema: oneOf}},
+		&ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema, Name: "answer", Strict: &strict, Schema: titled},
+	)
+	out, losses, err := EncodeRequestStrictSchema(req)
+	if err != nil || out == nil || len(losses) != 0 {
+		t.Fatalf("with the check off: (%+v, %+v, %v), want a clean encode", out, losses, err)
+	}
+	out, losses, err = EncodeRequestStrictSchema(req, WithHostSchemaValidation())
+	if err != nil || out != nil {
+		t.Fatalf("with the check on: (%+v, %v), want a refusal", out, err)
+	}
+	want := []ir.Loss{
+		{Path: "tools[0].input_schema/properties/x/oneOf", Field: "oneOf", Reason: ir.LossUnsupportedSemantic, Detail: `schema keyword "oneOf" is not supported by the target host`},
+		{Path: "params.response_format.schema/properties/b/title", Field: "title", Reason: ir.LossUnsupportedSemantic, Detail: `schema keyword "title" is not supported by the target host`},
+	}
+	if len(losses) != 2 || losses[0] != want[0] || losses[1] != want[1] {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+	// A site without a strict flag stays outside the host check.
+	loose := strictSchemaRequest([]ir.Tool{{Name: "loose", InputSchema: oneOf}}, nil)
+	out, losses, err = EncodeRequestStrictSchema(loose, WithHostSchemaValidation())
+	if err != nil || out == nil || len(losses) != 0 {
+		t.Fatalf("gated-off tool: (%+v, %+v, %v), want a clean encode", out, losses, err)
+	}
+}

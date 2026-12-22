@@ -10,9 +10,10 @@ import (
 // defaults to the identity (no table installed is exactly an empty table,
 // spec/03 s2).
 type options struct {
-	signatures    ir.SignatureOptions
-	models        modelmap.Table
-	terminalFacts bool
+	signatures           ir.SignatureOptions
+	models               modelmap.Table
+	terminalFacts        bool
+	hostSchemaValidation bool
 }
 
 // Option configures a converter.
@@ -31,6 +32,14 @@ func WithModelMap(t modelmap.Table) Option {
 	return func(o *options) {
 		o.models = t
 	}
+}
+
+// WithHostSchemaValidation enables the host keyword-subset check of
+// spec/24 N-SC-18 on the strict-schema encoders: the response-format site
+// is checked unconditionally and a tool only under strict: true. It is
+// off by default.
+func WithHostSchemaValidation() Option {
+	return func(o *options) { o.hostSchemaValidation = true }
 }
 
 func newOptions(opts ...Option) *options {

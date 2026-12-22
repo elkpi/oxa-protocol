@@ -183,3 +183,33 @@ func TestStrictSchemaJSONWritesThePlannedToolSchema(t *testing.T) {
 		t.Fatalf("EncodeRequestJSONStrictSchema() = %s, want no source spelling", raw)
 	}
 }
+
+// N-SC-18: the Anthropic profile checks the response-format site
+// unconditionally and a tool only under strict: true (spec/24 §5a).
+func TestStrictSchemaHostValidationGates(t *testing.T) {
+	maxTokens := int64(64)
+	req := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Params: ir.Params{MaxTokens: &maxTokens, ResponseFormat: &ir.ResponseFormat{Type: ir.ResponseFormatJSONSchema,
+			Schema: json.RawMessage(`{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`)}},
+	}
+	out, losses, err := EncodeRequestJSONStrictSchema(req, WithHostSchemaValidation())
+	if err != nil || out != nil {
+		t.Fatalf("(%v, %v), want a refusal", out, err)
+	}
+	want := ir.Loss{Path: "params.response_format.schema/anyOf", Field: "anyOf", Reason: ir.LossUnsupportedSemantic, Detail: `schema keyword "anyOf" cannot be combined with constraint keywords`}
+	if len(losses) != 1 || losses[0] != want {
+		t.Fatalf("losses = %+v, want %+v", losses, want)
+	}
+	loose := &ir.Request{
+		Model:    "m",
+		Messages: []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: "hi"}}}},
+		Tools:    []ir.Tool{{Name: "loose", InputSchema: json.RawMessage(`{"type":"object","properties":{"v":{"oneOf":[{"type":"string"}]}},"required":["v"],"additionalProperties":false}`)}},
+		Params:   ir.Params{MaxTokens: &maxTokens},
+	}
+	out, losses, err = EncodeRequestJSONStrictSchema(loose, WithHostSchemaValidation())
+	if err != nil || out == nil || len(losses) != 0 {
+		t.Fatalf("gated-off tool: (%v, %+v, %v), want a clean encode", out, losses, err)
+	}
+}

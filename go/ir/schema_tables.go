@@ -312,3 +312,89 @@ func (p *schemaPlanner) checkShape(value schemaValue, shape schemaShape, at, key
 	}
 	return nil
 }
+
+// The fixed detail texts of the host checks (spec/24 §5a, N-SC-19/20).
+const (
+	schemaHostRootDetail                 = `the schema root must declare type "object"`
+	schemaHostAdditionalPropertiesDetail = `schema keyword "additionalProperties" must be set to false on objects`
+	schemaHostRequiredDetail             = `every property of an object must be listed in "required"`
+	schemaHostRecursiveDetail            = "recursive schemas are not supported by the target host"
+	schemaCyclicRequiredDetail           = "cyclic references are only supported in non-required properties"
+	schemaAnyOfSiblingDetail             = `schema keyword "anyOf" cannot be combined with constraint keywords`
+	schemaAllOfConflictDetail            = `schema keyword "allOf" cannot combine schemas with conflicting types`
+)
+
+// schemaHostNoEquivalent names a keyword outside a host table (spec/24 §8).
+func schemaHostNoEquivalent(keyword string) string {
+	return "schema keyword \"" + keyword + "\" is not supported by the target host"
+}
+
+// schemaAllOfNestedDetail names the keyword of an allOf member that
+// directly holds it (spec/24 Table A rule 5).
+func schemaAllOfNestedDetail(keyword string) string {
+	return "schema keyword \"allOf\" cannot contain a member that directly holds \"" + keyword + "\""
+}
+
+// The host profiles of N-SC-18 (spec/24 §5a).
+const (
+	// SchemaHostOpenAIStrict checks Table O on the OpenAI faces.
+	SchemaHostOpenAIStrict = "openai-strict"
+	// SchemaHostAnthropic checks Table A on the Anthropic Messages face.
+	SchemaHostAnthropic = "anthropic"
+)
+
+// hostFormatValues are the string format domains of the two host tables
+// (spec/24 N-SC-19, N-SC-20).
+var hostFormatValues = map[string]map[string]bool{
+	SchemaHostOpenAIStrict: {
+		"date-time": true, "time": true, "date": true, "duration": true, "email": true,
+		"hostname": true, "ipv4": true, "ipv6": true, "uuid": true,
+	},
+	SchemaHostAnthropic: {
+		"date-time": true, "time": true, "date": true, "duration": true, "email": true,
+		"hostname": true, "uri": true, "ipv4": true, "ipv6": true, "uuid": true,
+	},
+}
+
+// hostTables are the keyword whitelists of Table O and Table A. Shapes
+// follow Table J and are checked first; these tables only decide whether
+// a member may appear at all (spec/24 N-SC-19, N-SC-20).
+var hostTables = map[string]map[string]bool{
+	SchemaHostOpenAIStrict: {
+		"$ref": true, "$defs": true, "definitions": true,
+		"properties": true, "required": true, "additionalProperties": true,
+		"anyOf": true, "enum": true, "const": true,
+		"minLength": true, "maxLength": true, "pattern": true, "format": true,
+		"multipleOf": true, "maximum": true, "minimum": true,
+		"exclusiveMaximum": true, "exclusiveMinimum": true,
+		"minItems": true, "maxItems": true, "items": true,
+		"description": true, "type": true,
+	},
+	SchemaHostAnthropic: {
+		"$ref": true, "$defs": true, "definitions": true,
+		"properties": true, "required": true, "additionalProperties": true,
+		"anyOf": true, "allOf": true, "enum": true, "const": true,
+		"pattern": true, "format": true,
+		"items": true, "minItems": true,
+		"title": true, "description": true, "default": true,
+		"type": true,
+	},
+}
+
+// hostAnyOfSiblings are the constraint keywords Table A rule 3 forbids
+// beside anyOf. Keywords outside the host table are covered too: rule 3
+// reports them instead of the outside-table text.
+var hostAnyOfSiblings = map[string]bool{
+	"type": true, "properties": true, "additionalProperties": true, "required": true,
+	"items": true, "enum": true, "const": true, "multipleOf": true,
+	"maximum": true, "minimum": true, "exclusiveMaximum": true, "exclusiveMinimum": true,
+	"maxLength": true, "minLength": true, "pattern": true, "minItems": true, "maxItems": true,
+	"allOf": true, "oneOf": true, "not": true, "if": true, "then": true, "else": true,
+}
+
+// hostScalarEnum reports whether a scalar is an allowed Table A enum
+// element or const value: string, number, boolean, or null.
+func hostScalarEnum(value schemaValue) bool {
+	s := scalarOf(value)
+	return s.isString() || s.is('n') || s.is('t') || s.is('f') || s.is('0')
+}
