@@ -17,6 +17,10 @@ pub struct Config {
     /// signature is omitted with an unmapped-field loss so standard Chat
     /// Completions targets never receive the non-standard field.
     pub gemini_compat_output: bool,
+    /// Enables the host keyword-subset check of spec/24 N-SC-18 on the
+    /// strict-schema encoder (Table O on strict-flagged sites). Default
+    /// `false`.
+    pub host_schema_validation: bool,
 }
 
 impl Config {
@@ -25,6 +29,7 @@ impl Config {
         Config {
             models: Some(table),
             gemini_compat_output: false,
+            host_schema_validation: false,
         }
     }
 

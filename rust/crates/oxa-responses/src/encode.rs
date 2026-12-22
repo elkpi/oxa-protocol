@@ -33,7 +33,7 @@ pub fn encode_request_strict_schema(
     schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
     encode_request(req, config)?;
-    let plan = plan_strict(req, schema_fallback_name)?;
+    let plan = plan_strict(req, config, schema_fallback_name)?;
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
@@ -55,7 +55,7 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let planned = plan_or_refuse(req, config, schema_fallback_name)?;
     let any_source = planned
         .tools
         .iter()
@@ -246,6 +246,7 @@ fn response_schema_slot(
 /// this face's structural error. A refusal stays in `plan.losses`.
 fn plan_strict(
     req: &IrRequest,
+    config: &Config,
     schema_fallback_name: &str,
 ) -> Result<oxa_ir::StrictRequestPlan, Error> {
     oxa_ir::plan_strict_request(
@@ -255,14 +256,19 @@ fn plan_strict(
             response_format_name_required: true,
             schema_fallback_name: schema_fallback_name.to_string(),
             anonymous_name_loss_detail: "Responses requires a non-empty schema name".to_string(),
+            host_schema: if config.host_schema_validation {
+                oxa_ir::SCHEMA_HOST_OPENAI_STRICT.to_string()
+            } else {
+                String::new()
+            },
         },
     )
     .map_err(|err| Error::new(format!("responses: {err}")))
 }
 
 /// Plans a request that has already encoded once, so a refusal here is a bug.
-fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrRequest, Error> {
-    plan_strict(req, schema_fallback_name)?
+fn plan_or_refuse(req: &IrRequest, config: &Config, schema_fallback_name: &str) -> Result<IrRequest, Error> {
+    plan_strict(req, config, schema_fallback_name)?
         .request
         .ok_or_else(|| Error::new("responses: strict plan refused without an error"))
 }

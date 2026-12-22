@@ -15,6 +15,10 @@ pub struct Config {
     /// audio is then an `audio_url` data URL, the only inline shape the Codex
     /// content model defines.
     pub official_audio_output: bool,
+    /// Enables the host keyword-subset check of spec/24 N-SC-18 on the
+    /// strict-schema encoder (Table O on strict-flagged sites). Default
+    /// `false`.
+    pub host_schema_validation: bool,
 }
 
 impl Config {

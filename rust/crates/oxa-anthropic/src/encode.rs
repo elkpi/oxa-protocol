@@ -360,7 +360,14 @@ pub fn encode_request_strict_schema(
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-        &oxa_ir::StrictOptions::default(),
+        &oxa_ir::StrictOptions {
+            host_schema: if config.host_schema_validation {
+                oxa_ir::SCHEMA_HOST_ANTHROPIC.to_string()
+            } else {
+                String::new()
+            },
+            ..oxa_ir::StrictOptions::default()
+        },
     )
     .map_err(|err| Error::new(format!("anthropic: {err}")))?;
     let Some(planned) = plan.request else {
@@ -394,7 +401,14 @@ fn strict_planned_request(req: &IrRequest) -> Result<IrRequest, Error> {
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-        &oxa_ir::StrictOptions::default(),
+        &oxa_ir::StrictOptions {
+            host_schema: if config.host_schema_validation {
+                oxa_ir::SCHEMA_HOST_ANTHROPIC.to_string()
+            } else {
+                String::new()
+            },
+            ..oxa_ir::StrictOptions::default()
+        },
     )
     .map_err(|err| Error::new(format!("anthropic: {err}")))?;
     plan.request
@@ -462,7 +476,14 @@ pub fn encode_request_strict_schema_with_signatures(
             oxa_ir::plan_strict_request(
                 planned,
                 oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-                &oxa_ir::StrictOptions::default(),
+                &oxa_ir::StrictOptions {
+                    host_schema: if config.host_schema_validation {
+                        oxa_ir::SCHEMA_HOST_ANTHROPIC.to_string()
+                    } else {
+                        String::new()
+                    },
+                    ..oxa_ir::StrictOptions::default()
+                },
             )
             .map_err(|err| Error::new(format!("anthropic: {err}")))
         },

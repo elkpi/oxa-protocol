@@ -11,6 +11,10 @@ pub struct Config {
     /// with identity fallback; the table applies on both conversion
     /// directions.
     pub models: Option<Table>,
+    /// Enables the host keyword-subset check of spec/24 N-SC-18 on the
+    /// strict-schema encoder (Table A on the format site always and on
+    /// strict-flagged tools). Default `false`.
+    pub host_schema_validation: bool,
 }
 
 impl Config {
@@ -18,6 +22,7 @@ impl Config {
     pub fn with_model_map(table: Table) -> Self {
         Config {
             models: Some(table),
+            ..Config::default()
         }
     }
 
