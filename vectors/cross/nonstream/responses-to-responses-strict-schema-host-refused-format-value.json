@@ -1,6 +1,6 @@
 {
   "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-format-value",
-  "description": "A strict format whose string property carries format email, outside the OpenAI value domain, is refused with the wrong-value-shape detail at the member position (spec/24 N-SC-19, N-SC-22).",
+  "description": "A strict format whose string property carries format int64, outside the OpenAI value domain, is refused with the wrong-value-shape detail at the member position (spec/24 N-SC-19, N-SC-22).",
   "spec_version": "0.3.0",
   "mode": "nonstream",
   "conversion": "protocol-to-protocol",
@@ -23,7 +23,7 @@
           "properties": {
             "when": {
               "type": "string",
-              "format": "email"
+              "format": "int64"
             }
           },
           "required": [
