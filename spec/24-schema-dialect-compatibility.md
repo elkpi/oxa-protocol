@@ -1,12 +1,11 @@
 # 24 — Schema Dialect Compatibility
 
-Status: ready. The Level 1 rules are recorded in [the spec changelog]
-(CHANGELOG.md) under 4.2.0; §5a (N-SC-18–N-SC-22) is under Unreleased
-there. The rules below are pinned by golden vectors and the five
-implementations. This document adds opt-in entry points; it changes no
-default conversion and no IR document shape, except that the Table GJ cycle
-rule of §5a tightens what the Gemini target refuses. The IR contract stays
-`0.3.0`. Rule IDs use `N-SC-*`.
+Status: ready. The Level 1 rules are recorded in [the spec changelog](CHANGELOG.md)
+under 4.2.0; §5a (N-SC-18–N-SC-22) is under Unreleased there. The rules below
+are pinned by golden vectors and the five implementations. This document adds
+opt-in entry points; it changes no default conversion and no IR document
+shape, except that the Table GJ cycle rule of §5a tightens what the Gemini
+target refuses. The IR contract stays `0.3.0`. Rule IDs use `N-SC-*`.
 
 Default request encoding performs no schema dialect rewriting or
 dialect-specific validation: a function tool's `input_schema` and
@@ -188,12 +187,12 @@ keyword that also accepts a boolean.
 **N-SC-18 (host check).** The caller enables the host check with one option
 of the strict encoder; the face fixes the host profile: `openai-strict` on
 the Chat Completions and Responses faces, `anthropic` on the Anthropic
-Messages face. Callers do not name a profile. The option off is the default
-and changes nothing above. With the check enabled and a `json-schema`
-target, each site is additionally checked against the face's profile table
-(N-SC-19 or N-SC-20) after the planning of §7 found no violation. The check
-is gated by the site's own `strict` flag, which is what the providers scope
-their restrictions to:
+Messages face. Callers do not name a profile. Leaving the option off is the
+default and changes nothing above. With the check enabled and a
+`json-schema` target, each site is additionally checked against the face's
+profile table (N-SC-19 or N-SC-20) after the planning of §7 found no
+violation. The check is gated by the site's own `strict` flag, which is
+what the providers scope their restrictions to:
 
 | Profile | `params.response_format.schema` site | `tools[i].input_schema` site |
 |---|---|---|
