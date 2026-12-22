@@ -1,11 +1,12 @@
 # 24 — Schema Dialect Compatibility
 
-Status: ready. Listed under Unreleased in [the spec changelog](CHANGELOG.md);
-the release that ships it records the exact version there. The rules below
-are pinned by golden vectors and the five implementations. This document adds
-opt-in entry points; it changes no default conversion and no IR document
-shape, except that the Table GJ cycle rule of §5a tightens what the Gemini
-target refuses. The IR contract stays `0.3.0`. Rule IDs use `N-SC-*`.
+Status: ready. The Level 1 rules are recorded in [the spec changelog]
+(CHANGELOG.md) under 4.2.0; §5a (N-SC-18–N-SC-22) is under Unreleased
+there. The rules below are pinned by golden vectors and the five
+implementations. This document adds opt-in entry points; it changes no
+default conversion and no IR document shape, except that the Table GJ cycle
+rule of §5a tightens what the Gemini target refuses. The IR contract stays
+`0.3.0`. Rule IDs use `N-SC-*`.
 
 Default request encoding performs no schema dialect rewriting or
 dialect-specific validation: a function tool's `input_schema` and
@@ -184,14 +185,15 @@ keyword that also accepts a boolean.
 
 ### 5a. Host keyword subsets
 
-**N-SC-18 (host check).** The caller selects a host profile with the strict
-encoder: `openai-strict` on the Chat Completions and Responses faces, or
-`anthropic` on the Anthropic Messages face. No profile is the default and
-changes nothing above. With a profile selected and a `json-schema` target,
-each site is additionally checked against the profile's table (N-SC-19 or
-N-SC-20) after the planning of §7 found no violation. The check is gated by
-the site's own `strict` flag, which is what the providers scope their
-restrictions to:
+**N-SC-18 (host check).** The caller enables the host check with one option
+of the strict encoder; the face fixes the host profile: `openai-strict` on
+the Chat Completions and Responses faces, `anthropic` on the Anthropic
+Messages face. Callers do not name a profile. The option off is the default
+and changes nothing above. With the check enabled and a `json-schema`
+target, each site is additionally checked against the face's profile table
+(N-SC-19 or N-SC-20) after the planning of §7 found no violation. The check
+is gated by the site's own `strict` flag, which is what the providers scope
+their restrictions to:
 
 | Profile | `params.response_format.schema` site | `tools[i].input_schema` site |
 |---|---|---|
@@ -199,9 +201,9 @@ restrictions to:
 | `anthropic` | always checked | checked when the tool's `strict` is `true` |
 
 A site that fails the gate keeps only its §7 checks. The `gemini` target
-ignores the profile: its host tables are Table G and Table GJ. A host
+ignores the check: its host tables are Table G and Table GJ. A host
 violation is a refusal like any other (N-SC-10), with losses shaped by
-N-SC-11.
+N-SC-11 and positioned by N-SC-22.
 
 An object schema, for the structural rules below, is a subschema whose
 `type` names `object` (alone or in an array) or that has no `type` but has
@@ -217,7 +219,7 @@ all appear in this table with the listed shapes (shapes as in §5):
 | Composition | `anyOf`: `schema[]`; `enum`: array; `const`: `any` |
 | String | `minLength`, `maxLength`: `integer>=0`; `pattern`: `string`; `format`: `string`, one of `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uuid` |
 | Number | `multipleOf`: `number` greater than zero; `maximum`, `minimum`, `exclusiveMaximum`, `exclusiveMinimum`: `number` |
-| Array | `minItems`, `maxItems`: `integer>=0` |
+| Array | `items`: `schema`; `minItems`, `maxItems`: `integer>=0` |
 | Annotation | `description`: `string` |
 | Type | `type`: lowercase `type-name` or non-empty array of them, as in Table J |
 
@@ -256,11 +258,14 @@ Structural rules of Table A, each violation one loss:
    `exclusiveMaximum`, `exclusiveMinimum`, `maxLength`, `minLength`,
    `pattern`, `minItems`, `maxItems`, `allOf`, `oneOf`, `not`, `if`,
    `then`, `else`. The annotations `title`, `description`, `default`, and
-   `$defs` may share the subschema.
+   `$defs` may share the subschema. Each constraint keyword sharing the
+   subschema produces one loss of this rule; a constraint keyword that is
+   outside the table is reported by this rule and not a second time as an
+   outside-table keyword.
 4. Two `allOf` members whose declared `type` sets — the names a member's
    own `type` names, absent meaning unconstrained — are disjoint is a
-   violation of the later member. Only directly declared types compare; a
-   `$ref` is not followed.
+   violation of `allOf` reported at the later member. Only directly
+   declared types compare; a `$ref` is not followed.
 5. An `allOf` with two or more members, one of which directly carries
    `$ref`, `anyOf`, or `allOf`, is a violation of that keyword inside that
    member.
@@ -270,18 +275,36 @@ Structural rules of Table A, each violation one loss:
 **N-SC-21 (reference cycles).** A reference cycle is read from the site's
 schema graph: an edge follows a `$ref` whose value is `#` or begins with
 `#/`, resolved by pointer segments over the member names of `properties`,
-`$defs`, and `definitions` and over the element indexes of `items`,
-`prefixItems`, `anyOf`, `allOf`, and `oneOf`; all other edges follow those
-same container members. A `$ref` that cannot be resolved participates in no
-cycle (rule 6 of its table covers external references). `reachRequired(N)`
-holds when some path from the root to N enters a property `P` through a
-member of `properties` with `P` present in that subschema's `required`;
-`$ref` and container edges do not change the flag. In Table GJ, a `$ref`
-that participates in a cycle with `reachRequired` set is a violation; a
-cycle entered only through non-required properties can be unrolled to a
-finite form and is allowed. Table A reports every subschema on a cycle;
-Table O checks no cycles. A cycle's members are reported once each, at the
-pointer of the subschema carrying the `$ref` member.
+`$defs`, and `definitions`, over the element indexes of `items`,
+`prefixItems`, `anyOf`, `allOf`, and `oneOf`, and through an object-valued
+`additionalProperties`; all other edges follow those same container
+members. A `$ref` that cannot be resolved participates in no cycle (rule 6
+of its table covers external references). `reachRequired(N)` holds when
+some path from the root to N enters a property `P` through a member of
+`properties` with `P` present in that subschema's `required`; `$ref` and
+container edges do not change the flag. In Table GJ, a `$ref` that
+participates in a cycle with `reachRequired` set is a violation; a cycle
+entered only through non-required properties can be unrolled to a finite
+form and is allowed. Table A reports every subschema on a cycle; Table O
+checks no cycles. A cycle's members are reported once each, at the pointer
+of the subschema carrying the `$ref` member.
+
+**N-SC-22 (host loss positions).** A host violation is reported at the
+pointer of the offending member, as N-SC-11 does elsewhere, except:
+
+- a missing `additionalProperties` member (Table O rule 2, Table A rule 1)
+  is reported at the pointer of the object schema that lacks it;
+- a name missing from `required` (Table O rule 3) is reported at
+  `/properties/` followed by that name;
+- a root violation (Table O rule 1) is reported at the root pointer;
+- a Table A rule 3 loss is reported at the subschema's `anyOf` member
+  position;
+- a Table A rule 4 loss is reported at the pointer of the later `allOf`
+  member;
+- a Table A rule 5 loss is reported at the position of the keyword inside
+  the member, `/allOf/` followed by the member index and the keyword name;
+- a cycle member (N-SC-21, Table A rule 2) is reported at the pointer of
+  the subschema carrying the `$ref` member.
 
 ## 6. Equivalence rewrites
 
@@ -362,21 +385,21 @@ One refused site refuses the whole request.
 | GJ `$ref` siblings | `schema keyword "$ref" cannot be combined with sibling keywords` |
 | GJ `$defs` below the root | `schema keyword "$defs" is only allowed at the schema root` |
 | keyword outside the host table of N-SC-19 or N-SC-20 | `schema keyword "<keyword>" is not supported by the target host` |
-| N-SC-19 rule 1 | `the schema root must declare type "object"` |
-| N-SC-19/20 rule 2, `additionalProperties` missing | `schema keyword "additionalProperties" must be set to false on objects` |
-| N-SC-19 rule 3, name not in `required` | `every property of an object must be listed in "required"` |
-| N-SC-20 rule 2 | `recursive schemas are not supported by the target host` |
+| Table O rule 1 | `the schema root must declare type "object"` |
+| Table O rule 2 / Table A rule 1, `additionalProperties` missing | `schema keyword "additionalProperties" must be set to false on objects` |
+| Table O rule 3, name not in `required` | `every property of an object must be listed in "required"` |
+| Table A rule 2 | `recursive schemas are not supported by the target host` |
 | N-SC-21, Table GJ | `cyclic references are only supported in non-required properties` |
-| N-SC-20 rule 3 | `schema keyword "anyOf" cannot be combined with constraint keywords` |
-| N-SC-20 rule 4 | `schema keyword "allOf" cannot combine schemas with conflicting types` |
-| N-SC-20 rule 5 | `schema keyword "allOf" cannot contain a member that directly holds "<keyword>"` |
-| N-SC-19/20 rule 6 | `schema keyword "$ref" must be an internal reference` |
+| Table A rule 3 | `schema keyword "anyOf" cannot be combined with constraint keywords` |
+| Table A rule 4 | `schema keyword "allOf" cannot combine schemas with conflicting types` |
+| Table A rule 5 | `schema keyword "allOf" cannot contain a member that directly holds "<keyword>"` |
+| Table A rule 6, both tables | `schema keyword "$ref" must be an internal reference` |
 
-A host value that is in the table but outside a listed value domain — a
-`format` value, a Table A `minItems` other than `0` or `1`, a Table A
-`enum` element or `const` value that is not an allowed scalar, or an
-`additionalProperties` other than `false` — uses the wrong-value-shape
-text above.
+Loss positions follow N-SC-22. A host value that is in the table but
+outside a listed value domain — a `format` value, a Table A `minItems`
+other than `0` or `1`, a Table A `enum` element or `const` value that is
+not an allowed scalar, or an `additionalProperties` other than `false` —
+uses the wrong-value-shape text above.
 
 Losses are ordered by site — `tools[i]` by ascending `i`, then
 `params.response_format.schema` — and inside a site by a pre-order walk of
@@ -409,7 +432,7 @@ whitespace inside its outer braces. This applies independently to each site,
 even when another site is rewritten. The input is never modified in place.
 
 **N-SC-14.** Strict-schema encoding verifies the schema language and, when
-the caller selects a host profile (N-SC-18), the published keyword subsets
+the caller enables the host check (N-SC-18), the published keyword subsets
 of N-SC-19, N-SC-20, and N-SC-21 for the gated sites. It does not verify,
 and MUST NOT be read as a promise of:
 
