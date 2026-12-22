@@ -61,7 +61,7 @@
       "detail": "recursive schemas are not supported by the target host"
     },
     {
-      "path": "tools[0].input_schema/properties/next",
+      "path": "tools[0].input_schema/$defs/node/properties/next",
       "field": "$ref",
       "reason": "unsupported-semantic",
       "detail": "recursive schemas are not supported by the target host"

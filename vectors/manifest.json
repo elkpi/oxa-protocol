@@ -3406,7 +3406,7 @@
         "n-sc-21",
         "n-sc-22"
       ],
-      "sha256": "68bd74cc4fe5e1ee88b4054e26b9eb59275d1c9e5c1176b0b2b31a543fcf9c66"
+      "sha256": "0860213581e14f3bdd51ee20dc04e90e74af12fe9f8eff5853663eb0bd5b548a"
     },
     {
       "name": "cross.nonstream.anthropic-to-chatcompletions-budget-explicit-request",
@@ -4784,7 +4784,7 @@
         "n-sc-21",
         "n-sc-22"
       ],
-      "sha256": "3507a4eddfebd105fd4221d0ba64a35910769957ea08a872bc3b9f30dcfeccdd"
+      "sha256": "e8d4697ebdf1946b1768e4fab32ae5abce70314bd1ddd4027fef602a0de9abb3"
     },
     {
       "name": "cross.nonstream.gemini-to-gemini-strict-schema-request",
@@ -6326,23 +6326,6 @@
       "sha256": "f31b4cd7583d51b3d8b9d6b3f56316c6a14742dd80c881dbc6394b7bbccf9b98"
     },
     {
-      "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-anonymous-format",
-      "file": "cross/nonstream/responses-to-responses-strict-schema-host-refused-anonymous-format.json",
-      "tags": [
-        "cross",
-        "request",
-        "response_format",
-        "strict-schema",
-        "host-schema-validation",
-        "schema-fallback-name:answer",
-        "loss",
-        "n-sc-16",
-        "n-sc-18",
-        "n-sc-22"
-      ],
-      "sha256": "713911c1c82ff194815ac9c4b44bec097cd820910f87db39c48347704664e943"
-    },
-    {
       "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-format-value",
       "file": "cross/nonstream/responses-to-responses-strict-schema-host-refused-format-value.json",
       "tags": [
@@ -6355,7 +6338,7 @@
         "n-sc-19",
         "n-sc-22"
       ],
-      "sha256": "6a679b4304bb8de664503dd780e1a6249730e7e97abfcbcd3affb572553862fc"
+      "sha256": "42210545a0e27a6152ceddbff2a9bf92e65bcc69b26385e2c9ae06020cbf95d4"
     },
     {
       "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-partial",

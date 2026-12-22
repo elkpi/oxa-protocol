@@ -64,7 +64,7 @@
       "detail": "cyclic references are only supported in non-required properties"
     },
     {
-      "path": "tools[0].input_schema/properties/next",
+      "path": "tools[0].input_schema/$defs/node/properties/next",
       "field": "$ref",
       "reason": "unsupported-semantic",
       "detail": "cyclic references are only supported in non-required properties"
