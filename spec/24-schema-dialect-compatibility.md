@@ -257,10 +257,10 @@ Structural rules of Table A, each violation one loss:
    `exclusiveMaximum`, `exclusiveMinimum`, `maxLength`, `minLength`,
    `pattern`, `minItems`, `maxItems`, `allOf`, `oneOf`, `not`, `if`,
    `then`, `else`. The annotations `title`, `description`, `default`, and
-   `$defs` may share the subschema. Each constraint keyword sharing the
-   subschema produces one loss of this rule; a constraint keyword that is
-   outside the table is reported by this rule and not a second time as an
-   outside-table keyword.
+   `$defs` may share the subschema. The combination is one loss of this
+   rule, reported at the anyOf member position; a constraint keyword
+   outside the table is covered by this rule and is not reported a second
+   time as an outside-table keyword.
 4. Two `allOf` members whose declared `type` sets — the names a member's
    own `type` names, absent meaning unconstrained — are disjoint is a
    violation of `allOf` reported at the later member. Only directly
