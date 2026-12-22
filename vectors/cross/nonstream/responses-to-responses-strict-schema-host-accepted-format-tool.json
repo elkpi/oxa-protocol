@@ -1,0 +1,214 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-accepted-format-tool",
+  "description": "The OpenAI strict host check accepts a strict tool whose schema uses $defs recursion, anyOf with null, format uuid, pattern, string lengths, array bounds, const, and description, plus a strict object-rooted format with numeric constraints; the request encodes verbatim with no host loss (spec/24 N-SC-18, N-SC-19).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "tree",
+        "strict": true,
+        "parameters": {
+          "$defs": {
+            "node": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "next": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/node"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "value",
+                "next"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "type": "object",
+          "properties": {
+            "root": {
+              "$ref": "#/$defs/node",
+              "description": "tree root"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 5
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[a-f0-9-]+$",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "const": "pii",
+              "description": "fixed marker"
+            }
+          },
+          "required": [
+            "root",
+            "tags",
+            "id",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "n": {
+              "type": "number",
+              "multipleOf": 0.5,
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "n"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "expected_output": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "tree",
+        "strict": true,
+        "parameters": {
+          "$defs": {
+            "node": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "next": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/node"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "value",
+                "next"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "type": "object",
+          "properties": {
+            "root": {
+              "$ref": "#/$defs/node",
+              "description": "tree root"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 5
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[a-f0-9-]+$",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "const": "pii",
+              "description": "fixed marker"
+            }
+          },
+          "required": [
+            "root",
+            "tags",
+            "id",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "n": {
+              "type": "number",
+              "multipleOf": 0.5,
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "n"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "response_format",
+    "strict-schema",
+    "host-schema-validation",
+    "n-sc-18",
+    "n-sc-19"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

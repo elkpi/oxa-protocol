@@ -1,0 +1,53 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-root-type",
+  "description": "A strict format whose schema root declares type array is refused by the OpenAI host check; the root violation is reported at the schema root pointer (spec/24 Table O rule 1, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "params.response_format.schema",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "the schema root must declare type \"object\""
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "response_format",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-19",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}
