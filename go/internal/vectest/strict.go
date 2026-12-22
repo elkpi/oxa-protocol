@@ -10,7 +10,9 @@ import (
 
 // Vector tags that route a request vector through the strict-schema entry
 // points (spec/24). A tag prefixed with TagSchemaFallbackName carries the
-// caller-supplied fallback name of an anonymous response format.
+// caller-supplied fallback name of an anonymous response format, and
+// TagHostSchemaValidation enables the host keyword-subset check of §5a on
+// the gated sites.
 const (
 	TagStrictSchema         = "strict-schema"
 	TagSchemaFallbackName   = "schema-fallback-name:"

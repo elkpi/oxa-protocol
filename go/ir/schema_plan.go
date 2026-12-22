@@ -124,11 +124,10 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 				continue
 			}
 		} else if !hostAllowed {
-			// In Table J but outside the host table (spec/24 N-SC-19/20).
-			// A constraint keyword beside an anyOf stays for the
-			// structural pass's single rule 3 loss (N-SC-22); everything
-			// else is refused here. Either way the shape still runs so
-			// the subschemas keep their own checks.
+			// In Table J but outside the host table (spec/24 N-SC-19/20):
+			// refused here, except a constraint keyword beside an anyOf,
+			// which the structural pass reports once as rule 3 (N-SC-22)
+			// and whose subschemas keep their own Table J checks.
 			if !(hostAnyOfSiblings[keyword] && object.index("anyOf") >= 0) {
 				p.issue(at, keyword, schemaHostNoEquivalent(keyword))
 				continue

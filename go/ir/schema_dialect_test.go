@@ -517,6 +517,8 @@ func TestPlanSchemaHostedOpenAIStructure(t *testing.T) {
 			SchemaIssue{"/properties/w/format", "format", schemaInvalidValue("format")}},
 		{"annotation outside the table", `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/a/title", "title", schemaHostNoEquivalent("title")}},
+		{"vendor keyword outside both tables", `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/a/x-vendor", "x-vendor", schemaHostNoEquivalent("x-vendor")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
